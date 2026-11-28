@@ -504,11 +504,25 @@ public class XbrlFactExtractionService
     }
 
     // A cover that names no usable entity CIK keeps the filing's own issuer, as before contexts were read.
-    private static bool IsIssuersRow(ParsedSecurityListing listing, EquityIssuer issuer) =>
-        string.IsNullOrEmpty(listing.FilerCik)
-        || !listing.FilerCik.All(char.IsAsciiDigit)
-        || listing.FilerCik.TrimStart('0').Length == 0
-        || FilesForIssuer(listing.FilerCik, issuer) != listing.IsCoRegistrantRow;
+    // A legal-entity member row leaves the filer only when a co-registrant stores its own copy of the
+    // filing: a subsidiary's or trust's security on a filing no one else stores stays the filer's.
+    private static bool IsIssuersRow(
+        ParsedSecurityListing listing,
+        EquityIssuer issuer,
+        bool coRegistrantCopyStored
+    )
+    {
+        if (
+            string.IsNullOrEmpty(listing.FilerCik)
+            || !listing.FilerCik.All(char.IsAsciiDigit)
+            || listing.FilerCik.TrimStart('0').Length == 0
+        )
+            return true;
+        var namesIssuer = FilesForIssuer(listing.FilerCik, issuer);
+        if (!listing.IsCoRegistrantRow)
+            return namesIssuer;
+        return !namesIssuer || !coRegistrantCopyStored;
+    }
 
     // Every attached CIK files for the issuer (holdco reorganisations, co-registrants), the same
     // set the Company Facts import reads.
@@ -826,18 +840,35 @@ public class XbrlFactExtractionService
         var issuer =
             await issuerRepository.Get(document.EquityIssuerId)
             ?? throw new InvalidOperationException("The filing's native issuer is missing.");
+        var coRegistrantCopyStored =
+            titled.Any(listing => listing.IsCoRegistrantRow)
+            && await scope
+                .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+                .Set<Document>()
+                .AnyAsync(
+                    other =>
+                        other.AccessionNumber == document.AccessionNumber
+                        && other.EquityIssuerId != document.EquityIssuerId,
+                    cancellationToken
+                );
 
         // One candidate per normalized symbol; the first rendering in the
         // filing wins when a symbol repeats.
         var incoming = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
-        foreach (var listing in titled.Where(listing => IsIssuersRow(listing, issuer)))
+        foreach (
+            var listing in titled.Where(listing =>
+                IsIssuersRow(listing, issuer, coRegistrantCopyStored)
+            )
+        )
             incoming.TryAdd(NormalizeTradingSymbol(listing.TradingSymbol), listing);
 
         var ownSymbols = incoming.Keys.ToList();
         evidenceRepository.Delete(
             await evidenceRepository
                 .GetAll()
-                .Where(row => row.SourceDocumentId == document.Id && !ownSymbols.Contains(row.Ticker))
+                .Where(row =>
+                    row.SourceDocumentId == document.Id && !ownSymbols.Contains(row.Ticker)
+                )
                 .ToListAsync(cancellationToken)
         );
         listedRepository.Delete(
