@@ -116,7 +116,11 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         var documents = new List<Document> { copy };
         if (storedByAnotherIssuer)
         {
-            var filerCopy = Filing(XbrlFactExtractionService.CurrentVersion, "EightK", "2019-03-01");
+            var filerCopy = Filing(
+                XbrlFactExtractionService.CurrentVersion,
+                "EightK",
+                "2019-03-01"
+            );
             filerCopy.EquityIssuerId = Guid.NewGuid();
             filerCopy.AccessionNumber = copy.AccessionNumber;
             documents.Add(filerCopy);

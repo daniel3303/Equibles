@@ -115,7 +115,9 @@ public class CompanySyncServiceContestedTickerTests : ParadeDbMcpTestBase
             .ContainSingle(row =>
                 row.IssuerId == partnership.Id && !row.Active && !row.IsDirectoryListed
             );
-        sohob.Should().ContainSingle(row => row.IssuerId == reit.Id && row.Active && row.IsDirectoryListed);
+        sohob
+            .Should()
+            .ContainSingle(row => row.IssuerId == reit.Id && row.Active && row.IsDirectoryListed);
     }
 
     private static IssuerSecurityRegistration Registration(

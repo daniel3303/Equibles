@@ -509,15 +509,7 @@ public class InlineXbrlParser
                 lei = null;
                 filerCik = null;
             }
-            contexts[id] = new ParsedContext(
-                isInstant,
-                start,
-                end,
-                dimensions,
-                cik,
-                lei,
-                filerCik
-            );
+            contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei, filerCik);
         }
 
         return contexts;

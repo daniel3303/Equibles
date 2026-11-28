@@ -30,7 +30,16 @@ public class ContestedTickerYieldTests
     [Fact]
     public void Yields_SymbolTheClaimantsCoversMovedAway_GoesToTheOtherHolder()
     {
-        ContestedTickerYield.Yields("OBNK", Bank, [[]]).Should().BeTrue();
+        ContestedTickerYield
+            .Yields(
+                "OBNK",
+                Bank,
+                [
+                    [],
+                ]
+            )
+            .Should()
+            .BeTrue();
     }
 
     [Fact]
@@ -48,7 +57,16 @@ public class ContestedTickerYieldTests
     [Fact]
     public void Yields_RegistrantOfTheSymbol_KeepsIt()
     {
-        ContestedTickerYield.Yields("SOHOB", Reit, [[]]).Should().BeFalse();
+        ContestedTickerYield
+            .Yields(
+                "SOHOB",
+                Reit,
+                [
+                    [],
+                ]
+            )
+            .Should()
+            .BeFalse();
     }
 
     // A symbol only an older cover stated is no current registration to cede to.

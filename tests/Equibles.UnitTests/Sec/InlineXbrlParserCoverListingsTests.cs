@@ -88,7 +88,8 @@ public class InlineXbrlParserCoverListingsTests
 
         var listings = new InlineXbrlParser().ParseEnvelope(html).CoverListings;
 
-        listings.Select(l => (l.TradingSymbol, l.FilerCik, l.IsCoRegistrantRow))
+        listings
+            .Select(l => (l.TradingSymbol, l.FilerCik, l.IsCoRegistrantRow))
             .Should()
             .Equal(("SOHOB", Cik, false), ("SOHOL", Cik, true), ("SOHO", null, false));
     }
