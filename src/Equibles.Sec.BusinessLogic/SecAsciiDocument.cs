@@ -52,7 +52,7 @@ internal static class SecAsciiDocument
     {
         foreach (var block in doc.QuerySelectorAll($"pre[{BlockAttribute}]").ToList())
         {
-            while (block.ParentElement is { } parent && parent != doc.Body)
+            while (block.ParentElement is { } parent and not IHtmlBodyElement)
             {
                 var tail = (IElement)parent.Clone(deep: false);
                 while (block.NextSibling is { } next)
