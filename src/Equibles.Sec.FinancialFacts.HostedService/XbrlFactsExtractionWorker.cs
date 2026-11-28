@@ -180,11 +180,20 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             )
             || (
                 d.XbrlType == XbrlType.StandaloneXbrl
-                && d.XbrlFactsVersion < XbrlFactExtractionService.CurrentVersion
+                && d.XbrlFactsVersion < XbrlFactExtractionService.PeriodicReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
             )
+            // A co-registrant copy of a combined filing re-reads its cover rows' attribution.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.CurrentVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && documents.Any(other =>
+                    other.AccessionNumber == d.AccessionNumber
+                    && other.EquityIssuerId != d.EquityIssuerId
+                )
+            )
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.PeriodicReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
                 // XbrlFactExtractionService.DomesticPeriodicForms, spelled out for EF.
                 && (

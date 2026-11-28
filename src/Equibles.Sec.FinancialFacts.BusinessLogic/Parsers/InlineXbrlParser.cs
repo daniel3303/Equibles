@@ -125,7 +125,7 @@ public class InlineXbrlParser
         return new InlineXbrlParseResult
         {
             Facts = facts,
-            CoverListings = ExtractCoverListings(document),
+            CoverListings = ExtractCoverListings(document, contexts, namespaces),
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
         };
@@ -197,6 +197,14 @@ public class InlineXbrlParser
                     : null
             ))
             .ToList();
+    }
+
+    private static bool IsLegalEntityAxis(string axis, Dictionary<string, string> namespaces)
+    {
+        var parts = (axis ?? "").Split(':');
+        return parts.Length == 2
+            && parts[1] == "LegalEntityAxis"
+            && IsSecDeiNamespace(namespaces.GetValueOrDefault(parts[0]));
     }
 
     private static bool IsSecDeiNamespace(string namespaceValue) =>
@@ -330,11 +338,17 @@ public class InlineXbrlParser
     /// (the per-security member on a class-of-stock axis, or the dimensionless
     /// context when only one security is registered), so grouping the three
     /// whitelisted <c>ix:nonNumeric</c> tags by <c>contextRef</c> reassembles
-    /// the table's rows without resolving contexts at all. Only groups that
-    /// carry a title become listings; a repeated rendering of the same fact in
-    /// a context keeps the first non-empty value.
+    /// the table's rows. The resolved context only names whose security a row is
+    /// (its entity CIK and any legal-entity member); a row whose context is
+    /// missing still becomes a listing. Only groups that carry a title become
+    /// listings; a repeated rendering of the same fact in a context keeps the
+    /// first non-empty value.
     /// </summary>
-    private static List<ParsedSecurityListing> ExtractCoverListings(IDocument document)
+    private static List<ParsedSecurityListing> ExtractCoverListings(
+        IDocument document,
+        Dictionary<string, ParsedContext> contexts,
+        Dictionary<string, string> namespaces
+    )
     {
         var byContext = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
         var contextOrder = new List<string>();
@@ -375,6 +389,13 @@ public class InlineXbrlParser
             if (!byContext.TryGetValue(contextRef, out var listing))
             {
                 listing = new ParsedSecurityListing();
+                if (contexts.TryGetValue(contextRef, out var context))
+                {
+                    listing.FilerCik = context.FilerCik;
+                    listing.IsCoRegistrantRow = context.Dimensions.Any(dimension =>
+                        IsLegalEntityAxis(dimension.Axis, namespaces)
+                    );
+                }
                 byContext[contextRef] = listing;
                 contextOrder.Add(contextRef);
             }
@@ -479,13 +500,24 @@ public class InlineXbrlParser
                 unqualified && scheme == "http://standards.iso.org/iso/17442"
                     ? identifier.TextContent?.Trim()
                     : null;
+            var filerCik =
+                scheme == "http://www.sec.gov/CIK" ? identifier.TextContent?.Trim() : null;
             // Repeated IDs across concatenated exhibits cannot prove one source context.
             if (contexts.ContainsKey(id))
             {
                 cik = null;
                 lei = null;
+                filerCik = null;
             }
-            contexts[id] = new ParsedContext(isInstant, start, end, dimensions, cik, lei);
+            contexts[id] = new ParsedContext(
+                isInstant,
+                start,
+                end,
+                dimensions,
+                cik,
+                lei,
+                filerCik
+            );
         }
 
         return contexts;

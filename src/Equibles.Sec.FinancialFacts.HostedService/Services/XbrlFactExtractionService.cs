@@ -81,7 +81,16 @@ public class XbrlFactExtractionService
     // parsed to zero facts before), and 16-week quarters and their cumulative spans take their
     // fiscal label from the period. The replay is every standalone document plus the targeted
     // 10-Q/10-K set.
-    public const int CurrentVersion = 11;
+    // Version 12: a cover's 12(b) row goes only to the registrant its context names, so a combined
+    // filing's co-registrant copy stops claiming the filer's symbols. The replay is every document
+    // whose accession another issuer also stores.
+    public const int CurrentVersion = 12;
+
+    /// <summary>
+    /// The version the standalone and 10-Q/10-K targeted sets were last re-read at. A later
+    /// targeted bump leaves them alone unless its change reaches them: raise this with it then.
+    /// </summary>
+    public const int PeriodicReplayVersion = 11;
 
     /// <summary>
     /// Documents stamped below this version always rerun. Those stamped between it and
@@ -494,6 +503,13 @@ public class XbrlFactExtractionService
         return FilesForIssuer(fact.ConsolidatedCik, document.Issuer);
     }
 
+    // A cover that names no usable entity CIK keeps the filing's own issuer, as before contexts were read.
+    private static bool IsIssuersRow(ParsedSecurityListing listing, EquityIssuer issuer) =>
+        string.IsNullOrEmpty(listing.FilerCik)
+        || !listing.FilerCik.All(char.IsAsciiDigit)
+        || listing.FilerCik.TrimStart('0').Length == 0
+        || FilesForIssuer(listing.FilerCik, issuer) != listing.IsCoRegistrantRow;
+
     // Every attached CIK files for the issuer (holdco reorganisations, co-registrants), the same
     // set the Company Facts import reads.
     private static bool FilesForIssuer(string sourceCik, EquityIssuer issuer)
@@ -780,6 +796,10 @@ public class XbrlFactExtractionService
     /// leaves both untouched: absence of the table is not evidence the
     /// previously-stated rows stopped being true (many report types omit the
     /// cover), and delisted symbols keep their last authoritative statement.
+    /// A combined filing is stored once per co-registrant, but each row is one registrant's: a row
+    /// in an unqualified context belongs to the CIK the context names, a row carrying a
+    /// <c>dei:LegalEntityAxis</c> member to a co-registrant. A copy whose rows all belong to another
+    /// registrant removes the rows it wrote under the earlier attribution.
     /// </summary>
     internal async Task PersistCoverListings(
         Document document,
@@ -787,17 +807,13 @@ public class XbrlFactExtractionService
         CancellationToken cancellationToken
     )
     {
-        // One candidate per normalized symbol; the first rendering in the
-        // filing wins when a symbol repeats.
-        var incoming = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
-        foreach (var listing in listings)
-        {
-            var symbol = NormalizeTradingSymbol(listing.TradingSymbol);
-            if (symbol == null || string.IsNullOrWhiteSpace(listing.Title))
-                continue;
-            incoming.TryAdd(symbol, listing);
-        }
-        if (incoming.Count == 0)
+        var titled = listings
+            .Where(listing =>
+                NormalizeTradingSymbol(listing.TradingSymbol) != null
+                && !string.IsNullOrWhiteSpace(listing.Title)
+            )
+            .ToList();
+        if (titled.Count == 0)
             return;
 
         using var scope = _scopeFactory.CreateScope();
@@ -810,6 +826,32 @@ public class XbrlFactExtractionService
         var issuer =
             await issuerRepository.Get(document.EquityIssuerId)
             ?? throw new InvalidOperationException("The filing's native issuer is missing.");
+
+        // One candidate per normalized symbol; the first rendering in the
+        // filing wins when a symbol repeats.
+        var incoming = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
+        foreach (var listing in titled.Where(listing => IsIssuersRow(listing, issuer)))
+            incoming.TryAdd(NormalizeTradingSymbol(listing.TradingSymbol), listing);
+
+        var ownSymbols = incoming.Keys.ToList();
+        evidenceRepository.Delete(
+            await evidenceRepository
+                .GetAll()
+                .Where(row => row.SourceDocumentId == document.Id && !ownSymbols.Contains(row.Ticker))
+                .ToListAsync(cancellationToken)
+        );
+        listedRepository.Delete(
+            await listedRepository
+                .GetByIssuerId(issuer.Id)
+                .Where(row =>
+                    row.AccessionNumber == document.AccessionNumber
+                    && !ownSymbols.Contains(row.TradingSymbol)
+                )
+                .ToListAsync(cancellationToken)
+        );
+        await listedRepository.SaveChanges();
+        if (incoming.Count == 0)
+            return;
 
         var evidence = incoming.Keys.Select(symbol => new EquityIssuerTickerEvidence
         {
