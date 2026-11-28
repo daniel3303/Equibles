@@ -55,6 +55,7 @@ public class SecDocumentHtmlNormalizer : ISecDocumentHtmlNormalizer
     private string RunSteps(string html)
     {
         var tempDoc = _parser.ParseDocument(html);
+        SecAsciiDocument.LiftBlocks(tempDoc);
 
         StylesheetProseConversionStep.Execute(tempDoc, html);
 

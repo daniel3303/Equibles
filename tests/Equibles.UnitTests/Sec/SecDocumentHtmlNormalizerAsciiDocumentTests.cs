@@ -52,6 +52,65 @@ public class SecDocumentHtmlNormalizerAsciiDocumentTests
     }
 
     [Fact]
+    public void NormalizeAndConvert_AsciiDocumentAfterOneLeavingATagOpen_IsKeptInOrder()
+    {
+        var submission = """
+            <DOCUMENT>
+            <TYPE>10-K
+            <FILENAME>d10k.htm
+            <TEXT>
+            <html><body><p>Annual report</p><b>Signatures</body></html>
+            </TEXT>
+            </DOCUMENT>
+            <DOCUMENT>
+            <TYPE>EX-21
+            <FILENAME>dex21.txt
+            <TEXT>
+            Acme Corp ...... Delaware
+            </TEXT>
+            </DOCUMENT>
+            <DOCUMENT>
+            <TYPE>EX-23
+            <FILENAME>dex23.htm
+            <TEXT>
+            <html><body><p>Consent of auditors</p></body></html>
+            </TEXT>
+            </DOCUMENT>
+            """;
+
+        var markdown = new SecDocumentHtmlToMarkdownConverter().Convert(
+            new SecDocumentHtmlNormalizer().Normalize(submission)
+        );
+
+        var exhibit = markdown.IndexOf("Acme Corp ...... Delaware", StringComparison.Ordinal);
+        exhibit.Should().BeGreaterThan(markdown.IndexOf("Signatures", StringComparison.Ordinal));
+        markdown
+            .IndexOf("Consent of auditors", StringComparison.Ordinal)
+            .Should()
+            .BeGreaterThan(exhibit);
+    }
+
+    [Fact]
+    public void NormalizeAndConvert_TxtDocumentHoldingHtml_IsReadAsHtml()
+    {
+        var submission = """
+            <DOCUMENT>
+            <TYPE>EX-21
+            <FILENAME>ex21.txt
+            <TEXT>
+            <PRE><B>EXHIBIT 21</B> <A HREF="x.htm">Index</A></PRE>
+            </TEXT>
+            </DOCUMENT>
+            """;
+
+        var markdown = new SecDocumentHtmlToMarkdownConverter().Convert(
+            new SecDocumentHtmlNormalizer().Normalize(submission)
+        );
+
+        markdown.Should().Contain("EXHIBIT 21 Index").And.NotContain("<B>");
+    }
+
+    [Fact]
     public void NormalizeAndConvert_AsciiProse_KeepsItsLines()
     {
         var markdown = new SecDocumentHtmlToMarkdownConverter().Convert(
