@@ -71,6 +71,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Esef/legrand-2025-json-excerpt.json"
+      Link="TestAssets/Esef/legrand-2025-json-excerpt.json"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Esef/ennogie-2025-annual-excerpt.xhtml"
       Link="TestAssets/Esef/ennogie-2025-annual-excerpt.xhtml"
       CopyToOutputDirectory="PreserveNewest"

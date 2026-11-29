@@ -99,12 +99,41 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .HaveCount(due ? 1 : 0);
     }
 
+    // An xBRL-JSON report read before the filer's own concepts were kept is read again, whatever its form or age;
+    // an inline report of the same version kept them already and stays put.
+    [Theory]
+    [InlineData(XbrlType.JsonXbrl, XbrlFactExtractionService.JsonReplayVersion - 1, true)]
+    [InlineData(XbrlType.JsonXbrl, XbrlFactExtractionService.JsonReplayVersion, false)]
+    [InlineData(XbrlType.InlineIxbrl, XbrlFactExtractionService.JsonReplayVersion - 1, false)]
+    public void SelectDueDocuments_JsonReportBelowTheReplayVersion_IsReplayed(
+        XbrlType type,
+        int version,
+        bool due
+    )
+    {
+        var document = Filing(version, "EsefAnnualReport", "2025-04-15");
+        document.XbrlType = type;
+        var checkpoints = new[]
+        {
+            new FinancialFactsSyncStatus
+            {
+                EquityIssuerId = IssuerId,
+                LastFiledDateSeen = new DateOnly(2025, 11, 15),
+            },
+        };
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(new[] { document }.AsQueryable(), checkpoints.AsQueryable())
+            .Should()
+            .HaveCount(due ? 1 : 0);
+    }
+
     // A combined filing stored under each co-registrant re-reads its cover rows' attribution,
     // whatever its form or age; a filing only one issuer stores stays put.
     [Theory]
-    [InlineData(XbrlFactExtractionService.CurrentVersion - 1, true, true)]
-    [InlineData(XbrlFactExtractionService.CurrentVersion - 1, false, false)]
-    [InlineData(XbrlFactExtractionService.CurrentVersion, true, false)]
+    [InlineData(XbrlFactExtractionService.CoRegistrantReplayVersion - 1, true, true)]
+    [InlineData(XbrlFactExtractionService.CoRegistrantReplayVersion - 1, false, false)]
+    [InlineData(XbrlFactExtractionService.CoRegistrantReplayVersion, true, false)]
     public void SelectDueDocuments_CoRegistrantCopy_IsReplayed(
         int version,
         bool storedByAnotherIssuer,

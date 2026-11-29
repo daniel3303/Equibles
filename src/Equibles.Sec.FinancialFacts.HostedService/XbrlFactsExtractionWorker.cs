@@ -187,7 +187,12 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             // stated present so the provider compares them directly: its null-safe comparison cannot reach the
             // other copy through the accession index, and this test runs once per filing the scan passes.
             || (
-                d.XbrlFactsVersion < XbrlFactExtractionService.CurrentVersion
+                d.XbrlType == XbrlType.JsonXbrl
+                && d.XbrlFactsVersion < XbrlFactExtractionService.JsonReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+            )
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.CoRegistrantReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
                 && d.AccessionNumber != null
                 && documents.Any(other =>

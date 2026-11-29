@@ -17,16 +17,21 @@ public class JsonXbrlParser
     private const string LeiNamespace = "http://standards.iso.org/iso/17442";
     private const string CurrencyNamespace = "http://www.xbrl.org/2003/iso4217";
     private const string InstanceNamespace = "http://www.xbrl.org/2003/instance";
+    private const string IfrsPrefix = "ifrs-full";
     private static readonly Regex DecimalValue = new(
         @"\A[+-]?(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)\z",
         RegexOptions.CultureInvariant,
         TimeSpan.FromSeconds(1)
     );
 
+    // With includeExtensions, consolidated facts of other namespaces are kept too (the filer's own concepts, such as a
+    // capex line it tags itself), for the fact store to classify by namespace ownership; the issuer and period gates
+    // still judge standard IFRS facts only, so a filer concept never decides whether the report imports.
     public List<ParsedXbrlFact> Parse(
         string json,
         string requiredIssuer = null,
-        DateOnly? requiredPeriodEnd = null
+        DateOnly? requiredPeriodEnd = null,
+        bool includeExtensions = false
     )
     {
         using var input = new StringReader(json.TrimStart('\uFEFF'));
@@ -60,7 +65,7 @@ public class JsonXbrlParser
         {
             if (property.Value is not JObject fact)
                 throw new JsonReaderException("Invalid xBRL-JSON fact structure.");
-            var parsed = ParseFact(fact, namespaces);
+            var parsed = ParseFact(fact, namespaces, includeExtensions);
             if (parsed != null)
                 result.Add(parsed);
         }
@@ -68,7 +73,9 @@ public class JsonXbrlParser
         if (
             requiredPeriodEnd.HasValue
             && result.Any(fact =>
-                fact.ConsolidatedLei == requiredIssuer && fact.PeriodEnd > indexedPeriodEnd
+                fact.Taxonomy == IfrsPrefix
+                && fact.ConsolidatedLei == requiredIssuer
+                && fact.PeriodEnd > indexedPeriodEnd
             )
         )
             throw new InvalidDataException(
@@ -91,7 +98,9 @@ public class JsonXbrlParser
         if (
             requiredPeriodEnd.HasValue
             && !resolved.Any(fact =>
-                fact.ConsolidatedLei == requiredIssuer && fact.PeriodEnd == indexedPeriodEnd
+                fact.Taxonomy == IfrsPrefix
+                && fact.ConsolidatedLei == requiredIssuer
+                && fact.PeriodEnd == indexedPeriodEnd
             )
         )
             throw new InvalidDataException(
@@ -100,7 +109,11 @@ public class JsonXbrlParser
         return resolved;
     }
 
-    private static ParsedXbrlFact ParseFact(JObject fact, JObject namespaces)
+    private static ParsedXbrlFact ParseFact(
+        JObject fact,
+        JObject namespaces,
+        bool includeExtensions
+    )
     {
         if (
             fact["dimensions"] is not JObject dimensions
@@ -114,9 +127,8 @@ public class JsonXbrlParser
                 out var tag,
                 out var conceptNamespace
             )
-            || prefix != "ifrs-full"
             || !Uri.TryCreate(conceptNamespace, UriKind.Absolute, out var conceptUri)
-            || conceptUri.Host != "xbrl.ifrs.org"
+            || (prefix == IfrsPrefix ? conceptUri.Host != "xbrl.ifrs.org" : !includeExtensions)
             || !Resolve(
                 Text(dimensions["entity"]),
                 namespaces,

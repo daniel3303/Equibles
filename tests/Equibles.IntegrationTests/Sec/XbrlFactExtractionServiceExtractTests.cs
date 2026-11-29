@@ -473,6 +473,69 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             );
     }
 
+    // Legrand tags its fixed-asset purchases with its own concept from FY2023; the JSON years must land on the same
+    // company-specific row the inline years use, consolidated only.
+    [Fact]
+    public async Task Extract_CapturedJson_KeepsTheFilersConsolidatedConcepts()
+    {
+        var json = await System.IO.File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "legrand-2025-json-excerpt.json"
+            )
+        );
+        var document = await SeedDocument(json);
+        document.DocumentType = DocumentType.EsefAnnualReport;
+        document.XbrlType = XbrlType.JsonXbrl;
+        document.ReportingForDate = new DateOnly(2025, 12, 31);
+        document.ReportingDate = new DateOnly(2026, 4, 9);
+        document.Issuer.Cik = null;
+        document.Issuer.LegalEntityIdentifier = "969500XXRPGD7HCAFA90";
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var custom = await DbContext
+            .Set<FinancialFact>()
+            .Where(fact =>
+                fact.EquityIssuerId == document.EquityIssuerId
+                && fact.FinancialConcept.Taxonomy == FactTaxonomy.Custom
+            )
+            .OrderBy(fact => fact.PeriodEnd)
+            .Select(fact => new
+            {
+                fact.FinancialConcept.Tag,
+                fact.PeriodEnd,
+                fact.Value,
+                fact.DimensionsKey,
+            })
+            .ToListAsync();
+        custom
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    new
+                    {
+                        Tag = "legrand:AcquisitionActifsImmobilises",
+                        PeriodEnd = new DateOnly(2024, 12, 31),
+                        Value = 210300000m,
+                        DimensionsKey = "",
+                    },
+                    new
+                    {
+                        Tag = "legrand:AcquisitionActifsImmobilises",
+                        PeriodEnd = new DateOnly(2025, 12, 31),
+                        Value = 221100000m,
+                        DimensionsKey = "",
+                    },
+                },
+                options => options.WithStrictOrdering()
+            );
+    }
+
     [Theory]
     [InlineData("EsefAnnualReport", "valid")]
     [InlineData("EsefReport", "valid")]
