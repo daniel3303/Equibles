@@ -258,6 +258,82 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         priorityResult.Replaced.Should().Be(1);
     }
 
+    // Two registrants filed one submission, and both copies were stored before accessions were kept. Rebuilding the
+    // first writes its accession, so only the match on the address can still find the second.
+    [Fact]
+    public async Task Backfill_TwoCopiesStoredWithoutTheirAccession_EachTakesAPriorityTurn()
+    {
+        var coRegistrant = new EquityIssuer
+        {
+            Id = Guid.NewGuid(),
+            Name = "NVIDIA Finance",
+            Cik = "0001999999",
+        };
+        _dbContext.Add(coRegistrant);
+        var first = SeedDocument(normalizedContentVersion: 0);
+        var second = SeedDocument(normalizedContentVersion: 0);
+        second.EquityIssuerId = coRegistrant.Id;
+        foreach (var copy in new[] { first, second })
+        {
+            copy.DocumentType = DocumentType.EightK;
+            copy.AccessionNumber = "";
+        }
+        _dbContext.SaveChanges();
+        StoreWhatARebuildWrites();
+        _secEdgarClient
+            .GetDocumentContent(
+                "0001045810-26-000021",
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(NvidiaSubmission);
+
+        var firstTurn = await BuildSut()
+            .Backfill(batchSize: 1, priorityAccessions: ["0001045810-26-000021"]);
+        var secondTurn = await BuildSut()
+            .Backfill(batchSize: 1, priorityAccessions: ["0001045810-26-000021"]);
+        var thirdTurn = await BuildSut()
+            .Backfill(batchSize: 1, priorityAccessions: ["0001045810-26-000021"]);
+
+        (firstTurn.Replaced, firstTurn.PrioritiesSelected).Should().Be((1, 1));
+        (secondTurn.Replaced, secondTurn.PrioritiesSelected).Should().Be((1, 1));
+        (thirdTurn.Processed, thirdTurn.PrioritiesSelected).Should().Be((0, 0));
+        _dbContext
+            .Set<Document>()
+            .Should()
+            .OnlyContain(d =>
+                d.AccessionNumber == "0001045810-26-000021"
+                && d.NormalizedContentVersion == Document.NormalizedContentBuilderVersion
+            );
+    }
+
+    // What the worker asks for while the address match rests: the accession's index alone.
+    [Theory]
+    [InlineData("0001045810-26-000021", 1)]
+    [InlineData("", 0)]
+    public async Task Backfill_WithoutTheAddressMatch_SelectsOnlyAPriorityStoredWithItsAccession(
+        string storedAccession,
+        int selected
+    )
+    {
+        var document = SeedDocument(normalizedContentVersion: 0);
+        document.DocumentType = DocumentType.EightK;
+        document.AccessionNumber = storedAccession;
+        _dbContext.SaveChanges();
+        _secEdgarClient
+            .GetDocumentContent("0001045810-26-000021", _company.Cik, Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+
+        var result = await BuildSut()
+            .Backfill(
+                batchSize: 1,
+                priorityAccessions: ["0001045810-26-000021"],
+                matchPriorityAddresses: false
+            );
+
+        (result.PrioritiesSelected, result.Replaced).Should().Be((selected, selected));
+    }
+
     [Fact]
     public async Task Backfill_ByDocumentId_RebuildsThatDocumentAndNothingFromTheStagedQueue()
     {
@@ -1072,6 +1148,16 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         _dbContext.SaveChanges();
         return document;
     }
+
+    // The persistence service is a substitute; a test that calls the rebuild again needs what the real one saves.
+    private void StoreWhatARebuildWrites() =>
+        _persistenceService
+            .ReplaceContent(default, default, default)
+            .ReturnsForAnyArgs(_ =>
+            {
+                _dbContext.SaveChanges();
+                return Task.CompletedTask;
+            });
 
     private DocumentNormalizationBackfillService BuildSut() =>
         new(
