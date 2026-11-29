@@ -32,27 +32,25 @@ public static class SecFilingIndexPage
         if (table == null)
             return [];
 
-        var documents = new List<SecFilingIndexDocument>();
-        foreach (var row in table.QuerySelectorAll("tr"))
-        {
-            var cells = row.QuerySelectorAll("td");
-            if (cells.Length < 4)
-                continue;
-            // An inline XBRL form links through the viewer (/ix?doc=/Archives/...); the file is the path's last segment.
-            var link = cells[2].QuerySelector("a")?.GetAttribute("href");
-            var fileName = link?.Split('/').LastOrDefault()?.Trim();
-            var type = cells[3].TextContent.Trim();
-            if (string.IsNullOrEmpty(fileName) || string.IsNullOrEmpty(type))
-                continue;
-            documents.Add(
-                new SecFilingIndexDocument(
-                    cells[0].TextContent.Trim(),
-                    cells[1].TextContent.Trim(),
-                    fileName,
-                    type
-                )
-            );
-        }
-        return documents;
+        return table
+            .QuerySelectorAll("tr")
+            .Select(row => row.QuerySelectorAll("td"))
+            .Where(cells => cells.Length >= 4)
+            .Select(cells => new SecFilingIndexDocument(
+                cells[0].TextContent.Trim(),
+                cells[1].TextContent.Trim(),
+                // An inline XBRL form links through the viewer (/ix?doc=/Archives/...); the file is the path's last segment.
+                cells[2]
+                    .QuerySelector("a")
+                    ?.GetAttribute("href")
+                    ?.Split('/')
+                    .LastOrDefault()
+                    ?.Trim(),
+                cells[3].TextContent.Trim()
+            ))
+            .Where(document =>
+                !string.IsNullOrEmpty(document.FileName) && !string.IsNullOrEmpty(document.Type)
+            )
+            .ToList();
     }
 }

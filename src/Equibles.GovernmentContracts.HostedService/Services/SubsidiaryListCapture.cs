@@ -54,12 +54,23 @@ public class SubsidiaryListCapture
             scope.ServiceProvider.GetRequiredService<GovernmentSubcontractOwnerListRepository>();
         var artifacts = scope.ServiceProvider.GetRequiredService<SecFilingArtifactRepository>();
         var since = DateOnly.FromDateTime(now).AddMonths(-ListAgeMonths);
-        var current = await lists
-            .GetAll()
-            .AsNoTracking()
-            .Where(list => list.ListArtifactId != null && list.ListFiledOn >= since)
-            .ToListAsync(cancellationToken);
-        var ids = current.Select(list => list.ListArtifactId.Value).ToList();
+        // The filter leaves no row without a list or its date.
+        var current = (
+            await lists
+                .GetAll()
+                .AsNoTracking()
+                .Where(list => list.ListArtifactId != null && list.ListFiledOn >= since)
+                .ToListAsync(cancellationToken)
+        )
+            .Select(list =>
+                (
+                    list.EquityIssuerId,
+                    ArtifactId: list.ListArtifactId.GetValueOrDefault(),
+                    FiledOn: list.ListFiledOn.GetValueOrDefault()
+                )
+            )
+            .ToList();
+        var ids = current.Select(list => list.ArtifactId).ToList();
         var texts = await artifacts
             .GetAll()
             .AsNoTracking()
@@ -71,10 +82,10 @@ public class SubsidiaryListCapture
                 cancellationToken
             );
         return current
-            .Where(list => texts.ContainsKey(list.ListArtifactId.Value))
+            .Where(list => texts.ContainsKey(list.ArtifactId))
             .ToDictionary(
                 list => list.EquityIssuerId,
-                list => new SubsidiaryList(texts[list.ListArtifactId.Value], list.ListFiledOn.Value)
+                list => new SubsidiaryList(texts[list.ArtifactId], list.FiledOn)
             );
     }
 
@@ -103,14 +114,14 @@ public class SubsidiaryListCapture
                     || party.Match == GovernmentSubcontractPartyMatch.ListedSubsidiary
                 )
             )
-            .Select(party => party.EquityIssuerId.Value)
+            .Select(party => party.EquityIssuerId)
             .Distinct();
         var since = DateOnly.FromDateTime(now).AddMonths(-ListAgeMonths);
         // An amendment (10-K/A) often carries no list; only the original report is the year's.
         var reports = await documents
             .GetAll()
             .Where(document =>
-                owners.Contains(document.EquityIssuerId)
+                owners.Contains((Guid?)document.EquityIssuerId)
                 && (
                     document.DocumentType == DocumentType.TenK
                     || document.DocumentType == DocumentType.TwentyF
