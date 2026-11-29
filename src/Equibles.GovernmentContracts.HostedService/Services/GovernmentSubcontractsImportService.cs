@@ -297,7 +297,7 @@ public class GovernmentSubcontractsImportService : IImporter
         if (slice != null && (slice.Pairs.Count == 0 || slice.Reports < scan.ReportCount / 2))
             refusal =
                 $"it holds {slice.Reports} reports where the last one held {scan.ReportCount}";
-        if (refusal != null)
+        if (slice == null || refusal != null)
         {
             // The request is dropped, so the year is asked for afresh after the retry interval.
             scan.PendingFileName = null;
@@ -338,10 +338,7 @@ public class GovernmentSubcontractsImportService : IImporter
         CancellationToken cancellationToken
     )
     {
-        var path = Path.Combine(
-            Path.GetTempPath(),
-            $"usaspending-subawards-{Guid.NewGuid():N}.zip"
-        );
+        var path = Path.Join(Path.GetTempPath(), $"usaspending-subawards-{Guid.NewGuid():N}.zip");
         await using var file = new FileStream(
             path,
             FileMode.CreateNew,
@@ -380,8 +377,10 @@ public class GovernmentSubcontractsImportService : IImporter
             scope.ServiceProvider.GetRequiredService<GovernmentSubcontractPartyRepository>();
         var known = new Dictionary<string, GovernmentSubcontractParty>(StringComparer.Ordinal);
         foreach (var ueis in slice.Parties.Keys.Chunk(PartyBatchSize))
-        foreach (var party in await parties.GetByUeis(ueis).ToListAsync(cancellationToken))
-            known[party.Uei] = party;
+        {
+            foreach (var party in await parties.GetByUeis(ueis).ToListAsync(cancellationToken))
+                known[party.Uei] = party;
+        }
 
         foreach (var (uei, seen) in slice.Parties)
         {
