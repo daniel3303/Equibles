@@ -3876,6 +3876,56 @@ public class YahooPriceImportService
         )
             edgarShares = null;
 
+        // The feed's own pair can be on the wrong unit, and nothing above sees it because the
+        // cover-page count is withheld for every depositary listing: for a receipt that stands
+        // for hundreds of shares or more, a feed that counts the shares behind the receipts while
+        // pricing one receipt states a cap inflated by that ratio, and its pair still agrees with
+        // the close. The issuer's own count and registered ratio show the scale, so the pair is
+        // withheld and any stored one cleared. Nothing is computed from the ratio: a title is
+        // registered once and the ratio changes without it. The count is read as filed, because
+        // a split recorded for such a listing is a ratio change that moved no underlying share,
+        // and only when the filing's balance sheet agrees with it, because a cover-page count
+        // typed in thousands beside a correct receipt count reads the same as this defect.
+        if (
+            yahooShareBase > 0
+            && ListedSecurityClassifier.TryReadSharesPerReceipt(
+                presented.RegistrationTitle,
+                out var sharesPerReceipt
+            )
+            && sharesPerReceipt > 1
+            && await sharesProvider.GetCorroboratedSharesOutstanding(stock, cancellationToken)
+                is { } underlyingShares
+            && ShareBasisPlausibility.CountsUnderlyingShares(
+                underlyingShares,
+                sharesPerReceipt,
+                yahooShareBase
+            )
+        )
+        {
+            var withdrawn = presented.SharesOutstanding != 0 || presented.MarketCapitalization > 0;
+            if (withdrawn)
+            {
+                presented.SharesOutstanding = 0;
+                presented.MarketCapitalization = 0;
+                if (
+                    !await SaveStockChanges(
+                        stockRepo,
+                        target.EquityIssuerId,
+                        ticker,
+                        cancellationToken
+                    )
+                )
+                    return;
+            }
+            await transaction.CommitAsync(cancellationToken);
+            if (withdrawn)
+                _logger.LogInformation(
+                    "Cleared share count and market cap for {Ticker}: the feed counts the shares behind its depositary receipts",
+                    ticker
+                );
+            return;
+        }
+
         // Per-field conservative writes: only update on actual change, and never
         // overwrite a known value with 0 (treated as Yahoo "unknown" by the rest of
         // the codebase).
