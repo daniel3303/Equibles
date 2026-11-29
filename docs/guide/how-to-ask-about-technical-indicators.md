@@ -1,30 +1,35 @@
 # Ask your AI assistant for technical indicators
 
-Equibles computes technical indicators on demand from a stock's daily price history and exposes them through the MCP server, so you can ask your AI assistant for a stock's Bollinger Bands, Stochastic Oscillator, Average True Range, or On-Balance Volume as numbers. The web portal draws these indicators on the stock's price chart — see [Explore a company's data on the web portal](tutorial-explore-stock.md) — while the assistant returns the computed values for a window you choose.
+Equibles computes technical indicators on demand from a stock's daily price history and exposes them through the MCP server, so you can ask your AI assistant for a stock's moving averages, MACD, RSI, Stochastic Oscillator, Bollinger Bands, Average True Range or On-Balance Volume as numbers. The web portal draws indicators on the stock's price chart (see [Explore a company's data on the web portal](tutorial-explore-stock.md)), while the assistant returns the computed values for a window you choose.
 
 ## Before you start
 
-- Connect an AI assistant to the MCP server first — see [Connect an AI assistant](tutorial-connect-ai-assistant.md).
-- Let the worker run after startup so the stock's daily prices have been imported from Yahoo — the indicators are computed from that price history.
+- Connect an AI assistant to the MCP server first, see [Connect an AI assistant](tutorial-connect-ai-assistant.md).
+- Let the worker run after startup so the stock's daily prices have been imported from Yahoo; the indicators are computed from that price history.
 
-## Ask for an indicator
+## Ask for indicators
 
-Name a stock and the indicator you want:
+Name a stock and the indicators you want, several at once if you like:
 
-- "What are AAPL's Bollinger Bands?"
-- "Show me Tesla's Stochastic Oscillator."
-- "What's NVDA's Average True Range over the last 14 days?"
-- "Give me Microsoft's On-Balance Volume."
+- "What are AAPL's RSI and 50 and 200-day moving averages?"
+- "Is Tesla overbought on RSI and the stochastic oscillator?"
+- "What's NVDA's 14-day Average True Range?"
+- "Show me Microsoft's MACD and On-Balance Volume over the last three months."
 
-The assistant picks the matching tool — `GetBollingerBands`, `GetStochasticOscillator`, `GetAverageTrueRange`, or `GetOnBalanceVolume` — and returns the series. Mention the lookback window (for example "14-day") or the number of points you want, and the assistant passes it through.
+The assistant calls `GetTechnicalIndicators` once with every indicator you named, for example `rsi, sma(50), sma(200)`. Mention a lookback (for example "14-day") and it becomes the indicator's parameter; `ListTechnicalIndicators` gives the assistant every indicator with its parameters.
 
 ## What you should see
 
-A table of values over the recent trading days, with the columns specific to each indicator:
+One table over the recent trading days, newest first, with a column for each indicator line:
 
-- **Bollinger Bands** — a middle band (a simple moving average of the close) with an upper and a lower band set a number of standard deviations above and below it. Wide bands mean high volatility.
-- **Stochastic Oscillator** — %K, which measures the close relative to the high/low range over the lookback window, and %D, its smoothed signal line. Both run 0–100.
-- **Average True Range** — Wilder's volatility measure, the average of each bar's true range (how far price moved, allowing for gaps).
-- **On-Balance Volume** — a running cumulative volume that adds a bar's volume on up-closes and subtracts it on down-closes, tracking buying versus selling pressure.
+- **SMA and EMA**: the average close over the period; the EMA weights recent days more.
+- **MACD**: the fast EMA minus the slow EMA, its signal line and the histogram between them.
+- **RSI**: Wilder's 0 to 100 momentum gauge; above 70 reads overbought, below 30 oversold.
+- **Stochastic Oscillator**: %K, where the close sits in its high-low range over the lookback, and %D, its smoothed signal line. Both run 0 to 100.
+- **Bollinger Bands**: a middle band (the SMA of the close) with upper and lower bands a number of standard deviations away, plus %B and bandwidth. Wide bands mean high volatility.
+- **Average True Range**: Wilder's average daily range, allowing for gaps, in the stock's price units.
+- **On-Balance Volume**: a running total that adds a day's volume on up closes and subtracts it on down closes, starting at 0 on the first day of the window.
 
-If the reply says there's no data, the stock's prices probably haven't been imported yet — confirm the worker has run, then try a large, liquid ticker such as AAPL.
+A dash means the indicator has too little earlier history for that day, or that its look-back reaches across a stock split, where stored prices on the two sides may sit on different bases.
+
+If the reply says there's no data, the stock's prices probably haven't been imported yet: confirm the worker has run, then try a large, liquid ticker such as AAPL.
