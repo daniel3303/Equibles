@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using Equibles.Integrations.Common.Http;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Common.Retry;
@@ -134,6 +135,171 @@ public class XbrlFilingsClient(HttpClient httpClient)
                     Math.Min(maxBytes, MaxReportBytes),
                     cancellationToken
                 ),
+            cancellationToken
+        );
+    }
+
+    // A package's taxonomy files stay small (Legrand's run to a few kilobytes each) while its report runs to 100 MB, so
+    // the caps refuse an outlier package rather than bounding an ordinary one.
+    public const int MaxPackageTaxonomyFiles = 64;
+    public const int MaxPackageTaxonomyBytes = 32_000_000;
+
+    // Room for a local header's name and extra field, which may differ from the directory's copy.
+    private const int LocalHeaderAllowance = 4_096;
+
+    // A report package's own taxonomy files (schemas, linkbases and its catalog), keyed by their path in the package
+    // and read by byte range: one read for the end of the file and its directory, then one per file, so the report
+    // the package also holds is never downloaded. A host that answers without a byte range is refused.
+    public async Task<IReadOnlyDictionary<string, byte[]>> GetPackageTaxonomy(
+        Uri packageUrl,
+        CancellationToken cancellationToken = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(packageUrl);
+        var (tail, total) = await ReadRange(
+            packageUrl,
+            null,
+            ReportPackageDirectory.TailLength,
+            cancellationToken
+        );
+        var (offset, length) = ReportPackageDirectory.Directory(tail);
+        if (length > MaxPackageTaxonomyBytes)
+            throw new SameOriginSizeException(
+                "The report package directory exceeds the capture limit."
+            );
+        var tailStart = total - tail.Length;
+        var directory =
+            offset >= tailStart && offset + length <= total
+                ? tail.AsSpan((int)(offset - tailStart), length).ToArray()
+                : (await ReadRange(packageUrl, offset, length, cancellationToken)).Bytes;
+        var entries = ReportPackageDirectory
+            .Entries(directory)
+            .Where(entry =>
+                entry.Name.EndsWith(".xsd", StringComparison.OrdinalIgnoreCase)
+                || entry.Name.EndsWith(".xml", StringComparison.OrdinalIgnoreCase)
+            )
+            .ToList();
+        if (
+            entries.Count > MaxPackageTaxonomyFiles
+            || entries.Sum(entry => (long)entry.Uncompressed) > MaxPackageTaxonomyBytes
+            || entries.Sum(entry => (long)entry.Compressed) > MaxPackageTaxonomyBytes
+        )
+            throw new SameOriginSizeException(
+                "The report package taxonomy exceeds the capture limit."
+            );
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var entry in entries)
+        {
+            // A directory is the package's own claim about itself; an entry it places past the end is refused.
+            if (
+                entry.LocalOffset + (long)ReportPackageDirectory.LocalHeaderLength > total
+                || entry.LocalOffset + (long)entry.Compressed > total
+            )
+                throw new InvalidDataException(
+                    "A report package entry lies past the end of the file."
+                );
+            var span = Math.Min(
+                ReportPackageDirectory.LocalHeaderLength
+                    + LocalHeaderAllowance
+                    + (long)entry.Compressed,
+                total - entry.LocalOffset
+            );
+            var read = (
+                await ReadRange(packageUrl, entry.LocalOffset, (int)span, cancellationToken)
+            ).Bytes;
+            var start = ReportPackageDirectory.DataStart(read);
+            if (start < 0 || start + (long)entry.Compressed > read.Length)
+            {
+                if (start < 0)
+                    throw new InvalidDataException("A report package entry was read short.");
+                read = (
+                    await ReadRange(
+                        packageUrl,
+                        entry.LocalOffset,
+                        checked(start + (int)entry.Compressed),
+                        cancellationToken
+                    )
+                ).Bytes;
+                if (start + (long)entry.Compressed > read.Length)
+                    throw new InvalidDataException("A report package entry was read short.");
+            }
+            files[entry.Name] = ReportPackageDirectory.Inflate(
+                entry,
+                read.AsSpan(start, (int)entry.Compressed)
+            );
+        }
+        return files;
+    }
+
+    // A partial answer must state the file's length and the range asked for, clamped to the end of the file.
+    private static bool IsRangeAsked(ContentRangeHeaderValue range, long? from, int length)
+    {
+        if (range is not { HasLength: true, HasRange: true })
+            return false;
+        var end = from is { } start
+            ? Math.Min(start + length, range.Length.Value) - 1
+            : range.Length.Value - 1;
+        return range.To == end && (from == null || range.From == from);
+    }
+
+    // One byte range of a file on the origin: the last `length` bytes when `from` is null. The answer must be a
+    // partial response that states the file's length, and it is never read past what was asked for.
+    private async Task<(byte[] Bytes, long Total)> ReadRange(
+        Uri uri,
+        long? from,
+        int length,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!SameOriginBinaryReader.IsOnOrigin(Origin, uri))
+            throw new InvalidDataException($"{uri} is not on {Origin.Host}.");
+        return await Paced(
+            async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+                request.Headers.Range = from is { } start
+                    ? new RangeHeaderValue(start, start + length - 1)
+                    : new RangeHeaderValue(null, length);
+                using var response = await httpClient.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    cancellationToken
+                );
+                response.EnsureSuccessStatusCode();
+                if (
+                    response.RequestMessage?.RequestUri is { } actual
+                    && !SameOriginBinaryReader.IsOnOrigin(Origin, actual)
+                )
+                    throw new InvalidDataException(
+                        $"{Origin.Host} response left its official origin."
+                    );
+                var range = response.Content.Headers.ContentRange;
+                if (
+                    response.StatusCode != HttpStatusCode.PartialContent
+                    || !IsRangeAsked(range, from, length)
+                )
+                    throw new InvalidDataException(
+                        $"{Origin.Host} answered a package read without the byte range asked for."
+                    );
+                await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
+                using var output = new MemoryStream();
+                var buffer = new byte[16_384];
+                int read;
+                while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
+                {
+                    if (output.Length + read > length)
+                        throw new SameOriginSizeException(
+                            $"{Origin.Host} sent more than the byte range asked for."
+                        );
+                    output.Write(buffer, 0, read);
+                }
+                // A short body would silently drop the directory's last entries or an entry's tail.
+                if (output.Length != range.To - range.From + 1)
+                    throw new InvalidDataException(
+                        $"{Origin.Host} sent less than the byte range it stated."
+                    );
+                return (output.ToArray(), range.Length.Value);
+            },
             cancellationToken
         );
     }
