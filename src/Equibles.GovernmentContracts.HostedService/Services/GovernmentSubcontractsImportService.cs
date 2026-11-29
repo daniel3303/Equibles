@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
@@ -47,12 +48,12 @@ public class GovernmentSubcontractsImportService : IImporter
 
     // The gap kept between two parties whatever the API's latency: USAspending drops the
     // connections of an address reading about five profiles a second, and that would fail the
-    // awards lane sharing the client too.
-    internal TimeSpan ProfilePause { get; set; } = TimeSpan.FromMilliseconds(500);
+    // awards lane sharing the client too. A party with no recipient costs three requests.
+    internal TimeSpan ProfilePause { get; set; } = TimeSpan.FromSeconds(1);
 
     // A profile that still fails after the client's retries is skipped for a while; more than
-    // this many in one cycle is an outage, and the reading stops.
-    internal const int MaxProfileFailuresPerCycle = 3;
+    // this many one after another is an outage, and the reading stops.
+    internal const int MaxProfileFailuresInARow = 3;
 
     // Ownership moves, so a reading is taken again after this long.
     internal const int ProfileStalenessDays = 180;
@@ -108,18 +109,21 @@ public class GovernmentSubcontractsImportService : IImporter
         var outage = await ReadProfiles(now, cancellationToken);
         await DecideParties(directory, cancellationToken);
         // What was read and decided before the failure is saved; the cycle still fails so the worker backs off.
-        if ((failure ?? outage) is { } stopped)
+        if (failure != null)
+            ExceptionDispatchInfo.Capture(failure).Throw();
+        if (outage != null)
             throw new HttpRequestException(
-                "USAspending kept failing; the government subcontracts cycle stopped early",
-                stopped
+                "USAspending recipient profiles keep failing; the reading stopped for this cycle",
+                outage
             );
     }
 
     /// <summary>
-    /// Runs the download step and returns the transport failure that stopped it, if one did.
-    /// A request USAspending no longer answers for, or whose file can no longer be fetched,
-    /// would otherwise fail every cycle for good, so one older than <see cref="MaxGeneration"/>
-    /// is dropped and the fiscal year requested afresh.
+    /// Runs the download step and returns the failure that stopped it, if one did, whatever its
+    /// kind: an answer that is no download or a save the database refuses must not stop the
+    /// stored parties being read either. A request that keeps failing would do so every cycle
+    /// for good, so one older than <see cref="MaxGeneration"/> is dropped and the fiscal year
+    /// requested afresh.
     /// </summary>
     private async Task<Exception> AdvanceDownload(DateTime now, CancellationToken cancellationToken)
     {
@@ -128,10 +132,7 @@ public class GovernmentSubcontractsImportService : IImporter
             await RequestOrReadDownload(now, cancellationToken);
             return null;
         }
-        catch (Exception exception)
-            when (exception is HttpRequestException or IOException
-                && !cancellationToken.IsCancellationRequested
-            )
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             using var scope = _scopeFactory.CreateScope();
             var scans =
@@ -444,7 +445,8 @@ public class GovernmentSubcontractsImportService : IImporter
 
     /// <summary>
     /// Reads the recipient profile of the parties due one, never-read parties first. Returns
-    /// the failure that stopped the reading when USAspending is failing across parties.
+    /// the failure that stopped the reading when profiles fail one after another, which is an
+    /// outage rather than anything about one party.
     /// </summary>
     private async Task<Exception> ReadProfiles(DateTime now, CancellationToken cancellationToken)
     {
@@ -461,7 +463,7 @@ public class GovernmentSubcontractsImportService : IImporter
         if (due.Count > ProfilesPerCycle)
             BacklogRemains = true;
 
-        var failed = new List<(GovernmentSubcontractParty Party, DateTime? Before)>();
+        var failedInARow = 0;
         Exception outage = null;
         var unsaved = 0;
         foreach (var party in due.Take(ProfilesPerCycle))
@@ -475,26 +477,26 @@ public class GovernmentSubcontractsImportService : IImporter
                     await _client.GetRecipientProfileByUei(party.Uei, cancellationToken),
                     now
                 );
+                failedInARow = 0;
             }
             // An answer that is not a profile is that party's failure too, or it would stop every cycle at the same party.
             catch (Exception exception) when (exception is HttpRequestException or JsonException)
             {
-                failed.Add((party, party.ProfileFailedAt));
+                // Each failed party waits out the retry period, in an outage too: left due, a
+                // run of parties whose profile always fails would stop every later cycle at
+                // the same place and nobody after them would ever be read.
                 party.ProfileFailedAt = now;
-                if (failed.Count > MaxProfileFailuresPerCycle)
-                {
-                    // An outage says nothing about any one party, so none of them waits out the retry period.
-                    foreach (var (retried, before) in failed)
-                        retried.ProfileFailedAt = before;
-                    outage = exception;
-                    break;
-                }
                 _logger.LogWarning(
                     exception,
                     "Government subcontracts: the recipient profile of {Uei} keeps failing; it is tried again in {Days} days",
                     party.Uei,
                     FailedProfileRetryDays
                 );
+                if (++failedInARow > MaxProfileFailuresInARow)
+                {
+                    outage = exception;
+                    break;
+                }
             }
 
             if (++unsaved >= SaveBatchSize)

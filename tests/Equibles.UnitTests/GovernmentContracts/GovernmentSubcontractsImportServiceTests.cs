@@ -169,14 +169,24 @@ public class GovernmentSubcontractsImportServiceTests
     }
 
     [Fact]
-    public async Task Profiles_failing_across_parties_stop_the_reading_and_penalise_none_of_them()
+    public async Task Profiles_that_always_fail_stop_one_cycle_and_never_the_ones_after_it()
     {
         var options = NewDbOptions();
         SeedCompanies(options);
         var client = Client();
+        // The first four parties asked for fail every time they are asked for; the others have no recipient.
+        var failing = new HashSet<string>();
         client
             .GetRecipientProfileByUei(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .ThrowsAsync(new HttpRequestException("Connection reset"));
+            .Returns(call =>
+            {
+                var uei = call.Arg<string>();
+                if (failing.Count <= GovernmentSubcontractsImportService.MaxProfileFailuresInARow)
+                    failing.Add(uei);
+                return failing.Contains(uei)
+                    ? throw new HttpRequestException("Bad gateway")
+                    : Task.FromResult<UsaSpendingRecipientProfile>(null);
+            });
         var clock = new Clock(Start);
         await Service(options, client, clock).Import(CancellationToken.None);
 
@@ -184,15 +194,49 @@ public class GovernmentSubcontractsImportServiceTests
 
         await cycle.Should().ThrowAsync<HttpRequestException>();
         await client
-            .Received(GovernmentSubcontractsImportService.MaxProfileFailuresPerCycle + 1)
+            .Received(GovernmentSubcontractsImportService.MaxProfileFailuresInARow + 1)
             .GetRecipientProfileByUei(Arg.Any<string>(), Arg.Any<CancellationToken>());
+
+        await cycle.Should().NotThrowAsync("the parties that failed wait out their retry");
+
         using var context = NewContext(options);
-        context
-            .Set<GovernmentSubcontractParty>()
-            .AsNoTracking()
+        var parties = context.Set<GovernmentSubcontractParty>().AsNoTracking().ToList();
+        parties.Should().HaveCount(6);
+        parties
+            .Where(party => failing.Contains(party.Uei))
             .Should()
-            .HaveCount(6)
-            .And.OnlyContain(party => party.ProfileFailedAt == null && party.ProfileReadAt == null);
+            .HaveCount(4)
+            .And.OnlyContain(party =>
+                party.ProfileFailedAt == Start.UtcDateTime && party.ProfileReadAt == null
+            );
+        parties
+            .Where(party => !failing.Contains(party.Uei))
+            .Should()
+            .OnlyContain(party => party.ProfileReadAt != null, "the reading went on past them");
+    }
+
+    [Fact]
+    public async Task Failures_between_profiles_that_read_never_stop_the_cycle()
+    {
+        var options = NewDbOptions();
+        SeedCompanies(options);
+        var client = Client();
+        // Four of six fail, never more than two one after another.
+        var asked = 0;
+        client
+            .GetRecipientProfileByUei(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                ++asked % 3 == 0
+                    ? Task.FromResult<UsaSpendingRecipientProfile>(null)
+                    : throw new HttpRequestException("Bad gateway")
+            );
+
+        await ImportYear(options, client, new Clock(Start));
+
+        using var context = NewContext(options);
+        var parties = context.Set<GovernmentSubcontractParty>().AsNoTracking().ToList();
+        parties.Count(party => party.ProfileFailedAt != null).Should().Be(4);
+        parties.Count(party => party.ProfileReadAt != null).Should().Be(2);
     }
 
     [Theory]
@@ -226,11 +270,14 @@ public class GovernmentSubcontractsImportServiceTests
     }
 
     [Theory]
-    // USAspending no longer answers for the request, or the finished file can no longer be fetched.
-    [InlineData(true)]
-    [InlineData(false)]
+    // USAspending no longer answers for the request, answers with something that is no download,
+    // or the finished file can no longer be fetched.
+    [InlineData("status", typeof(HttpRequestException))]
+    [InlineData("status", typeof(InvalidDataException))]
+    [InlineData("file", typeof(HttpRequestException))]
     public async Task A_download_that_keeps_failing_never_stops_the_parties_being_read_and_is_dropped_after_a_day(
-        bool statusFails
+        string step,
+        Type failure
     )
     {
         var options = NewDbOptions();
@@ -239,14 +286,13 @@ public class GovernmentSubcontractsImportServiceTests
         await ImportYear(options, Client(), clock);
 
         var failing = Client();
-        if (statusFails)
-            failing
-                .GetDownloadStatus(File2025, Arg.Any<CancellationToken>())
-                .ThrowsAsync(new HttpRequestException("Bad request"));
+        var thrown = (Exception)Activator.CreateInstance(failure, "Not a download");
+        if (step == "status")
+            failing.GetDownloadStatus(File2025, Arg.Any<CancellationToken>()).ThrowsAsync(thrown);
         else
             failing
                 .DownloadFile(FileAddress, Arg.Any<Stream>(), Arg.Any<CancellationToken>())
-                .ThrowsAsync(new HttpRequestException("Not found"));
+                .ThrowsAsync(thrown);
         // A week on, the next fiscal year is requested; that request is the one that then fails.
         clock.Now = Start.Add(GovernmentSubcontractsImportService.RefreshInterval).AddHours(1);
         await Service(options, failing, clock).Import(CancellationToken.None);
@@ -268,7 +314,7 @@ public class GovernmentSubcontractsImportServiceTests
 
         var cycle = () => Service(options, failing, clock).Import(CancellationToken.None);
 
-        await cycle.Should().ThrowAsync<HttpRequestException>();
+        (await cycle.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(thrown);
         using (var context = NewContext(options))
         {
             context
@@ -288,7 +334,7 @@ public class GovernmentSubcontractsImportServiceTests
         }
 
         clock.Now = clock.Now.Add(GovernmentSubcontractsImportService.MaxGeneration).AddHours(1);
-        await cycle.Should().ThrowAsync<HttpRequestException>();
+        (await cycle.Should().ThrowAsync<Exception>()).Which.Should().BeSameAs(thrown);
 
         using var later = NewContext(options);
         later
