@@ -112,10 +112,7 @@ public class GovernmentSubcontractsImportService : IImporter
         }
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        var lists =
-            _subsidiaryLists == null
-                ? new Dictionary<Guid, SubsidiaryList>()
-                : await _subsidiaryLists.Load(now, cancellationToken);
+        var lists = await LoadSubsidiaryLists(now, cancellationToken);
         directory = directory with { SubsidiaryLists = lists };
         // A failing download step must not stop the parties already stored from being read and decided.
         var failure = await AdvanceDownload(now, cancellationToken);
@@ -478,7 +475,10 @@ public class GovernmentSubcontractsImportService : IImporter
         }
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
-            _logger.LogWarning(exception, "Government subcontracts: the owners due a subsidiary list could not be listed");
+            _logger.LogWarning(
+                exception,
+                "Government subcontracts: the owners due a subsidiary list could not be listed"
+            );
             return;
         }
         if (due.Count > SubsidiaryListCapture.OwnersPerCycle)
@@ -490,18 +490,26 @@ public class GovernmentSubcontractsImportService : IImporter
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
-                var list = await _subsidiaryLists.Capture(issuerId, documentId, now, cancellationToken);
+                var list = await _subsidiaryLists.Capture(
+                    issuerId,
+                    documentId,
+                    now,
+                    cancellationToken
+                );
                 failedInARow = 0;
                 // A report without a list keeps the list in use until it ages out.
                 if (list == null)
                     continue;
                 lists[issuerId] = list;
-                await DecideParties(directory, await OwnedBy(issuerId, cancellationToken), cancellationToken);
+                await DecideParties(
+                    directory,
+                    await OwnedBy(issuerId, cancellationToken),
+                    cancellationToken
+                );
             }
-            catch (Exception exception)
-                when (!cancellationToken.IsCancellationRequested
-                    && exception is HttpRequestException or InvalidDataException or DbUpdateException
-                )
+            // Whatever failed, a timeout or one company's odd filing: left unrecorded, the same
+            // company would come first and fail again every cycle.
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
             {
                 _logger.LogWarning(
                     exception,
@@ -509,11 +517,44 @@ public class GovernmentSubcontractsImportService : IImporter
                     issuerId,
                     SubsidiaryListCapture.FailedRetryDays
                 );
-                await _subsidiaryLists.RecordFailure(issuerId, now, cancellationToken);
+                try
+                {
+                    await _subsidiaryLists.RecordFailure(issuerId, now, cancellationToken);
+                }
+                catch (Exception recording) when (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogWarning(
+                        recording,
+                        "Government subcontracts: the failed subsidiary list of company {Issuer} could not be recorded",
+                        issuerId
+                    );
+                }
                 // One after another is SEC refusing the address, not anything about one company.
                 if (++failedInARow >= MaxProfileFailuresInARow)
                     return;
             }
+        }
+    }
+
+    // Lists that cannot be loaded leave every owner link unconfirmed for the cycle; nothing else waits on them.
+    private async Task<Dictionary<Guid, SubsidiaryList>> LoadSubsidiaryLists(
+        DateTime now,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_subsidiaryLists == null)
+            return [];
+        try
+        {
+            return await _subsidiaryLists.Load(now, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(
+                exception,
+                "Government subcontracts: the stored subsidiary lists could not be loaded"
+            );
+            return [];
         }
     }
 

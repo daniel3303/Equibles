@@ -565,20 +565,40 @@ public class GovernmentSubcontractsImportServiceTests
         await Service(options, client, clock, sec).Import(CancellationToken.None);
 
         using var context = NewContext(options);
-        var prime = context.Set<GovernmentSubcontractParty>().AsNoTracking().Single(p => p.Uei == BoozAllen);
+        var prime = context
+            .Set<GovernmentSubcontractParty>()
+            .AsNoTracking()
+            .Single(p => p.Uei == BoozAllen);
         prime.Match.Should().Be(GovernmentSubcontractPartyMatch.ListedSubsidiary);
         prime.EquityIssuerId.Should().Be(companies.BoozAllen);
         // Only the list's own row is written; the filing's other exhibits are left to the lane that captures them.
-        var exhibit = context.Set<SecFilingArtifact>().AsNoTracking().Should().ContainSingle().Which;
+        var exhibit = context
+            .Set<SecFilingArtifact>()
+            .AsNoTracking()
+            .Should()
+            .ContainSingle()
+            .Which;
         exhibit.Type.Should().Be("EX-21");
         exhibit.DocumentId.Should().Be(report);
         exhibit.CaptureStatus.Should().Be(SecFilingArtifactCaptureStatus.TextCaptured);
-        exhibit.SourceUrl.Should().Be("https://www.sec.gov/Archives/edgar/data/BAH/000144364624000080/mlr-20251231xex21.htm");
+        exhibit
+            .SourceUrl.Should()
+            .Be(
+                "https://www.sec.gov/Archives/edgar/data/BAH/000144364624000080/mlr-20251231xex21.htm"
+            );
         var check = context.Set<GovernmentSubcontractOwnerList>().AsNoTracking().Single();
         (check.CheckedDocumentId, check.ListArtifactId, check.ListFiledOn)
-            .Should().Be((report, exhibit.Id, new DateOnly(2024, 5, 24)));
-        await sec.Received(1).GetFilingIndexPage("BAH", "0001443646-24-000080", Arg.Any<CancellationToken>());
-        await sec.Received(1).GetDocumentFileBytes("BAH", "0001443646-24-000080", "mlr-20251231xex21.htm", Arg.Any<CancellationToken>());
+            .Should()
+            .Be((report, exhibit.Id, new DateOnly(2024, 5, 24)));
+        await sec.Received(1)
+            .GetFilingIndexPage("BAH", "0001443646-24-000080", Arg.Any<CancellationToken>());
+        await sec.Received(1)
+            .GetDocumentFileBytes(
+                "BAH",
+                "0001443646-24-000080",
+                "mlr-20251231xex21.htm",
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -596,16 +616,34 @@ public class GovernmentSubcontractsImportServiceTests
         await Service(options, client, clock, sec).Import(CancellationToken.None);
 
         using var context = NewContext(options);
-        context.Set<GovernmentSubcontractParty>().AsNoTracking().Single(p => p.Uei == BoozAllen)
-            .Match.Should().Be(GovernmentSubcontractPartyMatch.Parent);
+        context
+            .Set<GovernmentSubcontractParty>()
+            .AsNoTracking()
+            .Single(p => p.Uei == BoozAllen)
+            .Match.Should()
+            .Be(GovernmentSubcontractPartyMatch.Parent);
         context.Set<SecFilingArtifact>().Should().BeEmpty();
-        context.Set<GovernmentSubcontractOwnerList>().AsNoTracking().Single().ListArtifactId.Should().BeNull();
-        await sec.Received(1).GetFilingIndexPage("BAH", "0001443646-24-000080", Arg.Any<CancellationToken>());
-        await sec.DidNotReceiveWithAnyArgs().GetDocumentFileBytes(default, default, default, default);
+        context
+            .Set<GovernmentSubcontractOwnerList>()
+            .AsNoTracking()
+            .Single()
+            .ListArtifactId.Should()
+            .BeNull();
+        await sec.Received(1)
+            .GetFilingIndexPage("BAH", "0001443646-24-000080", Arg.Any<CancellationToken>());
+        await sec.DidNotReceiveWithAnyArgs()
+            .GetDocumentFileBytes(default, default, default, default);
     }
 
-    [Fact]
-    public async Task A_list_that_cannot_be_read_leaves_the_link_unconfirmed_and_waits_before_it_is_asked_for_again()
+    // A refused request, a timeout (the client's own, not ours) and one filing's odd accession number alike:
+    // none stops the cycle, and none is taken for an answer about the list.
+    [Theory]
+    [InlineData("refused")]
+    [InlineData("timeout")]
+    [InlineData("odd filing")]
+    public async Task A_list_that_cannot_be_read_leaves_the_link_unconfirmed_and_waits_before_it_is_asked_for_again(
+        string failure
+    )
     {
         var options = NewDbOptions();
         var companies = SeedCompanies(options);
@@ -613,7 +651,20 @@ public class GovernmentSubcontractsImportServiceTests
         var client = OwnedBoozAllen();
         var sec = Substitute.For<ISecEdgarClient>();
         sec.GetFilingIndexPage(default, default, default)
-            .ReturnsForAnyArgs(Task.FromException<string>(new HttpRequestException("Request Rate Threshold Exceeded")));
+            .ReturnsForAnyArgs(
+                Task.FromException<string>(
+                    failure switch
+                    {
+                        "refused" => new HttpRequestException("Request Rate Threshold Exceeded"),
+                        "timeout" => new TaskCanceledException(
+                            "The request was canceled due to the configured HttpClient.Timeout"
+                        ),
+                        _ => new ArgumentException(
+                            "'0001443646-24-00008' is not an accession number"
+                        ),
+                    }
+                )
+            );
         var clock = new Clock(Start);
 
         await ImportYear(options, client, clock, sec);
@@ -621,9 +672,21 @@ public class GovernmentSubcontractsImportServiceTests
 
         using (var context = NewContext(options))
         {
-            context.Set<GovernmentSubcontractParty>().AsNoTracking().Single(p => p.Uei == BoozAllen)
-                .Match.Should().Be(GovernmentSubcontractPartyMatch.Parent, "a refused request is no answer about the list");
-            context.Set<GovernmentSubcontractOwnerList>().AsNoTracking().Single().CheckedDocumentId.Should().BeNull();
+            context
+                .Set<GovernmentSubcontractParty>()
+                .AsNoTracking()
+                .Single(p => p.Uei == BoozAllen)
+                .Match.Should()
+                .Be(
+                    GovernmentSubcontractPartyMatch.Parent,
+                    "a refused request is no answer about the list"
+                );
+            context
+                .Set<GovernmentSubcontractOwnerList>()
+                .AsNoTracking()
+                .Single()
+                .CheckedDocumentId.Should()
+                .BeNull();
         }
         await sec.ReceivedWithAnyArgs(1).GetFilingIndexPage(default, default, default);
 
@@ -640,19 +703,27 @@ public class GovernmentSubcontractsImportServiceTests
         var report = SeedAnnualReport(options, companies.BoozAllen);
         using (var seed = NewContext(options))
         {
-            seed.Add(new SecFilingArtifact
-            {
-                DocumentId = report,
-                FileName = "bah-ex21.htm",
-                Type = "EX-21.1",
-                SourceUrl = "https://www.sec.gov/Archives/edgar/data/BAH/000144364624000080/bah-ex21.htm",
-                CaptureStatus = SecFilingArtifactCaptureStatus.MetadataOnly,
-            });
+            seed.Add(
+                new SecFilingArtifact
+                {
+                    DocumentId = report,
+                    FileName = "bah-ex21.htm",
+                    Type = "EX-21.1",
+                    SourceUrl =
+                        "https://www.sec.gov/Archives/edgar/data/BAH/000144364624000080/bah-ex21.htm",
+                    CaptureStatus = SecFilingArtifactCaptureStatus.MetadataOnly,
+                }
+            );
             seed.SaveChanges();
         }
         var client = OwnedBoozAllen();
         var sec = Substitute.For<ISecEdgarClient>();
-        sec.GetDocumentFileBytes("BAH", "0001443646-24-000080", "bah-ex21.htm", Arg.Any<CancellationToken>())
+        sec.GetDocumentFileBytes(
+                "BAH",
+                "0001443646-24-000080",
+                "bah-ex21.htm",
+                Arg.Any<CancellationToken>()
+            )
             .Returns(BoozAllenList);
 
         var clock = new Clock(Start);
@@ -660,10 +731,19 @@ public class GovernmentSubcontractsImportServiceTests
         await Service(options, client, clock, sec).Import(CancellationToken.None);
 
         using var context = NewContext(options);
-        context.Set<GovernmentSubcontractParty>().AsNoTracking().Single(p => p.Uei == BoozAllen)
-            .Match.Should().Be(GovernmentSubcontractPartyMatch.ListedSubsidiary);
-        context.Set<SecFilingArtifact>().AsNoTracking().Should().ContainSingle()
-            .Which.CaptureStatus.Should().Be(SecFilingArtifactCaptureStatus.TextCaptured);
+        context
+            .Set<GovernmentSubcontractParty>()
+            .AsNoTracking()
+            .Single(p => p.Uei == BoozAllen)
+            .Match.Should()
+            .Be(GovernmentSubcontractPartyMatch.ListedSubsidiary);
+        context
+            .Set<SecFilingArtifact>()
+            .AsNoTracking()
+            .Should()
+            .ContainSingle()
+            .Which.CaptureStatus.Should()
+            .Be(SecFilingArtifactCaptureStatus.TextCaptured);
         await sec.DidNotReceiveWithAnyArgs().GetFilingIndexPage(default, default, default);
     }
 
@@ -681,8 +761,12 @@ public class GovernmentSubcontractsImportServiceTests
         await Service(options, client, clock, sec).Import(CancellationToken.None);
 
         using (var context = NewContext(options))
-            context.Set<GovernmentSubcontractParty>().AsNoTracking().Single(p => p.Uei == BoozAllen)
-                .Match.Should().Be(GovernmentSubcontractPartyMatch.Parent, "the owner link stands, unconfirmed");
+            context
+                .Set<GovernmentSubcontractParty>()
+                .AsNoTracking()
+                .Single(p => p.Uei == BoozAllen)
+                .Match.Should()
+                .Be(GovernmentSubcontractPartyMatch.Parent, "the owner link stands, unconfirmed");
         await sec.DidNotReceiveWithAnyArgs().GetFilingIndexPage(default, default, default);
     }
 
@@ -721,7 +805,9 @@ public class GovernmentSubcontractsImportServiceTests
     }
 
     private static string IndexPage(string name) =>
-        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Sec", "Fixtures", $"edgar-index-{name}.htm"));
+        File.ReadAllText(
+            Path.Combine(AppContext.BaseDirectory, "Sec", "Fixtures", $"edgar-index-{name}.htm")
+        );
 
     private static Guid SeedAnnualReport(
         DbContextOptions<EquiblesFinancialDbContext> options,
@@ -738,7 +824,8 @@ public class GovernmentSubcontractsImportServiceTests
             ReportingDate = new DateOnly(2024, 5, 24),
             ReportingForDate = new DateOnly(2024, 3, 31),
             AccessionNumber = "0001443646-24-000080",
-            SourceUrl = "https://www.sec.gov/Archives/edgar/data/BAH/000144364624000080/bah-20240331.htm",
+            SourceUrl =
+                "https://www.sec.gov/Archives/edgar/data/BAH/000144364624000080/bah-20240331.htm",
         };
         seed.Add(document);
         seed.SaveChanges();
@@ -906,7 +993,10 @@ public class GovernmentSubcontractsImportServiceTests
         services.AddScoped<DocumentRepository>();
         services.AddScoped<SecFilingArtifactRepository>();
         services.AddScoped<ISecDocumentHtmlNormalizer, SecDocumentHtmlNormalizer>();
-        services.AddScoped<ISecDocumentHtmlToMarkdownConverter, SecDocumentHtmlToMarkdownConverter>();
+        services.AddScoped<
+            ISecDocumentHtmlToMarkdownConverter,
+            SecDocumentHtmlToMarkdownConverter
+        >();
         services.AddScoped<ErrorRepository>();
         services.AddScoped<ErrorManager>();
         return services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
