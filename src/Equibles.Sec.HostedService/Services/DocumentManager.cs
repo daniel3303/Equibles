@@ -75,6 +75,7 @@ public class DocumentManager
             if (cancellationToken.IsCancellationRequested)
                 break;
 
+            using var savepoints = _documentRepository.WithoutAutoSavepoints();
             await using var transaction = await _documentRepository.CreateTransaction(
                 IsolationLevel.ReadCommitted,
                 cancellationToken
