@@ -129,7 +129,7 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         // served by the unique key instead, whose issuer, FilingType and ListedTicker columns match
         // that filter, and read every position the listing ever had to keep the recent window; a
         // primary listing's badge visited the heap for each row of the window. With both columns
-        // here, each badge reads its issuer's recent window index-only.
+        // here, each badge can read its issuer's recent window index-only.
         builder
             .Entity<InstitutionalHolding>()
             .HasIndex(h => new { h.EquityIssuerId, h.FilingDate }, FilingActivityIndex)

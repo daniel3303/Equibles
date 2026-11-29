@@ -6,8 +6,8 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Equibles.Migrations.Migrations
 {
     /// <summary>
-    /// Indexes each issuer's 13F rows by filing date with the badge's filters carried along, so the
-    /// stock shell's recent-filing badge reads the window index-only for a primary listing and a
+    /// Indexes each issuer's holdings by filing date with the badge's filters carried along, so the
+    /// stock shell's recent-filing badge can read the window index-only for a primary listing and a
     /// secondary one alike. Built concurrently, setting an invalid leftover aside first; the
     /// narrower index on the same key stays until no read uses it.
     /// </summary>
