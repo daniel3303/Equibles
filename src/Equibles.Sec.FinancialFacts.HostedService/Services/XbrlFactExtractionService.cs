@@ -251,7 +251,9 @@ public class XbrlFactExtractionService
             // itself otherwise lost that line in every year it arrived as JSON.
             parsed = new JsonXbrlParser()
                 .Parse(envelope, includeExtensions: true)
-                .Where(fact => fact.Taxonomy == "ifrs-full" || IsFilerExtensionNamespace(fact.Namespace))
+                .Where(fact =>
+                    fact.Taxonomy == "ifrs-full" || IsFilerExtensionNamespace(fact.Namespace)
+                )
                 .ToList();
         }
         else if (document.XbrlType is null or XbrlType.InlineIxbrl)
