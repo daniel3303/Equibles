@@ -121,7 +121,7 @@ public class SubsidiaryListCapture
         var reports = await documents
             .GetAll()
             .Where(document =>
-                owners.Contains((Guid?)document.EquityIssuerId)
+                owners.Contains(document.EquityIssuerId)
                 && (
                     document.DocumentType == DocumentType.TenK
                     || document.DocumentType == DocumentType.TwentyF
