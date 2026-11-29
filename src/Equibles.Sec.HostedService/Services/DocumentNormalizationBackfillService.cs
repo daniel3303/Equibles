@@ -56,6 +56,30 @@ public class DocumentNormalizationBackfillService
         _logger = logger;
     }
 
+    /// <summary>
+    /// Rebuilds exactly these documents, in the order given, and nothing from the staged queue. A caller that already
+    /// holds its documents names them here: finding one by accession reads the whole table, because a filing stored
+    /// without an accession can only be matched on the end of its address. A document that is not pending is left alone.
+    /// </summary>
+    public async Task<DocumentNormalizationBackfillResult> Backfill(
+        IReadOnlyCollection<Guid> documentIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var result = new DocumentNormalizationBackfillResult();
+        var requested = documentIds?.Distinct().ToList() ?? [];
+        if (requested.Count == 0)
+            return result;
+
+        var pending = await _documentRepository
+            .GetPendingNormalizedContent()
+            .Where(d => requested.Contains(d.Id))
+            .Select(d => d.Id)
+            .ToListAsync(cancellationToken);
+        await Rebuild(requested.Where(pending.Contains), result, cancellationToken);
+        return result;
+    }
+
     public async Task<DocumentNormalizationBackfillResult> Backfill(
         int batchSize,
         bool includeAllDocumentTypes = false,
@@ -132,9 +156,17 @@ public class DocumentNormalizationBackfillService
             );
         }
 
-        var batchIds = priorityIds.Concat(stagedIds);
+        await Rebuild(priorityIds.Concat(stagedIds), result, cancellationToken);
+        return result;
+    }
 
-        foreach (var documentId in batchIds)
+    private async Task Rebuild(
+        IEnumerable<Guid> documentIds,
+        DocumentNormalizationBackfillResult result,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var documentId in documentIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -244,8 +276,6 @@ public class DocumentNormalizationBackfillService
                 await RevertAndPersistAttempt(document, cancellationToken);
             }
         }
-
-        return result;
     }
 
     // Size refusals and JSON without eligible note text are terminal empty retrieval outcomes.

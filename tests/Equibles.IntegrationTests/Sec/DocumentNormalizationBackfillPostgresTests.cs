@@ -122,6 +122,24 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
         saved.NormalizedContentVersion.Should().Be(0);
     }
 
+    // The by-id entry has its own pending read, so it runs where the provider translates it.
+    [Fact]
+    public async Task Backfill_ByDocumentId_RebuildsTheNamedDocument()
+    {
+        var document = await SeedLegacyDocument("NVDAI");
+        var secClient = Substitute.For<ISecEdgarClient>();
+        secClient
+            .GetDocumentContent(Accession, "0001045810", Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+
+        var result = await BuildSut(secClient).Backfill([document.Id]);
+
+        result.Replaced.Should().Be(1);
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify.Set<Document>().SingleAsync(d => d.Id == document.Id);
+        saved.NormalizedContentVersion.Should().Be(Document.NormalizedContentBuilderVersion);
+    }
+
     [Fact]
     public async Task Backfill_PersistenceFailurePersistsAttemptsAndStopsAtRetryCeiling()
     {
