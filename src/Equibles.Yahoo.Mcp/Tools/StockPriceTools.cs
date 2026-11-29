@@ -759,7 +759,7 @@ public class StockPriceTools
     public string ListTechnicalIndicators()
     {
         var result = StartTable(
-            "Technical indicators for GetTechnicalIndicators:",
+            "Technical indicators GetTechnicalIndicators serves:",
             "| Id | Indicator | Family | Parameters | Columns | Reading |",
             "|----|-----------|--------|------------|---------|---------|"
         );
