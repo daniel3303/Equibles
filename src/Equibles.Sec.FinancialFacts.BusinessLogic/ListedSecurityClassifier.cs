@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Models;
 
@@ -149,6 +150,42 @@ public static class ListedSecurityClassifier
     /// </remarks>
     public static bool IsAmericanDepositary(string securityTitle) =>
         !string.IsNullOrWhiteSpace(securityTitle) && AmericanDepositary.IsMatch(securityTitle);
+
+    // "each representing 900 Class A ordinary shares", "each ADS represents 15 ordinary shares":
+    // a whole number in digits straight after the verb. A fraction ("one half of", "0.4",
+    // "1/1,000th") and the inverse form ("each twenty ADSs representing one share") never match,
+    // so a receipt worth less than one share reads as no ratio.
+    private static readonly Regex SharesPerReceipt = Pattern(
+        @"represent(?:s|ing)\s+(?<count>\d{1,3}(?:,\d{3})+|\d+)\s+(?:[a-z][a-z\-]*\s+){0,4}?shares?"
+    );
+
+    /// <summary>
+    /// The whole number of underlying shares one American Depositary Share stands for, as the
+    /// issuer's registered title states it in digits. False when the title names no receipt or
+    /// states no such number.
+    /// </summary>
+    ///
+    /// <remarks>
+    /// A title is registered once and a deposit ratio changes without it, so the number is
+    /// evidence of scale only: enough to tell a count of receipts from a count of the shares
+    /// behind them, never a divisor for a stored figure.
+    /// </remarks>
+    public static bool TryReadSharesPerReceipt(string securityTitle, out long sharesPerReceipt)
+    {
+        sharesPerReceipt = 0;
+        if (!IsAmericanDepositary(securityTitle))
+            return false;
+
+        var match = SharesPerReceipt.Match(securityTitle);
+        return match.Success
+            && long.TryParse(
+                match.Groups["count"].Value.Replace(",", ""),
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out sharesPerReceipt
+            )
+            && sharesPerReceipt > 0;
+    }
 
     public static ListedSecurityType Classify(string securityTitle)
     {

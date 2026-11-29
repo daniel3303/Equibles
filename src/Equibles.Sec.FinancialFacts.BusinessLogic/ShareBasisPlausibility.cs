@@ -60,6 +60,35 @@ public static class ShareBasisPlausibility
     }
 
     /// <summary>
+    /// True when a price feed's share base for a depositary listing counts the shares behind the
+    /// receipts: it is a statement of the same unit as the issuer's own cover-page count, and too
+    /// far from that count over the registered deposit ratio to be a count of receipts.
+    /// </summary>
+    ///
+    /// <remarks>
+    /// The feed prices one receipt, so such a base times the price is no market capitalization:
+    /// QH stored $290B against about $11M, its feed counting 88.0B ordinary shares at the price
+    /// of a receipt for hundreds of them. Only a ratio at or above
+    /// <see cref="MaxPlausibleSameUnitRatio"/> can show this way; a smaller one sits inside the
+    /// same-unit tolerance on both tests. False for a cover-page count that is itself off any
+    /// real basis (it then fails the same-unit test), and whenever a figure is missing.
+    /// </remarks>
+    public static bool CountsUnderlyingShares(
+        long underlyingShares,
+        long sharesPerReceipt,
+        long feedShareBase
+    )
+    {
+        if (underlyingShares <= 0 || sharesPerReceipt <= 1 || feedShareBase <= 0)
+            return false;
+        if (IsUnitMismatch(underlyingShares, feedShareBase))
+            return false;
+
+        var receipts = (double)underlyingShares / sharesPerReceipt;
+        return feedShareBase / receipts >= MaxPlausibleSameUnitRatio;
+    }
+
+    /// <summary>
     /// True when a stored (market cap, share count) pair implies a per-share price a real listed
     /// security could trade at — evidence the pair sits on the listed-security basis and deserves
     /// protection from an overwrite in a different unit. False for a missing market cap or share
