@@ -16,5 +16,8 @@ public class GovernmentContractsModuleConfiguration : Equibles.Data.IFinancialMo
         builder.Entity<GovernmentContract>();
         builder.Entity<GovernmentContractsScanState>();
         builder.Entity<GovernmentContractRecipientParent>();
+        builder.Entity<GovernmentSubcontract>();
+        builder.Entity<GovernmentSubcontractParty>();
+        builder.Entity<GovernmentSubcontractScan>();
     }
 }

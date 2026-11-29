@@ -581,6 +581,7 @@ public class GovernmentContractsImportService : IImporter
                 .ToList(),
             ResolvedByDroppingSelfEntries =
                 candidates.Select(RegistrantKey).Distinct(StringComparer.Ordinal).Count() != 1,
+            IsRecipientItself = members.Any(member => IsSelf(profile, member)),
         };
     }
 

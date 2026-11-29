@@ -3,6 +3,7 @@ using System.IO.Compression;
 using System.Text;
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
+using Equibles.Integrations.Common.Csv;
 using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.FormAdv;
