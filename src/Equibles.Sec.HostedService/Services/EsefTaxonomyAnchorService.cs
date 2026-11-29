@@ -112,6 +112,7 @@ public class EsefTaxonomyAnchorService(
             read = new EsefTaxonomyRead { DocumentId = documentId };
             reads.Add(read);
         }
+        EsefExtensionTaxonomy taxonomy;
         try
         {
             var packageUrl =
@@ -119,19 +120,14 @@ public class EsefTaxonomyAnchorService(
                 ?? throw new InvalidDataException(
                     "The filing index lists no package for this report."
                 );
-            var taxonomy = EsefExtensionTaxonomyParser.Parse(
+            taxonomy = EsefExtensionTaxonomyParser.Parse(
                 await client.GetPackageTaxonomy(packageUrl, cancellationToken)
             );
-            await Store(documentId, taxonomy, cancellationToken);
-            read.Version = Version;
-            read.Attempts = 0;
-            read.ReadAt = clock.GetUtcNow().UtcDateTime;
-            read.NextAttemptAt = null;
-            read.Failure = null;
         }
+        // Whatever a remote index or package does wrong is this report's failed try: an exception that escaped would
+        // leave the report unrecorded and first in every later batch. Database errors in Store still propagate.
         catch (Exception ex)
-            when (ex is HttpRequestException or IOException or InvalidDataException
-                || (ex is TaskCanceledException && !cancellationToken.IsCancellationRequested)
+            when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested
             )
         {
             logger.LogWarning(
@@ -142,7 +138,15 @@ public class EsefTaxonomyAnchorService(
             read.Attempts++;
             read.NextAttemptAt = clock.GetUtcNow().UtcDateTime.AddDays(Math.Pow(4, read.Attempts));
             read.Failure = ex.Message.Length > 300 ? ex.Message[..300] : ex.Message;
+            await reads.SaveChanges();
+            return;
         }
+        await Store(documentId, taxonomy, cancellationToken);
+        read.Version = Version;
+        read.Attempts = 0;
+        read.ReadAt = clock.GetUtcNow().UtcDateTime;
+        read.NextAttemptAt = null;
+        read.Failure = null;
         await reads.SaveChanges();
     }
 

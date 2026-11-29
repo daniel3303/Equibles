@@ -86,6 +86,25 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
         handler.Requests.Should().Be(requests);
     }
 
+    // An index that answers with something other than its JSON is that report's failed try, recorded and backed off,
+    // so the report does not stay first in every later batch.
+    [Fact]
+    public async Task Import_IndexAnswersHtml_RecordsAFailedTry()
+    {
+        var (document, _) = await Seed();
+
+        await Service(new FilingsHost(Package(), brokenIndex: true)).Import(CancellationToken.None);
+
+        DbContext.ChangeTracker.Clear();
+        var read = await DbContext
+            .Set<EsefTaxonomyRead>()
+            .SingleAsync(row => row.DocumentId == document.Id);
+        read.Version.Should().Be(0);
+        read.Attempts.Should().Be(1);
+        read.NextAttemptAt.Should().BeAfter(DateTime.UtcNow.AddDays(3));
+        (await DbContext.Set<FinancialConceptAnchor>().CountAsync()).Should().Be(0);
+    }
+
     private async Task<(Document Document, FinancialConcept Capex)> Seed()
     {
         var issuer = new EquityIssuer { Name = "Legrand", LegalEntityIdentifier = Lei };
@@ -194,7 +213,7 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
     }
 
     // The filing index answers with the report's filing, and the package answers byte ranges.
-    private sealed class FilingsHost(byte[] package) : HttpMessageHandler
+    private sealed class FilingsHost(byte[] package, bool brokenIndex = false) : HttpMessageHandler
     {
         public int Requests { get; private set; }
 
@@ -204,6 +223,18 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
         )
         {
             Requests++;
+            if (brokenIndex && request.RequestUri!.AbsolutePath == "/api/filings")
+                return Task.FromResult(
+                    new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        RequestMessage = request,
+                        Content = new StringContent(
+                            "<html>maintenance</html>",
+                            Encoding.UTF8,
+                            "text/html"
+                        ),
+                    }
+                );
             if (request.RequestUri!.AbsolutePath == "/api/filings")
                 return Task.FromResult(
                     new HttpResponseMessage(HttpStatusCode.OK)

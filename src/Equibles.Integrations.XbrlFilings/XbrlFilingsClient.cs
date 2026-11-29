@@ -190,6 +190,14 @@ public class XbrlFilingsClient(HttpClient httpClient)
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
+            // A directory is the package's own claim about itself; an entry it places past the end is refused.
+            if (
+                entry.LocalOffset + (long)ReportPackageDirectory.LocalHeaderLength > total
+                || entry.LocalOffset + (long)entry.Compressed > total
+            )
+                throw new InvalidDataException(
+                    "A report package entry lies past the end of the file."
+                );
             var span = Math.Min(
                 ReportPackageDirectory.LocalHeaderLength
                     + LocalHeaderAllowance
@@ -212,6 +220,8 @@ public class XbrlFilingsClient(HttpClient httpClient)
                         cancellationToken
                     )
                 ).Bytes;
+                if (start + (long)entry.Compressed > read.Length)
+                    throw new InvalidDataException("A report package entry was read short.");
             }
             files[entry.Name] = ReportPackageDirectory.Inflate(
                 entry,
@@ -257,6 +267,11 @@ public class XbrlFilingsClient(HttpClient httpClient)
                     || response.Content.Headers.ContentRange
                         is not { HasLength: true, HasRange: true } range
                     || (from.HasValue && range.From != from)
+                    || (
+                        from.HasValue
+                        && range.To != Math.Min(from.Value + length, range.Length.Value) - 1
+                    )
+                    || (!from.HasValue && range.To != range.Length - 1)
                 )
                     throw new InvalidDataException(
                         $"{Origin.Host} answered a package read without the byte range asked for."
@@ -273,6 +288,11 @@ public class XbrlFilingsClient(HttpClient httpClient)
                         );
                     output.Write(buffer, 0, read);
                 }
+                // A short body would silently drop the directory's last entries or an entry's tail.
+                if (output.Length != range.To - range.From + 1)
+                    throw new InvalidDataException(
+                        $"{Origin.Host} sent less than the byte range it stated."
+                    );
                 return (output.ToArray(), range.Length.Value);
             },
             cancellationToken

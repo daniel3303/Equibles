@@ -27,7 +27,11 @@ internal static class ReportPackageDirectory
             var offset = BinaryPrimitives.ReadUInt32LittleEndian(tail.AsSpan(at + 16));
             if (length == uint.MaxValue || offset == uint.MaxValue)
                 throw new InvalidDataException("ZIP64 report packages are not read by range.");
-            return (offset, checked((int)length));
+            if (length > int.MaxValue)
+                throw new InvalidDataException(
+                    "The report package directory states an impossible size."
+                );
+            return (offset, (int)length);
         }
         throw new InvalidDataException("The report package has no ZIP end record.");
     }

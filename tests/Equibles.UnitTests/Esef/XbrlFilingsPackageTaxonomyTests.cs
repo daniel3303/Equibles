@@ -50,6 +50,26 @@ public class XbrlFilingsPackageTaxonomyTests
         await read.Should().ThrowAsync<InvalidDataException>();
     }
 
+    // A package's directory is its own claim; an entry it places past the end is refused, not read as a short range.
+    [Fact]
+    public async Task GetPackageTaxonomy_EntryPastTheEnd_IsRefused()
+    {
+        var package = Package(TaxonomyFiles());
+        for (var at = 0; at + 46 <= package.Length; at++)
+        {
+            if (BitConverter.ToUInt32(package, at) == 0x02014b50)
+                BitConverter.GetBytes(0x7FFFFFF0u).CopyTo(package, at + 42);
+        }
+        var client = new XbrlFilingsClient(new HttpClient(new RangeHandler(package)))
+        {
+            Pace = new CountingRateLimiter(),
+        };
+
+        var read = () => client.GetPackageTaxonomy(PackageUrl, CancellationToken.None);
+
+        await read.Should().ThrowAsync<InvalidDataException>();
+    }
+
     private static Dictionary<string, byte[]> TaxonomyFiles()
     {
         var root = Path.Combine(
