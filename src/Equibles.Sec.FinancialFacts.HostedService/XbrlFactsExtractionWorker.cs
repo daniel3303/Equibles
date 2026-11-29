@@ -183,12 +183,16 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 && d.XbrlFactsVersion < XbrlFactExtractionService.PeriodicReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
             )
-            // A co-registrant copy of a combined filing re-reads its cover rows' attribution.
+            // A co-registrant copy of a combined filing re-reads its cover rows' attribution. Both accessions are
+            // stated present so the provider compares them directly: its null-safe comparison cannot reach the
+            // other copy through the accession index, and this test runs once per filing the scan passes.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.CurrentVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && d.AccessionNumber != null
                 && documents.Any(other =>
-                    other.AccessionNumber == d.AccessionNumber
+                    other.AccessionNumber != null
+                    && other.AccessionNumber == d.AccessionNumber
                     && other.EquityIssuerId != d.EquityIssuerId
                 )
             )
