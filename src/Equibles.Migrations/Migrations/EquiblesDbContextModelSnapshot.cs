@@ -4608,6 +4608,12 @@ namespace Equibles.Migrations.Migrations
                         .HasFilter("NOT \"ValuePending\" AND \"ShareType\" = 0 AND NOT \"ValueUnavailable\" AND \"ValueSource\" = 1 AND \"FiledValue\" IS NOT NULL AND \"FiledValue\" > 0 AND \"Value\" = \"FiledValue\" AND \"Shares\" > 0")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
+                    b.HasIndex(new[] { "EquityIssuerId", "FilingDate" }, "IX_InstitutionalHolding_FilingActivity")
+                        .HasDatabaseName("IX_InstitutionalHolding_FilingActivity")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "EquityIssuerId", "FilingDate" }, "IX_InstitutionalHolding_FilingActivity"), new[] { "AccessionNumber", "InstitutionalHolderId", "FilingType", "ListedTicker" });
+
                     b.HasIndex(new[] { "Id" }, "IX_InstitutionalHolding_ImplausibleDerivationRepair")
                         .HasDatabaseName("IX_InstitutionalHolding_ImplausibleDerivationRepair")
                         .HasFilter("NOT \"ValuePending\" AND \"ShareType\" = 0 AND \"ValueSource\" <> 1 AND \"Shares\" > 0 AND \"Value\"::numeric > 1000000.0 * \"Shares\"::numeric")
