@@ -19,7 +19,7 @@ See [`docs/`](docs/README.md) for the user guide and technical documentation.
 
 ## What's Included
 
-Everything marked **Self-hosted** is scraped, stored, and served by this repo — **72 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
+Everything marked **Self-hosted** is scraped, stored, and served by this repo — **70 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
 
 | Domain | Data Source | Self-hosted | [Equibles Cloud](https://equibles.com) | Description |
 |--------|------------|:---:|:---:|-------------|
@@ -344,7 +344,7 @@ Build first: a plain `dotnet run` restores and prints build output on stdout, wh
 
 ## Tools
 
-This self-hosted build exposes 72 tools over MCP. The hosted server at `https://mcp.equibles.com/mcp` runs this same core and [adds more on top](#whats-included). Full catalog and client setup: [daniel3303/stock-market-mcp-server](https://github.com/daniel3303/stock-market-mcp-server).
+This self-hosted build exposes 70 tools over MCP. The hosted server at `https://mcp.equibles.com/mcp` runs this same core and [adds more on top](#whats-included). Full catalog and client setup: [daniel3303/stock-market-mcp-server](https://github.com/daniel3303/stock-market-mcp-server).
 
 **13F institutional holdings**
 
@@ -447,10 +447,8 @@ This self-hosted build exposes 72 tools over MCP. The hosted server at `https://
 - GetStockPrices — daily OHLCV plus the stored auxiliary adjusted close when it differs
 - GetLatestClosingPrices — latest close/change/volume
 - GetDividendHistory — stored cash dividends for an exact stock or ETF listing
-- GetStochasticOscillator — stochastic oscillator (%K/%D)
-- GetAverageTrueRange — average true range (ATR)
-- GetOnBalanceVolume — on-balance volume (OBV)
-- GetBollingerBands — Bollinger Bands
+- GetTechnicalIndicators — several technical indicators in one call (SMA, EMA, MACD, RSI, stochastic, Bollinger Bands, ATR, OBV)
+- ListTechnicalIndicators — every indicator with its parameters and columns
 
 **Government contracts (USAspending, open.canada.ca)**
 
