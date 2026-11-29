@@ -155,6 +155,42 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         return await RestateToCurrentSplitBasis(stock, fact, cancellationToken);
     }
 
+    public async Task<long?> GetCorroboratedSharesOutstanding(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var fact = await ResolveCurrentSharesFact(stock, cancellationToken);
+        if (fact == null)
+            return null;
+
+        // Two statements are needed. An issuer that never filed the cover-page tag resolves to
+        // its balance-sheet count, which would only agree with itself.
+        var coverPageConceptIds = await ResolveConceptIds(cancellationToken, FactTaxonomy.Dei);
+        var statedOnCoverPage = await _financialFactRepository
+            .GetByIssuerId(stock.Id)
+            .AnyAsync(
+                f =>
+                    coverPageConceptIds.Contains(f.FinancialConceptId)
+                    && f.AccessionNumber == fact.AccessionNumber,
+                cancellationToken
+            );
+        if (!statedOnCoverPage)
+            return null;
+
+        var balanceSheet = await GetSameFilingBalanceSheetCount(
+            stock,
+            fact.AccessionNumber,
+            cancellationToken
+        );
+        if (balanceSheet is not > 0 || balanceSheet > long.MaxValue)
+            return null;
+
+        return ShareBasisPlausibility.IsUnitMismatch(fact.Shares, (long)balanceSheet.Value)
+            ? null
+            : fact.Shares;
+    }
+
     // A cover-page count is stated as-of a date inside its filing window, and the NEXT cover page
     // is typically a quarter away — so a split effective in between leaves this figure on the
     // pre-split basis for months (BYND's 1-for-30 kept every market-cap and ownership surface 30x
