@@ -2855,6 +2855,32 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("GovernmentSubcontract");
                 });
 
+            modelBuilder.Entity("Equibles.GovernmentContracts.Data.Models.GovernmentSubcontractOwnerList", b =>
+                {
+                    b.Property<Guid>("EquityIssuerId")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CheckedDocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime?>("FailedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ListArtifactId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("ListFiledOn")
+                        .HasColumnType("date");
+
+                    b.HasKey("EquityIssuerId");
+
+                    b.ToTable("GovernmentSubcontractOwnerList");
+                });
+
             modelBuilder.Entity("Equibles.GovernmentContracts.Data.Models.GovernmentSubcontractParty", b =>
                 {
                     b.Property<string>("Uei")

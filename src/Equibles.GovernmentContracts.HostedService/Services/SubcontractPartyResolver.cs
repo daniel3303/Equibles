@@ -8,12 +8,14 @@ namespace Equibles.GovernmentContracts.HostedService.Services;
 /// registrant SAM supports as its owner, and the parents the reports name. The party is linked
 /// only when every source that names a listed company names the same one, since no rule can
 /// tell which of two is right: a namesake carries a listed name beside a different owner, and
-/// SAM keeps a former owner after a spin-off.
+/// SAM keeps a former owner after a spin-off. An owner link holds as the company itself only when
+/// the owner's own annual report lists the party as a subsidiary; SAM's word alone stays a
+/// <see cref="GovernmentSubcontractPartyMatch.Parent"/> link.
 /// </summary>
 internal static class SubcontractPartyResolver
 {
     // Raise when the rule changes: every party is decided again from its stored reading.
-    internal const int MatchingVersion = 1;
+    internal const int MatchingVersion = 2;
 
     internal static SubcontractPartyDecision Decide(
         GovernmentSubcontractParty party,
@@ -43,9 +45,12 @@ internal static class SubcontractPartyResolver
             return new SubcontractPartyDecision(issuer, GovernmentSubcontractPartyMatch.OwnName);
 
         // A parent the reports name is evidence against a link, never the source of one.
-        return owner.Contains(issuer)
-            ? new SubcontractPartyDecision(issuer, GovernmentSubcontractPartyMatch.Parent)
-            : SubcontractPartyDecision.None;
+        if (!owner.Contains(issuer))
+            return SubcontractPartyDecision.None;
+        // SAM keeps a former owner for years after a sale; the owner's own list is current.
+        return directory.SubsidiaryListOf(issuer)?.Lists(party.Name) == true
+            ? new SubcontractPartyDecision(issuer, GovernmentSubcontractPartyMatch.ListedSubsidiary)
+            : new SubcontractPartyDecision(issuer, GovernmentSubcontractPartyMatch.Parent);
     }
 
     private static HashSet<Guid> Issuers(

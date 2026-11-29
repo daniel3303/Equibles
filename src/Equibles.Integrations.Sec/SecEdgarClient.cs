@@ -969,6 +969,36 @@ public class SecEdgarClient : ISecEdgarClient
             ?? [];
     }
 
+    public async Task<string> GetFilingIndexPage(
+        string cik,
+        string accessionNumber,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (string.IsNullOrEmpty(cik) || string.IsNullOrEmpty(accessionNumber))
+            throw new ArgumentException("cik and accessionNumber are required");
+
+        // The page is named by the dashed accession number, whichever spelling the caller holds.
+        var digits = accessionNumber.Replace("-", string.Empty);
+        if (digits.Length != 18 || !digits.All(char.IsAsciiDigit))
+            throw new ArgumentException($"'{accessionNumber}' is not an accession number");
+        var url = BuildArchiveUrl(
+            cik,
+            accessionNumber,
+            $"{digits[..10]}-{digits[10..12]}-{digits[12..]}-index.htm"
+        );
+
+        using var response = await SendWithRetryAsync(url, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            _logger.LogWarning("Filing index page not found at {Url}", url);
+            return null;
+        }
+
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync(cancellationToken);
+    }
+
     public async Task<bool> FilingExists(
         string cik,
         string accessionNumber,

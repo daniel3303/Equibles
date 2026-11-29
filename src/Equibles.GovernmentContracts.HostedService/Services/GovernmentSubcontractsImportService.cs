@@ -75,6 +75,7 @@ public class GovernmentSubcontractsImportService : IImporter
     private readonly ErrorReporter _errorReporter;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<GovernmentSubcontractsImportService> _logger;
+    private readonly SubsidiaryListCapture _subsidiaryLists;
 
     public GovernmentSubcontractsImportService(
         IServiceScopeFactory scopeFactory,
@@ -82,7 +83,8 @@ public class GovernmentSubcontractsImportService : IImporter
         RecipientResolver resolver,
         ErrorReporter errorReporter,
         TimeProvider timeProvider,
-        ILogger<GovernmentSubcontractsImportService> logger
+        ILogger<GovernmentSubcontractsImportService> logger,
+        SubsidiaryListCapture subsidiaryLists = null
     )
     {
         _scopeFactory = scopeFactory;
@@ -91,6 +93,7 @@ public class GovernmentSubcontractsImportService : IImporter
         _errorReporter = errorReporter;
         _timeProvider = timeProvider;
         _logger = logger;
+        _subsidiaryLists = subsidiaryLists;
     }
 
     /// <summary>True when this cycle left work it could continue straight away: profiles still due, or a fiscal year still to request.</summary>
@@ -109,10 +112,16 @@ public class GovernmentSubcontractsImportService : IImporter
         }
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
+        var lists =
+            _subsidiaryLists == null
+                ? new Dictionary<Guid, SubsidiaryList>()
+                : await _subsidiaryLists.Load(now, cancellationToken);
+        directory = directory with { SubsidiaryLists = lists };
         // A failing download step must not stop the parties already stored from being read and decided.
         var failure = await AdvanceDownload(now, cancellationToken);
         // Before another profile is read: a cycle stopped part-way must not hold back a stored reading's link.
         await DecideParties(directory, null, cancellationToken);
+        await CaptureSubsidiaryLists(now, directory, lists, cancellationToken);
         var outage = await ReadProfiles(now, directory, cancellationToken);
         // What was read and decided before the failure is saved; the cycle still fails so the worker backs off.
         if (failure != null)
@@ -446,6 +455,85 @@ public class GovernmentSubcontractsImportService : IImporter
         foreach (var gone in stored.Values)
             pairs.Delete(gone);
         return (added, stored.Count);
+    }
+
+    /// <summary>
+    /// Reads the subsidiary lists of the owners whose newest annual report was not looked at, and
+    /// decides each owner's parties again as soon as its list is stored. A failure stops nothing
+    /// else: SEC answers are not USAspending's, and the profiles still have to be read.
+    /// </summary>
+    private async Task CaptureSubsidiaryLists(
+        DateTime now,
+        SubcontractIssuerDirectory directory,
+        Dictionary<Guid, SubsidiaryList> lists,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_subsidiaryLists == null)
+            return;
+        List<(Guid IssuerId, Guid DocumentId)> due;
+        try
+        {
+            due = await _subsidiaryLists.Due(now, cancellationToken);
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger.LogWarning(exception, "Government subcontracts: the owners due a subsidiary list could not be listed");
+            return;
+        }
+        if (due.Count > SubsidiaryListCapture.OwnersPerCycle)
+            BacklogRemains = true;
+
+        var failedInARow = 0;
+        foreach (var (issuerId, documentId) in due.Take(SubsidiaryListCapture.OwnersPerCycle))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                var list = await _subsidiaryLists.Capture(issuerId, documentId, now, cancellationToken);
+                failedInARow = 0;
+                // A report without a list keeps the list in use until it ages out.
+                if (list == null)
+                    continue;
+                lists[issuerId] = list;
+                await DecideParties(directory, await OwnedBy(issuerId, cancellationToken), cancellationToken);
+            }
+            catch (Exception exception)
+                when (!cancellationToken.IsCancellationRequested
+                    && exception is HttpRequestException or InvalidDataException or DbUpdateException
+                )
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Government subcontracts: the subsidiary list of company {Issuer} could not be read; it is tried again in {Days} days",
+                    issuerId,
+                    SubsidiaryListCapture.FailedRetryDays
+                );
+                await _subsidiaryLists.RecordFailure(issuerId, now, cancellationToken);
+                // One after another is SEC refusing the address, not anything about one company.
+                if (++failedInARow >= MaxProfileFailuresInARow)
+                    return;
+            }
+        }
+    }
+
+    // The parties linked to a company through their owner, which its list can confirm or not.
+    private async Task<List<string>> OwnedBy(Guid issuerId, CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var parties =
+            scope.ServiceProvider.GetRequiredService<GovernmentSubcontractPartyRepository>();
+        return await parties
+            .GetAll()
+            .Where(party =>
+                party.EquityIssuerId == issuerId
+                && (
+                    party.Match == GovernmentSubcontractPartyMatch.Parent
+                    || party.Match == GovernmentSubcontractPartyMatch.ListedSubsidiary
+                )
+            )
+            .Select(party => party.Uei)
+            .ToListAsync(cancellationToken);
     }
 
     /// <summary>
