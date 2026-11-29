@@ -68,18 +68,26 @@ public class TechnicalIndicatorCalculatorTests
     }
 
     [Fact]
-    public void Compute_ARecursiveIndicatorAfterASplitInsideItsSlice_LeavesEveryValueOut()
+    public void Compute_ARecursiveIndicatorAfterASplit_RestartsThereAndCountsOnceItsWarmupFits()
     {
-        var bars = Bars(60);
+        var bars = Bars(100);
+        var splitAt = 40;
 
         var result = TechnicalIndicatorCalculator.Compute(
             Requests("ema(5)"),
             bars,
             25,
-            bars[40].Date
+            bars[splitAt].Date
         )[0];
 
-        result.Values[0].Should().OnlyContain(value => value == null);
+        // ema(5) warms up on 25 bars: before the split and for its first 25 bars after it, nothing counts.
+        var expected = TechnicalIndicatorService.ComputeEma(
+            bars.Skip(splitAt).Select(bar => bar.Close).ToList(),
+            5
+        );
+        result.SplitCut.Should().BeTrue();
+        result.Values[0].Take(splitAt + 25).Should().OnlyContain(value => value == null);
+        result.Values[0].Skip(splitAt + 25).Should().Equal(expected.Skip(25));
     }
 
     [Fact]
