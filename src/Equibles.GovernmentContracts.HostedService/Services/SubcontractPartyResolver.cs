@@ -47,6 +47,16 @@ internal static class SubcontractPartyResolver
         // A parent the reports name is evidence against a link, never the source of one.
         if (!owner.Contains(issuer))
             return SubcontractPartyDecision.None;
+        // Lists that could not be loaded leave a confirmation already stored for this owner standing.
+        if (directory.SubsidiaryLists == null)
+            return
+                party.Match == GovernmentSubcontractPartyMatch.ListedSubsidiary
+                && party.EquityIssuerId == issuer
+                ? new SubcontractPartyDecision(
+                    issuer,
+                    GovernmentSubcontractPartyMatch.ListedSubsidiary
+                )
+                : new SubcontractPartyDecision(issuer, GovernmentSubcontractPartyMatch.Parent);
         // SAM keeps a former owner for years after a sale; the owner's own list is current.
         return directory.SubsidiaryListOf(issuer)?.Lists(party.Name) == true
             ? new SubcontractPartyDecision(issuer, GovernmentSubcontractPartyMatch.ListedSubsidiary)

@@ -601,6 +601,8 @@ public class GovernmentSubcontractsImportServiceTests
             );
     }
 
+    // The cycle still decides every party, so a company renamed in the directory loses its link, and a
+    // confirmed subsidiary whose profile is read again keeps its confirmation.
     [Fact]
     public async Task A_cycle_that_cannot_load_the_lists_leaves_confirmed_subsidiaries_as_they_are()
     {
@@ -612,17 +614,47 @@ public class GovernmentSubcontractsImportServiceTests
         var clock = new Clock(Start);
         await ImportYear(options, client, clock, sec);
         await Service(options, client, clock, sec).Import(CancellationToken.None);
+        using (var context = NewContext(options))
+        {
+            context
+                .Set<GovernmentSubcontractParty>()
+                .AsNoTracking()
+                .Single(p => p.Uei == Kforce)
+                .EquityIssuerId.Should()
+                .Be(companies.Kforce);
+            var kforce = context
+                .Set<Equibles.CommonStocks.Data.Models.EquityIssuer>()
+                .Single(issuer => issuer.Id == companies.Kforce);
+            kforce.Name = "Kforce Staffing Holdings Inc";
+            context.SaveChanges();
+        }
 
+        // No profile is due yet: only the cycle's decision of every stored party can see the rename.
+        await Service(options, client, clock, sec, scopes => new UnloadableLists(scopes, sec))
+            .Import(CancellationToken.None);
+        using (var context = NewContext(options))
+        {
+            var parties = context.Set<GovernmentSubcontractParty>().AsNoTracking().ToList();
+            parties.Single(p => p.Uei == Kforce).EquityIssuerId.Should().BeNull();
+            parties
+                .Single(p => p.Uei == BoozAllen)
+                .Match.Should()
+                .Be(GovernmentSubcontractPartyMatch.ListedSubsidiary);
+        }
+
+        clock.Now = Start.AddDays(GovernmentSubcontractsImportService.ProfileStalenessDays + 1);
         await Service(options, client, clock, sec, scopes => new UnloadableLists(scopes, sec))
             .Import(CancellationToken.None);
 
-        using var context = NewContext(options);
-        context
+        using var after = NewContext(options);
+        var boozAllen = after
             .Set<GovernmentSubcontractParty>()
             .AsNoTracking()
-            .Single(p => p.Uei == BoozAllen)
-            .Match.Should()
-            .Be(GovernmentSubcontractPartyMatch.ListedSubsidiary);
+            .Single(p => p.Uei == BoozAllen);
+        boozAllen
+            .ProfileReadAt.Should()
+            .Be(clock.Now.UtcDateTime, "the profile was read again in that cycle");
+        boozAllen.Match.Should().Be(GovernmentSubcontractPartyMatch.ListedSubsidiary);
     }
 
     private sealed class UnloadableLists(IServiceScopeFactory scopes, ISecEdgarClient sec)
