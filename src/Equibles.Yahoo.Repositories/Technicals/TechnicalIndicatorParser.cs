@@ -70,9 +70,8 @@ public static class TechnicalIndicatorParser
             var inner = item[(open + 1)..item.LastIndexOf(')')];
             var parts = inner.Trim().Length == 0 ? [] : inner.Split(',');
             var position = 0;
-            foreach (var rawPart in parts)
+            foreach (var part in parts.Select(rawPart => rawPart.Trim()))
             {
-                var part = rawPart.Trim();
                 var equals = part.IndexOf('=');
                 int index;
                 string valueText;
