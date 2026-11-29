@@ -21,6 +21,28 @@ public class TechnicalIndicatorParserTests
     }
 
     [Fact]
+    public void Parse_AJsonArraySentAsOneString_ReadsAsItsElements()
+    {
+        var (requests, error) = TechnicalIndicatorParser.Parse([
+            "[\"rsi(14)\", \"sma(50)\", \"macd(12,26,9)\"]",
+        ]);
+
+        error.Should().BeNull();
+        requests
+            .Select(request => request.Key)
+            .Should()
+            .Equal("rsi(14)", "sma(50)", "macd(12,26,9)");
+    }
+
+    [Fact]
+    public void Parse_BracketsThatAreNotJson_StillNameTheUnknownId()
+    {
+        var (_, error) = TechnicalIndicatorParser.Parse("[rsi, sma(50)]");
+
+        error.Should().StartWith("Unknown indicator '[rsi'.");
+    }
+
+    [Fact]
     public void Parse_NamedParameters_MatchByNameOrPeriodStem()
     {
         var (requests, error) = TechnicalIndicatorParser.Parse(
