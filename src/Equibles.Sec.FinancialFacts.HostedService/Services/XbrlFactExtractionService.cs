@@ -84,7 +84,15 @@ public class XbrlFactExtractionService
     // Version 12: a cover's 12(b) row goes only to the registrant its context names, so a combined
     // filing's co-registrant copy stops claiming the filer's symbols. The replay is every document
     // whose accession another issuer also stores.
-    public const int CurrentVersion = 12;
+    // Version 13: xBRL-JSON ESEF reports keep the filer's own (Custom) consolidated facts, as inline reports do. The
+    // replay is every xBRL-JSON document.
+    public const int CurrentVersion = 13;
+
+    /// <summary>The version co-registrant copies of a combined filing were last re-read at.</summary>
+    public const int CoRegistrantReplayVersion = 12;
+
+    /// <summary>The version every xBRL-JSON document was last re-read at.</summary>
+    public const int JsonReplayVersion = 13;
 
     /// <summary>
     /// The version the standalone and 10-Q/10-K targeted sets were last re-read at. A later
@@ -239,7 +247,14 @@ public class XbrlFactExtractionService
         {
             if (document.DocumentType?.IsEsef() != true)
                 throw new InvalidOperationException("xBRL-JSON recovery requires an ESEF report.");
-            parsed = new JsonXbrlParser().Parse(envelope);
+            // The filer's own concepts are kept, as the inline route keeps them: a report that tags its capex line
+            // itself otherwise lost that line in every year it arrived as JSON.
+            parsed = new JsonXbrlParser()
+                .Parse(envelope, includeExtensions: true)
+                .Where(fact =>
+                    fact.Taxonomy == "ifrs-full" || IsFilerExtensionNamespace(fact.Namespace)
+                )
+                .ToList();
         }
         else if (document.XbrlType is null or XbrlType.InlineIxbrl)
         {
