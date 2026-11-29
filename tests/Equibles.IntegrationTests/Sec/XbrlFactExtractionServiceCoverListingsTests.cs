@@ -127,6 +127,112 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task Extract_CombinedFilingCopies_GiveTheFilersRowsOnlyToTheFiler()
+    {
+        // The Sotherly shape: the REIT (CIK 1301236) and its operating partnership (CIK 1313536)
+        // file one 10-K whose every context names the REIT; the REIT's preferred has no
+        // legal-entity member, the partnership's notes do. The partnership's copy was read before
+        // under the old attribution and still holds the REIT's preferred.
+        EquityIssuer reit = SeedStock(ticker: "SOHON", cik: "1301236");
+        EquityIssuer partnership = SeedStock(ticker: "SOHOB", cik: "1313536");
+        var envelope = CombinedCoverEnvelope(
+            "0001301236",
+            ("Pref", "8.0% Series B Preferred Stock", "SOHOB", null),
+            ("Notes", "7.0% Notes due 2030", "SOHOL", "soho:SotherlyHotelsLpMember")
+        );
+        const string Accession = "0001193125-26-157013";
+        var reitCopy = await SeedDocument(reit, envelope, Accession, new DateOnly(2026, 4, 15));
+        var partnershipCopy = await SeedDocument(
+            partnership,
+            envelope,
+            Accession,
+            new DateOnly(2026, 4, 15)
+        );
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = partnership.Id,
+                TradingSymbol = "SOHOB",
+                Title = "8.0% Series B Preferred Stock",
+                AccessionNumber = Accession,
+                FiledDate = new DateOnly(2026, 4, 15),
+            }
+        );
+        DbContext.Add(
+            new EquityIssuerTickerEvidence
+            {
+                EquityIssuerId = partnership.Id,
+                Ticker = "SOHOB",
+                FiledDate = new DateOnly(2026, 4, 15),
+                SourceDocumentId = partnershipCopy.Id,
+                AccessionNumber = Accession,
+            }
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+        DbContext.ChangeTracker.Clear();
+
+        var sut = BuildSut();
+        await sut.Extract(reitCopy, CancellationToken.None);
+        await sut.Extract(partnershipCopy, CancellationToken.None);
+
+        var registrations = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .OrderBy(row => row.TradingSymbol)
+            .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
+            .ToListAsync(CancellationToken.None);
+        registrations
+            .Should()
+            .Equal(
+                new { EquityIssuerId = reit.Id, TradingSymbol = "SOHOB" },
+                new { EquityIssuerId = partnership.Id, TradingSymbol = "SOHOL" }
+            );
+        var evidence = await DbContext
+            .Set<EquityIssuerTickerEvidence>()
+            .OrderBy(row => row.Ticker)
+            .Select(row => new { row.EquityIssuerId, row.Ticker })
+            .ToListAsync(CancellationToken.None);
+        evidence
+            .Should()
+            .Equal(
+                new { EquityIssuerId = reit.Id, Ticker = "SOHOB" },
+                new { EquityIssuerId = partnership.Id, Ticker = "SOHOL" }
+            );
+    }
+
+    // A subsidiary's or trust's security on a filing nobody else stores stays with the filer.
+    [Fact]
+    public async Task Extract_LegalEntityRowsOnAFilingNoOtherIssuerStores_StayTheFilers()
+    {
+        EquityIssuer reit = SeedStock(ticker: "SOHON", cik: "1301236");
+        var envelope = CombinedCoverEnvelope(
+            "0001301236",
+            ("Pref", "8.0% Series B Preferred Stock", "SOHOB", null),
+            ("Notes", "7.0% Notes due 2030", "SOHOL", "soho:SotherlyHotelsLpMember")
+        );
+        var only = await SeedDocument(
+            reit,
+            envelope,
+            "0001193125-26-157013",
+            new DateOnly(2026, 4, 15)
+        );
+        DbContext.ChangeTracker.Clear();
+
+        await BuildSut().Extract(only, CancellationToken.None);
+
+        var registrations = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .OrderBy(row => row.TradingSymbol)
+            .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
+            .ToListAsync(CancellationToken.None);
+        registrations
+            .Should()
+            .Equal(
+                new { EquityIssuerId = reit.Id, TradingSymbol = "SOHOB" },
+                new { EquityIssuerId = reit.Id, TradingSymbol = "SOHOL" }
+            );
+    }
+
+    [Fact]
     public async Task Extract_FiledDotSymbol_MatchesDashTicker()
     {
         // The ticker feed writes class shares with a dash; the filing uses a
@@ -264,12 +370,12 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         );
     }
 
-    private EquityIssuer SeedStock(string ticker)
+    private EquityIssuer SeedStock(string ticker, string cik = null)
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: ticker,
             Name: $"{ticker} Corp.",
-            Cik: ticker
+            Cik: cik ?? ticker
         );
         DbContext.Add(stock);
         return stock;
@@ -325,6 +431,45 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         DbContext.Add(document);
         await DbContext.SaveChangesAsync(CancellationToken.None);
         return document;
+    }
+
+    // A combined filing's cover: every row's context names the filer CIK on a class axis, and a
+    // co-registrant's row adds its legal-entity member.
+    private static string CombinedCoverEnvelope(
+        string filerCik,
+        params (string Context, string Title, string Symbol, string LegalEntity)[] listings
+    )
+    {
+        var contexts = string.Concat(
+            listings.Select(l =>
+                $"<xbrli:context id=\"{l.Context}\"><xbrli:entity>"
+                + $"<xbrli:identifier scheme=\"http://www.sec.gov/CIK\">{filerCik}</xbrli:identifier><xbrli:segment>"
+                + $"<xbrldi:explicitMember dimension=\"us-gaap:StatementClassOfStockAxis\">soho:{l.Context}Member</xbrldi:explicitMember>"
+                + (
+                    l.LegalEntity == null
+                        ? ""
+                        : $"<xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">{l.LegalEntity}</xbrldi:explicitMember>"
+                )
+                + "</xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate>"
+                + "<xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>"
+            )
+        );
+        var body = string.Concat(
+            listings.Select(l =>
+                $"<ix:nonNumeric name=\"dei:Security12bTitle\" contextRef=\"{l.Context}\">{l.Title}</ix:nonNumeric>"
+                + $"<ix:nonNumeric name=\"dei:TradingSymbol\" contextRef=\"{l.Context}\">{l.Symbol}</ix:nonNumeric>"
+            )
+        );
+        return "<html xmlns=\"http://www.w3.org/1999/xhtml\" "
+            + "xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" "
+            + "xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" "
+            + "xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" "
+            + "xmlns:dei=\"http://xbrl.sec.gov/dei/2025\">"
+            + "<body><ix:header><ix:resources>"
+            + contexts
+            + "</ix:resources></ix:header>"
+            + body
+            + "</body></html>";
     }
 
     // A minimal inline envelope whose only iXBRL content is the cover's 12(b)
