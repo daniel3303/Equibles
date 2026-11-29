@@ -12,5 +12,7 @@ public sealed record SubcontractIssuerDirectory(
 )
 {
     public SubsidiaryList SubsidiaryListOf(Guid issuerId) =>
-        SubsidiaryLists != null && SubsidiaryLists.TryGetValue(issuerId, out var list) ? list : null;
+        SubsidiaryLists != null && SubsidiaryLists.TryGetValue(issuerId, out var list)
+            ? list
+            : null;
 }

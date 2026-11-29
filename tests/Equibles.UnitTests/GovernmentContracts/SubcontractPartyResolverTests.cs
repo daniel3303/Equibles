@@ -80,9 +80,7 @@ public class SubcontractPartyResolverTests
     [Fact]
     public void An_owner_link_is_the_company_itself_only_where_the_owners_subsidiary_list_names_the_party()
     {
-        var insitu = Read(
-            new() { Name = "INSITU, INC.", ParentNames = "THE BOEING COMPANY" }
-        );
+        var insitu = Read(new() { Name = "INSITU, INC.", ParentNames = "THE BOEING COMPANY" });
         var jeppesen = Read(
             new() { Name = "JEPPESEN FOREFLIGHT, INC.", ParentNames = "THE BOEING COMPANY" }
         );
@@ -90,14 +88,26 @@ public class SubcontractPartyResolverTests
         {
             SubsidiaryLists = new Dictionary<Guid, SubsidiaryList>
             {
-                [Boeing] = new("| Insitu, Inc. | Washington |\n| Boeing Capital Corporation | Delaware |", new DateOnly(2026, 2, 2)),
+                [Boeing] = new(
+                    "| Insitu, Inc. | Washington |\n| Boeing Capital Corporation | Delaware |",
+                    new DateOnly(2026, 2, 2)
+                ),
             },
         };
 
-        SubcontractPartyResolver.Decide(insitu, directory)
-            .Should().Be(new SubcontractPartyDecision(Boeing, GovernmentSubcontractPartyMatch.ListedSubsidiary));
-        SubcontractPartyResolver.Decide(jeppesen, directory)
-            .Should().Be(new SubcontractPartyDecision(Boeing, Parent));
+        SubcontractPartyResolver
+            .Decide(insitu, directory)
+            .Should()
+            .Be(
+                new SubcontractPartyDecision(
+                    Boeing,
+                    GovernmentSubcontractPartyMatch.ListedSubsidiary
+                )
+            );
+        SubcontractPartyResolver
+            .Decide(jeppesen, directory)
+            .Should()
+            .Be(new SubcontractPartyDecision(Boeing, Parent));
         // Without the owner's list there is nothing to confirm SAM by.
         Decide(insitu).Should().Be(new SubcontractPartyDecision(Boeing, Parent));
     }

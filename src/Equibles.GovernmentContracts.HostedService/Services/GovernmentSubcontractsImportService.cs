@@ -116,9 +116,14 @@ public class GovernmentSubcontractsImportService : IImporter
         directory = directory with { SubsidiaryLists = lists };
         // A failing download step must not stop the parties already stored from being read and decided.
         var failure = await AdvanceDownload(now, cancellationToken);
-        // Before another profile is read: a cycle stopped part-way must not hold back a stored reading's link.
-        await DecideParties(directory, null, cancellationToken);
-        await CaptureSubsidiaryLists(now, directory, lists, cancellationToken);
+        // Without the lists every confirmed subsidiary would read as unconfirmed for a cycle;
+        // the next cycle that loads them decides every party.
+        if (lists != null)
+        {
+            // Before another profile is read: a cycle stopped part-way must not hold back a stored reading's link.
+            await DecideParties(directory, null, cancellationToken);
+            await CaptureSubsidiaryLists(now, directory, lists, cancellationToken);
+        }
         var outage = await ReadProfiles(now, directory, cancellationToken);
         // What was read and decided before the failure is saved; the cycle still fails so the worker backs off.
         if (failure != null)
@@ -536,7 +541,7 @@ public class GovernmentSubcontractsImportService : IImporter
         }
     }
 
-    // Lists that cannot be loaded leave every owner link unconfirmed for the cycle; nothing else waits on them.
+    // Null when the stored lists cannot be loaded; nothing but the decisions that read them waits on them.
     private async Task<Dictionary<Guid, SubsidiaryList>> LoadSubsidiaryLists(
         DateTime now,
         CancellationToken cancellationToken
@@ -554,7 +559,7 @@ public class GovernmentSubcontractsImportService : IImporter
                 exception,
                 "Government subcontracts: the stored subsidiary lists could not be loaded"
             );
-            return [];
+            return null;
         }
     }
 

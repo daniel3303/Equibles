@@ -17,9 +17,34 @@ public sealed class SubsidiaryList
 
     private static readonly HashSet<string> LegalForms = new(StringComparer.Ordinal)
     {
-        "INC", "INCORPORATED", "LLC", "L", "P", "C", "LP", "LLP", "CORP", "CORPORATION", "CO",
-        "COMPANY", "LTD", "LIMITED", "PLC", "SA", "AG", "GMBH", "BV", "NV", "THE", "SE", "SAS",
-        "SRL", "SPA", "ULC", "PTY", "DBA",
+        "INC",
+        "INCORPORATED",
+        "LLC",
+        "L",
+        "P",
+        "C",
+        "LP",
+        "LLP",
+        "CORP",
+        "CORPORATION",
+        "CO",
+        "COMPANY",
+        "LTD",
+        "LIMITED",
+        "PLC",
+        "SA",
+        "AG",
+        "GMBH",
+        "BV",
+        "NV",
+        "THE",
+        "SE",
+        "SAS",
+        "SRL",
+        "SPA",
+        "ULC",
+        "PTY",
+        "DBA",
     };
 
     private readonly string _words;

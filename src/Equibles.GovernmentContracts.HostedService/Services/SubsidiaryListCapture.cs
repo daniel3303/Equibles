@@ -44,7 +44,7 @@ public class SubsidiaryListCapture
     }
 
     /// <summary>The lists in use, by company: each from a report filed within <see cref="ListAgeMonths"/>.</summary>
-    public async Task<Dictionary<Guid, SubsidiaryList>> Load(
+    public virtual async Task<Dictionary<Guid, SubsidiaryList>> Load(
         DateTime now,
         CancellationToken cancellationToken
     )
@@ -65,7 +65,11 @@ public class SubsidiaryListCapture
             .AsNoTracking()
             .Where(artifact => ids.Contains(artifact.Id) && artifact.Content != null)
             .Select(artifact => new { artifact.Id, artifact.Content })
-            .ToDictionaryAsync(artifact => artifact.Id, artifact => artifact.Content, cancellationToken);
+            .ToDictionaryAsync(
+                artifact => artifact.Id,
+                artifact => artifact.Content,
+                cancellationToken
+            );
         return current
             .Where(list => texts.ContainsKey(list.ListArtifactId.Value))
             .ToDictionary(
@@ -129,7 +133,10 @@ public class SubsidiaryListCapture
         return reports
             .GroupBy(report => report.EquityIssuerId)
             .Select(group =>
-                group.OrderByDescending(report => report.ReportingDate).ThenBy(report => report.Id).First()
+                group
+                    .OrderByDescending(report => report.ReportingDate)
+                    .ThenBy(report => report.Id)
+                    .First()
             )
             .Select(newest => new
             {
@@ -176,16 +183,23 @@ public class SubsidiaryListCapture
             .SingleAsync(report => report.Id == documentId, cancellationToken);
         var cik = document.Issuer.Cik;
         if (string.IsNullOrWhiteSpace(cik))
-            throw new InvalidDataException($"The company {issuerId} has no CIK to read its filings by.");
+            throw new InvalidDataException(
+                $"The company {issuerId} has no CIK to read its filings by."
+            );
         var wanted = document.DocumentType == DocumentType.TwentyF ? "EX-8" : "EX-21";
 
         // Only the list's own row is written: another lane captures a filing's other exhibits
         // from the full submission and passes over any file that already has a row.
-        var exhibit = (await artifacts.GetByDocument(document).ToListAsync(cancellationToken))
-            .FirstOrDefault(artifact => IsList(artifact.Type, wanted));
+        var exhibit = (
+            await artifacts.GetByDocument(document).ToListAsync(cancellationToken)
+        ).FirstOrDefault(artifact => IsList(artifact.Type, wanted));
         if (exhibit == null)
         {
-            var page = await _secClient.GetFilingIndexPage(cik, document.AccessionNumber, cancellationToken);
+            var page = await _secClient.GetFilingIndexPage(
+                cik,
+                document.AccessionNumber,
+                cancellationToken
+            );
             if (page == null)
                 throw new InvalidDataException(
                     $"EDGAR publishes no index page for {document.AccessionNumber}."
@@ -214,7 +228,13 @@ public class SubsidiaryListCapture
         if (exhibit.Content == null)
         {
             var text = IsText(exhibit.FileName)
-                ? await Read(scope, cik, document.AccessionNumber, exhibit.FileName, cancellationToken)
+                ? await Read(
+                    scope,
+                    cik,
+                    document.AccessionNumber,
+                    exhibit.FileName,
+                    cancellationToken
+                )
                 : null;
             if (text == null)
             {
@@ -236,7 +256,11 @@ public class SubsidiaryListCapture
     }
 
     /// <summary>Records a failed read, so the report waits <see cref="FailedRetryDays"/> before it is asked for again.</summary>
-    public async Task RecordFailure(Guid issuerId, DateTime now, CancellationToken cancellationToken)
+    public async Task RecordFailure(
+        Guid issuerId,
+        DateTime now,
+        CancellationToken cancellationToken
+    )
     {
         using var scope = _scopeFactory.CreateScope();
         var lists =
@@ -291,9 +315,16 @@ public class SubsidiaryListCapture
         CancellationToken cancellationToken
     )
     {
-        var bytes = await _secClient.GetDocumentFileBytes(cik, accessionNumber, fileName, cancellationToken);
+        var bytes = await _secClient.GetDocumentFileBytes(
+            cik,
+            accessionNumber,
+            fileName,
+            cancellationToken
+        );
         if (bytes.Length == 0)
-            throw new InvalidDataException($"EDGAR serves no file {fileName} in {accessionNumber}.");
+            throw new InvalidDataException(
+                $"EDGAR serves no file {fileName} in {accessionNumber}."
+            );
         var raw = Decode(bytes);
         var text = fileName.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
             ? raw

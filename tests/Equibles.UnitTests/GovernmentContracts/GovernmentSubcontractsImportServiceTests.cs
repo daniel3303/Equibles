@@ -602,6 +602,39 @@ public class GovernmentSubcontractsImportServiceTests
     }
 
     [Fact]
+    public async Task A_cycle_that_cannot_load_the_lists_leaves_confirmed_subsidiaries_as_they_are()
+    {
+        var options = NewDbOptions();
+        var companies = SeedCompanies(options);
+        SeedAnnualReport(options, companies.BoozAllen);
+        var client = OwnedBoozAllen();
+        var sec = Sec(IndexPage("miller-industries-10k-0001104659-26-023486"), BoozAllenList);
+        var clock = new Clock(Start);
+        await ImportYear(options, client, clock, sec);
+        await Service(options, client, clock, sec).Import(CancellationToken.None);
+
+        await Service(options, client, clock, sec, scopes => new UnloadableLists(scopes, sec))
+            .Import(CancellationToken.None);
+
+        using var context = NewContext(options);
+        context
+            .Set<GovernmentSubcontractParty>()
+            .AsNoTracking()
+            .Single(p => p.Uei == BoozAllen)
+            .Match.Should()
+            .Be(GovernmentSubcontractPartyMatch.ListedSubsidiary);
+    }
+
+    private sealed class UnloadableLists(IServiceScopeFactory scopes, ISecEdgarClient sec)
+        : SubsidiaryListCapture(scopes, sec)
+    {
+        public override Task<Dictionary<Guid, SubsidiaryList>> Load(
+            DateTime now,
+            CancellationToken cancellationToken
+        ) => throw new InvalidOperationException("The owner lists table is not there");
+    }
+
+    [Fact]
     public async Task A_report_without_a_list_leaves_the_owner_link_unconfirmed_and_is_not_asked_for_again()
     {
         var options = NewDbOptions();
@@ -913,7 +946,8 @@ public class GovernmentSubcontractsImportServiceTests
         DbContextOptions<EquiblesFinancialDbContext> options,
         IUsaSpendingClient client,
         TimeProvider clock,
-        ISecEdgarClient sec = null
+        ISecEdgarClient sec = null,
+        Func<IServiceScopeFactory, SubsidiaryListCapture> capture = null
     )
     {
         var scopes = ScopeFactory(options);
@@ -924,7 +958,7 @@ public class GovernmentSubcontractsImportServiceTests
             new ErrorReporter(scopes, NullLogger<ErrorReporter>.Instance),
             clock,
             NullLogger<GovernmentSubcontractsImportService>.Instance,
-            sec == null ? null : new SubsidiaryListCapture(scopes, sec)
+            capture?.Invoke(scopes) ?? (sec == null ? null : new SubsidiaryListCapture(scopes, sec))
         )
         {
             ProfilePause = TimeSpan.Zero,

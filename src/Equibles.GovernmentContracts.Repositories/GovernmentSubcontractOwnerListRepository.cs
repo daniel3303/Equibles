@@ -3,7 +3,8 @@ using Equibles.GovernmentContracts.Data.Models;
 
 namespace Equibles.GovernmentContracts.Repositories;
 
-public class GovernmentSubcontractOwnerListRepository : BaseRepository<GovernmentSubcontractOwnerList>
+public class GovernmentSubcontractOwnerListRepository
+    : BaseRepository<GovernmentSubcontractOwnerList>
 {
     public GovernmentSubcontractOwnerListRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
