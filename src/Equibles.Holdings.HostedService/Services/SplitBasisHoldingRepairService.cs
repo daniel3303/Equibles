@@ -44,6 +44,10 @@ public class SplitBasisHoldingRepairService
 
     private const int SplitPageSize = 250;
 
+    // Splits whose candidates one statement reads. One read per split was about 12,000 round trips a sweep, and the
+    // sweep reruns at every worker start; a group stays small so reading past the batch cap costs little.
+    internal const int SplitsPerCandidateRead = 16;
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IStockPriceProvider _stockPriceProvider;
     private readonly ILogger<SplitBasisHoldingRepairService> _logger;
@@ -79,6 +83,26 @@ public class SplitBasisHoldingRepairService
                 EffectiveDate = split.EffectiveDate,
             })
             .Take(pageSize);
+
+    // The candidates of several splits in one statement, each split's own query joined by UNION ALL; a position two splits
+    // straddle comes back once for each.
+    internal static IQueryable<InstitutionalHolding> BuildCandidateQuery(
+        EquiblesFinancialDbContext dbContext,
+        IReadOnlyList<SplitWindow> splits
+    ) =>
+        splits
+            .Select(split =>
+                BuildCandidateQuery(dbContext, split.EquityIssuerId, split.EffectiveDate)
+            )
+            .Aggregate(Queryable.Concat);
+
+    // Whether a position read for a group of splits is one of this split's candidates: the part of
+    // BuildCandidateQuery that differs between splits.
+    internal static bool IsCandidateOf(InstitutionalHolding holding, SplitWindow split) =>
+        holding.EquityIssuerId == split.EquityIssuerId
+        && holding.ReportDate >= split.EffectiveDate.AddDays(-CandidateWindowDays)
+        && holding.ReportDate < split.EffectiveDate
+        && holding.FilingDate >= split.EffectiveDate;
 
     internal static IQueryable<InstitutionalHolding> BuildCandidateQuery(
         EquiblesFinancialDbContext dbContext,
@@ -147,19 +171,18 @@ public class SplitBasisHoldingRepairService
             .ToListAsync(cancellationToken);
         var candidates = new Dictionary<Guid, InstitutionalHolding>();
         var walked = 0;
-        foreach (var split in splits)
+        foreach (var group in splits.Chunk(SplitsPerCandidateRead))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            foreach (
-                var holding in await BuildCandidateQuery(
-                        dbContext,
-                        split.EquityIssuerId,
-                        split.EffectiveDate
-                    )
-                    .ToListAsync(cancellationToken)
-            )
-                candidates.TryAdd(holding.Id, holding);
-            walked++;
+            var read = await BuildCandidateQuery(dbContext, group).ToListAsync(cancellationToken);
+            foreach (var split in group)
+            {
+                foreach (var holding in read.Where(holding => IsCandidateOf(holding, split)))
+                    candidates.TryAdd(holding.Id, holding);
+                walked++;
+                if (candidates.Count >= MaxCandidatesPerBatch)
+                    break;
+            }
             if (candidates.Count >= MaxCandidatesPerBatch)
                 break;
         }

@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data.Models;
@@ -8,6 +9,7 @@ using Equibles.Holdings.HostedService.Services;
 using Equibles.IntegrationTests.Helpers;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
@@ -370,6 +372,67 @@ public class SplitBasisHoldingRepairServiceTests : IAsyncLifetime
         var rows = await Reload();
         rows[lateCount.Id].Shares.Should().Be(542_974);
         rows[lateValue.Id].FiledValue.Should().Be(1_159_640_600);
+    }
+
+    // The sweep reruns at every worker start, and one candidate read per split was about 12,000 round trips. A group of
+    // splits is read in one statement, and a split's candidates are still found when it sits in a later group.
+    [Fact]
+    public async Task Repair_ReadsTheCandidatesOfAGroupOfSplitsInOneStatement()
+    {
+        var (lateCount, lateValue, _) = await SeedBroadcomQuarter(
+            splitId: Guid.Parse("ffffffff-ffff-ffff-ffff-ffffffffffff")
+        );
+        await SeedSplitsWithoutPositions(SplitBasisHoldingRepairService.SplitsPerCandidateRead + 4);
+        var reads = new CandidateReadCounter();
+        var scopeFactory = Substitute.For<IServiceScopeFactory>();
+        scopeFactory
+            .CreateScope()
+            .Returns(_ =>
+            {
+                var context = _fixture.CreateDbContext(options => options.AddInterceptors(reads));
+                _contexts.Add(context);
+                var sp = Substitute.For<IServiceProvider>();
+                sp.GetService(typeof(EquiblesFinancialDbContext)).Returns(context);
+                var scope = Substitute.For<IServiceScope>();
+                scope.ServiceProvider.Returns(sp);
+                return scope;
+            });
+        var service = new SplitBasisHoldingRepairService(
+            scopeFactory,
+            _priceProvider,
+            Substitute.For<ILogger<SplitBasisHoldingRepairService>>()
+        );
+
+        var corrected = await service.Repair(CancellationToken.None);
+
+        corrected.Should().Be(2);
+        reads
+            .Count.Should()
+            .Be(2, "21 splits make two groups, so two candidate reads instead of 21");
+        var rows = await Reload();
+        rows[lateCount.Id].Shares.Should().Be(542_974);
+        rows[lateValue.Id].FiledValue.Should().Be(1_159_640_600);
+    }
+
+    // Counts the statements that read split candidates: only that query bounds the filing date from below.
+    private sealed class CandidateReadCounter : DbCommandInterceptor
+    {
+        public int Count { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                command.CommandText.Contains("FROM \"InstitutionalHolding\"")
+                && command.CommandText.Contains("\"FilingDate\" >= ")
+            )
+                Count++;
+            return ValueTask.FromResult(result);
+        }
     }
 
     // An earlier release rebased a 7-share Broadcom position filed after the 10:1 split to one
