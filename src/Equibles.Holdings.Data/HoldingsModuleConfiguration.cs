@@ -7,6 +7,10 @@ namespace Equibles.Holdings.Data;
 
 public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
 {
+    // The stock shell's recent-filing badge; named here for the migration that builds it and the
+    // plan test that proves the planner reads it.
+    public const string FilingActivityIndex = "IX_InstitutionalHolding_FilingActivity";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
         builder
@@ -118,6 +122,25 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
             .Entity<InstitutionalHolding>()
             .HasIndex(h => new { h.EquityIssuerId, h.FilingDate })
             .IncludeProperties(h => new { h.AccessionNumber, h.InstitutionalHolderId })
+            .IsCreatedConcurrently();
+
+        // The same key, carrying the badge's filters too: the index above leaves FilingType and
+        // ListedTicker on the heap, so a secondary listing's badge (ListedTicker = @ticker) was
+        // served by the unique key instead, whose issuer, FilingType and ListedTicker columns match
+        // that filter, and read every position the listing ever had to keep the recent window; a
+        // primary listing's badge visited the heap for each row of the window. With both columns
+        // here, each badge reads its issuer's recent window index-only.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(h => new { h.EquityIssuerId, h.FilingDate }, FilingActivityIndex)
+            .HasDatabaseName(FilingActivityIndex)
+            .IncludeProperties(h => new
+            {
+                h.AccessionNumber,
+                h.InstitutionalHolderId,
+                h.FilingType,
+                h.ListedTicker,
+            })
             .IsCreatedConcurrently();
 
         // Covering index for the per-holder portfolio rollups on the holder page
