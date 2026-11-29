@@ -469,10 +469,8 @@ public class McpModuleToolDiscoveryTests
                     "GetStockPrices",
                     "GetLatestClosingPrices",
                     "GetDividendHistory",
-                    "GetStochasticOscillator",
-                    "GetAverageTrueRange",
-                    "GetOnBalanceVolume",
-                    "GetBollingerBands",
+                    "GetTechnicalIndicators",
+                    "ListTechnicalIndicators",
                 }
             },
         };

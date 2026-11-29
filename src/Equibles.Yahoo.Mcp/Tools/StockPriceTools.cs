@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using System.Text;
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -18,6 +19,7 @@ using Equibles.Yahoo.Data.Prices;
 using Equibles.Yahoo.Mcp.Captures;
 using Equibles.Yahoo.Mcp.Contracts;
 using Equibles.Yahoo.Repositories;
+using Equibles.Yahoo.Repositories.Technicals;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -604,372 +606,228 @@ public class StockPriceTools
         GetLatestClosingPrices(tickers?.Split(',', StringSplitOptions.TrimEntries));
 
     [McpServerTool(
-        Name = "GetStochasticOscillator",
-        Title = "Stochastic Oscillator",
+        Name = "GetTechnicalIndicators",
+        Title = "Technical Indicators",
         ReadOnly = true
     )]
     [Description(
-        "Stochastic Oscillator (%K and %D) for a stock. %K measures the close relative to "
-            + "the high/low range over the lookback window; %D is the smoothed signal line "
-            + "(simple moving average of %K). Useful for spotting overbought (>80) and "
-            + "oversold (<20) conditions. The lookback window is warmed up on price history "
-            + "fetched before startDate, so values do not depend on the requested range's left edge."
+        "Technical indicators for one stock or ETF, several in one call, in one table aligned by date, newest first. "
+            + "Pass indicators as ids with optional parameters in parentheses, positional or named: "
+            + "trend sma(50), ema(20), macd(12,26,9); momentum rsi(14), stoch(14,3); volatility bbands(20,2), atr(14); volume obv. "
+            + "Omitted parameters take their defaults; ListTechnicalIndicators lists every id with its parameters, bounds and columns. "
+            + "At most 10 indicators and 16 columns a call. Each indicator warms up on price history before startDate, "
+            + "so a value does not depend on the range's left edge or on the other indicators asked for; OBV starts at 0 "
+            + "on the range's first day. A value whose look-back reaches across a stock split is left out. "
+            + "maxResults=1 gives only the latest values."
     )]
-    public Task<string> GetStochasticOscillator(
+    public Task<string> GetTechnicalIndicators(
         [Description(
             "Stock ticker symbol (e.g., AAPL, MSFT). Class shares use a dash (BRK-B); the dot form (BRK.B) is also accepted. "
                 + "A listing on another exchange is MIC:TICKER (XPAR:AIR)."
         )]
             string ticker,
+        [Description(
+            "The indicators, as a list such as [\"rsi\", \"sma(50)\", \"sma(200)\", \"macd\"] or one comma-separated string such as \"rsi, sma(50), bbands(period=20,stdDev=2)\"."
+        )]
+            JsonElement indicators,
         [Description("Start date in YYYY-MM-DD format (defaults to 6 months ago)")]
             string startDate = null,
         [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
             string endDate = null,
-        [Description("Lookback window for %K (default: 14)")] int kPeriod = 14,
-        [Description("Smoothing window for %D (default: 3)")] int dPeriod = 3,
         [Description(
-            "Maximum number of records to return (default: 60, max: 500); the newest rows are kept and listed newest first."
+            "Maximum number of days to return (default: 60, max: 500); the newest days are kept and listed newest first."
         )]
             int maxResults = 60
+    ) => GetTechnicalIndicators(ticker, IndicatorItems(indicators), startDate, endDate, maxResults);
+
+    public Task<string> GetTechnicalIndicators(
+        string ticker,
+        string indicators,
+        string startDate = null,
+        string endDate = null,
+        int maxResults = 60
+    ) => GetTechnicalIndicators(ticker, [indicators], startDate, endDate, maxResults);
+
+    private Task<string> GetTechnicalIndicators(
+        string ticker,
+        IReadOnlyList<string> indicators,
+        string startDate,
+        string endDate,
+        int maxResults
     )
     {
         return _runner.Execute(
             async () =>
             {
-                if (kPeriod < 2 || dPeriod < 1)
-                    return "kPeriod must be at least 2 and dPeriod at least 1.";
+                if (indicators == null)
+                    return "indicators must be a list of ids or one comma-separated string, such as \"rsi, sma(50)\".";
+                var (requests, parseError) = TechnicalIndicatorParser.Parse(indicators);
+                if (parseError != null)
+                    return parseError;
 
                 maxResults = McpLimit.Clamp(maxResults);
 
-                // %K needs kPeriod bars and %D another dPeriod - 1 %K values, so this many
-                // extra bars before startDate make the first in-range row fully computable.
                 var (listing, records, renderFrom, holdNote, error) =
                     await LoadAscendingPriceWindow(
                         ticker,
                         startDate,
                         endDate,
-                        warmupBars: kPeriod + dPeriod - 2
+                        TechnicalIndicatorCalculator.WarmupBars(requests)
                     );
                 if (error != null)
                     return error;
 
-                var (highs, lows, closes) = ExtractHighLowClose(records);
-                var (k, d) = TechnicalIndicatorService.ComputeStochastic(
-                    highs,
-                    lows,
-                    closes,
-                    kPeriod,
-                    dPeriod
-                );
-                RecordIndicator(
+                var splitBoundary = await IndicatorSplitBoundary(
                     listing,
-                    StockIndicatorKind.StochasticOscillator,
-                    $"%K={kPeriod}, %D={dPeriod}",
+                    records[0].Date,
+                    records[^1].Date
+                );
+                var results = TechnicalIndicatorCalculator.Compute(
+                    requests,
                     records,
                     renderFrom,
-                    maxResults,
-                    holdNote,
-                    kPeriod + dPeriod - 1,
-                    ("%K", k),
-                    ("%D", d)
+                    splitBoundary
                 );
+                RecordIndicators(listing, results, records, renderFrom, maxResults, holdNote);
+
+                var columns = results
+                    .SelectMany(result =>
+                        result.Request.Definition.Outputs.Select(
+                            (output, line) => (result, output, line)
+                        )
+                    )
+                    .ToList();
+                var header =
+                    "| Date | Close | "
+                    + string.Join(
+                        " | ",
+                        columns.Select(column => column.result.Request.ColumnLabel(column.output))
+                    )
+                    + " |";
+                var separator = "|------|-------|" + string.Concat(columns.Select(_ => "----|"));
+
+                var notes = new List<string>
+                {
+                    "_'—' marks a value whose window lacks enough earlier price history._",
+                };
+                if (columns.Any(column => column.output.Unit == TechnicalIndicatorUnit.Price))
+                    notes.Add(
+                        "_Moving averages, bands, MACD and ATR are in the stock's price units (USD for a US listing, otherwise the unit named in the title)._"
+                    );
+                if (results.Any(result => result.Request.Definition.Anchored))
+                    notes.Add(
+                        $"_OBV is anchored at 0 on {records[renderFrom].Date:yyyy-MM-dd} (the first day of the range); its level shifts with startDate, so compare slopes, not levels._"
+                    );
+                if (results.Any(result => result.SplitCut) && splitBoundary is { } split)
+                    notes.Add(
+                        $"_Values that reach back across the {split:yyyy-MM-dd} split are left out: stored prices on its two sides may sit on different bases._"
+                    );
 
                 return RenderNewestFirst(
-                    $"Stochastic Oscillator (%K={kPeriod}, %D={dPeriod}) for {ListingTitle(listing)}:",
-                    "| Date | Close | %K | %D |",
-                    "|------|-------|----|----|",
+                    $"Technical indicators for {ListingTitle(listing)}: {string.Join(", ", results.Select(result => result.Request.Label))}",
+                    header,
+                    separator,
                     records.Count,
                     renderFrom,
                     maxResults,
                     i =>
-                    {
-                        var kCell = McpFormat.OrDash(k[i], "F2");
-                        var dCell = McpFormat.OrDash(d[i], "F2");
-                        return $"| {DateAndCloseCells(records[i])} | {kCell} | {dCell} |";
-                    },
-                    "_'—' marks rows with too little prior price history to fill the lookback window._",
+                        $"| {DateAndCloseCells(records[i])} | "
+                        + string.Join(
+                            " | ",
+                            columns.Select(column =>
+                                Cell(column.output, column.result.Values[column.line][i])
+                            )
+                        )
+                        + " |",
+                    string.Join(Environment.NewLine, notes),
                     holdNote
                 );
             },
-            "GetStochasticOscillator",
+            "GetTechnicalIndicators",
             $"ticker: {ticker}"
         );
     }
 
     [McpServerTool(
-        Name = "GetAverageTrueRange",
-        Title = "Average True Range (ATR)",
+        Name = "ListTechnicalIndicators",
+        Title = "List Technical Indicators",
         ReadOnly = true
     )]
     [Description(
-        "Average True Range (ATR) for a stock. Wilder's volatility measure built from "
-            + "the True Range (max of high-low, |high-prev_close|, |low-prev_close|) and "
-            + "smoothed recursively. Higher ATR means wider daily moves; commonly used "
-            + "for position sizing and stop placement. ATR is denominated in the stock's "
-            + "price units (USD for a US listing, the listing's own quote unit otherwise). The "
-            + "smoothing is warmed up on price history fetched before "
-            + "startDate, so values do not depend on the requested range's left edge."
+        "Lists every technical indicator GetTechnicalIndicators serves: its id, family, parameters with bounds and defaults, the columns it prints and how to read it."
     )]
-    public Task<string> GetAverageTrueRange(
-        [Description(
-            "Stock ticker symbol (e.g., AAPL, MSFT). Class shares use a dash (BRK-B); the dot form (BRK.B) is also accepted. "
-                + "A listing on another exchange is MIC:TICKER (XPAR:AIR)."
-        )]
-            string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 6 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
-        [Description("Smoothing window (default: 14)")] int period = 14,
-        [Description(
-            "Maximum number of records to return (default: 60, max: 500); the newest rows are kept and listed newest first."
-        )]
-            int maxResults = 60
-    )
+    public string ListTechnicalIndicators()
     {
-        return _runner.Execute(
-            async () =>
-            {
-                if (period < 2)
-                    return "period must be at least 2.";
-
-                maxResults = McpLimit.Clamp(maxResults);
-
-                // Wilder smoothing is recursive, so the seed's influence decays rather than
-                // ends: two extra periods of pre-range bars push the seed far enough back
-                // that in-range values no longer depend on where the caller put startDate.
-                var (listing, records, renderFrom, holdNote, error) =
-                    await LoadAscendingPriceWindow(
-                        ticker,
-                        startDate,
-                        endDate,
-                        warmupBars: period * 2
-                    );
-                if (error != null)
-                    return error;
-
-                var (highs, lows, closes) = ExtractHighLowClose(records);
-                var atr = TechnicalIndicatorService.ComputeAtr(highs, lows, closes, period);
-                RecordIndicator(
-                    listing,
-                    StockIndicatorKind.AverageTrueRange,
-                    $"period={period}",
-                    records,
-                    renderFrom,
-                    maxResults,
-                    holdNote,
-                    // Wilder smoothing never forgets: every value carries part of every bar loaded before it.
-                    records.Count,
-                    ("ATR", atr)
-                );
-
-                return RenderNewestFirst(
-                    $"Average True Range (period={period}) for {ListingTitle(listing)}:",
-                    "| Date | Close | ATR |",
-                    "|------|-------|-----|",
-                    records.Count,
-                    renderFrom,
-                    maxResults,
-                    i =>
-                    {
-                        var atrCell = McpFormat.OrDash(atr[i], "F4");
-                        return $"| {DateAndCloseCells(records[i])} | {atrCell} |";
-                    },
-                    "_ATR is in the stock's price units (USD for a US listing, otherwise the unit named in the title). '—' marks rows with too little prior price history to fill the smoothing window._",
-                    holdNote
-                );
-            },
-            "GetAverageTrueRange",
-            $"ticker: {ticker}"
+        var result = StartTable(
+            "Technical indicators for GetTechnicalIndicators:",
+            "| Id | Indicator | Family | Parameters | Columns | Reading |",
+            "|----|-----------|--------|------------|---------|---------|"
         );
+        foreach (var definition in TechnicalIndicatorCatalog.All)
+        {
+            var parameters =
+                definition.Parameters.Count == 0
+                    ? "none"
+                    : TechnicalIndicatorParser.Describe(definition);
+            var columns = string.Join(", ", definition.Outputs.Select(output => output.Label));
+            result.AppendLine(
+                $"| {definition.Id} | {definition.Name} | {definition.Family} | {parameters} | {columns} | {definition.Reading} |"
+            );
+        }
+        result.AppendLine();
+        result.AppendLine(
+            "_Write an indicator as its id with optional parameters, positional or named: sma(50), macd(12,26,9), bbands(period=20,stdDev=2)._"
+        );
+        return result.ToString();
     }
 
-    [McpServerTool(Name = "GetOnBalanceVolume", Title = "On-Balance Volume (OBV)", ReadOnly = true)]
-    [Description(
-        "On-Balance Volume (OBV) for a stock. Running cumulative volume that adds the "
-            + "bar's volume on up-closes, subtracts on down-closes, and stays flat on "
-            + "equal closes. Useful for confirming or diverging from price trends with "
-            + "volume flow. OBV is anchored at 0 on the first bar of the requested range, "
-            + "so absolute values shift with startDate and are not comparable across calls "
-            + "- read the slope and divergences, not the level."
-    )]
-    public Task<string> GetOnBalanceVolume(
-        [Description(
-            "Stock ticker symbol (e.g., AAPL, MSFT). Class shares use a dash (BRK-B); the dot form (BRK.B) is also accepted. "
-                + "A listing on another exchange is MIC:TICKER (XPAR:AIR)."
-        )]
-            string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 6 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
-        [Description(
-            "Maximum number of records to return (default: 60, max: 500); the newest rows are kept and listed newest first."
-        )]
-            int maxResults = 60
+    // Some clients send the list as one string, others as an array of strings.
+    private static IReadOnlyList<string> IndicatorItems(JsonElement indicators) =>
+        indicators.ValueKind switch
+        {
+            JsonValueKind.String => [indicators.GetString()],
+            JsonValueKind.Array
+                when indicators
+                    .EnumerateArray()
+                    .All(item => item.ValueKind == JsonValueKind.String) => indicators
+                .EnumerateArray()
+                .Select(item => item.GetString())
+                .ToList(),
+            _ => null,
+        };
+
+    private static string Cell(TechnicalIndicatorOutput output, decimal? value) =>
+        value is not { } number ? "—"
+        : output.Unit == TechnicalIndicatorUnit.Shares ? McpFormat.WholeNumber((long)number)
+        : output.Decimals is { } decimals ? McpFormat.Invariant(number, $"F{decimals}")
+        : McpFormat.Price(number);
+
+    // The latest captured split inside the read that the raw series cannot cross, chosen as the price chart
+    // chooses it: a US series crosses only its own splits the history confirms restated; a venue series none.
+    private async Task<DateOnly?> IndicatorSplitBoundary(
+        PricedListing listing,
+        DateOnly first,
+        DateOnly last
     )
     {
-        return _runner.Execute(
-            async () =>
-            {
-                maxResults = McpLimit.Clamp(maxResults);
-
-                // No warm-up: OBV is a running sum with no lookback window, and the tool
-                // contract deliberately anchors it at 0 on the range's first bar.
-                var (listing, records, _, holdNote, error) = await LoadAscendingPriceWindow(
-                    ticker,
-                    startDate,
-                    endDate,
-                    warmupBars: 0
-                );
-                if (error != null)
-                    return error;
-
-                var closes = records.Select(p => p.Close).ToList();
-                var volumes = records.Select(p => p.Volume).ToList();
-                var obv = TechnicalIndicatorService.ComputeObv(closes, volumes);
-                RecordIndicator(
-                    listing,
-                    StockIndicatorKind.OnBalanceVolume,
-                    $"anchored at 0 on {records[0].Date:yyyy-MM-dd}",
-                    records,
-                    0,
-                    maxResults,
-                    holdNote,
-                    // A day's step reads the close before it.
-                    2,
-                    ("OBV", obv.Select(value => (decimal?)value).ToList())
-                );
-
-                return RenderNewestFirst(
-                    $"On-Balance Volume for {ListingTitle(listing)}:",
-                    "| Date | Close | Volume | OBV |",
-                    "|------|-------|--------|-----|",
-                    records.Count,
-                    renderFrom: 0,
-                    maxResults,
-                    i =>
-                        $"| {DateAndCloseCells(records[i])} | {McpFormat.WholeNumber(records[i].Volume)} | {McpFormat.WholeNumber(obv[i])} |",
-                    $"_OBV is anchored at 0 on {records[0].Date:yyyy-MM-dd} (the first bar of the requested range); absolute values shift with startDate, so compare slopes, not levels._",
-                    holdNote
-                );
-            },
-            "GetOnBalanceVolume",
-            $"ticker: {ticker}"
-        );
-    }
-
-    [McpServerTool(Name = "GetBollingerBands", Title = "Bollinger Bands", ReadOnly = true)]
-    [Description(
-        "Bollinger Bands for a stock. A middle band (simple moving average of close) with "
-            + "upper and lower bands set a number of standard deviations above and below it. "
-            + "Bands widen when volatility rises and contract when it falls; price touching "
-            + "the upper/lower band is a common overbought/oversold cue. Includes %B "
-            + "((close-lower)/(upper-lower)) and bandwidth ((upper-lower)/middle) columns. "
-            + "The moving-average window is warmed up on price history fetched before "
-            + "startDate, so values do not depend on the requested range's left edge."
-    )]
-    public Task<string> GetBollingerBands(
-        [Description(
-            "Stock ticker symbol (e.g., AAPL, MSFT). Class shares use a dash (BRK-B); the dot form (BRK.B) is also accepted. "
-                + "A listing on another exchange is MIC:TICKER (XPAR:AIR)."
-        )]
-            string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 6 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
-        [Description("Moving-average window (default: 20)")] int period = 20,
-        [Description("Standard deviations for the upper/lower bands (default: 2)")]
-            decimal stdDev = 2m,
-        [Description(
-            "Maximum number of records to return (default: 60, max: 500); the newest rows are kept and listed newest first."
-        )]
-            int maxResults = 60
-    )
-    {
-        return _runner.Execute(
-            async () =>
-            {
-                if (period < 2)
-                    return "period must be at least 2.";
-                if (stdDev <= 0)
-                    return "stdDev must be greater than 0.";
-
-                maxResults = McpLimit.Clamp(maxResults);
-
-                // The SMA window is exactly period bars, so period - 1 extra bars before
-                // startDate make the first in-range row fully computable.
-                var (listing, records, renderFrom, holdNote, error) =
-                    await LoadAscendingPriceWindow(
-                        ticker,
-                        startDate,
-                        endDate,
-                        warmupBars: period - 1
-                    );
-                if (error != null)
-                    return error;
-
-                var closes = records.Select(p => p.Close).ToList();
-                var (middle, upper, lower) = TechnicalIndicatorService.ComputeBollingerBands(
-                    closes,
-                    period,
-                    stdDev
-                );
-                RecordIndicator(
-                    listing,
-                    StockIndicatorKind.BollingerBands,
-                    $"period={period}, stdDev={McpFormat.Invariant(stdDev, "0.#")}",
-                    records,
-                    renderFrom,
-                    maxResults,
-                    holdNote,
-                    period,
-                    ("Lower", lower),
-                    ("Middle", middle),
-                    ("Upper", upper)
-                );
-
-                return RenderNewestFirst(
-                    $"Bollinger Bands (period={period}, stdDev={McpFormat.Invariant(stdDev, "0.#")}) for {ListingTitle(listing)}:",
-                    "| Date | Close | Lower | Middle | Upper | %B | Bandwidth |",
-                    "|------|-------|-------|--------|-------|----|-----------|",
-                    records.Count,
-                    renderFrom,
-                    maxResults,
-                    i =>
-                    {
-                        var lowerCell = McpFormat.PriceOrDash(lower[i]);
-                        var middleCell = McpFormat.PriceOrDash(middle[i]);
-                        var upperCell = McpFormat.PriceOrDash(upper[i]);
-                        var percentB = PercentB(closes[i], upper[i], lower[i]);
-                        var bandwidth = Bandwidth(middle[i], upper[i], lower[i]);
-                        return $"| {DateAndCloseCells(records[i])} | {lowerCell} | {middleCell} | {upperCell} | {McpFormat.OrDash(percentB, "F2")} | {McpFormat.OrDash(bandwidth, "F4")} |";
-                    },
-                    "_'—' marks rows with too little prior price history to fill the moving-average window._",
-                    holdNote
-                );
-            },
-            "GetBollingerBands",
-            $"ticker: {ticker}"
-        );
-    }
-
-    // %B = (close - lower) / (upper - lower). Null while the band window is still filling
-    // or when the bands collapse to a zero-width range (flat prices).
-    private static decimal? PercentB(decimal close, decimal? upper, decimal? lower)
-    {
-        if (upper == null || lower == null || upper == lower)
+        if (first >= last)
             return null;
-        return Math.Round((close - lower.Value) / (upper.Value - lower.Value), 4);
-    }
-
-    // Bandwidth = (upper - lower) / middle. Null while the band window is still filling.
-    private static decimal? Bandwidth(decimal? middle, decimal? upper, decimal? lower)
-    {
-        if (middle == null || middle.Value == 0 || upper == null || lower == null)
-            return null;
-        return Math.Round((upper.Value - lower.Value) / middle.Value, 4);
+        var splits = await _stockSplitRepository
+            .GetByStock(listing.Stock.Id)
+            .Where(split => split.EffectiveDate > first && split.EffectiveDate <= last)
+            .ToListAsync();
+        var applicable =
+            listing.Venue == null
+                ? CertifiedSplitBasis.RemainingBoundaries(
+                    PriceSeriesSplitScope.ForPriceComparison(splits, listing.PriceTicker),
+                    listing.PriceTicker
+                )
+                : splits
+                    .Where(split =>
+                        split.EquityListingId == listing.Venue.Id || split.EquityListingId == null
+                    )
+                    .ToList();
+        return ComparablePriceWindow.Resolve(first, last, applicable).SplitBoundaryDate;
     }
 
     private static StockPriceCaptureListing CaptureListing(PricedListing listing) =>
@@ -1002,40 +860,53 @@ public class StockPriceTools
             false
         );
 
-    // Records the rows an indicator table prints, oldest first: the table walks newest first from the last
-    // record down to renderFrom, and stops after maxResults rows.
-    private static void RecordIndicator(
+    // Records the rows the indicator table prints, oldest first: the table walks newest first from the last record
+    // down to renderFrom and stops after maxResults rows. Each indicator keeps the bars before the first printed row
+    // that its first values read, so a reader can tell which values a split inside that window reaches.
+    private static void RecordIndicators(
         PricedListing listing,
-        StockIndicatorKind kind,
-        string parameters,
+        IReadOnlyList<TechnicalIndicatorResult> results,
         List<EquityDailyStockPrice> records,
         int renderFrom,
         int maxResults,
-        string holdNote,
-        int readsBack,
-        params (string Name, IReadOnlyList<decimal?> Values)[] lines
+        string holdNote
     )
     {
         var first = Math.Max(renderFrom, records.Count - maxResults);
-        var warmupFrom = Math.Max(0, first - (readsBack - 1));
         McpResultCapture.Record(
             new StockIndicatorCapture(
                 CaptureListing(listing),
-                kind,
-                parameters,
-                lines.Select(line => line.Name).ToList(),
                 records.Skip(first).Select(DailyBar).ToList(),
-                lines
-                    .Select(line => (IReadOnlyList<decimal?>)line.Values.Skip(first).ToList())
+                results
+                    .Select(result =>
+                    {
+                        var warmupFrom = Math.Max(
+                            result.SliceStart,
+                            first - (result.ReadsBack - 1)
+                        );
+                        return new StockIndicatorCaptureSeries(
+                            result.Request.Definition.Id,
+                            result.Request.Label,
+                            result.Request.ParameterText,
+                            result
+                                .Request.Definition.Outputs.Select(output => output.Label)
+                                .ToList(),
+                            result
+                                .Values.Select(line =>
+                                    (IReadOnlyList<decimal?>)line.Skip(first).ToList()
+                                )
+                                .ToList(),
+                            result.ReadsBack,
+                            records
+                                .Skip(warmupFrom)
+                                .Take(Math.Max(0, first - warmupFrom))
+                                .Select(price => price.Date)
+                                .ToList()
+                        );
+                    })
                     .ToList(),
                 records.Count - renderFrom,
-                holdNote,
-                readsBack,
-                records
-                    .Skip(warmupFrom)
-                    .Take(first - warmupFrom)
-                    .Select(price => price.Date)
-                    .ToList()
+                holdNote
             )
         );
     }
@@ -1511,19 +1382,7 @@ public class StockPriceTools
     private static string PlaceholderRow(string ticker, string status) =>
         $"| {ticker} | — | {status} | — | — | — | — | — | — | — |";
 
-    // Leading "Date | Close" cells shared by every technical-indicator table row;
-    // keeps the date format and close precision in sync across the four tables.
+    // Leading "Date | Close" cells of every technical-indicator row.
     private static string DateAndCloseCells(EquityDailyStockPrice record) =>
         $"{record.Date:yyyy-MM-dd} | {McpFormat.Price(record.Close)}";
-
-    private static (
-        List<decimal> Highs,
-        List<decimal> Lows,
-        List<decimal> Closes
-    ) ExtractHighLowClose(List<EquityDailyStockPrice> records) =>
-        (
-            records.Select(p => p.High).ToList(),
-            records.Select(p => p.Low).ToList(),
-            records.Select(p => p.Close).ToList()
-        );
 }
