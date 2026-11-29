@@ -144,6 +144,22 @@ public class SharesOutstandingProviderSplitRestatementTests
     }
 
     [Fact]
+    public async Task FiledCount_IsNotRestatedAcrossALaterSplit()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Stock();
+        var concept = CoverPageConcept();
+        db.AddRange(stock, concept);
+        db.Add(Fact(stock, concept, 515_818_978m, Today.AddDays(-12), Today.AddDays(-17)));
+        db.Add(Split(stock, Today.AddDays(-4), 1m, 30m, "BYND"));
+        await db.SaveChangesAsync();
+
+        var shares = await NewProvider(db).GetFiledSharesOutstanding(stock);
+
+        shares.Should().Be(515_818_978);
+    }
+
+    [Fact]
     public async Task ARatioTheIssuersCountsContradict_DoesNotRestateTheCount()
     {
         await using var db = NewDb();

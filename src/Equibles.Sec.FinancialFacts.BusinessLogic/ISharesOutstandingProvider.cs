@@ -54,6 +54,17 @@ public interface ISharesOutstandingProvider
     );
 
     /// <summary>
+    /// The count behind <see cref="GetCurrentSharesOutstanding"/> as its filing states it, with
+    /// no restatement onto today's split basis. A split recorded for a depositary listing is as a
+    /// rule a change of its deposit ratio, which moves the receipt's price and none of the shares
+    /// behind it, so a caller that reads the count as underlying shares asks for this one.
+    /// </summary>
+    Task<long?> GetFiledSharesOutstanding(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// True when the fact backing <see cref="GetCurrentSharesOutstanding"/> — the latest
     /// consolidated cover-page fact or the latest per-class filing, whichever wins the pick —
     /// comes from a foreign-private-issuer annual form (20-F or 40-F). Such issuers report the

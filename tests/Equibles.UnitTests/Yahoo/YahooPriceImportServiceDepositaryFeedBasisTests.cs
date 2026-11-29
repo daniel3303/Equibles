@@ -51,8 +51,13 @@ public class YahooPriceImportServiceDepositaryFeedBasisTests
                 .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
                 .Options;
             var shares = Substitute.For<ISharesOutstandingProvider>();
+            // What a 1-for-30 change of the deposit ratio, recorded as a split, would restate
+            // the count to: out of the feed base's range, which is why the check reads it as filed.
             shares
                 .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+                .Returns(CoverPageShares / 30);
+            shares
+                .GetFiledSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
                 .Returns(CoverPageShares);
             shares
                 .IsForeignPrivateIssuer(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())

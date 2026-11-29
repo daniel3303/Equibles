@@ -3820,9 +3820,6 @@ public class YahooPriceImportService
             stock,
             cancellationToken
         );
-        // Kept for the depositary check below, which reads it as a count of underlying shares
-        // after every guard here has withheld it from the stored pair.
-        var coverPageShares = edgarShares;
 
         // A foreign private issuer (20-F/40-F filer) reports its cover-page count in ordinary
         // shares, a different unit from the US-listed ADR Yahoo prices. Yahoo returns the correct
@@ -3885,15 +3882,20 @@ public class YahooPriceImportService
         // pricing one receipt states a cap inflated by that ratio, and its pair still agrees with
         // the close. The issuer's own count and registered ratio show the scale, so the pair is
         // withheld and any stored one cleared. Nothing is computed from the ratio: a title is
-        // registered once and the ratio changes without it.
+        // registered once and the ratio changes without it. The count is read as filed, because
+        // a split recorded for such a listing is a ratio change that moved no underlying share,
+        // and restating across it would put the count out of reach of this test.
         if (
-            coverPageShares is > 0
+            yahooShareBase > 0
             && ListedSecurityClassifier.TryReadSharesPerReceipt(
                 presented.RegistrationTitle,
                 out var sharesPerReceipt
             )
+            && sharesPerReceipt > 1
+            && await sharesProvider.GetFiledSharesOutstanding(stock, cancellationToken)
+                is { } underlyingShares
             && ShareBasisPlausibility.CountsUnderlyingShares(
-                coverPageShares.Value,
+                underlyingShares,
                 sharesPerReceipt,
                 yahooShareBase
             )
