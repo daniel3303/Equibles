@@ -55,6 +55,11 @@ public class GovernmentSubcontractsImportService : IImporter
     // this many one after another is an outage, and the reading stops.
     internal const int MaxProfileFailuresInARow = 3;
 
+    // Readings saved and decided together. Reading a cycle's parties takes hours and every
+    // deploy restarts the worker, so a restart loses at most this many readings and the
+    // parties read before them are already linked.
+    internal int ProfileBatchSize { get; set; } = 25;
+
     // Ownership moves, so a reading is taken again after this long.
     internal const int ProfileStalenessDays = 180;
 
@@ -106,8 +111,9 @@ public class GovernmentSubcontractsImportService : IImporter
         var now = _timeProvider.GetUtcNow().UtcDateTime;
         // A failing download step must not stop the parties already stored from being read and decided.
         var failure = await AdvanceDownload(now, cancellationToken);
-        var outage = await ReadProfiles(now, cancellationToken);
-        await DecideParties(directory, cancellationToken);
+        // Before another profile is read: a cycle stopped part-way must not hold back a stored reading's link.
+        await DecideParties(directory, null, cancellationToken);
+        var outage = await ReadProfiles(now, directory, cancellationToken);
         // What was read and decided before the failure is saved; the cycle still fails so the worker backs off.
         if (failure != null)
             ExceptionDispatchInfo.Capture(failure).Throw();
@@ -447,7 +453,11 @@ public class GovernmentSubcontractsImportService : IImporter
     /// the failure that stopped the reading when profiles fail one after another, which is an
     /// outage rather than anything about one party.
     /// </summary>
-    private async Task<Exception> ReadProfiles(DateTime now, CancellationToken cancellationToken)
+    private async Task<Exception> ReadProfiles(
+        DateTime now,
+        SubcontractIssuerDirectory directory,
+        CancellationToken cancellationToken
+    )
     {
         using var scope = _scopeFactory.CreateScope();
         var parties =
@@ -464,11 +474,12 @@ public class GovernmentSubcontractsImportService : IImporter
 
         var failedInARow = 0;
         Exception outage = null;
-        var unsaved = 0;
+        var batch = new List<string>();
         foreach (var party in due.Take(ProfilesPerCycle))
         {
             cancellationToken.ThrowIfCancellationRequested();
             await Task.Delay(ProfilePause, _timeProvider, cancellationToken);
+            batch.Add(party.Uei);
             try
             {
                 Record(
@@ -498,15 +509,20 @@ public class GovernmentSubcontractsImportService : IImporter
                 }
             }
 
-            if (++unsaved >= SaveBatchSize)
-            {
-                await parties.SaveChanges();
-                unsaved = 0;
-            }
+            if (batch.Count >= ProfileBatchSize)
+                await SaveBatch();
         }
 
-        await parties.SaveChanges();
+        await SaveBatch();
         return outage;
+
+        async Task SaveBatch()
+        {
+            await parties.SaveChanges();
+            if (batch.Count > 0)
+                await DecideParties(directory, batch, cancellationToken);
+            batch.Clear();
+        }
     }
 
     /// <summary>
@@ -538,12 +554,14 @@ public class GovernmentSubcontractsImportService : IImporter
     }
 
     /// <summary>
-    /// Decides every party with a reading against today's directory and copies a changed
-    /// decision onto the pairs it sits on. Run every cycle: a listing added, renamed or removed
-    /// changes what a stored name resolves to without any report or profile changing.
+    /// Decides the parties with a reading against today's directory and copies a changed
+    /// decision onto the pairs it sits on: the given parties, or every one. Every one is
+    /// decided each cycle: a listing added, renamed or removed changes what a stored name
+    /// resolves to without any report or profile changing.
     /// </summary>
     private async Task DecideParties(
         SubcontractIssuerDirectory directory,
+        IReadOnlyCollection<string> only,
         CancellationToken cancellationToken
     )
     {
@@ -552,11 +570,10 @@ public class GovernmentSubcontractsImportService : IImporter
             scope.ServiceProvider.GetRequiredService<GovernmentSubcontractPartyRepository>();
         var pairs = scope.ServiceProvider.GetRequiredService<GovernmentSubcontractRepository>();
 
-        var read = await parties
-            .GetAll()
-            .AsNoTracking()
-            .Where(party => party.ProfileReadAt != null)
-            .ToListAsync(cancellationToken);
+        var stored = parties.GetAll().AsNoTracking().Where(party => party.ProfileReadAt != null);
+        if (only != null)
+            stored = stored.Where(party => only.Contains(party.Uei));
+        var read = await stored.ToListAsync(cancellationToken);
         var changed = read.Select(party => new
             {
                 Party = party,
@@ -607,10 +624,12 @@ public class GovernmentSubcontractsImportService : IImporter
             await parties.SaveChanges();
         }
 
-        _logger.LogInformation(
-            "Government subcontracts: {Changed} of {Read} parties changed the listed company they name",
-            changed.Count(party => party.Before != party.Decision.IssuerId),
-            read.Count
-        );
+        // Once a cycle, not once for each batch of a reading that takes hours.
+        if (only == null)
+            _logger.LogInformation(
+                "Government subcontracts: {Changed} of {Read} parties changed the listed company they name",
+                changed.Count(party => party.Before != party.Decision.IssuerId),
+                read.Count
+            );
     }
 }

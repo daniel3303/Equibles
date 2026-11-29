@@ -215,6 +215,101 @@ public class GovernmentSubcontractsImportServiceTests
             .OnlyContain(party => party.ProfileReadAt != null, "the reading went on past them");
     }
 
+    // Reading a cycle's parties takes hours and every deploy restarts the worker part-way.
+    [Fact]
+    public async Task A_cycle_stopped_part_way_keeps_the_links_of_the_profiles_it_saved()
+    {
+        var options = NewDbOptions();
+        SeedCompanies(options);
+        var client = Client();
+        // The sixth party's profile is being read when the worker is told to stop.
+        var asked = 0;
+        client
+            .GetRecipientProfileByUei(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+                ++asked < 6
+                    ? Task.FromResult<UsaSpendingRecipientProfile>(null)
+                    : throw new OperationCanceledException()
+            );
+        var clock = new Clock(Start);
+        await Service(options, client, clock).Import(CancellationToken.None);
+        var service = Service(options, client, clock);
+        service.ProfileBatchSize = 2;
+
+        var cycle = () => service.Import(CancellationToken.None);
+
+        await cycle.Should().ThrowAsync<OperationCanceledException>();
+        using var context = NewContext(options);
+        var read = context
+            .Set<GovernmentSubcontractParty>()
+            .AsNoTracking()
+            .Where(party => party.ProfileReadAt != null)
+            .ToList();
+        read.Should().HaveCount(4, "two batches of two were saved; the fifth reading was not");
+        read.Should()
+            .OnlyContain(party =>
+                party.MatchingVersion == SubcontractPartyResolver.MatchingVersion
+            );
+        var linked = read.Where(party => party.EquityIssuerId != null).ToList();
+        linked.Should().NotBeEmpty("only three of the six parties are private");
+        foreach (var party in linked)
+            context
+                .Set<GovernmentSubcontract>()
+                .AsNoTracking()
+                .Where(pair => pair.PrimeUei == party.Uei || pair.SubcontractorUei == party.Uei)
+                .ToList()
+                .Should()
+                .OnlyContain(pair =>
+                    (
+                        pair.PrimeUei == party.Uei
+                            ? pair.PrimeEquityIssuerId
+                            : pair.SubcontractorEquityIssuerId
+                    ) == party.EquityIssuerId
+                );
+    }
+
+    [Fact]
+    public async Task A_reading_stored_by_a_stopped_cycle_is_linked_before_another_profile_is_read()
+    {
+        var options = NewDbOptions();
+        var companies = SeedCompanies(options);
+        var client = Client();
+        client
+            .GetRecipientProfileByUei(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns<Task<UsaSpendingRecipientProfile>>(_ =>
+                throw new OperationCanceledException()
+            );
+        var clock = new Clock(Start);
+        await Service(options, client, clock).Import(CancellationToken.None);
+        var stopped = () => Service(options, client, clock).Import(CancellationToken.None);
+        await stopped.Should().ThrowAsync<OperationCanceledException>();
+        // What a cycle left behind when it stopped between saving a reading and deciding it.
+        using (var seeded = NewContext(options))
+        {
+            seeded
+                .Set<GovernmentSubcontractParty>()
+                .Single(party => party.Uei == Kforce)
+                .ProfileReadAt = Start.UtcDateTime;
+            seeded.SaveChanges();
+        }
+
+        await stopped.Should().ThrowAsync<OperationCanceledException>();
+
+        using var context = NewContext(options);
+        var kforce = context
+            .Set<GovernmentSubcontractParty>()
+            .AsNoTracking()
+            .Single(party => party.Uei == Kforce);
+        kforce.EquityIssuerId.Should().Be(companies.Kforce);
+        kforce.Match.Should().Be(GovernmentSubcontractPartyMatch.OwnName);
+        context
+            .Set<GovernmentSubcontract>()
+            .AsNoTracking()
+            .Single(pair => pair.SubcontractorUei == Kforce)
+            .SubcontractorEquityIssuerId.Should()
+            .Be(companies.Kforce);
+    }
+
     [Fact]
     public async Task Failures_between_profiles_that_read_never_stop_the_cycle()
     {
