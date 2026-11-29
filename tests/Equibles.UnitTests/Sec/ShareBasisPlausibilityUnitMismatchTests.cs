@@ -74,4 +74,54 @@ public class ShareBasisPlausibilityUnitMismatchTests
         // A missing (zero/negative) count is absence of evidence, not evidence of a mismatch.
         ShareBasisPlausibility.IsUnitMismatch(countA, countB).Should().BeFalse();
     }
+
+    // QH as production held it: 996,950,139 ordinary shares on its cover page, a title of 900
+    // ordinary shares per receipt, and a feed share base of 88,028,561,135 that the stored
+    // $290B cap was built on at the price of one receipt.
+    [Fact]
+    public void CountsUnderlyingShares_FeedOnTheOrdinaryBasisOfAHighRatioReceipt_IsTrue()
+    {
+        ShareBasisPlausibility
+            .CountsUnderlyingShares(996_950_139, 900, 88_028_561_135)
+            .Should()
+            .BeTrue();
+    }
+
+    // 1.5B ordinary shares typed in thousands on the cover page, 15 per receipt, and a feed that
+    // counts the 100M receipts correctly: the same two ratios as the defect. The figures cannot
+    // tell them apart, which is why the caller passes only a count the filing's balance sheet
+    // corroborates (SharesOutstandingProviderCorroboratedCountTests).
+    [Fact]
+    public void CountsUnderlyingShares_CannotTellAnUnderstatedCoverCount_SoTheCountMustBeCorroborated()
+    {
+        ShareBasisPlausibility.CountsUnderlyingShares(1_500_000, 15, 100_000_000).Should().BeTrue();
+    }
+
+    [Theory]
+    // The feed counts receipts, as it does for nearly every depositary listing: far below the
+    // cover-page count, so not the same unit as it.
+    [InlineData(996_950_139, 900, 1_107_722)]
+    // The same receipt count after a large issuance the cover page has not caught up with.
+    [InlineData(996_950_139, 900, 3_260_317)]
+    // A cover-page count off any real basis (a filer's "7") proves nothing about the feed.
+    [InlineData(7, 20, 1_187_173_788)]
+    // A small ratio hides inside the same-unit tolerance: the feed counting ordinary shares of a
+    // 13-per-receipt listing cannot be told from a receipt count the cover page lags.
+    [InlineData(1_478_124_405, 13, 1_478_124_405)]
+    // One share per receipt, a missing ratio and missing counts are never evidence.
+    [InlineData(996_950_139, 1, 88_028_561_135)]
+    [InlineData(996_950_139, 0, 88_028_561_135)]
+    [InlineData(0, 900, 88_028_561_135)]
+    [InlineData(996_950_139, 900, 0)]
+    public void CountsUnderlyingShares_ReceiptBasisOrNoEvidence_IsFalse(
+        long underlyingShares,
+        long sharesPerReceipt,
+        long feedShareBase
+    )
+    {
+        ShareBasisPlausibility
+            .CountsUnderlyingShares(underlyingShares, sharesPerReceipt, feedShareBase)
+            .Should()
+            .BeFalse();
+    }
 }
