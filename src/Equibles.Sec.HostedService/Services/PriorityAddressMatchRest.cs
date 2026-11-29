@@ -5,7 +5,7 @@ namespace Equibles.Sec.HostedService.Services;
 /// document table for each accession, and on a host whose priority filings are stored with their accessions it never
 /// finds one. It is asked on the first cycle and for as long as a cycle selects a priority filing; a cycle that asked
 /// and selected none rests it. A filing stored without its accession that turns pending during the rest takes its
-/// priority turn when the rest ends, and the staged queue rebuilds it either way.
+/// priority turn when the rest ends; until then only the staged queue can reach it, for the forms that queue takes.
 /// </summary>
 internal sealed class PriorityAddressMatchRest(TimeProvider clock)
 {

@@ -26,7 +26,8 @@ public class DocumentNormalizationPriorityQueryTranslationTests
             .ToQueryString();
 
         sql.Should().Contain("\"AccessionNumber\" = @accession");
-        sql.Should().NotContain("@sourceSuffix");
+        // The pending filter compares the address to a constant; only the address match compares it to a parameter.
+        sql.Should().NotContain("LIKE @");
     }
 
     [Fact]
@@ -39,7 +40,7 @@ public class DocumentNormalizationPriorityQueryTranslationTests
             .PriorityByAddress(pending, Accession, [])
             .ToQueryString();
 
-        sql.Should().Contain("@sourceSuffix");
+        sql.Should().Contain("LIKE @sourceSuffix");
         sql.Should().NotContain("\"AccessionNumber\" = @accession");
     }
 

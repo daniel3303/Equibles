@@ -307,6 +307,21 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
             );
     }
 
+    // The worker rests the address match on this count, so a staged filing must never raise it.
+    [Fact]
+    public async Task Backfill_APriorityNoDocumentCarries_SelectsNoneWhileTheStagedQueueStillRuns()
+    {
+        var staged = SeedDocument(normalizedContentVersion: 0);
+        _secEdgarClient
+            .GetDocumentContent(staged.AccessionNumber, _company.Cik, Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+
+        var result = await BuildSut()
+            .Backfill(batchSize: 1, priorityAccessions: ["0000000000-26-000000"]);
+
+        (result.Processed, result.PrioritiesSelected).Should().Be((1, 0));
+    }
+
     // What the worker asks for while the address match rests: the accession's index alone.
     [Theory]
     [InlineData("0001045810-26-000021", 1)]
