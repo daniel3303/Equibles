@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.Json;
 
 namespace Equibles.Yahoo.Repositories.Technicals;
 
@@ -16,7 +17,7 @@ public static class TechnicalIndicatorParser
 
     public static (List<TechnicalIndicatorRequest> Requests, string Error) Parse(string text)
     {
-        var (items, splitError) = SplitTopLevel(text);
+        var (items, splitError) = SplitTopLevel(ArrayElements(text));
         if (splitError != null)
             return ([], splitError);
         if (items.Count == 0)
@@ -161,6 +162,26 @@ public static class TechnicalIndicatorParser
         );
 
     // Splits on commas outside parentheses; empty items (a trailing comma) drop out.
+    // Models sometimes send the list as a JSON array inside one string ("[\"rsi\", \"sma(50)\"]"); brackets and quotes
+    // are never part of the grammar, so such a string reads as its elements instead of an unknown id '["rsi'.
+    private static string ArrayElements(string text)
+    {
+        var trimmed = text?.Trim();
+        if (trimmed == null || trimmed.Length < 2 || trimmed[0] != '[' || trimmed[^1] != ']')
+            return text;
+        try
+        {
+            var elements = JsonSerializer.Deserialize<string[]>(trimmed);
+            return elements == null
+                ? text
+                : string.Join(",", elements.Where(element => !string.IsNullOrWhiteSpace(element)));
+        }
+        catch (JsonException)
+        {
+            return text;
+        }
+    }
+
     private static (List<string> Items, string Error) SplitTopLevel(string text)
     {
         var items = new List<string>();
