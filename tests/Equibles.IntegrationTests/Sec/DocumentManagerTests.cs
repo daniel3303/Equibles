@@ -114,6 +114,115 @@ public class DocumentManagerTests : ParadeDbMcpTestBase
         passed!.Id.Should().Be(pendingDoc.Id);
     }
 
+    // With the worker a network hop from the database, each round trip of the chunk lane costs a document tens of
+    // milliseconds. The locked read brings everything chunking touches, and the all-or-nothing transaction sets no
+    // savepoint around the processor's save.
+    [Fact]
+    public async Task ChunkDocumentBatch_LockedDocument_ArrivesReadyToChunkInOneRoundTrip()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "AAPL",
+            Name: "Apple Inc."
+        );
+        var file = MakeFile();
+        var document = MakeDocument(stock, file, file.Id, DateTime.UtcNow.AddMinutes(-5));
+        DbContext.Set<EquityIssuer>().Add(stock);
+        DbContext.Set<File>().Add(file);
+        DbContext.Set<Document>().Add(document);
+        await DbContext.SaveChangesAsync();
+
+        var counter = new RoundTripCounter();
+        await using var workerContext = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(counter)
+        );
+        var chunks = new ChunkRepository(workerContext);
+        var processor = Substitute.For<IDocumentProcessor>();
+        int? readsWhileChunking = null;
+        string ticker = null;
+        processor
+            .ProcessDocument(Arg.Any<Document>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                var locked = call.Arg<Document>();
+                var before = counter.Commands;
+                ticker = locked.Issuer.Presentation?.Listing?.Ticker;
+                _ = locked.Content.Name;
+                _ = locked.Chunks.Count;
+                readsWhileChunking = counter.Commands - before;
+                locked.ChunkedAt = DateTime.UtcNow;
+                await chunks.SaveChanges();
+            });
+        var sut = new DocumentManager(
+            new DocumentRepository(workerContext),
+            chunks,
+            new BackfillStateRepository(workerContext),
+            processor,
+            Options.Create(new EmbeddingConfig { Enabled = false }),
+            NullLogger<DocumentManager>()
+        );
+
+        (await sut.ChunkDocumentBatch(CancellationToken.None)).Should().BeTrue();
+
+        ticker.Should().Be("AAPL");
+        readsWhileChunking
+            .Should()
+            .Be(0, "the locked read loads the issuer's listing, the content and the chunks");
+        counter.Savepoints.Should().Be(0, "a failed document rolls the whole transaction back");
+        await using var verify = Fixture.CreateDbContext();
+        (await verify.Set<Document>().SingleAsync(d => d.Id == document.Id))
+            .ChunkedAt.Should()
+            .NotBeNull();
+    }
+
+    private sealed class RoundTripCounter : DbCommandInterceptor, IDbTransactionInterceptor
+    {
+        public int Commands { get; private set; }
+        public int Savepoints { get; private set; }
+
+        public override InterceptionResult<DbDataReader> ReaderExecuting(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result
+        )
+        {
+            Commands++;
+            return result;
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Commands++;
+            return ValueTask.FromResult(result);
+        }
+
+        public InterceptionResult CreatingSavepoint(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result
+        )
+        {
+            Savepoints++;
+            return result;
+        }
+
+        public ValueTask<InterceptionResult> CreatingSavepointAsync(
+            DbTransaction transaction,
+            TransactionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Savepoints++;
+            return ValueTask.FromResult(result);
+        }
+    }
+
     [Fact]
     public async Task ChunkDocumentBatch_LegacyChunkedDocument_BackfillsMarkerWithoutProcessing()
     {
