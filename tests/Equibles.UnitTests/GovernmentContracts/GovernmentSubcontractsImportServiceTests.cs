@@ -225,6 +225,114 @@ public class GovernmentSubcontractsImportServiceTests
             .Contain(error => error.Message.Contains("2025"));
     }
 
+    [Theory]
+    // USAspending no longer answers for the request, or the finished file can no longer be fetched.
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_download_that_keeps_failing_never_stops_the_parties_being_read_and_is_dropped_after_a_day(
+        bool statusFails
+    )
+    {
+        var options = NewDbOptions();
+        var companies = SeedCompanies(options);
+        var clock = new Clock(Start);
+        await ImportYear(options, Client(), clock);
+
+        var failing = Client();
+        if (statusFails)
+            failing
+                .GetDownloadStatus(File2025, Arg.Any<CancellationToken>())
+                .ThrowsAsync(new HttpRequestException("Bad request"));
+        else
+            failing
+                .DownloadFile(FileAddress, Arg.Any<Stream>(), Arg.Any<CancellationToken>())
+                .ThrowsAsync(new HttpRequestException("Not found"));
+        // A week on, the next fiscal year is requested; that request is the one that then fails.
+        clock.Now = Start.Add(GovernmentSubcontractsImportService.RefreshInterval).AddHours(1);
+        await Service(options, failing, clock).Import(CancellationToken.None);
+        using (var context = NewContext(options))
+        {
+            // One party's profile is due a reading while the download is failing.
+            var kforce = context
+                .Set<GovernmentSubcontractParty>()
+                .Single(party => party.Uei == Kforce);
+            kforce.ProfileReadAt = null;
+            kforce.EquityIssuerId = null;
+            kforce.Match = GovernmentSubcontractPartyMatch.None;
+            context
+                .Set<GovernmentSubcontract>()
+                .Single(pair => pair.SubcontractorUei == Kforce)
+                .SubcontractorEquityIssuerId = null;
+            context.SaveChanges();
+        }
+
+        var cycle = () => Service(options, failing, clock).Import(CancellationToken.None);
+
+        await cycle.Should().ThrowAsync<HttpRequestException>();
+        using (var context = NewContext(options))
+        {
+            context
+                .Set<GovernmentSubcontract>()
+                .AsNoTracking()
+                .Single(pair => pair.SubcontractorUei == Kforce)
+                .SubcontractorEquityIssuerId.Should()
+                .Be(
+                    companies.Kforce,
+                    "the stored parties are read and decided whatever the download does"
+                );
+            context
+                .Set<GovernmentSubcontractScan>()
+                .AsNoTracking()
+                .Should()
+                .Contain(scan => scan.PendingFileName != null);
+        }
+
+        clock.Now = clock.Now.Add(GovernmentSubcontractsImportService.MaxGeneration).AddHours(1);
+        await cycle.Should().ThrowAsync<HttpRequestException>();
+
+        using var later = NewContext(options);
+        later
+            .Set<GovernmentSubcontractScan>()
+            .AsNoTracking()
+            .Should()
+            .OnlyContain(
+                scan => scan.PendingFileName == null,
+                "a request that cannot be read is dropped, not retried for good"
+            );
+    }
+
+    [Fact]
+    public async Task A_parent_only_an_earlier_fiscal_year_named_stops_counting_against_a_party()
+    {
+        var options = NewDbOptions();
+        SeedCompanies(options);
+        using (var seed = NewContext(options))
+        {
+            // Stored from fiscal year 2024, when the reports named another parent for it.
+            seed.Add(
+                new GovernmentSubcontractParty
+                {
+                    Uei = Kforce,
+                    Name = "KFORCE INC.",
+                    NameAsOf = new DateOnly(2024, 3, 2),
+                    CountryCode = "USA",
+                    ReportedParentNames = "INTERNATIONAL BUSINESS MACHINES CORPORATION",
+                }
+            );
+            seed.SaveChanges();
+        }
+
+        await ImportYear(options, Client(), new Clock(Start));
+
+        using var context = NewContext(options);
+        var party = context
+            .Set<GovernmentSubcontractParty>()
+            .AsNoTracking()
+            .Single(p => p.Uei == Kforce);
+        party.ReportedParentNames.Should().Be("KFORCE INC.");
+        party.Match.Should().Be(GovernmentSubcontractPartyMatch.OwnName);
+    }
+
     [Fact]
     public async Task A_pair_no_longer_reported_goes_when_the_year_is_read_again()
     {
@@ -384,7 +492,10 @@ public class GovernmentSubcontractsImportServiceTests
             new ErrorReporter(scopes, NullLogger<ErrorReporter>.Instance),
             clock,
             NullLogger<GovernmentSubcontractsImportService>.Instance
-        );
+        )
+        {
+            ProfilePause = TimeSpan.Zero,
+        };
     }
 
     private static (Guid Ibm, Guid BoozAllen, Guid Kforce) SeedCompanies(

@@ -27,9 +27,9 @@ public class GovernmentSubcontractParty
     public string CountryCode { get; set; }
 
     /// <summary>
-    /// Every parent name the reports give it, newline-delimited. The reports copy SAM's
-    /// hierarchy as it stood when each was filed, so a name here is evidence of an owner,
-    /// never proof of one.
+    /// Every parent name the reports of its newest fiscal year give it, newline-delimited. The
+    /// reports copy SAM's hierarchy as it stood when each was filed, so a name here is evidence
+    /// of an owner, never proof of one.
     /// </summary>
     [MaxLength(1024)]
     public string ReportedParentNames { get; set; }

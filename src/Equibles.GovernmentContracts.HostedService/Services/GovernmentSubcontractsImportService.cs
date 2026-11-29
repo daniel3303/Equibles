@@ -42,9 +42,13 @@ public class GovernmentSubcontractsImportService : IImporter
     // A fiscal year takes about two hours to generate; a request silent this long was dropped.
     internal static readonly TimeSpan MaxGeneration = TimeSpan.FromHours(24);
 
-    // About a second each, read one at a time: USAspending drops the connections of a client
-    // that asks for profiles several at once.
+    // Read one at a time, up to three requests each (a party with no recipient is asked for at every level).
     internal const int ProfilesPerCycle = 1500;
+
+    // The gap kept between two parties whatever the API's latency: USAspending drops the
+    // connections of an address reading about five profiles a second, and that would fail the
+    // awards lane sharing the client too.
+    internal TimeSpan ProfilePause { get; set; } = TimeSpan.FromMilliseconds(500);
 
     // A profile that still fails after the client's retries is skipped for a while; more than
     // this many in one cycle is an outage, and the reading stops.
@@ -99,15 +103,61 @@ public class GovernmentSubcontractsImportService : IImporter
         }
 
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        await AdvanceDownload(now, cancellationToken);
+        // A failing download step must not stop the parties already stored from being read and decided.
+        var failure = await AdvanceDownload(now, cancellationToken);
         var outage = await ReadProfiles(now, cancellationToken);
         await DecideParties(directory, cancellationToken);
-        // The readings and decisions made before the outage are saved; the cycle still fails so the worker backs off.
-        if (outage != null)
+        // What was read and decided before the failure is saved; the cycle still fails so the worker backs off.
+        if ((failure ?? outage) is { } stopped)
             throw new HttpRequestException(
-                "USAspending recipient profiles keep failing; the reading stopped for this cycle",
-                outage
+                "USAspending kept failing; the government subcontracts cycle stopped early",
+                stopped
             );
+    }
+
+    /// <summary>
+    /// Runs the download step and returns the transport failure that stopped it, if one did.
+    /// A request USAspending no longer answers for, or whose file can no longer be fetched,
+    /// would otherwise fail every cycle for good, so one older than <see cref="MaxGeneration"/>
+    /// is dropped and the fiscal year requested afresh.
+    /// </summary>
+    private async Task<Exception> AdvanceDownload(DateTime now, CancellationToken cancellationToken)
+    {
+        try
+        {
+            await RequestOrReadDownload(now, cancellationToken);
+            return null;
+        }
+        catch (Exception exception)
+            when (exception is HttpRequestException or IOException
+                && !cancellationToken.IsCancellationRequested
+            )
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var scans =
+                scope.ServiceProvider.GetRequiredService<GovernmentSubcontractScanRepository>();
+            var expired = await scans
+                .GetAll()
+                .Where(scan =>
+                    scan.PendingFileName != null && scan.RequestedAt < now - MaxGeneration
+                )
+                .ToListAsync(cancellationToken);
+            foreach (var scan in expired)
+            {
+                _logger.LogWarning(
+                    exception,
+                    "Government subcontracts: the fiscal year {Year} download {File} could not be read for {Hours} hours; it will be requested again",
+                    scan.FiscalYear,
+                    scan.PendingFileName,
+                    MaxGeneration.TotalHours
+                );
+                scan.PendingFileName = null;
+                scan.PendingFileUrl = null;
+            }
+            if (expired.Count > 0)
+                await scans.SaveChanges();
+            return exception;
+        }
     }
 
     /// <summary>
@@ -115,7 +165,7 @@ public class GovernmentSubcontractsImportService : IImporter
     /// otherwise requests the fiscal year that has waited longest. The request is stored, so a
     /// restart picks the same download up instead of asking for it again.
     /// </summary>
-    private async Task AdvanceDownload(DateTime now, CancellationToken cancellationToken)
+    private async Task RequestOrReadDownload(DateTime now, CancellationToken cancellationToken)
     {
         using var scope = _scopeFactory.CreateScope();
         var scans = scope.ServiceProvider.GetRequiredService<GovernmentSubcontractScanRepository>();
@@ -340,20 +390,18 @@ public class GovernmentSubcontractsImportService : IImporter
                 known[uei] = party;
                 parties.Add(party);
             }
-            // An older fiscal year read after a newer one must not put an earlier name back.
+            // The party is described by the fiscal year holding its newest report: an older year
+            // read afterwards puts no earlier name back, and a parent only an earlier year named
+            // stops counting against it.
             if (party.Name == null || seen.NameAsOf >= party.NameAsOf)
             {
                 party.Name = seen.Name.Trim().TruncateToFit(512);
                 party.NameAsOf = seen.NameAsOf;
                 party.CountryCode = seen.CountryCode.TruncateToFit(8);
+                party.ReportedParentNames = GovernmentContractsImportService.JoinParentNames(
+                    seen.ParentNames.Select(name => name.Trim()).ToList()
+                );
             }
-            party.ReportedParentNames = GovernmentContractsImportService.JoinParentNames(
-                GovernmentContractsImportService
-                    .SplitParentNames(party.ReportedParentNames)
-                    .Concat(seen.ParentNames.Select(name => name.Trim()))
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList()
-            );
         }
 
         var pairs = scope.ServiceProvider.GetRequiredService<GovernmentSubcontractRepository>();
@@ -419,6 +467,7 @@ public class GovernmentSubcontractsImportService : IImporter
         foreach (var party in due.Take(ProfilesPerCycle))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            await Task.Delay(ProfilePause, _timeProvider, cancellationToken);
             try
             {
                 Record(
