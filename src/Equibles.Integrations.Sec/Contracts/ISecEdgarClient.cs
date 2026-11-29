@@ -121,6 +121,17 @@ public interface ISecEdgarClient
     );
 
     /// <summary>
+    /// Fetches a filing's index page (<c>{accession}-index.htm</c>), the one EDGAR file that states
+    /// each document's type (EX-21, EX-10.1, ...) beside its file name. Null when EDGAR publishes
+    /// no index page for the filing.
+    /// </summary>
+    Task<string> GetFilingIndexPage(
+        string cik,
+        string accessionNumber,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Whether EDGAR still publishes the filing's directory. Only a 404 answers false; any
     /// other failure throws, so an unreachable directory never reads as a removed filing.
     /// </summary>

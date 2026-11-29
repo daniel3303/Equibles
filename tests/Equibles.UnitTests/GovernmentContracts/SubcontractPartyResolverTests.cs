@@ -76,6 +76,42 @@ public class SubcontractPartyResolverTests
         Decide(party).Should().Be(new SubcontractPartyDecision(Boeing, Parent));
     }
 
+    // SAM keeps a former owner after a sale; only the owner's own annual report says it still owns the party.
+    [Fact]
+    public void An_owner_link_is_the_company_itself_only_where_the_owners_subsidiary_list_names_the_party()
+    {
+        var insitu = Read(new() { Name = "INSITU, INC.", ParentNames = "THE BOEING COMPANY" });
+        var jeppesen = Read(
+            new() { Name = "JEPPESEN FOREFLIGHT, INC.", ParentNames = "THE BOEING COMPANY" }
+        );
+        var directory = Directory with
+        {
+            SubsidiaryLists = new Dictionary<Guid, SubsidiaryList>
+            {
+                [Boeing] = new(
+                    "| Insitu, Inc. | Washington |\n| Boeing Capital Corporation | Delaware |",
+                    new DateOnly(2026, 2, 2)
+                ),
+            },
+        };
+
+        SubcontractPartyResolver
+            .Decide(insitu, directory)
+            .Should()
+            .Be(
+                new SubcontractPartyDecision(
+                    Boeing,
+                    GovernmentSubcontractPartyMatch.ListedSubsidiary
+                )
+            );
+        SubcontractPartyResolver
+            .Decide(jeppesen, directory)
+            .Should()
+            .Be(new SubcontractPartyDecision(Boeing, Parent));
+        // Without the owner's list there is nothing to confirm SAM by.
+        Decide(insitu).Should().Be(new SubcontractPartyDecision(Boeing, Parent));
+    }
+
     [Fact]
     public void A_listed_name_beside_an_owner_naming_another_listed_company_links_to_neither()
     {
