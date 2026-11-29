@@ -82,7 +82,7 @@ public static class TechnicalIndicatorCalculator
             request,
             values,
             sliceStart,
-            readsBack ?? records.Count - sliceStart,
+            readsBack ?? (restartAt != null ? request.WarmupBars + 1 : records.Count - sliceStart),
             splitCut
         );
     }

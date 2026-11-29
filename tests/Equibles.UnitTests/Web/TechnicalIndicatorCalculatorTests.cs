@@ -86,6 +86,7 @@ public class TechnicalIndicatorCalculatorTests
             5
         );
         result.SplitCut.Should().BeTrue();
+        result.ReadsBack.Should().Be(26);
         result.Values[0].Take(splitAt + 25).Should().OnlyContain(value => value == null);
         result.Values[0].Skip(splitAt + 25).Should().Equal(expected.Skip(25));
     }
