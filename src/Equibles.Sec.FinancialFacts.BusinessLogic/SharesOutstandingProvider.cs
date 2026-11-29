@@ -155,10 +155,27 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         return await RestateToCurrentSplitBasis(stock, fact, cancellationToken);
     }
 
-    public async Task<long?> GetFiledSharesOutstanding(
+    public async Task<long?> GetCorroboratedSharesOutstanding(
         EquityIssuer stock,
         CancellationToken cancellationToken = default
-    ) => (await ResolveCurrentSharesFact(stock, cancellationToken))?.Shares;
+    )
+    {
+        var fact = await ResolveCurrentSharesFact(stock, cancellationToken);
+        if (fact == null)
+            return null;
+
+        var balanceSheet = await GetSameFilingBalanceSheetCount(
+            stock,
+            fact.AccessionNumber,
+            cancellationToken
+        );
+        if (balanceSheet is not > 0 || balanceSheet > long.MaxValue)
+            return null;
+
+        return ShareBasisPlausibility.IsUnitMismatch(fact.Shares, (long)balanceSheet.Value)
+            ? null
+            : fact.Shares;
+    }
 
     // A cover-page count is stated as-of a date inside its filing window, and the NEXT cover page
     // is typically a quarter away — so a split effective in between leaves this figure on the

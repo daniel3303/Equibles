@@ -54,12 +54,16 @@ public interface ISharesOutstandingProvider
     );
 
     /// <summary>
-    /// The count behind <see cref="GetCurrentSharesOutstanding"/> as its filing states it, with
-    /// no restatement onto today's split basis. A split recorded for a depositary listing is as a
-    /// rule a change of its deposit ratio, which moves the receipt's price and none of the shares
-    /// behind it, so a caller that reads the count as underlying shares asks for this one.
+    /// The count behind <see cref="GetCurrentSharesOutstanding"/> as its filing states it, and
+    /// only when the same filing's balance sheet states a count in the same unit; null otherwise.
+    /// Two differences from the current count, both for a caller that reads it as the shares
+    /// behind a depositary receipt. It is not restated onto today's split basis: a split recorded
+    /// for a depositary listing is as a rule a change of its deposit ratio, which moves the
+    /// receipt's price and none of the shares behind it. And it needs the second statement,
+    /// because a cover-page count typed in thousands is a real filing shape, and on its own it
+    /// reads exactly like a count of another unit.
     /// </summary>
-    Task<long?> GetFiledSharesOutstanding(
+    Task<long?> GetCorroboratedSharesOutstanding(
         EquityIssuer stock,
         CancellationToken cancellationToken = default
     );

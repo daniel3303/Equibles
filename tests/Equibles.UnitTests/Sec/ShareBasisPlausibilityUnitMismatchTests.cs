@@ -87,6 +87,16 @@ public class ShareBasisPlausibilityUnitMismatchTests
             .BeTrue();
     }
 
+    // 1.5B ordinary shares typed in thousands on the cover page, 15 per receipt, and a feed that
+    // counts the 100M receipts correctly: the same two ratios as the defect. The figures cannot
+    // tell them apart, which is why the caller passes only a count the filing's balance sheet
+    // corroborates (SharesOutstandingProviderCorroboratedCountTests).
+    [Fact]
+    public void CountsUnderlyingShares_CannotTellAnUnderstatedCoverCount_SoTheCountMustBeCorroborated()
+    {
+        ShareBasisPlausibility.CountsUnderlyingShares(1_500_000, 15, 100_000_000).Should().BeTrue();
+    }
+
     [Theory]
     // The feed counts receipts, as it does for nearly every depositary listing: far below the
     // cover-page count, so not the same unit as it.

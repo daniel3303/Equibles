@@ -3884,7 +3884,8 @@ public class YahooPriceImportService
         // withheld and any stored one cleared. Nothing is computed from the ratio: a title is
         // registered once and the ratio changes without it. The count is read as filed, because
         // a split recorded for such a listing is a ratio change that moved no underlying share,
-        // and restating across it would put the count out of reach of this test.
+        // and only when the filing's balance sheet agrees with it, because a cover-page count
+        // typed in thousands beside a correct receipt count reads the same as this defect.
         if (
             yahooShareBase > 0
             && ListedSecurityClassifier.TryReadSharesPerReceipt(
@@ -3892,7 +3893,7 @@ public class YahooPriceImportService
                 out var sharesPerReceipt
             )
             && sharesPerReceipt > 1
-            && await sharesProvider.GetFiledSharesOutstanding(stock, cancellationToken)
+            && await sharesProvider.GetCorroboratedSharesOutstanding(stock, cancellationToken)
                 is { } underlyingShares
             && ShareBasisPlausibility.CountsUnderlyingShares(
                 underlyingShares,

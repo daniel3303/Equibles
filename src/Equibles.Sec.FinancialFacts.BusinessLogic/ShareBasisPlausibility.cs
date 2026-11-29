@@ -70,8 +70,11 @@ public static class ShareBasisPlausibility
     /// QH stored $290B against about $11M, its feed counting 88.0B ordinary shares at the price
     /// of a receipt for hundreds of them. Only a ratio at or above
     /// <see cref="MaxPlausibleSameUnitRatio"/> can show this way; a smaller one sits inside the
-    /// same-unit tolerance on both tests. False for a cover-page count that is itself off any
-    /// real basis (it then fails the same-unit test), and whenever a figure is missing.
+    /// same-unit tolerance on both tests. The figures alone cannot tell this from a correct
+    /// receipt count beside a cover-page count understated a thousandfold, so the caller passes
+    /// a count another statement of the same filing corroborates
+    /// (<see cref="ISharesOutstandingProvider.GetCorroboratedSharesOutstanding"/>). False
+    /// whenever a figure is missing.
     /// </remarks>
     public static bool CountsUnderlyingShares(
         long underlyingShares,

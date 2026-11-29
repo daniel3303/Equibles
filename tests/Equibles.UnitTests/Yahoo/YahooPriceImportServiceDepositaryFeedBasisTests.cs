@@ -57,7 +57,10 @@ public class YahooPriceImportServiceDepositaryFeedBasisTests
                 .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
                 .Returns(CoverPageShares / 30);
             shares
-                .GetFiledSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+                .GetCorroboratedSharesOutstanding(
+                    Arg.Any<EquityIssuer>(),
+                    Arg.Any<CancellationToken>()
+                )
                 .Returns(CoverPageShares);
             shares
                 .IsForeignPrivateIssuer(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
