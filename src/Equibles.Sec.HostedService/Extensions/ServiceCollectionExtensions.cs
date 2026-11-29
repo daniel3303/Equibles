@@ -74,6 +74,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<IssuerRegistrantProfileRefreshWorker>();
         services.AddHostedService<ChunkTickerConvergenceWorker>();
         services.AddHostedService<EsefReportScraperWorker>();
+        services.AddHostedService<EsefTaxonomyAnchorWorker>();
 
         return services;
     }

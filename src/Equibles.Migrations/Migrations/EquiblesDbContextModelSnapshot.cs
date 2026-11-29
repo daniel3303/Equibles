@@ -7474,6 +7474,34 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("TranscriptCheckStatuses");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.EsefTaxonomyRead", b =>
+                {
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Failure")
+                        .HasMaxLength(300)
+                        .HasColumnType("character varying(300)");
+
+                    b.Property<DateTime?>("NextAttemptAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("ReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("Version")
+                        .HasColumnType("integer");
+
+                    b.HasKey("DocumentId");
+
+                    b.HasIndex("Version");
+
+                    b.ToTable("EsefTaxonomyRead");
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialConcept", b =>
                 {
                     b.Property<Guid>("Id")
@@ -7506,6 +7534,35 @@ namespace Equibles.Migrations.Migrations
                         .IsUnique();
 
                     b.ToTable("FinancialConcept");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialConceptAnchor", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("FinancialConceptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("IfrsConceptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<bool>("IfrsIsWider")
+                        .HasColumnType("boolean");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("FinancialConceptId");
+
+                    b.HasIndex("IfrsConceptId");
+
+                    b.HasIndex("DocumentId", "FinancialConceptId", "IfrsConceptId", "IfrsIsWider")
+                        .IsUnique();
+
+                    b.ToTable("FinancialConceptAnchor");
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialDimensionSet", b =>
@@ -9078,6 +9135,44 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Issuer");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.EsefTaxonomyRead", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialConceptAnchor", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Sec.FinancialFacts.Data.Models.FinancialConcept", "FinancialConcept")
+                        .WithMany()
+                        .HasForeignKey("FinancialConceptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Sec.FinancialFacts.Data.Models.FinancialConcept", "IfrsConcept")
+                        .WithMany()
+                        .HasForeignKey("IfrsConceptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Document");
+
+                    b.Navigation("FinancialConcept");
+
+                    b.Navigation("IfrsConcept");
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialDimensionSetMember", b =>

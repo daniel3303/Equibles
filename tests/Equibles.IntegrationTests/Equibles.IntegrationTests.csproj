@@ -76,6 +76,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Esef/legrand-2025-taxonomy/**/*"
+      Link="TestAssets/Esef/legrand-2025-taxonomy/%(RecursiveDir)%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Esef/ennogie-2025-annual-excerpt.xhtml"
       Link="TestAssets/Esef/ennogie-2025-annual-excerpt.xhtml"
       CopyToOutputDirectory="PreserveNewest"
