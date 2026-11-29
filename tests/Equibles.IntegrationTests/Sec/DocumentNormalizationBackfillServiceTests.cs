@@ -259,6 +259,48 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
     }
 
     [Fact]
+    public async Task Backfill_ByDocumentId_RebuildsThatDocumentAndNothingFromTheStagedQueue()
+    {
+        var staged = SeedDocument(normalizedContentVersion: 0);
+        var named = SeedDocument(normalizedContentVersion: 0);
+        named.DocumentType = DocumentType.EightK;
+        named.AccessionNumber = "";
+        named.SourceUrl =
+            "https://www.sec.gov/Archives/edgar/data/1045810/0001045810-26-000034.txt";
+        _dbContext.SaveChanges();
+        _secEdgarClient
+            .GetDocumentContent("0001045810-26-000034", _company.Cik, Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+
+        var result = await BuildSut().Backfill([named.Id]);
+
+        result.Processed.Should().Be(1);
+        result.Replaced.Should().Be(1);
+        await _secEdgarClient
+            .DidNotReceive()
+            .GetDocumentContent(
+                staged.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    // By accession, a filing that was no longer pending gave its place in the batch to the staged queue.
+    [Fact]
+    public async Task Backfill_ByDocumentId_LeavesADocumentThatIsNotPendingAlone()
+    {
+        SeedDocument(normalizedContentVersion: 0);
+        var current = SeedDocument(Document.NormalizedContentBuilderVersion);
+
+        var result = await BuildSut().Backfill([current.Id]);
+
+        result.Processed.Should().Be(0);
+        await _secEdgarClient
+            .DidNotReceiveWithAnyArgs()
+            .GetDocumentContent(default, default, default);
+    }
+
+    [Fact]
     public async Task Backfill_WhenNormalizedBytesAreUnchanged_ResetsChunksWithoutReplacingFile()
     {
         var document = SeedDocument(normalizedContentVersion: 0);
