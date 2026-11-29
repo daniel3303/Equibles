@@ -75,7 +75,7 @@ public class SharesOutstandingProviderCorroboratedCountTests
         };
 
     private static async Task<(EquityIssuer Stock, EquiblesFinancialDbContext Db)> Seed(
-        decimal coverPage,
+        decimal? coverPage,
         decimal? balanceSheet
     )
     {
@@ -96,7 +96,8 @@ public class SharesOutstandingProviderCorroboratedCountTests
             Tag = "CommonStockSharesOutstanding",
         };
         db.AddRange(stock, cover, sheet);
-        db.Add(Fact(stock, cover, coverPage));
+        if (coverPage is { } covered)
+            db.Add(Fact(stock, cover, covered));
         if (balanceSheet is { } stated)
             db.Add(Fact(stock, sheet, stated));
         await db.SaveChangesAsync();
@@ -146,5 +147,16 @@ public class SharesOutstandingProviderCorroboratedCountTests
         await using var _ = db;
 
         (await NewProvider(db).GetCorroboratedSharesOutstanding(stock)).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ABalanceSheetCountWithNoCoverPageCount_IsNotCorroboratedByItself()
+    {
+        var (stock, db) = await Seed(coverPage: null, balanceSheet: 996_950_139m);
+        await using var _ = db;
+        var provider = NewProvider(db);
+
+        (await provider.GetCurrentSharesOutstanding(stock)).Should().Be(996_950_139);
+        (await provider.GetCorroboratedSharesOutstanding(stock)).Should().BeNull();
     }
 }

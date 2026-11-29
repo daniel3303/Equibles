@@ -164,6 +164,20 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         if (fact == null)
             return null;
 
+        // Two statements are needed. An issuer that never filed the cover-page tag resolves to
+        // its balance-sheet count, which would only agree with itself.
+        var coverPageConceptIds = await ResolveConceptIds(cancellationToken, FactTaxonomy.Dei);
+        var statedOnCoverPage = await _financialFactRepository
+            .GetByIssuerId(stock.Id)
+            .AnyAsync(
+                f =>
+                    coverPageConceptIds.Contains(f.FinancialConceptId)
+                    && f.AccessionNumber == fact.AccessionNumber,
+                cancellationToken
+            );
+        if (!statedOnCoverPage)
+            return null;
+
         var balanceSheet = await GetSameFilingBalanceSheetCount(
             stock,
             fact.AccessionNumber,
