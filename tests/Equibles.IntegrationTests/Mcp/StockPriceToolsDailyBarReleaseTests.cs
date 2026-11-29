@@ -176,18 +176,14 @@ public class StockPriceToolsDailyBarReleaseTests : ParadeDbMcpTestBase
         await Seed("TEC");
         var sut = Sut(Hold);
 
-        var outputs = new[]
-        {
-            await sut.GetOnBalanceVolume("TEC", "2026-07-01", "2026-08-31"),
-            await sut.GetAverageTrueRange("TEC", "2026-07-01", "2026-08-31", period: 2),
-            await sut.GetBollingerBands("TEC", "2026-07-01", "2026-08-31", period: 2),
-            await sut.GetStochasticOscillator("TEC", "2026-07-01", "2026-08-31", kPeriod: 2),
-        };
+        var output = await sut.GetTechnicalIndicators(
+            "TEC",
+            "obv, atr(2), bbands(2), stoch(2)",
+            "2026-07-01",
+            "2026-08-31"
+        );
 
-        foreach (var output in outputs)
-        {
-            output.Should().Contain("| 2026-07-30 |").And.NotContain("| 2026-07-31 |");
-            output.TrimEnd().Should().EndWith(HoldNote);
-        }
+        output.Should().Contain("| 2026-07-30 |").And.NotContain("| 2026-07-31 |");
+        output.TrimEnd().Should().EndWith(HoldNote);
     }
 }

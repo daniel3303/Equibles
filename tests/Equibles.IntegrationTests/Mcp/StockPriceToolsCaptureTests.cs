@@ -115,35 +115,38 @@ public class StockPriceToolsCaptureTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GetBollingerBands_RecordsOnlyThePrintedRowsWithTheirBandValues()
+    public async Task GetTechnicalIndicators_RecordsOnlyThePrintedRowsWithEachIndicatorsValues()
     {
         await SeedAapl(40, new DateOnly(2026, 3, 1));
         using var scope = McpResultCapture.Begin();
 
         var text = await Sut()
-            .GetBollingerBands(
+            .GetTechnicalIndicators(
                 "AAPL",
+                "bbands(5), obv",
                 startDate: "2026-03-01",
                 endDate: "2026-04-30",
-                period: 5,
                 maxResults: 3
             );
 
         var capture = scope.Get<StockIndicatorCapture>();
-        capture.Kind.Should().Be(StockIndicatorKind.BollingerBands);
-        capture.Lines.Should().Equal("Lower", "Middle", "Upper");
         capture
             .Bars.Select(bar => bar.Date)
             .Should()
             .Equal(new DateOnly(2026, 4, 7), new DateOnly(2026, 4, 8), new DateOnly(2026, 4, 9));
-        capture.Values.Should().AllSatisfy(line => line.Should().HaveCount(3));
-        // The middle band of the newest row is the mean of its last five closes (136..140), as the table prints it.
-        capture.Values[1][^1].Should().Be(138m);
-        text.Should().Contain("| 2026-04-09 | 140.00 |").And.Contain("| 138.00 |");
         capture.TotalInRange.Should().Be(40);
+        capture.Indicators.Select(series => series.Id).Should().Equal("bbands", "obv");
+
+        var bands = capture.Indicators[0];
+        bands.Label.Should().Be("BB(5,2)");
+        bands.Lines.Should().Equal("Lower", "Middle", "Upper", "%B", "Bandwidth");
+        bands.Values.Should().AllSatisfy(line => line.Should().HaveCount(3));
+        // The middle band of the newest row is the mean of its last five closes (136..140), as the table prints it.
+        bands.Values[1][^1].Should().Be(138m);
+        text.Should().Contain("| 2026-04-09 | 140.00 |").And.Contain("| 138.00 |");
         // A 5-bar band reads four bars before the first printed row (seeded one a day, so 04-03 to 04-06).
-        capture.ReadsBack.Should().Be(5);
-        capture
+        bands.ReadsBack.Should().Be(5);
+        bands
             .WarmupDates.Should()
             .Equal(
                 new DateOnly(2026, 4, 3),
@@ -151,5 +154,7 @@ public class StockPriceToolsCaptureTests : ParadeDbMcpTestBase
                 new DateOnly(2026, 4, 5),
                 new DateOnly(2026, 4, 6)
             );
+        // OBV carries every bar from its zero anchor on the range's first day.
+        capture.Indicators[1].WarmupDates.Should().HaveCount(37);
     }
 }

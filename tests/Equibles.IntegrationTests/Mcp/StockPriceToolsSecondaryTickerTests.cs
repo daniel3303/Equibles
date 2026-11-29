@@ -316,12 +316,12 @@ public class StockPriceToolsSecondaryTickerTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GetBollingerBands_ASecondarySymbol_UsesTheSecondarySeries()
+    public async Task GetTechnicalIndicators_ASecondarySymbol_UsesTheSecondarySeries()
     {
         EquityIssuer stock = await SeedBerkshire();
 
         // Every indicator shares one resolution path, so none can drift back to primary bars.
-        var result = await Sut().GetBollingerBands("BRK-A");
+        var result = await Sut().GetTechnicalIndicators("BRK-A", "bbands(2)");
 
         result.Should().Contain("for BRK-A:");
         result
