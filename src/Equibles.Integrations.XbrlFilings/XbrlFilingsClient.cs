@@ -164,7 +164,9 @@ public class XbrlFilingsClient(HttpClient httpClient)
         );
         var (offset, length) = ReportPackageDirectory.Directory(tail);
         if (length > MaxPackageTaxonomyBytes)
-            throw new SameOriginSizeException("The report package directory exceeds the capture limit.");
+            throw new SameOriginSizeException(
+                "The report package directory exceeds the capture limit."
+            );
         var tailStart = total - tail.Length;
         var directory =
             offset >= tailStart && offset + length <= total
@@ -182,15 +184,21 @@ public class XbrlFilingsClient(HttpClient httpClient)
             || entries.Sum(entry => (long)entry.Uncompressed) > MaxPackageTaxonomyBytes
             || entries.Sum(entry => (long)entry.Compressed) > MaxPackageTaxonomyBytes
         )
-            throw new SameOriginSizeException("The report package taxonomy exceeds the capture limit.");
+            throw new SameOriginSizeException(
+                "The report package taxonomy exceeds the capture limit."
+            );
         var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
             var span = Math.Min(
-                ReportPackageDirectory.LocalHeaderLength + LocalHeaderAllowance + (long)entry.Compressed,
+                ReportPackageDirectory.LocalHeaderLength
+                    + LocalHeaderAllowance
+                    + (long)entry.Compressed,
                 total - entry.LocalOffset
             );
-            var read = (await ReadRange(packageUrl, entry.LocalOffset, (int)span, cancellationToken)).Bytes;
+            var read = (
+                await ReadRange(packageUrl, entry.LocalOffset, (int)span, cancellationToken)
+            ).Bytes;
             var start = ReportPackageDirectory.DataStart(read);
             if (start < 0 || start + (long)entry.Compressed > read.Length)
             {
@@ -237,14 +245,22 @@ public class XbrlFilingsClient(HttpClient httpClient)
                     cancellationToken
                 );
                 response.EnsureSuccessStatusCode();
-                if (response.RequestMessage?.RequestUri is { } actual && !SameOriginBinaryReader.IsOnOrigin(Origin, actual))
-                    throw new InvalidDataException($"{Origin.Host} response left its official origin.");
+                if (
+                    response.RequestMessage?.RequestUri is { } actual
+                    && !SameOriginBinaryReader.IsOnOrigin(Origin, actual)
+                )
+                    throw new InvalidDataException(
+                        $"{Origin.Host} response left its official origin."
+                    );
                 if (
                     response.StatusCode != HttpStatusCode.PartialContent
-                    || response.Content.Headers.ContentRange is not { HasLength: true, HasRange: true } range
+                    || response.Content.Headers.ContentRange
+                        is not { HasLength: true, HasRange: true } range
                     || (from.HasValue && range.From != from)
                 )
-                    throw new InvalidDataException($"{Origin.Host} answered a package read without the byte range asked for.");
+                    throw new InvalidDataException(
+                        $"{Origin.Host} answered a package read without the byte range asked for."
+                    );
                 await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
                 using var output = new MemoryStream();
                 var buffer = new byte[16_384];
@@ -252,7 +268,9 @@ public class XbrlFilingsClient(HttpClient httpClient)
                 while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
                 {
                     if (output.Length + read > length)
-                        throw new SameOriginSizeException($"{Origin.Host} sent more than the byte range asked for.");
+                        throw new SameOriginSizeException(
+                            $"{Origin.Host} sent more than the byte range asked for."
+                        );
                     output.Write(buffer, 0, read);
                 }
                 return (output.ToArray(), range.Length.Value);

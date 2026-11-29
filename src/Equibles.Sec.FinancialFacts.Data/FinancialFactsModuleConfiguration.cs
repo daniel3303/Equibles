@@ -61,6 +61,29 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<FinancialDimensionSet>();
         builder.Entity<FinancialDimensionSetMember>();
 
+        // Anchors belong to the report that states them; the concepts they join outlive any one report.
+        builder.Entity<FinancialConceptAnchor>(b =>
+        {
+            b.HasOne(anchor => anchor.Document)
+                .WithMany()
+                .HasForeignKey(anchor => anchor.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.HasOne(anchor => anchor.FinancialConcept)
+                .WithMany()
+                .HasForeignKey(anchor => anchor.FinancialConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(anchor => anchor.IfrsConcept)
+                .WithMany()
+                .HasForeignKey(anchor => anchor.IfrsConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        builder
+            .Entity<EsefTaxonomyRead>()
+            .HasOne(read => read.Document)
+            .WithMany()
+            .HasForeignKey(read => read.DocumentId)
+            .OnDelete(DeleteBehavior.Cascade);
+
         builder.Entity<ReportedFinancialStatement>(b =>
         {
             b.HasOne(row => row.Issuer)

@@ -42,7 +42,11 @@ public class EsefExtensionTaxonomyParserTests
                         "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets",
                         true
                     ),
-                    (Legrand, "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities", false),
+                    (
+                        Legrand,
+                        "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
+                        false
+                    ),
                     (Legrand, "PurchaseOfIntangibleAssetsClassifiedAsInvestingActivities", false),
                 }
             );

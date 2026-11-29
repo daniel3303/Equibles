@@ -51,12 +51,17 @@ internal static class ReportPackageDirectory
             var local = BinaryPrimitives.ReadUInt32LittleEndian(span[42..]);
             if (at + 46 + nameLength > directory.Length)
                 throw new InvalidDataException("The report package directory is truncated.");
-            if (compressed == uint.MaxValue || uncompressed == uint.MaxValue || local == uint.MaxValue)
+            if (
+                compressed == uint.MaxValue
+                || uncompressed == uint.MaxValue
+                || local == uint.MaxValue
+            )
                 throw new InvalidDataException("ZIP64 report packages are not read by range.");
             // Bit 11 marks a UTF-8 name; the format's default is code page 437, which ASCII paths share.
-            var name = (flags & 0x0800) != 0
-                ? Encoding.UTF8.GetString(span.Slice(46, nameLength))
-                : Encoding.ASCII.GetString(span.Slice(46, nameLength));
+            var name =
+                (flags & 0x0800) != 0
+                    ? Encoding.UTF8.GetString(span.Slice(46, nameLength))
+                    : Encoding.ASCII.GetString(span.Slice(46, nameLength));
             entries.Add(new ReportPackageEntry(name, method, compressed, uncompressed, local));
             at += 46 + nameLength + extraLength + commentLength;
         }
@@ -93,17 +98,23 @@ internal static class ReportPackageDirectory
             while ((read = deflate.Read(buffer)) > 0)
             {
                 if (output.Length + read > entry.Uncompressed)
-                    throw new InvalidDataException("A report package entry inflates past its stated size.");
+                    throw new InvalidDataException(
+                        "A report package entry inflates past its stated size."
+                    );
                 output.Write(buffer, 0, read);
             }
             bytes = output.ToArray();
         }
         else
         {
-            throw new InvalidDataException($"Report package entries compressed with method {entry.Method} are not read.");
+            throw new InvalidDataException(
+                $"Report package entries compressed with method {entry.Method} are not read."
+            );
         }
         if (bytes.LongLength != entry.Uncompressed)
-            throw new InvalidDataException("A report package entry is shorter than its stated size.");
+            throw new InvalidDataException(
+                "A report package entry is shorter than its stated size."
+            );
         return bytes;
     }
 }

@@ -46,24 +46,19 @@ public static class EsefExtensionTaxonomyParser
         List<(string Path, XDocument Document)> documents
     )
     {
+        var declared =
+            from document in documents
+            where document.Document.Root.Name == Xs + "schema"
+            let target = (string)document.Document.Root.Attribute("targetNamespace")
+            where !string.IsNullOrEmpty(target)
+            from element in document.Document.Root.Elements(Xs + "element")
+            let id = (string)element.Attribute("id")
+            let name = (string)element.Attribute("name")
+            where !string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(name)
+            select (Key: document.Path + "#" + id, Concept: new Concept(target, name, false));
         var elements = new Dictionary<string, Concept>(StringComparer.Ordinal);
-        foreach (
-            var (path, schema) in documents.Where(document =>
-                document.Document.Root.Name == Xs + "schema"
-            )
-        )
-        {
-            var target = (string)schema.Root.Attribute("targetNamespace");
-            if (string.IsNullOrEmpty(target))
-                continue;
-            foreach (var element in schema.Root.Elements(Xs + "element"))
-            {
-                var id = (string)element.Attribute("id");
-                var name = (string)element.Attribute("name");
-                if (!string.IsNullOrEmpty(id) && !string.IsNullOrEmpty(name))
-                    elements[path + "#" + id] = new Concept(target, name, false);
-            }
-        }
+        foreach (var (key, concept) in declared)
+            elements[key] = concept;
         return elements;
     }
 
@@ -103,12 +98,16 @@ public static class EsefExtensionTaxonomyParser
                 var locators = Locators(link, path, resolve);
                 foreach (
                     var arc in link.Elements(Link + "definitionArc")
-                        .Where(arc => (string)arc.Attribute(XLink + "arcrole") == WiderNarrowerArcrole)
+                        .Where(arc =>
+                            (string)arc.Attribute(XLink + "arcrole") == WiderNarrowerArcrole
+                        )
                 )
                 {
                     foreach (var wider in locators[(string)arc.Attribute(XLink + "from") ?? ""])
                     {
-                        foreach (var narrower in locators[(string)arc.Attribute(XLink + "to") ?? ""])
+                        foreach (
+                            var narrower in locators[(string)arc.Attribute(XLink + "to") ?? ""]
+                        )
                         {
                             var anchor = Anchor(wider, narrower);
                             if (anchor != null)
@@ -119,7 +118,9 @@ public static class EsefExtensionTaxonomyParser
             }
         }
         return anchors
-            .DistinctBy(anchor => (anchor.Namespace, anchor.Name, anchor.IfrsName, anchor.IfrsIsWider))
+            .DistinctBy(anchor =>
+                (anchor.Namespace, anchor.Name, anchor.IfrsName, anchor.IfrsIsWider)
+            )
             .ToList();
     }
 
@@ -168,7 +169,11 @@ public static class EsefExtensionTaxonomyParser
                             var text = label.Value.Trim();
                             if (text.Length > 0)
                                 candidates.Add(
-                                    (concept, (string)label.Attribute(XNamespace.Xml + "lang") ?? "", text)
+                                    (
+                                        concept,
+                                        (string)label.Attribute(XNamespace.Xml + "lang") ?? "",
+                                        text
+                                    )
                                 );
                         }
                     }
@@ -224,7 +229,8 @@ public static class EsefExtensionTaxonomyParser
         if (Uri.TryCreate(file, UriKind.Absolute, out var address))
         {
             if (string.Equals(address.Host, IfrsHost, StringComparison.OrdinalIgnoreCase))
-                return id.StartsWith(IfrsIdPrefix, StringComparison.Ordinal)
+                return
+                    id.StartsWith(IfrsIdPrefix, StringComparison.Ordinal)
                     && id.Length > IfrsIdPrefix.Length
                     ? new Concept(null, id[IfrsIdPrefix.Length..], true)
                     : null;
@@ -251,8 +257,13 @@ public static class EsefExtensionTaxonomyParser
             return null;
         try
         {
-            var resolved = new Uri(new Uri("pkg://package/" + Uri.EscapeDataString(referrer).Replace("%2F", "/")), relative);
-            return resolved.Scheme == "pkg" ? Uri.UnescapeDataString(resolved.AbsolutePath).TrimStart('/') : null;
+            var resolved = new Uri(
+                new Uri("pkg://package/" + Uri.EscapeDataString(referrer).Replace("%2F", "/")),
+                relative
+            );
+            return resolved.Scheme == "pkg"
+                ? Uri.UnescapeDataString(resolved.AbsolutePath).TrimStart('/')
+                : null;
         }
         catch (UriFormatException)
         {

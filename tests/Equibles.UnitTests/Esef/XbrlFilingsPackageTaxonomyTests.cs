@@ -20,7 +20,10 @@ public class XbrlFilingsPackageTaxonomyTests
         var taxonomy = TaxonomyFiles();
         var package = Package(taxonomy);
         var handler = new RangeHandler(package);
-        var client = new XbrlFilingsClient(new HttpClient(handler)) { Pace = new CountingRateLimiter() };
+        var client = new XbrlFilingsClient(new HttpClient(handler))
+        {
+            Pace = new CountingRateLimiter(),
+        };
 
         var files = await client.GetPackageTaxonomy(PackageUrl, CancellationToken.None);
 
@@ -35,7 +38,9 @@ public class XbrlFilingsPackageTaxonomyTests
     public async Task GetPackageTaxonomy_HostWithoutRanges_IsRefused()
     {
         var package = Package(TaxonomyFiles());
-        var client = new XbrlFilingsClient(new HttpClient(new RangeHandler(package, honourRanges: false)))
+        var client = new XbrlFilingsClient(
+            new HttpClient(new RangeHandler(package, honourRanges: false))
+        )
         {
             Pace = new CountingRateLimiter(),
         };
@@ -47,10 +52,18 @@ public class XbrlFilingsPackageTaxonomyTests
 
     private static Dictionary<string, byte[]> TaxonomyFiles()
     {
-        var root = Path.Combine(AppContext.BaseDirectory, "TestAssets", "Esef", "legrand-2025-taxonomy");
+        var root = Path.Combine(
+            AppContext.BaseDirectory,
+            "TestAssets",
+            "Esef",
+            "legrand-2025-taxonomy"
+        );
         return Directory
             .EnumerateFiles(root, "*", SearchOption.AllDirectories)
-            .ToDictionary(file => Path.GetRelativePath(root, file).Replace('\\', '/'), File.ReadAllBytes);
+            .ToDictionary(
+                file => Path.GetRelativePath(root, file).Replace('\\', '/'),
+                File.ReadAllBytes
+            );
     }
 
     private static byte[] Package(Dictionary<string, byte[]> taxonomy)
@@ -60,7 +73,13 @@ public class XbrlFilingsPackageTaxonomyTests
         {
             var report = new byte[400_000];
             new Random(5).NextBytes(report);
-            using (var stream = zip.CreateEntry("Legrand-2025-12-31-1-FR/reports/Legrand-2025-12-31-1-FR.xhtml", CompressionLevel.NoCompression).Open())
+            using (
+                var stream = zip.CreateEntry(
+                        "Legrand-2025-12-31-1-FR/reports/Legrand-2025-12-31-1-FR.xhtml",
+                        CompressionLevel.NoCompression
+                    )
+                    .Open()
+            )
                 stream.Write(report);
             foreach (var (path, bytes) in taxonomy)
             {
@@ -76,31 +95,39 @@ public class XbrlFilingsPackageTaxonomyTests
         public List<RangeItemHeaderValue> Requests { get; } = [];
         public long BytesServed { get; private set; }
 
-        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
         {
             var range = request.Headers.Range?.Ranges.Single();
             Requests.Add(range);
             if (!honourRanges || range == null)
             {
                 BytesServed += file.Length;
-                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
-                {
-                    RequestMessage = request,
-                    Content = new ByteArrayContent(file),
-                });
+                return Task.FromResult(
+                    new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        RequestMessage = request,
+                        Content = new ByteArrayContent(file),
+                    }
+                );
             }
             var from = range.From ?? file.Length - range.To!.Value;
-            var to = range.From == null ? file.Length - 1 : Math.Min(range.To!.Value, file.Length - 1);
+            var to =
+                range.From == null ? file.Length - 1 : Math.Min(range.To!.Value, file.Length - 1);
             from = Math.Max(0, from);
             var body = file.AsSpan((int)from, (int)(to - from + 1)).ToArray();
             BytesServed += body.Length;
             var content = new ByteArrayContent(body);
             content.Headers.ContentRange = new ContentRangeHeaderValue(from, to, file.Length);
-            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.PartialContent)
-            {
-                RequestMessage = request,
-                Content = content,
-            });
+            return Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.PartialContent)
+                {
+                    RequestMessage = request,
+                    Content = content,
+                }
+            );
         }
     }
 }
