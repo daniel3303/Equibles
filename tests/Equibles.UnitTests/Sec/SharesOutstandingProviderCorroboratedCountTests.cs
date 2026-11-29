@@ -74,6 +74,29 @@ public class SharesOutstandingProviderCorroboratedCountTests
             DimensionsKey = "",
         };
 
+    private static FinancialFact ClassFact(
+        EquiblesFinancialDbContext db,
+        EquityIssuer stock,
+        FinancialConcept concept,
+        decimal value,
+        string member,
+        DateOnly? asOf = null
+    )
+    {
+        var fact = Fact(stock, concept, value);
+        fact.DimensionsKey = Equibles.TestSupport.FinancialDimensionSeed.Key(
+            db,
+            ("us-gaap:StatementClassOfStockAxis", member)
+        );
+        if (asOf is { } date)
+        {
+            fact.PeriodStart = date;
+            fact.PeriodEnd = date;
+            fact.FiscalYear = date.Year;
+        }
+        return fact;
+    }
+
     private static async Task<(EquityIssuer Stock, EquiblesFinancialDbContext Db)> Seed(
         decimal? coverPage,
         decimal? balanceSheet
@@ -129,6 +152,33 @@ public class SharesOutstandingProviderCorroboratedCountTests
 
         (await provider.GetCorroboratedSharesOutstanding(stock)).Should().Be(996_950_139);
         (await provider.GetCurrentSharesOutstanding(stock)).Should().Be(33_231_671);
+    }
+
+    // The filing behind this check: both statements split by share class, and a cover page that
+    // repeats the prior year's Class A count beside the balance sheet's new one.
+    [Fact]
+    public async Task CountsStatedPerShareClassOnBothStatements_AreCorroborated()
+    {
+        var (stock, db) = await Seed(coverPage: null, balanceSheet: null);
+        await using var _ = db;
+        var cover = await db.Set<FinancialConcept>()
+            .SingleAsync(c => c.Taxonomy == FactTaxonomy.Dei);
+        var sheet = await db.Set<FinancialConcept>()
+            .SingleAsync(c => c.Taxonomy == FactTaxonomy.UsGaap);
+        var priorYear = AsOf.AddYears(-1);
+        db.AddRange(
+            ClassFact(db, stock, cover, 890_653_509m, "us-gaap:CommonClassAMember"),
+            ClassFact(db, stock, cover, 6_296_630m, "us-gaap:CommonClassBMember"),
+            ClassFact(db, stock, cover, 100_000_000m, "us-gaap:CommonClassCMember"),
+            ClassFact(db, stock, sheet, 3_682_264_509m, "us-gaap:CommonClassAMember"),
+            ClassFact(db, stock, sheet, 6_296_630m, "us-gaap:CommonClassBMember"),
+            ClassFact(db, stock, sheet, 500_000_000m, "us-gaap:CommonClassCMember"),
+            ClassFact(db, stock, sheet, 890_653_509m, "us-gaap:CommonClassAMember", priorYear),
+            ClassFact(db, stock, sheet, 6_296_630m, "us-gaap:CommonClassBMember", priorYear)
+        );
+        await db.SaveChangesAsync();
+
+        (await NewProvider(db).GetCorroboratedSharesOutstanding(stock)).Should().Be(996_950_139);
     }
 
     [Fact]
