@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<tp:taxonomyPackage xml:lang="fr" xmlns:tp="http://xbrl.org/2016/taxonomy-package" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://xbrl.org/2016/taxonomy-package http://www.xbrl.org/2016/taxonomy-package.xsd">
+  <tp:identifier>http://www.legrandgroup.com</tp:identifier>
+  <tp:name>2024-10-05 Taxonomy</tp:name>
+  <tp:description>LEGRAND 2025-12-31 Taxonomy</tp:description>
+  <tp:version>2024-10-05</tp:version>
+  <tp:publisher>LEGRAND</tp:publisher>
+  <tp:publisherURL>http://www.legrandgroup.com</tp:publisherURL>
+  <tp:publisherCountry>EU</tp:publisherCountry>
+  <tp:publicationDate>2024-10-05</tp:publicationDate>
+  <tp:entryPoints>
+    <tp:entryPoint>
+      <tp:name>Name</tp:name>
+      <tp:description>Description</tp:description>
+      <tp:entryPointDocument href="http://www.legrandgroup.com/Legrand-2025-12-31.xsd"/>
+      <tp:languages>
+        <tp:language>fr</tp:language>
+        <tp:language>en</tp:language>
+      </tp:languages>
+    </tp:entryPoint>
+  </tp:entryPoints>
+</tp:taxonomyPackage>
