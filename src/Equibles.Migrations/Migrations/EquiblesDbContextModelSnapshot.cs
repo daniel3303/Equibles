@@ -2782,6 +2782,160 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("GovernmentContractsScanState");
                 });
 
+            modelBuilder.Entity("Equibles.GovernmentContracts.Data.Models.GovernmentSubcontract", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("CreationTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly>("FirstActionDate")
+                        .HasColumnType("date");
+
+                    b.Property<int>("FiscalYear")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("LastActionDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("LatestAwardingAgency")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("LatestDescription")
+                        .HasColumnType("text");
+
+                    b.Property<string>("LatestPrimeAwardKey")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<Guid?>("PrimeEquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("PrimeName")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("PrimeUei")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.Property<int>("ReportCount")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("SubcontractorEquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("SubcontractorName")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("SubcontractorUei")
+                        .IsRequired()
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("PrimeEquityIssuerId");
+
+                    b.HasIndex("PrimeUei");
+
+                    b.HasIndex("SubcontractorEquityIssuerId");
+
+                    b.HasIndex("SubcontractorUei");
+
+                    b.HasIndex("FiscalYear", "PrimeUei", "SubcontractorUei")
+                        .IsUnique();
+
+                    b.ToTable("GovernmentSubcontract");
+                });
+
+            modelBuilder.Entity("Equibles.GovernmentContracts.Data.Models.GovernmentSubcontractParty", b =>
+                {
+                    b.Property<string>("Uei")
+                        .HasMaxLength(12)
+                        .HasColumnType("character varying(12)");
+
+                    b.Property<string>("CountryCode")
+                        .HasMaxLength(8)
+                        .HasColumnType("character varying(8)");
+
+                    b.Property<Guid?>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("Match")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("MatchingVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<DateOnly>("NameAsOf")
+                        .HasColumnType("date");
+
+                    b.Property<string>("ParentNames")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<DateTime?>("ProfileFailedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("ProfileNames")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.Property<DateTime?>("ProfileReadAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("RecipientId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("ReportedParentNames")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)");
+
+                    b.HasKey("Uei");
+
+                    b.ToTable("GovernmentSubcontractParty");
+                });
+
+            modelBuilder.Entity("Equibles.GovernmentContracts.Data.Models.GovernmentSubcontractScan", b =>
+                {
+                    b.Property<int>("FiscalYear")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ImportedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("PendingFileName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("PendingFileUrl")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<int>("ReportCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("RequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("FiscalYear");
+
+                    b.ToTable("GovernmentSubcontractScan");
+                });
+
             modelBuilder.Entity("Equibles.Holdings.Data.Models.AumQuarterlySnapshot", b =>
                 {
                     b.Property<DateOnly>("ReportDate")

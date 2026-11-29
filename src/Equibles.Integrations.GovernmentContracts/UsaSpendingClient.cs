@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Common.RateLimiter;
@@ -18,6 +19,10 @@ public class UsaSpendingClient : IUsaSpendingClient
 {
     private const string SearchUrl = "https://api.usaspending.gov/api/v2/search/spending_by_award/";
     private const string RecipientProfileUrlBase = "https://api.usaspending.gov/api/v2/recipient/";
+    private const string BulkDownloadUrl =
+        "https://api.usaspending.gov/api/v2/bulk_download/awards/";
+    private const string DownloadStatusUrl =
+        "https://api.usaspending.gov/api/v2/download/status?file_name=";
 
     // USAspending's front-end intermittently accepts a connection and then closes it without
     // a response ("empty reply", surfaced by .NET as "the response ended prematurely") — in a
@@ -53,6 +58,14 @@ public class UsaSpendingClient : IUsaSpendingClient
 
     // Federal procurement contract award types (excludes grants/loans/other assistance).
     private static readonly string[] ContractAwardTypeCodes = ["A", "B", "C", "D"];
+
+    private static readonly TimeSpan DownloadTimeLimit = TimeSpan.FromMinutes(30);
+
+    // Contract subawards (subcontracts), as opposed to "grant" subawards under assistance.
+    private static readonly string[] SubcontractAwardTypes = ["procurement"];
+
+    // The levels a recipient id is qualified with: child of a corporate family, parent, standalone recipient.
+    private static readonly string[] RecipientLevels = ["C", "P", "R"];
 
     private static readonly string[] RequestFields =
     [
@@ -151,6 +164,166 @@ public class UsaSpendingClient : IUsaSpendingClient
         return content == null
             ? null
             : JsonConvert.DeserializeObject<UsaSpendingRecipientProfile>(content);
+    }
+
+    public async Task<UsaSpendingRecipientProfile> GetRecipientProfileByUei(
+        string uei,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (string.IsNullOrWhiteSpace(uei))
+            return null;
+        uei = uei.Trim().ToUpperInvariant();
+        var recipient = RecipientHash(uei);
+        // A child-level profile carries the corporate family; an entity that is only ever a
+        // parent or stands alone has no child level.
+        foreach (var level in RecipientLevels)
+        {
+            var profile = await GetRecipientProfile(recipient + "-" + level, cancellationToken);
+            // The id is derived, so the answer has to confirm it names this entity.
+            if (
+                profile != null
+                && string.Equals(profile.Uei, uei, StringComparison.OrdinalIgnoreCase)
+            )
+                return profile;
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// USAspending's recipient id for an entity: the MD5 of "UEI-" and the unique entity id,
+    /// written as a UUID (checked against every profile its recipient search returned for
+    /// 3,679 entities). Deriving it avoids that search, which takes about ten seconds a call.
+    /// </summary>
+    private static string RecipientHash(string uei)
+    {
+        var hex = Convert.ToHexStringLower(MD5.HashData(Encoding.UTF8.GetBytes("UEI-" + uei)));
+        return $"{hex[..8]}-{hex[8..12]}-{hex[12..16]}-{hex[16..20]}-{hex[20..]}";
+    }
+
+    public async Task<UsaSpendingDownload> RequestSubawardDownload(
+        DateOnly startDate,
+        DateOnly endDate,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var json = JsonConvert.SerializeObject(
+            new
+            {
+                filters = new
+                {
+                    // Subawards only: without prime award types the download holds no prime award files.
+                    sub_award_types = SubcontractAwardTypes,
+                    // For subawards this is the subaward's own action date. "last_modified_date" is not
+                    // the report's: a day of it returned reports last changed years earlier.
+                    date_type = "action_date",
+                    date_range = new
+                    {
+                        start_date = FormatDate(startDate),
+                        end_date = FormatDate(endDate),
+                    },
+                    agencies = new[]
+                    {
+                        new
+                        {
+                            type = "awarding",
+                            tier = "toptier",
+                            name = "All",
+                        },
+                    },
+                },
+                file_format = "csv",
+            }
+        );
+        var content = await SendWithRetry(
+            async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Post, BulkDownloadUrl);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                request.Headers.ConnectionClose = true;
+                request.Content = new StringContent(json, Encoding.UTF8, "application/json");
+                return await _httpClient.SendAsync(request, cancellationToken);
+            },
+            cancellationToken
+        );
+        return Download(content);
+    }
+
+    public async Task<UsaSpendingDownload> GetDownloadStatus(
+        string fileName,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var url = DownloadStatusUrl + Uri.EscapeDataString(fileName);
+        var content = await SendWithRetry(
+            async () =>
+            {
+                using var request = new HttpRequestMessage(HttpMethod.Get, url);
+                request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
+                request.Headers.ConnectionClose = true;
+                return await _httpClient.SendAsync(request, cancellationToken);
+            },
+            cancellationToken
+        );
+        return Download(content);
+    }
+
+    private static UsaSpendingDownload Download(string content) =>
+        JsonConvert.DeserializeObject<UsaSpendingDownload>(content)
+        ?? throw new InvalidDataException("USAspending answered a download request with no body.");
+
+    public async Task DownloadFile(
+        string fileUrl,
+        Stream destination,
+        CancellationToken cancellationToken = default
+    )
+    {
+        for (var attempt = 0; ; attempt++)
+        {
+            await RateLimiter.WaitAsync(cancellationToken);
+            // The client's timeout stops at the headers so it cannot bound a file of hundreds of
+            // megabytes; this bounds the whole transfer, so a stalled body cannot hold the worker.
+            using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            limit.CancelAfter(DownloadTimeLimit);
+            try
+            {
+                // A retry starts the copy over, so a file cut short mid-body is never kept.
+                destination.SetLength(0);
+                using var request = new HttpRequestMessage(HttpMethod.Get, fileUrl);
+                using var response = await _httpClient.SendAsync(
+                    request,
+                    HttpCompletionOption.ResponseHeadersRead,
+                    limit.Token
+                );
+                response.EnsureSuccessStatusCode();
+                await using var body = await response.Content.ReadAsStreamAsync(limit.Token);
+                await body.CopyToAsync(destination, limit.Token);
+                return;
+            }
+            catch (Exception ex)
+                when (ex is HttpRequestException or IOException or OperationCanceledException
+                    && !cancellationToken.IsCancellationRequested
+                )
+            {
+                // A transfer over its limit surfaces as a cancellation the caller would read as shutdown.
+                if (attempt >= MaxRetries)
+                    throw new HttpRequestException(
+                        "USAspending download failed after exhausting retries",
+                        ex
+                    );
+                var delay = ExponentialBackoff(attempt);
+                _logger.LogWarning(
+                    ex,
+                    "USAspending download failed ({Error}), retrying in {Delay}s (attempt {Attempt}/{Max})",
+                    ex.Message,
+                    delay.TotalSeconds,
+                    attempt + 1,
+                    MaxRetries
+                );
+                await Task.Delay(delay, cancellationToken);
+            }
+        }
     }
 
     /// <summary>

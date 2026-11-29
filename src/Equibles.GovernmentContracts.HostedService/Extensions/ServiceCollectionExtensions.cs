@@ -25,6 +25,7 @@ public static class ServiceCollectionExtensions
             }
         );
         services.AddHostedService<Canada.CanadianContractsWorker>();
+        services.AddHostedService<GovernmentSubcontractsWorker>();
 
         return services;
     }

@@ -1,13 +1,14 @@
 using System.Text;
 
-namespace Equibles.Integrations.Sec.FormAdv;
+namespace Equibles.Integrations.Common.Csv;
 
 /// <summary>
-/// A minimal streaming CSV reader covering the parts of RFC 4180 the SEC's Form ADV export
-/// actually uses: comma delimiters, double-quote quoting, doubled quotes ("") as a literal
-/// quote, and commas or line breaks embedded inside quoted fields (adviser names routinely
-/// contain commas, e.g. "SMITH, BROWN &amp; GROOVER, INC."). Records are produced one at a
-/// time so a 15k-row, 14&#160;MB file never has to be materialised in full.
+/// A minimal streaming CSV reader covering the parts of RFC 4180 the public exports read here
+/// actually use (the SEC's Form ADV files, USAspending's award downloads): comma delimiters,
+/// double-quote quoting, doubled quotes ("") as a literal quote, and commas or line breaks
+/// embedded inside quoted fields (adviser names routinely contain commas, e.g. "SMITH, BROWN
+/// &amp; GROOVER, INC."). Records are produced one at a time so a file of hundreds of megabytes
+/// never has to be materialised in full.
 /// <para>
 /// SEC's Form ADV filing archive leaves quotes inside a quoted field unescaped (<c>"BOTH
 /// "VENTURE CAPITAL FUND" AND "HEDGE FUND""</c>). As in Python's lenient reader, a quote opens
