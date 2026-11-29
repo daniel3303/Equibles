@@ -103,16 +103,14 @@ public static class EsefExtensionTaxonomyParser
                         )
                 )
                 {
+                    var narrower = locators[(string)arc.Attribute(XLink + "to") ?? ""].ToList();
                     foreach (var wider in locators[(string)arc.Attribute(XLink + "from") ?? ""])
                     {
-                        foreach (
-                            var narrower in locators[(string)arc.Attribute(XLink + "to") ?? ""]
-                        )
-                        {
-                            var anchor = Anchor(wider, narrower);
-                            if (anchor != null)
-                                anchors.Add(anchor);
-                        }
+                        anchors.AddRange(
+                            narrower
+                                .Select(concept => Anchor(wider, concept))
+                                .Where(anchor => anchor != null)
+                        );
                     }
                 }
             }

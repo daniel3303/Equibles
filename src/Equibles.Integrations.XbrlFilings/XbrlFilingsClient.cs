@@ -231,6 +231,17 @@ public class XbrlFilingsClient(HttpClient httpClient)
         return files;
     }
 
+    // A partial answer must state the file's length and the range asked for, clamped to the end of the file.
+    private static bool IsRangeAsked(ContentRangeHeaderValue range, long? from, int length)
+    {
+        if (range is not { HasLength: true, HasRange: true })
+            return false;
+        var end = from is { } start
+            ? Math.Min(start + length, range.Length.Value) - 1
+            : range.Length.Value - 1;
+        return range.To == end && (from == null || range.From == from);
+    }
+
     // One byte range of a file on the origin: the last `length` bytes when `from` is null. The answer must be a
     // partial response that states the file's length, and it is never read past what was asked for.
     private async Task<(byte[] Bytes, long Total)> ReadRange(
@@ -262,16 +273,10 @@ public class XbrlFilingsClient(HttpClient httpClient)
                     throw new InvalidDataException(
                         $"{Origin.Host} response left its official origin."
                     );
+                var range = response.Content.Headers.ContentRange;
                 if (
                     response.StatusCode != HttpStatusCode.PartialContent
-                    || response.Content.Headers.ContentRange
-                        is not { HasLength: true, HasRange: true } range
-                    || (from.HasValue && range.From != from)
-                    || (
-                        from.HasValue
-                        && range.To != Math.Min(from.Value + length, range.Length.Value) - 1
-                    )
-                    || (!from.HasValue && range.To != range.Length - 1)
+                    || !IsRangeAsked(range, from, length)
                 )
                     throw new InvalidDataException(
                         $"{Origin.Host} answered a package read without the byte range asked for."
