@@ -25,6 +25,13 @@ public class YahooPriceScraperWorker : BaseScraperWorker
     private readonly HashSet<Guid> _splitResettleAttempted = [];
     private bool _splitResettleComplete;
 
+    // Finite repair: every minor-unit (pence) dividend was refused before YahooDividendCapture, and the
+    // cohort empties as payers are captured. Retire it once a completed pass leaves only listings the
+    // source cannot serve.
+    private const int MinorUnitDividendBatchSize = 200;
+    private readonly HashSet<Guid> _minorUnitDividendAttempted = [];
+    private bool _minorUnitDividendComplete;
+
     protected override string WorkerName => "Yahoo price scraper";
     protected override TimeSpan SleepInterval { get; }
     protected override ErrorSource ErrorSource => ErrorSource.YahooPriceScraper;
@@ -91,6 +98,16 @@ public class YahooPriceScraperWorker : BaseScraperWorker
             );
             _splitResettleAttempted.UnionWith(attempted);
             _splitResettleComplete = attempted.Count == 0;
+        }
+        if (!_minorUnitDividendComplete)
+        {
+            var attempted = await importService.RecaptureMinorUnitDividends(
+                _minorUnitDividendAttempted,
+                MinorUnitDividendBatchSize,
+                stoppingToken
+            );
+            _minorUnitDividendAttempted.UnionWith(attempted);
+            _minorUnitDividendComplete = attempted.Count == 0;
         }
     }
 }
