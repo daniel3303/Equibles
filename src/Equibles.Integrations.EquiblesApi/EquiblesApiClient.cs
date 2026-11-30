@@ -91,7 +91,9 @@ public class EquiblesApiClient : IEquiblesApiClient
             cancellationToken,
             _lastBulkDayRows is { } rows ? BulkCost(rows) : FirstBulkDayCost
         );
-        _lastBulkDayRows = day.Data.Count;
+        // A holiday's empty file says nothing of what the next session's will cost.
+        if (day.Data.Count > 0)
+            _lastBulkDayRows = day.Data.Count;
         RequestsSpent += BulkCost(day.Data.Count) - 1;
         foreach (var bar in day.Data)
             bar.Date = day.Date;

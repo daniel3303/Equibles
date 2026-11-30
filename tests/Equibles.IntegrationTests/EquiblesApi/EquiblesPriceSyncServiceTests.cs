@@ -590,6 +590,33 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (await fetched()).Should().Be(2);
     }
 
+    // A first whole-market day fetches thousands of histories in one cycle; keeping each stored bar tracked would grow
+    // memory and every save's cost with each listing.
+    [Fact]
+    public async Task Whole_market_keeps_no_more_than_one_listing_of_bars_tracked()
+    {
+        var clock = new Clock(WednesdayNoon);
+        foreach (var ticker in new[] { "AAA", "BBB", "CCC" })
+        {
+            await SeedListing(ticker);
+            _api.Bars[ticker] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        }
+
+        await ImportWholeMarket(clock);
+
+        DbContext
+            .Set<EquityDailyStockPrice>()
+            .AsNoTracking()
+            .Count()
+            .Should()
+            .Be(3 * _api.Bars["AAA"].Count);
+        DbContext
+            .ChangeTracker.Entries<EquityDailyStockPrice>()
+            .Count()
+            .Should()
+            .BeLessThanOrEqualTo(_api.Bars["AAA"].Count);
+    }
+
     [Fact]
     public async Task Whole_market_syncs_the_tickers_when_the_plan_has_no_market_file()
     {

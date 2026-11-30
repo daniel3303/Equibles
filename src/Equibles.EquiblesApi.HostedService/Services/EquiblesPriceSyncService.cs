@@ -233,6 +233,9 @@ public class EquiblesPriceSyncService : IImporter
         var watched = await EnsureSeries(null, cancellationToken);
         var bySymbol = watched.ToDictionary(series => series.Ticker, StringComparer.Ordinal);
         var sync = await MarketSync(cancellationToken);
+        // The planning list stays detached and each unit of work (a day's adjustments, a market file, a listing) runs in
+        // a cleared change tracker: a cycle of thousands of whole fetches would otherwise keep every stored bar tracked.
+        _seriesRepository.ClearChangeTracker();
         try
         {
             await ReadAdjustments(credential, sync, bySymbol, cancellationToken);
@@ -280,11 +283,17 @@ public class EquiblesPriceSyncService : IImporter
                 );
                 return true;
             }
+            _seriesRepository.ClearChangeTracker();
+            var tracked = await _seriesRepository
+                .GetAll()
+                .Include(row => row.Listing)
+                    .ThenInclude(listing => listing.Security)
+                .SingleAsync(row => row.Id == series.Id, cancellationToken);
             var go = await SyncGuarded(
-                series,
+                tracked,
                 whole
-                    ? credential => FullSync(credential, series, cancellationToken)
-                    : credential => ActionsSync(credential, series, cancellationToken),
+                    ? credential => FullSync(credential, tracked, cancellationToken)
+                    : credential => ActionsSync(credential, tracked, cancellationToken),
                 cancellationToken
             );
             await SaveSpent(sync);
@@ -334,20 +343,28 @@ public class EquiblesPriceSyncService : IImporter
                 && !(series.LastSyncedAt > now - CorporateActionsInterval)
             )
                 due.Add((series, 2));
-            else if (series.HistoryFetchedAt < now - FullRefreshInterval)
-                due.Add((series, 3));
+            // A listing the account stopped answering for is tried again a day later, not every cycle.
             else if (
-                series.HistoryFetchedAt != null
-                && !(series.CorporateActionsCheckedAt > now - CorporateActionsInterval)
+                series.HistoryFetchedAt < now - FullRefreshInterval
+                && !(series.LastSyncedAt > now.AddDays(-1))
             )
+                due.Add((series, 3));
+            else if (ActionsReadDue(series, now))
                 due.Add((series, 4));
         }
-        var ordered = due.OrderBy(item => item.Rank)
+        // A refresh past the day's cap still gets its weekly corporate-actions read.
+        var overflow = due.Where(item => item.Rank == 3)
+            .OrderBy(item => item.Series.LastSyncedAt ?? DateTime.MinValue)
+            .Skip(refreshSlots)
+            .ToHashSet();
+        return due.Where(item => !overflow.Contains(item))
+            .Concat(
+                overflow
+                    .Where(item => ActionsReadDue(item.Series, now))
+                    .Select(item => (item.Series, Rank: 4))
+            )
+            .OrderBy(item => item.Rank)
             .ThenBy(item => item.Series.LastSyncedAt ?? DateTime.MinValue)
-            .ToList();
-        var refreshes = ordered.Where(item => item.Rank == 3).Take(refreshSlots).ToHashSet();
-        return ordered
-            .Where(item => item.Rank != 3 || refreshes.Contains(item))
             .Select(item =>
                 item.Rank is 1 or 4
                     ? (item.Series, ActionsReadCost, false)
@@ -355,6 +372,11 @@ public class EquiblesPriceSyncService : IImporter
             )
             .ToList();
     }
+
+    private bool ActionsReadDue(EquiblesPriceSeries series, DateTime now) =>
+        series.HistoryFetchedAt != null
+        && !(series.CorporateActionsCheckedAt > now - CorporateActionsInterval)
+        && !(series.LastSyncedAt > now.AddDays(-1));
 
     private async Task FullSync(
         string credential,
@@ -404,27 +426,22 @@ public class EquiblesPriceSyncService : IImporter
                 cancellationToken
             );
             var dayEnd = Midnight(day.AddDays(1));
-            var flagged = 0;
-            foreach (var adjustment in adjustments.Data)
-            {
-                if (
-                    adjustment.Ticker != null
-                    && bySymbol.TryGetValue(adjustment.Ticker, out var series)
-                    && series.HistoryFetchedAt < dayEnd
-                    && series.RestatedAt == null
+            var flagged = adjustments
+                .Data.Where(adjustment => adjustment.Ticker != null)
+                .Select(adjustment => bySymbol.GetValueOrDefault(adjustment.Ticker))
+                .Where(series =>
+                    series != null && series.HistoryFetchedAt < dayEnd && series.RestatedAt == null
                 )
-                {
-                    series.RestatedAt = now;
-                    flagged++;
-                }
-            }
+                .ToList();
+            await FlagRestated(flagged, cancellationToken);
             sync.AdjustmentsReadThrough = day;
             await SaveSpent(sync);
+            _seriesRepository.ClearChangeTracker();
             _logger.LogInformation(
                 "Equibles price adjustments of {Day}: {Count} stocks, {Flagged} stored series to fetch again",
                 day,
                 adjustments.Data.Count,
-                flagged
+                flagged.Count
             );
             day = day.AddDays(1);
         }
@@ -449,6 +466,7 @@ public class EquiblesPriceSyncService : IImporter
                 return;
             await MergeMarketDay(credential, readThrough, bySymbol, cancellationToken);
             await SaveSpent(sync);
+            _seriesRepository.ClearChangeTracker();
         }
         for (
             var day = NextWeekday(readThrough);
@@ -459,6 +477,7 @@ public class EquiblesPriceSyncService : IImporter
             await MergeMarketDay(credential, day, bySymbol, cancellationToken);
             sync.BarsReadThrough = day;
             await SaveSpent(sync);
+            _seriesRepository.ClearChangeTracker();
         }
     }
 
@@ -483,9 +502,13 @@ public class EquiblesPriceSyncService : IImporter
             writable.Select(item => (item.Series.Listing, item.Bar)).ToList(),
             cancellationToken
         );
-        var now = Now();
-        foreach (var item in writable.Where(item => restated.Contains(item.Series.EquityListingId)))
-            item.Series.RestatedAt = now;
+        await FlagRestated(
+            writable
+                .Where(item => restated.Contains(item.Series.EquityListingId))
+                .Select(item => item.Series)
+                .ToList(),
+            cancellationToken
+        );
         _logger.LogInformation(
             "Equibles market file of {Day}: {Rows} rows, {Mapped} of this install's listings, {Written} written, {Restated} restated",
             day,
@@ -496,6 +519,26 @@ public class EquiblesPriceSyncService : IImporter
         );
     }
 
+    // Sets the flag on the planning copies and on tracked rows, which the caller's next save stores with its cursor.
+    private async Task FlagRestated(
+        IReadOnlyCollection<EquiblesPriceSeries> flagged,
+        CancellationToken cancellationToken
+    )
+    {
+        if (flagged.Count == 0)
+            return;
+        var now = Now();
+        var listingIds = flagged.Select(series => series.EquityListingId).ToList();
+        foreach (
+            var row in await _seriesRepository
+                .GetByListings(listingIds)
+                .ToListAsync(cancellationToken)
+        )
+            row.RestatedAt = now;
+        foreach (var series in flagged)
+            series.RestatedAt = now;
+    }
+
     private async Task<EquiblesMarketSync> MarketSync(CancellationToken cancellationToken)
     {
         var sync = await _marketSyncRepository.GetAll().SingleOrDefaultAsync(cancellationToken);
@@ -504,24 +547,36 @@ public class EquiblesPriceSyncService : IImporter
             sync = new EquiblesMarketSync();
             _marketSyncRepository.Add(sync);
         }
-        if (sync.BudgetDay != Today())
-        {
-            sync.BudgetDay = Today();
-            sync.RequestsSpent = 0;
-        }
+        RollBudgetDay(sync);
+        await _marketSyncRepository.SaveChanges();
         _countedRequests = _apiClient.RequestsSpent;
         return sync;
     }
 
-    private bool Affordable(EquiblesMarketSync sync, int cost) =>
-        sync.RequestsSpent + _apiClient.RequestsSpent - _countedRequests + cost
-        <= _options.WholeMarketDailyRequests;
+    // A cycle running past UTC midnight books what it spends after it to the new day.
+    private void RollBudgetDay(EquiblesMarketSync sync)
+    {
+        if (sync.BudgetDay == Today())
+            return;
+        sync.BudgetDay = Today();
+        sync.RequestsSpent = 0;
+    }
+
+    private bool Affordable(EquiblesMarketSync sync, int cost)
+    {
+        RollBudgetDay(sync);
+        return sync.RequestsSpent + _apiClient.RequestsSpent - _countedRequests + cost
+            <= _options.WholeMarketDailyRequests;
+    }
 
     // One save carries the spend, the cursors and the series flags, so a crash never advances a cursor without them.
+    // The row is detached after each unit of work clears the tracker, so it is attached again here.
     private async Task SaveSpent(EquiblesMarketSync sync)
     {
+        RollBudgetDay(sync);
         sync.RequestsSpent += _apiClient.RequestsSpent - _countedRequests;
         _countedRequests = _apiClient.RequestsSpent;
+        _marketSyncRepository.Update(sync);
         await _marketSyncRepository.SaveChanges();
     }
 
@@ -632,8 +687,9 @@ public class EquiblesPriceSyncService : IImporter
         {
             row.Ticker = row.Listing.Ticker;
         }
+        var known = series.Select(row => row.EquityListingId).ToHashSet();
         var added = unique
-            .Where(listing => series.All(row => row.EquityListingId != listing.Id))
+            .Where(listing => !known.Contains(listing.Id))
             .Select(listing => new EquiblesPriceSeries
             {
                 EquityListingId = listing.Id,
