@@ -85,9 +85,9 @@ public static class StatementQuarterDerivation
             )
             .Where(id => id != Guid.Empty)
             .ToHashSet();
-        // The line's summed stand-in is a charge like the concepts it stands in for.
+        // The line's stand-ins are charges like the concepts they stand in for.
         if (nonNegative.Any(line => DepreciationTotal.IsFamily(line.Concepts)))
-            ids.Add(DepreciationTotal.ConceptId);
+            ids.UnionWith(DepreciationTotal.StandInConceptIds);
         return ids;
     }
 

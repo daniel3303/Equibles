@@ -4,7 +4,7 @@ namespace Equibles.Sec.FinancialFacts.Mcp.Captures;
 
 // One printed fact: the value as the table prints it (today's split basis, or as filed where AsFiled), its unit and the
 // period it covers. FiscalYear is the company's own year label, as printed; Summed marks a figure summed from parts,
-// Derived a quarter worked out from the year's cumulative figures.
+// Derived a quarter worked out from the year's cumulative figures, WithImpairment a figure that includes impairment.
 public sealed record FinancialFactCaptureRow(
     int FiscalYear,
     SecFiscalPeriod Period,
@@ -16,5 +16,6 @@ public sealed record FinancialFactCaptureRow(
     bool Summed,
     string Form,
     DateOnly Filed,
-    bool Derived = false
+    bool Derived = false,
+    bool WithImpairment = false
 );
