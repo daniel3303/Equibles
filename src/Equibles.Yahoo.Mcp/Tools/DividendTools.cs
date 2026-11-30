@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
@@ -84,10 +85,7 @@ public class DividendTools
                     if (total > 0)
                         return McpOutput.PagedTruncationNote(0, total, offset);
 
-                    McpAnswerOutcome.Mark(
-                        McpAnswerOutcome.NoData,
-                        EquityListingSymbol.Display(listing)
-                    );
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(listing));
                     return start.HasValue || end.HasValue
                         ? $"No stored cash-dividend records match the ex-date range for {EquityListingSymbol.Display(listing)}."
                         : $"No cash-dividend records are stored for {EquityListingSymbol.Display(listing)}.";

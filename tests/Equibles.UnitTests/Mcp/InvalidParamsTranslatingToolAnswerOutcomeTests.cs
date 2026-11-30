@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Equibles.Core.Contracts;
 using Equibles.Mcp;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
@@ -56,7 +57,7 @@ public class InvalidParamsTranslatingToolAnswerOutcomeTests
         _httpContext
             .Items[McpAnswerOutcome.OutcomeItem]
             .Should()
-            .Be(McpAnswerOutcome.UnknownIdentifier);
+            .Be(AnswerOutcome.UnknownIdentifier);
         _httpContext.Items[McpAnswerOutcome.SubjectItem].Should().Be("ZZZQ");
     }
 
@@ -66,10 +67,7 @@ public class InvalidParamsTranslatingToolAnswerOutcomeTests
         await Wrap(() => Task.FromResult(Text(McpToolExecutor.StockNotFound("XETR:SIE"))))
             .InvokeAsync(null!);
 
-        _httpContext
-            .Items[McpAnswerOutcome.OutcomeItem]
-            .Should()
-            .Be(McpAnswerOutcome.OutsideCoverage);
+        _httpContext.Items[McpAnswerOutcome.OutcomeItem].Should().Be(AnswerOutcome.OutsideCoverage);
         _httpContext.Items[McpAnswerOutcome.SubjectItem].Should().Be("XETR:SIE");
     }
 
@@ -78,9 +76,9 @@ public class InvalidParamsTranslatingToolAnswerOutcomeTests
     {
         await Wrap(() =>
             {
-                McpAnswerOutcome.Mark(McpAnswerOutcome.UnknownIdentifier, "AAA");
-                McpAnswerOutcome.Mark(McpAnswerOutcome.UnknownIdentifier, "BBB");
-                McpAnswerOutcome.Mark(McpAnswerOutcome.UnknownIdentifier, "AAA");
+                AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, "AAA");
+                AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, "BBB");
+                AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, "AAA");
                 return Task.FromResult(Text("table"));
             })
             .InvokeAsync(null!);
@@ -88,7 +86,7 @@ public class InvalidParamsTranslatingToolAnswerOutcomeTests
         _httpContext
             .Items[McpAnswerOutcome.OutcomeItem]
             .Should()
-            .Be(McpAnswerOutcome.UnknownIdentifier);
+            .Be(AnswerOutcome.UnknownIdentifier);
         _httpContext.Items[McpAnswerOutcome.SubjectItem].Should().Be("AAA, BBB");
     }
 
@@ -99,13 +97,13 @@ public class InvalidParamsTranslatingToolAnswerOutcomeTests
     {
         await Wrap(() =>
             {
-                McpAnswerOutcome.Mark(McpAnswerOutcome.UnknownIdentifier, "AAA");
-                McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, "XLON:BP");
+                AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, "AAA");
+                AnswerOutcome.Mark(AnswerOutcome.NoData, "XLON:BP");
                 return Task.FromResult(Text("table"));
             })
             .InvokeAsync(null!);
 
-        _httpContext.Items[McpAnswerOutcome.OutcomeItem].Should().Be(McpAnswerOutcome.NoData);
+        _httpContext.Items[McpAnswerOutcome.OutcomeItem].Should().Be(AnswerOutcome.NoData);
         _httpContext.Items[McpAnswerOutcome.SubjectItem].Should().Be("XLON:BP");
     }
 
@@ -128,7 +126,7 @@ public class InvalidParamsTranslatingToolAnswerOutcomeTests
         await Wrap(() => Task.FromResult(Text("rows"))).InvokeAsync(null!);
         await Wrap(() =>
             {
-                McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, "AAPL");
+                AnswerOutcome.Mark(AnswerOutcome.NoData, "AAPL");
                 return Task.FromResult(new CallToolResult { IsError = true });
             })
             .InvokeAsync(null!);

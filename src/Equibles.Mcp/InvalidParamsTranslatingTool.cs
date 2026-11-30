@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Equibles.Core.Contracts;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Protocol;
@@ -43,7 +44,7 @@ public class InvalidParamsTranslatingTool : McpServerTool
         CancellationToken cancellationToken = default
     )
     {
-        var outcome = McpAnswerOutcome.Begin();
+        var outcome = AnswerOutcome.Begin();
         try
         {
             var result = await _inner.InvokeAsync(request, cancellationToken);

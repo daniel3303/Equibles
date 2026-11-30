@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
@@ -171,7 +172,7 @@ public class RagSearchTools
                 }
 
                 if (outcome.Chunks.Count == 0)
-                    McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, ticker);
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, ticker);
 
                 var context = await _ragManager.BuildContext(
                     outcome.Chunks,
@@ -252,14 +253,11 @@ public class RagSearchTools
                     var document = await _documentRepository.Get(documentId);
                     if (document == null)
                     {
-                        McpAnswerOutcome.Mark(
-                            McpAnswerOutcome.UnknownIdentifier,
-                            documentId.ToString()
-                        );
+                        AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
                         return $"Document {documentId} not found — obtain a valid document ID from ListFilings.";
                     }
 
-                    McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, documentId.ToString());
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
 
                     return $"No matching excerpts found in this document ({document.DocumentType} filed {McpFormat.Invariant(document.ReportingDate, "yyyy-MM-dd")}). Try searchMode 'exact' for literal-term matches.";
                 }
@@ -370,7 +368,7 @@ public class RagSearchTools
                         || normalizedItemNumber != null;
                     if (!hasFilters)
                     {
-                        McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, filer);
+                        AnswerOutcome.Mark(AnswerOutcome.NoData, filer);
                         return stock == null
                             ? "No filings are stored."
                             : $"No documents found for ticker {filer}";

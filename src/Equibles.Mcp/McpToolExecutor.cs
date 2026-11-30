@@ -1,5 +1,6 @@
 using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
+using Equibles.Core.Contracts;
 using Microsoft.Extensions.Logging;
 
 namespace Equibles.Mcp;
@@ -38,10 +39,10 @@ public static class McpToolExecutor
     // same reply for a lookup that still has a fallback to try.
     public static string StockNotFound(string ticker)
     {
-        McpAnswerOutcome.Mark(
+        AnswerOutcome.Mark(
             EquityListingSymbol.TryParse(ticker, out _, out _)
-                ? McpAnswerOutcome.OutsideCoverage
-                : McpAnswerOutcome.UnknownIdentifier,
+                ? AnswerOutcome.OutsideCoverage
+                : AnswerOutcome.UnknownIdentifier,
             ticker
         );
         return StockNotFoundText(ticker);

@@ -6,6 +6,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Core.Calendars;
+using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
@@ -145,7 +146,7 @@ public class StockPriceTools
                     .ToListAsync();
 
                 if (records.Count == 0)
-                    McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, listing.Symbol);
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
                 if (records.Count == 0)
                     return WithHoldNote(
                         $"No price data found for {listing.Symbol} in the specified date range.",
@@ -312,7 +313,7 @@ public class StockPriceTools
                     );
                     if (listing == null)
                     {
-                        McpAnswerOutcome.Mark(McpAnswerOutcome.UnknownIdentifier, ticker);
+                        AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
                         placeholderByTicker[ticker] = "Not found";
                         continue;
                     }
@@ -1057,7 +1058,7 @@ public class StockPriceTools
             DateOnly.FromDateTime(DateTime.UtcNow)
         );
         if (bars.Count == 0)
-            McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, listing.Symbol);
+            AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
         if (bars.Count == 0)
             return $"No price data found for {listing.Symbol} in the specified date range.";
 
@@ -1157,7 +1158,7 @@ public class StockPriceTools
         var records = await Traded(listing, start, end).OrderBy(p => p.Date).ToListAsync();
 
         if (records.Count == 0)
-            McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, listing.Symbol);
+            AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
         if (records.Count == 0)
             return (
                 listing,
