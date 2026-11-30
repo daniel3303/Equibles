@@ -151,6 +151,9 @@
                                 }
                             </div>
                             <p class="text-xs text-base-content/50 mt-0.5" data-status-worker-reason>@worker.Reason</p>
+                            @if (worker.ManageUrl != null) {
+                                <a href="@worker.ManageUrl" class="link link-primary text-xs">Manage</a>
+                            }
                         </div>
                     </div>
                 }

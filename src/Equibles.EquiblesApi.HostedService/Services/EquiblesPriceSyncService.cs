@@ -26,9 +26,6 @@ public class EquiblesPriceSyncService : IImporter
     // Sessions re-read behind the newest stored bar, so a late revision of a recent session is taken.
     private const int RecentOverlapDays = 10;
 
-    // The floor of a whole fetch when Worker:MinSyncDate is unset.
-    private static readonly DateOnly DefaultHistoryStart = new(2000, 1, 1);
-
     private static readonly TimeSpan CorporateActionsInterval = TimeSpan.FromDays(7);
 
     private readonly IEquiblesApiClient _apiClient;
@@ -243,7 +240,7 @@ public class EquiblesPriceSyncService : IImporter
         CancellationToken cancellationToken
     )
     {
-        var start = _workerOptions.MinSyncDate is { } floor ? DateOnly.FromDateTime(floor) : DefaultHistoryStart;
+        var start = SyncDateResolver.Resolve(default, _workerOptions);
         var bars = new List<EquiblesDailyBar>();
         var end = Today();
         while (end >= start)

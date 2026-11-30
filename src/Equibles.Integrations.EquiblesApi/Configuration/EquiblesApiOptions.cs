@@ -14,10 +14,19 @@ public class EquiblesApiOptions
 
     public string ApiKey { get; set; }
 
-    public string ApiBaseUrl { get; set; } = "https://api.equibles.com";
+    // Docker Compose passes an unset variable as an empty string, which reads as the default here.
+    public string ApiBaseUrl
+    {
+        get => OrDefault(_apiBaseUrl, "https://api.equibles.com");
+        set => _apiBaseUrl = value;
+    }
 
     // The account server that issues device codes and tokens (the OAuth issuer).
-    public string AccountBaseUrl { get; set; } = "https://equibles.com";
+    public string AccountBaseUrl
+    {
+        get => OrDefault(_accountBaseUrl, "https://equibles.com");
+        set => _accountBaseUrl = value;
+    }
 
     // The tickers to sync. Empty falls back to Worker:TickersToSync.
     public List<string> Tickers { get; set; } = [];
@@ -25,4 +34,10 @@ public class EquiblesApiOptions
     // Requests left unspent each day, so the install never uses up the daily limit the account's own API and AI
     // assistant calls share with it.
     public int QuotaReserve { get; set; } = 10;
+
+    private string _apiBaseUrl;
+    private string _accountBaseUrl;
+
+    private static string OrDefault(string value, string fallback) =>
+        string.IsNullOrWhiteSpace(value) ? fallback : value.Trim().TrimEnd('/');
 }

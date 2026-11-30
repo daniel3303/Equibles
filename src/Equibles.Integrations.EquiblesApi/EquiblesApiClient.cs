@@ -79,7 +79,7 @@ public class EquiblesApiClient : IEquiblesApiClient
     {
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
-            _options.ApiBaseUrl.TrimEnd('/') + pathAndQuery
+            _options.ApiBaseUrl + pathAndQuery
         );
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
         request.Headers.UserAgent.ParseAdd(UserAgent);

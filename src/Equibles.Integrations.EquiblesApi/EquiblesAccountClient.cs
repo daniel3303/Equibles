@@ -110,7 +110,7 @@ public class EquiblesAccountClient : IEquiblesAccountClient
         CancellationToken cancellationToken
     )
     {
-        using var request = new HttpRequestMessage(HttpMethod.Post, _options.AccountBaseUrl.TrimEnd('/') + path)
+        using var request = new HttpRequestMessage(HttpMethod.Post, _options.AccountBaseUrl + path)
         {
             Content = new FormUrlEncodedContent(form),
         };

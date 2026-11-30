@@ -1,4 +1,6 @@
 using Equibles.Data;
+using Equibles.EquiblesApi.BusinessLogic;
+using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Errors.Repositories;
@@ -11,6 +13,7 @@ using Equibles.Web.Services.Activity;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 
 namespace Equibles.Web.Controllers;
 
@@ -23,6 +26,8 @@ public class StatusController : BaseController
     private readonly EquiblesFinancialDbContext _dbContext;
     private readonly DataCountService _dataCountService;
     private readonly ActivityFeedBroadcaster _activityFeed;
+    private readonly EquiblesApiOptions _equiblesApiOptions;
+    private readonly EquiblesAccountConnectionManager _equiblesAccountConnectionManager;
 
     public StatusController(
         ErrorRepository errorRepository,
@@ -32,6 +37,8 @@ public class StatusController : BaseController
         EquiblesFinancialDbContext dbContext,
         DataCountService dataCountService,
         ActivityFeedBroadcaster activityFeed,
+        IOptions<EquiblesApiOptions> equiblesApiOptions,
+        EquiblesAccountConnectionManager equiblesAccountConnectionManager,
         ILogger<StatusController> logger
     )
         : base(logger)
@@ -43,6 +50,8 @@ public class StatusController : BaseController
         _dbContext = dbContext;
         _dataCountService = dataCountService;
         _activityFeed = activityFeed;
+        _equiblesApiOptions = equiblesApiOptions.Value;
+        _equiblesAccountConnectionManager = equiblesAccountConnectionManager;
     }
 
     public override void OnActionExecuting(ActionExecutingContext context)
@@ -258,14 +267,14 @@ public class StatusController : BaseController
             status.CboeVixDailyCount = await _dataCountService.GetCboeVixDailyCount();
         }
 
-        status.Workers = BuildWorkerStatuses();
+        status.Workers = await BuildWorkerStatuses(status.DatabaseConnected);
         status.TotalErrorCount = await _errorRepository.GetAll().CountAsync();
         status.UnseenErrorCount = await _errorRepository.GetAll().CountAsync(e => !e.Seen);
 
         return status;
     }
 
-    private List<WorkerStatus> BuildWorkerStatuses()
+    private async Task<List<WorkerStatus>> BuildWorkerStatuses(bool databaseConnected)
     {
         var secConfigured = !string.IsNullOrEmpty(_configuration["Sec:ContactEmail"]);
         var finraConfigured = !string.IsNullOrEmpty(_configuration["Finra:ClientId"]);
@@ -302,10 +311,12 @@ public class StatusController : BaseController
                 "FRED API key configured",
                 "Fred:ApiKey not set — get a free key at fred.stlouisfed.org/docs/api/api_key.html"
             ),
-            AlwaysActive(
-                "Yahoo Price Scraper",
-                "Daily OHLCV stock prices with technical indicators (SMA, RSI, MACD)"
-            ),
+            _equiblesApiOptions.Enabled
+                ? await EquiblesPriceSyncStatus(databaseConnected)
+                : AlwaysActive(
+                    "Yahoo Price Scraper",
+                    "Daily OHLCV stock prices with technical indicators (SMA, RSI, MACD)"
+                ),
             AlwaysActive("CFTC Scraper", "Commitments of Traders futures positioning data"),
             AlwaysActive("CBOE Scraper", "VIX volatility index and put/call ratios"),
             new WorkerStatus
@@ -320,6 +331,26 @@ public class StatusController : BaseController
                     : $"Model: {embeddingModel ?? "not set"}, Server: {embeddingBaseUrl}",
             },
         ];
+    }
+
+    private async Task<WorkerStatus> EquiblesPriceSyncStatus(bool databaseConnected)
+    {
+        var connection =
+            databaseConnected && string.IsNullOrEmpty(_equiblesApiOptions.ApiKey)
+                ? await _equiblesAccountConnectionManager.Get()
+                : null;
+        var active = !string.IsNullOrEmpty(_equiblesApiOptions.ApiKey) || connection?.IsConnected == true;
+        return new WorkerStatus
+        {
+            Name = "Equibles Price Sync",
+            Description = "Daily OHLCV stock prices, dividends and splits from your Equibles account",
+            Active = active,
+            Reason =
+                !string.IsNullOrEmpty(_equiblesApiOptions.ApiKey) ? "Equibles API key configured"
+                : connection?.IsConnected == true ? "Connected to your Equibles account"
+                : connection?.LastError ?? "Not connected: connect your Equibles account",
+            ManageUrl = Url.Action("Index", "EquiblesAccount"),
+        };
     }
 
     private static WorkerStatus Configurable(
