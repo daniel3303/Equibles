@@ -249,7 +249,7 @@ public static class CommonStockRepositoryExtensions
         return delistedMainLine ? (former, main.Ticker, null) : (null, null, error);
     }
 
-    internal static string NotFound(string ticker) => $"Stock '{ticker}' not found.";
+    public static string NotFound(string ticker) => $"Stock '{ticker}' not found.";
 
     private static string Ambiguous(string ticker) => $"Listed security '{ticker}' is ambiguous.";
 
