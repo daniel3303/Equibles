@@ -167,10 +167,13 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
             chunkContents: new[] { "We make consumer electronics.", "Smartphones drive revenue." }
         );
 
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
         var result = await Sut().SearchDocuments("blockchain cryptocurrency mining");
 
         // BM25 search returns no rows → RagManager.BuildContext returns the standard empty message.
         result.Should().Be("No relevant financial documents found.");
+        // A market-wide search names no identifier; the host still learns the search held nothing.
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, (string)null));
     }
 
     [Fact]
