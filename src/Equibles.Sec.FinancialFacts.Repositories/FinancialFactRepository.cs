@@ -11,6 +11,24 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     public FinancialFactRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
 
+    private DateOnly? _knownOn;
+
+    /// <summary>
+    /// A copy of this repository whose every read holds only the facts filed on or before
+    /// <paramref name="day"/>, so a statement reads as it stood that day: a figure a later filing
+    /// restated keeps the value filed first, and a period reported later is absent. Readers pick the
+    /// newest filing among what is left, as they do among all facts.
+    /// </summary>
+    public FinancialFactRepository KnownOn(DateOnly day)
+    {
+        var copy = (FinancialFactRepository)MemberwiseClone();
+        copy._knownOn = day;
+        return copy;
+    }
+
+    protected IQueryable<FinancialFact> Known(IQueryable<FinancialFact> facts) =>
+        _knownOn is { } day ? facts.Where(f => f.FiledDate <= day) : facts;
+
     /// <summary>
     /// Every stored fact except those read from a filing's statement table, which only the
     /// statement and fact readers list (<see cref="StatementFactRepository"/>). Told apart by form,
@@ -18,8 +36,10 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     /// </summary>
     public override IQueryable<FinancialFact> GetAll()
     {
-        return base.GetAll()
-            .Where(f => f.Form != StatementTableForms.SixK && f.Form != StatementTableForms.SixKa);
+        return Known(
+            base.GetAll()
+                .Where(f => f.Form != StatementTableForms.SixK && f.Form != StatementTableForms.SixKa)
+        );
     }
 
     /// <summary>
