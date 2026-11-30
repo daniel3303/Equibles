@@ -22,6 +22,7 @@ using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -65,7 +66,8 @@ public class DocumentScraperProcessCompanyScopeTests
     private DocumentScraper BuildScraper(
         EquiblesFinancialDbContext dbContext,
         DocumentScraperOptions options,
-        EquityIssuerRepository companyRepository = null
+        EquityIssuerRepository companyRepository = null,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         var services = new ServiceCollection();
@@ -97,7 +99,8 @@ public class DocumentScraperProcessCompanyScopeTests
             Options.Create(options),
             Options.Create(new WorkerOptions()),
             Substitute.For<ILogger<DocumentScraper>>(),
-            new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>())
+            new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>()),
+            hostLifetime
         );
     }
 
@@ -275,5 +278,42 @@ public class DocumentScraperProcessCompanyScopeTests
         var error = db.Set<Error>().Should().ContainSingle().Subject;
         error.Context.Should().Be("DocumentScraper.ProcessCompany");
         error.RequestSummary.Should().Contain("ticker: AAPL").And.Contain(company.Id.ToString());
+    }
+
+    // A deploy stops the host mid-scrape: the company is neither stamped as synced nor
+    // reported as failing, so it is read again after the restart.
+    [Fact]
+    public async Task ProcessCompanyDocumentsWithScope_HostStopsDuringFilingsRead_StopsWithoutProcessingOrError()
+    {
+        using var db = NewDbContext();
+        EquityIssuer company = SeedCompany(db);
+        using var stopping = new CancellationTokenSource();
+        stopping.Cancel();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(stopping.Token);
+        _secEdgarClient
+            .GetCompanyFilings(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>()
+            )
+            .Returns(Task.FromCanceled<List<FilingData>>(stopping.Token));
+        var scraper = BuildScraper(
+            db,
+            new DocumentScraperOptions
+            {
+                UseEventDrivenDiscovery = false,
+                DocumentTypesToSync = [DocumentType.TenK],
+            },
+            hostLifetime: lifetime
+        );
+        var result = new ScrapingResult();
+
+        var act = async () => await InvokeProcess(scraper, company, result);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        result.Errors.Should().Be(0);
+        db.Set<Error>().Should().BeEmpty();
     }
 }

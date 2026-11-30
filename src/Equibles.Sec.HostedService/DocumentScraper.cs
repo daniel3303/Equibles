@@ -16,6 +16,7 @@ using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Polly;
 using Polly.Retry;
@@ -33,6 +34,10 @@ public class DocumentScraper : IDocumentScraper
     private readonly ILogger<DocumentScraper> _logger;
     private readonly ErrorReporter _errorReporter;
     private readonly ResiliencePipeline _retryPipeline;
+
+    // A host stop cancels the SEC calls in flight; a scrape it cuts is neither a sync nor an
+    // error, so each catch-all lets that cancellation through instead of stamping the company.
+    private readonly CancellationToken _hostStopping;
 
     // Annual foreign-filer forms tried (in order) when SEC metadata and 10-Ks are both
     // absent. 20-F first, then 40-F — Canadian cross-listed companies file 40-F instead.
@@ -66,7 +71,8 @@ public class DocumentScraper : IDocumentScraper
         IOptions<DocumentScraperOptions> options,
         IOptions<WorkerOptions> workerOptions,
         ILogger<DocumentScraper> logger,
-        ErrorReporter errorReporter
+        ErrorReporter errorReporter,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         _serviceScopeFactory = serviceScopeFactory;
@@ -78,6 +84,7 @@ public class DocumentScraper : IDocumentScraper
         _logger = logger;
         _errorReporter = errorReporter;
         _retryPipeline = BuildRetryPipeline();
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
     }
 
     public async Task<ScrapingResult> ScrapeDocuments(CancellationToken cancellationToken = default)
@@ -144,6 +151,10 @@ public class DocumentScraper : IDocumentScraper
                 result.DocumentsSkipped,
                 result.Errors
             );
+        }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -504,6 +515,10 @@ public class DocumentScraper : IDocumentScraper
                 result.Errors
             );
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception ex)
         {
             var ticker =
@@ -722,6 +737,10 @@ public class DocumentScraper : IDocumentScraper
                     await _preemption.RunFresh();
                 await ProcessFiling(company, filing, documentType, result, persistenceService);
             }
+        }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -959,6 +978,10 @@ public class DocumentScraper : IDocumentScraper
                 $"Filing {(company.Presentation?.Listing?.Ticker ?? company.Cik)}/{filing.AccessionNumber}",
                 ex
             );
+        }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

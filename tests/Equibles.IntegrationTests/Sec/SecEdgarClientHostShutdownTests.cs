@@ -14,26 +14,58 @@ public class SecEdgarClientHostShutdownTests
     public async Task GetDocumentContent_HostStopsDuringServerErrorBackoff_EndsWithoutRetrying()
     {
         using var stopping = new CancellationTokenSource();
-        var lifetime = Substitute.For<IHostApplicationLifetime>();
-        lifetime.ApplicationStopping.Returns(stopping.Token);
         var handler = new StopsHostOnFirstRequestHandler(stopping);
-        var config = new ConfigurationBuilder()
-            .AddInMemoryCollection(
-                new Dictionary<string, string> { ["Sec:ContactEmail"] = "test@example.com" }
-            )
-            .Build();
-        var sut = new SecEdgarClient(
-            new HttpClient(handler),
-            Substitute.For<ILogger<SecEdgarClient>>(),
-            config,
-            hostLifetime: lifetime
-        );
+        var sut = Client(handler, stopping);
 
         // No caller token, as most production callers send.
         var act = async () => await sut.GetDocumentContent("0001234567-24-000001", "0001234567");
 
         await act.Should().ThrowAsync<OperationCanceledException>();
         handler.Requests.Should().Be(1);
+    }
+
+    // A timeout here is a failed read (HttpRequestException); a host stop must stay a
+    // cancellation, or callers record a failure for work the stop merely cut off.
+    [Fact]
+    public async Task GetCompanyMetadata_HostStops_ThrowsCancellationNotReadFailure()
+    {
+        using var stopping = new CancellationTokenSource();
+        var sut = Client(new StopsHostOnFirstRequestHandler(stopping), stopping);
+
+        var act = async () => await sut.GetCompanyMetadata("0001234567");
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task GetCompanyFacts_HostStops_ThrowsCancellationNotReadFailure()
+    {
+        using var stopping = new CancellationTokenSource();
+        var sut = Client(new StopsHostOnFirstRequestHandler(stopping), stopping);
+
+        var act = async () => await sut.GetCompanyFacts("0001234567");
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    private static SecEdgarClient Client(
+        HttpMessageHandler handler,
+        CancellationTokenSource stopping
+    )
+    {
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(stopping.Token);
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(
+                new Dictionary<string, string> { ["Sec:ContactEmail"] = "test@example.com" }
+            )
+            .Build();
+        return new SecEdgarClient(
+            new HttpClient(handler),
+            Substitute.For<ILogger<SecEdgarClient>>(),
+            config,
+            hostLifetime: lifetime
+        );
     }
 
     // The first request answers 503 and stops the host; a retry would get the document.

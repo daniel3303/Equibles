@@ -10,6 +10,7 @@ using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.HostedService.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -45,7 +46,8 @@ public class DocumentScraperProcessFilingTests
 
     private static DocumentScraper Build(
         IDocumentPersistenceService persistence,
-        IFilingProcessor processor = null
+        IFilingProcessor processor = null,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         var services = new ServiceCollection();
@@ -60,7 +62,8 @@ public class DocumentScraperProcessFilingTests
             Options.Create(new DocumentScraperOptions()),
             Options.Create(new WorkerOptions()),
             Substitute.For<ILogger<DocumentScraper>>(),
-            new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>())
+            new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>()),
+            hostLifetime
         );
     }
 
@@ -152,5 +155,27 @@ public class DocumentScraperProcessFilingTests
         result.Errors.Should().Be(1);
         result.DeferredFilings.Should().BeEmpty();
         result.ErrorMessages.Should().ContainSingle().Which.Should().Contain("AAPL");
+    }
+
+    // Each later filing's SEC read would fail at once after a host stop, so the stop ends the
+    // company's pass instead of being recorded as one failed filing after another.
+    [Fact]
+    public async Task ProcessFiling_HostStopsDuringRead_StopsWithoutRecordingError()
+    {
+        var persistence = Substitute.For<IDocumentPersistenceService>();
+        using var stopping = new CancellationTokenSource();
+        stopping.Cancel();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(stopping.Token);
+        var processor = Substitute.For<IFilingProcessor>();
+        processor.CanProcess(Arg.Any<DocumentType>()).Returns(true);
+        processor
+            .Process(Arg.Any<FilingData>(), Arg.Any<EquityIssuer>())
+            .Returns(Task.FromCanceled<bool>(stopping.Token));
+        var scraper = Build(persistence, processor, lifetime);
+
+        var act = async () => await InvokeProcessFiling(scraper, persistence);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
     }
 }

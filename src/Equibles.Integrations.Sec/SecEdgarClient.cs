@@ -264,9 +264,13 @@ public class SecEdgarClient : ISecEdgarClient
             _logger.LogError(ex, "HTTP error retrieving metadata for CIK: {Cik}", cik);
             throw;
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException ex)
         {
-            // No caller token reaches this read, so a cancellation is the HttpClient timeout: a
+            // No caller token reaches this read, so any other cancellation is the HttpClient timeout: a
             // failed read like any HTTP error, never the "not found" a null stands for.
             _logger.LogError(ex, "Timed out retrieving metadata for CIK: {Cik}", cik);
             throw new HttpRequestException(
@@ -307,9 +311,13 @@ public class SecEdgarClient : ISecEdgarClient
             _logger.LogError(ex, "HTTP error retrieving company facts for CIK: {Cik}", cik);
             throw;
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException ex)
         {
-            // No caller token reaches this read, so a cancellation is the HttpClient timeout: a
+            // No caller token reaches this read, so any other cancellation is the HttpClient timeout: a
             // failed read like any HTTP error, never the "not found" a null stands for.
             _logger.LogError(ex, "Timed out retrieving company facts for CIK: {Cik}", cik);
             throw new HttpRequestException(
@@ -454,6 +462,10 @@ public class SecEdgarClient : ISecEdgarClient
                 .Select(f => (DateOnly?)f.ReportDate)
                 .FirstOrDefault();
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (HttpRequestException)
         {
             throw;
@@ -561,7 +573,9 @@ public class SecEdgarClient : ISecEdgarClient
             );
             return content;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested || _hostStopping.IsCancellationRequested
+            )
         {
             throw;
         }
