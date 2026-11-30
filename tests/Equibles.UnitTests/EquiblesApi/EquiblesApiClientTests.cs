@@ -110,6 +110,69 @@ public class EquiblesApiClientTests
         _handler.Requests.Should().ContainSingle();
     }
 
+    // A market file costs about 14 requests, so the reserve is checked for all of it before it is sent.
+    [Fact]
+    public async Task A_market_file_that_would_dip_into_the_reserve_is_not_requested()
+    {
+        _handler.Answer(
+            HttpStatusCode.OK,
+            BarsPage,
+            ("X-RateLimit-Limit", "100000"),
+            ("X-RateLimit-Remaining", "20"),
+            ("X-RateLimit-Reset", "1796083200")
+        );
+        var client = Client();
+        await client.GetDailyBars(
+            "eq_key",
+            "AAPL",
+            new DateOnly(2026, 11, 1),
+            new DateOnly(2026, 11, 28),
+            CancellationToken.None
+        );
+
+        var file = () =>
+            client.GetBulkPrices("eq_key", new DateOnly(2026, 11, 27), CancellationToken.None);
+
+        (await file.Should().ThrowAsync<EquiblesApiException>())
+            .Which.IsQuotaExhausted.Should()
+            .BeTrue();
+        _handler.Requests.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task A_market_file_dates_its_rows_and_costs_a_request_for_each_thousand()
+    {
+        var rows = string.Join(
+            ",",
+            Enumerable
+                .Range(0, 2_500)
+                .Select(index =>
+                    $$"""{"ticker":"T{{index}}","currency":"USD","open":1.0,"high":1.2,"low":0.9,"close":1.1,"adjustedClose":1.1,"volume":100}"""
+                )
+        );
+        _handler.Answer(
+            HttpStatusCode.OK,
+            $$"""{"date":"2026-11-27","market":"US","count":2500,"data":[{{rows}}]}"""
+        );
+        var client = Client();
+
+        var file = await client.GetBulkPrices(
+            "eq_key",
+            new DateOnly(2026, 11, 27),
+            CancellationToken.None
+        );
+
+        file.Data.Should().HaveCount(2_500);
+        file.Data[0].Ticker.Should().Be("T0");
+        file.Data.Should().OnlyContain(bar => bar.Date == new DateOnly(2026, 11, 27));
+        client.RequestsSpent.Should().Be(3);
+        _handler
+            .Requests.Single()
+            .RequestUri!.ToString()
+            .Should()
+            .Be("https://api.example.test/v1/prices/bulk?date=2026-11-27&market=US");
+    }
+
     // A proxy or challenge page in front of the API is a failed call the worker retries, never a crash.
     [Fact]
     public async Task An_html_answer_is_a_failed_call()
