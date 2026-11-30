@@ -200,14 +200,13 @@ var equiblesApiOptions = builder
 if (equiblesApiOptions?.Enabled == true)
 {
     builder.Services.AddEquiblesApiPriceWorker();
-    // Read only the stored closes, whichever source wrote them: holdings valuation, and market caps restated on
-    // each listing's newest close. No Yahoo worker runs, so Yahoo's sector, industry and share-count enrichment stops.
+    // Holdings valuation reads only the stored closes, whichever source wrote them. The account's valuation is
+    // the one market cap writer here: the restatement on a Yahoo snapshot's share count would rewrite it back and
+    // forth, on an install that ran Yahoo before, until that snapshot aged out.
     builder.Services.AddScoped<
         Equibles.Core.Contracts.IStockPriceProvider,
         Equibles.Yahoo.HostedService.Services.YahooStockPriceProvider
     >();
-    builder.Services.AddScoped<Equibles.Yahoo.HostedService.Services.MarketCapitalizationRestatementService>();
-    builder.Services.AddHostedService<Equibles.Yahoo.HostedService.MarketCapitalizationRestatementWorker>();
 }
 else
 {
