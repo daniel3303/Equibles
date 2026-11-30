@@ -741,9 +741,18 @@ public class StockPriceTools
                 {
                     "_'—' marks a value whose window lacks enough earlier price history._",
                 };
-                if (columns.Any(column => column.output.Unit == TechnicalIndicatorUnit.Price))
+                var priced = results
+                    .Where(result =>
+                        result.Request.Definition.Outputs.Any(output =>
+                            output.Unit == TechnicalIndicatorUnit.Price
+                        )
+                    )
+                    .Select(result => result.Request.Definition.ShortName)
+                    .Distinct()
+                    .ToList();
+                if (priced.Count > 0)
                     notes.Add(
-                        "_Moving averages, bands, MACD and ATR are in the stock's price units (USD for a US listing, otherwise the unit named in the title)._"
+                        $"_{Listed(priced)} {(priced.Count == 1 ? "is" : "are")} in the stock's price units (USD for a US listing, otherwise the unit named in the title)._"
                     );
                 if (results.Any(result => result.Request.Definition.Anchored))
                     notes.Add(
@@ -811,6 +820,12 @@ public class StockPriceTools
         );
         return result.ToString();
     }
+
+    // The indicators' short names as prose: "SMA", "SMA and ATR", "SMA, MACD and ATR".
+    private static string Listed(IReadOnlyList<string> names) =>
+        names.Count == 1
+            ? names[0]
+            : $"{string.Join(", ", names.Take(names.Count - 1))} and {names[^1]}";
 
     // Some clients send the list as one string, others as an array of strings.
     private static IReadOnlyList<string> IndicatorItems(JsonElement indicators) =>
