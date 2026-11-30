@@ -288,7 +288,7 @@ public class CashDividendCaptureManager
         source switch
         {
             CashDividendSource.External => 0,
-            CashDividendSource.Yahoo => 1,
+            CashDividendSource.Yahoo or CashDividendSource.EquiblesApi => 1,
             CashDividendSource.Manual => 2,
             _ => int.MinValue,
         };
