@@ -329,6 +329,51 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Series(listing)).HistoryFetchedAt.Should().Be(fetchedAt);
     }
 
+    // The account never confirms a small ratio's restatement, nor, in practice, one still unconfirmed long after its
+    // date: the split stays pending as the account treats it, without its listing's corporate actions being read
+    // every cycle or the dividends the account serves being held back.
+    [Theory]
+    [InlineData(3, 2, 10)]
+    [InlineData(2, 1, 60)]
+    public async Task A_split_the_account_does_not_confirm_holds_back_neither_dividends_nor_requests(
+        int numerator,
+        int denominator,
+        int daysAgo
+    )
+    {
+        var listing = await SeedListing("KMB");
+        _api.Bars["KMB"] = FakeEquiblesApi.Weekdays(new DateOnly(2026, 1, 5), Today.AddDays(-1));
+        _api.Splits["KMB"] =
+        [
+            new EquiblesSplit
+            {
+                EffectiveDate = Today.AddDays(-daysAgo),
+                Numerator = numerator,
+                Denominator = denominator,
+                PriceHistoryAdjusted = false,
+            },
+        ];
+        _api.Dividends["KMB"] =
+        [
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-5),
+                AmountPerShare = 1.26m,
+                Currency = "USD",
+            },
+        ];
+        await Import("KMB");
+        var callsBefore = _api.Calls;
+
+        await Import("KMB");
+
+        _api.Calls.Should().Be(callsBefore + 1, "only the recent sessions are read");
+        var split = await DbContext.Set<StockSplit>().AsNoTracking().SingleAsync();
+        split.PriceAdjustmentAppliedTime.Should().BeNull("the account has not confirmed it");
+        var dividend = await DbContext.Set<CashDividend>().AsNoTracking().SingleAsync();
+        dividend.PriceAdjustmentAppliedTime.Should().NotBeNull();
+    }
+
     // An install switching from another source keeps the bars it holds until the account serves a history.
     [Fact]
     public async Task An_empty_answer_keeps_the_stored_history()

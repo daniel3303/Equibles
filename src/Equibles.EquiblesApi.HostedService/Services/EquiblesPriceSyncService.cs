@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
 using Equibles.CorporateActions.BusinessLogic;
+using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.EquiblesApi.BusinessLogic;
 using Equibles.EquiblesApi.Data.Models;
@@ -30,6 +31,10 @@ public class EquiblesPriceSyncService : IImporter
 
     private static readonly TimeSpan CorporateActionsInterval = TimeSpan.FromDays(7);
     private static readonly TimeSpan FullRefreshInterval = TimeSpan.FromDays(30);
+
+    // The account confirms a split's restatement only for a material ratio (CertifiedSplitBasis), and normally within
+    // days of its effective date.
+    private const int SplitConfirmationWindowDays = 30;
 
     private readonly IEquiblesApiClient _apiClient;
     private readonly EquiblesAccountConnectionManager _connectionManager;
@@ -169,9 +174,10 @@ public class EquiblesPriceSyncService : IImporter
             ? _options.ApiKey
             : await _connectionManager.GetAccessToken(cancellationToken);
 
-    // Watched listings with a captured split not yet applied to their stored prices: their corporate actions are
-    // read every cycle until the account reports its history restated. A pending dividend never drives this, since
-    // one the account does not list (a row another source captured) would be read for forever.
+    // Watched listings with a captured split not yet applied to their stored prices that the account may still
+    // confirm: their corporate actions are read every cycle until it does. A split it never confirms (a small ratio,
+    // or one still unconfirmed long after its date) and a pending dividend it does not list would each be read for
+    // forever, so those wait for the weekly read.
     private async Task<HashSet<Guid>> ListingsAwaitingSplits(
         IReadOnlyCollection<EquiblesPriceSeries> watched,
         CancellationToken cancellationToken
@@ -180,11 +186,15 @@ public class EquiblesPriceSyncService : IImporter
         var watchedIds = watched.Select(series => series.EquityListingId).ToHashSet();
         var selection = await PendingSeries(cancellationToken);
         return selection
-            .Where(row => row.Splits.Count > 0)
+            .Where(row => row.Splits.Any(MayStillBeConfirmed))
             .Select(row => row.EquityListingId)
             .Where(watchedIds.Contains)
             .ToHashSet();
     }
+
+    private static bool MayStillBeConfirmed(PendingSplitSnapshot split) =>
+        CertifiedSplitBasis.HasMaterialRatio(split.Numerator, split.Denominator)
+        && split.EffectiveDate >= Today().AddDays(-SplitConfirmationWindowDays);
 
     // A dividend before the history floor is never selected: no fetch here can serve or restate it.
     private async Task<IReadOnlyList<PendingPriceReconciliationSeries>> PendingSeries(
@@ -427,8 +437,9 @@ public class EquiblesPriceSyncService : IImporter
     }
 
     // A captured action counts as applied to stored prices (StockSplitQueries.AppliedEffective, the backtest loader)
-    // only once the stored series is the account's restated one. The account says per split whether its own history
-    // is restated yet; until it is, the action stays pending and a later cycle retries.
+    // only once the stored series is the account's restated one. The account says per split whether its restatement
+    // is confirmed; an unconfirmed split stays pending here as the account itself treats it, a boundary nothing
+    // crosses, while the row's confirmed splits and the dividends it serves are stamped.
     private async Task StampReconciled(
         string credential,
         EquiblesPriceSeries series,
@@ -439,21 +450,25 @@ public class EquiblesPriceSyncService : IImporter
     )
     {
         var servedExDates = dividends.Select(dividend => dividend.ExDate).ToHashSet();
-        // A row is ready once the account has restated every pending split, and it holds something the account
-        // serves; a dividend it does not list can never be matched, so it must not cost a whole fetch every time.
+        var confirmedDates = splits
+            .Where(split => split.PriceHistoryAdjusted)
+            .Select(split => split.EffectiveDate)
+            .ToHashSet();
+        // A row holding nothing the account confirms or serves can never be stamped, so it must not cost a whole
+        // fetch every time.
         var ready = (await PendingSeries(cancellationToken))
+            .Where(row => row.EquityListingId == series.EquityListingId)
+            .Select(row =>
+                row with
+                {
+                    Splits = row
+                        .Splits.Where(split => confirmedDates.Contains(split.EffectiveDate))
+                        .ToList(),
+                }
+            )
             .Where(row =>
-                row.EquityListingId == series.EquityListingId
-                && row.Splits.All(pendingSplit =>
-                    splits.Any(split =>
-                        split.EffectiveDate == pendingSplit.EffectiveDate
-                        && split.PriceHistoryAdjusted
-                    )
-                )
-                && (
-                    row.Splits.Count > 0
-                    || row.Dividends.Any(dividend => servedExDates.Contains(dividend.ExDate))
-                )
+                row.Splits.Count > 0
+                || row.Dividends.Any(dividend => servedExDates.Contains(dividend.ExDate))
             )
             .ToList();
         if (ready.Count == 0)
