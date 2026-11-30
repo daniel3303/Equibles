@@ -60,7 +60,9 @@ public class EquiblesPriceSeriesWriter
 
     // Adds the fetched bars the store lacks and takes volume or intraday revisions of bars it holds. A stored close
     // or adjusted close the fetch disagrees with means the account restated the series (a split, a dividend, a
-    // correction): nothing is written, and the caller fetches the whole series again.
+    // correction): nothing is written, and the caller fetches the whole series again. A session the exchange's own
+    // trade feed wrote stays the feed's: another source's rounding of it is no restatement, only a close on another
+    // split basis or an adjustment the feed's unadjusted row lacks is, and the whole fetch then restates every session.
     public async Task<RecentBarsMerge> MergeRecent(
         EquityListing listing,
         IReadOnlyCollection<EquiblesDailyBar> bars,
@@ -78,7 +80,13 @@ public class EquiblesPriceSeriesWriter
 
         var restated = rows.Any(row =>
             stored.TryGetValue(row.Date, out var existing)
-            && (existing.Close != row.Close || existing.AdjustedClose != row.AdjustedClose)
+            && (
+                VenuePriceSource.IsVenueOwned(existing)
+                    ? !DailyBarGuards.IsSameSplitBasis(existing.Close, row.Close)
+                        || (existing.AdjustedClose == existing.Close)
+                            != (row.AdjustedClose == row.Close)
+                    : existing.Close != row.Close || existing.AdjustedClose != row.AdjustedClose
+            )
         );
         if (restated)
             return new RecentBarsMerge(0, true);
@@ -92,6 +100,8 @@ public class EquiblesPriceSeriesWriter
                 added++;
                 continue;
             }
+            if (VenuePriceSource.IsVenueOwned(existing))
+                continue;
             existing.Open = row.Open;
             existing.High = row.High;
             existing.Low = row.Low;

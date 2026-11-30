@@ -17,7 +17,6 @@ using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Integrations.EquiblesApi.Contracts;
 using Equibles.Integrations.EquiblesApi.Models;
 using Equibles.Worker;
-using Equibles.Yahoo.Data.Prices;
 using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -795,15 +794,12 @@ public class EquiblesPriceSyncService : IImporter
         return series;
     }
 
-    // A listing whose newest stored bar its exchange's own trade feed wrote stays with that feed: a whole fetch from the
-    // account would replace the feed's bars.
     private async Task<List<EquityListing>> VenueListings(
         IReadOnlyCollection<string> symbols,
         CancellationToken cancellationToken
     )
     {
-        var prices = _priceRepository.GetAllSeries();
-        var candidates = await _listingRepository
+        var listings = await _listingRepository
             .GetAll()
             .Where(listing =>
                 listing.Active
@@ -812,19 +808,8 @@ public class EquiblesPriceSyncService : IImporter
                 && symbols.Contains(listing.MarketIdentifierCode + ":" + listing.Ticker)
             )
             .Include(listing => listing.Security)
-            .Select(listing => new
-            {
-                Listing = listing,
-                NewestSource = prices
-                    .Where(price => price.EquityListingId == listing.Id)
-                    .OrderByDescending(price => price.Date)
-                    .Select(price => price.SourceTicker)
-                    .FirstOrDefault(),
-            })
             .ToListAsync(cancellationToken);
-        return candidates
-            .Where(candidate => !VenuePriceSource.IsVenueKey(candidate.NewestSource))
-            .Select(candidate => candidate.Listing)
+        return listings
             .GroupBy(listing => EquityListingSymbol.Display(listing))
             .Where(group => group.Count() == 1)
             .Select(group => group.Single())
