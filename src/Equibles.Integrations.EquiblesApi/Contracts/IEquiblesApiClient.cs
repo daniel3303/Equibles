@@ -44,18 +44,21 @@ public interface IEquiblesApiClient
         CancellationToken cancellationToken
     );
 
-    // Every US listing's bar of one session; needs the Pro plan and costs one request for each 1,000 rows.
+    // Every listing's bar of one session in one market (an ISO country code); needs the Pro plan and costs one request
+    // for each 1,000 rows. A listing outside the US is named MIC:TICKER, in major units with its currency.
     Task<EquiblesBulkDay> GetBulkPrices(
         string credential,
         DateOnly date,
+        string market,
         CancellationToken cancellationToken
     );
 
-    // The US stocks whose daily prices the account adjusted for a split or dividend on one past UTC day; needs the
-    // Pro plan, and answers a day from 01:00 UTC the next day.
+    // The stocks of one market whose daily prices the account adjusted for a split or dividend on one past UTC day;
+    // needs the Pro plan, and answers a day from 01:00 UTC the next day.
     Task<EquiblesPriceAdjustments> GetPriceAdjustments(
         string credential,
         DateOnly date,
+        string market,
         CancellationToken cancellationToken
     );
 }
