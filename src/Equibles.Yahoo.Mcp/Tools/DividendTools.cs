@@ -136,11 +136,16 @@ public class DividendTools
     private static string Day(DateOnly? date) =>
         date.HasValue ? McpFormat.Invariant(date.Value, "yyyy-MM-dd") : "";
 
-    private async Task<string> NotFoundNamingVenues(string ticker) =>
-        await _commonStockRepository.NameVenueSpellingsAfterUsMiss(
-            ticker,
-            McpToolExecutor.StockNotFound(ticker)
-        );
+    // Only a plain US miss names venue spellings; an ambiguous US ticker, which GetUsByTicker also answers with null,
+    // keeps the bare reply.
+    private async Task<string> NotFoundNamingVenues(string ticker)
+    {
+        var reply = McpToolExecutor.StockNotFound(ticker);
+        var (_, usError) = await _commonStockRepository.ResolveByTicker(ticker);
+        return usError == CommonStockRepositoryExtensions.NotFound(ticker)
+            ? await _commonStockRepository.NameVenueSpellingsAfterUsMiss(ticker, reply)
+            : reply;
+    }
 
     // A bare ticker is the exact US listing; MIC:TICKER, or a provider suffix once the US lookup
     // misses, is one venue listing.

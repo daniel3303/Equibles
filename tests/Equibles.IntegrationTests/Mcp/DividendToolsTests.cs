@@ -250,5 +250,24 @@ public class DividendToolsTests : ParadeDbMcpTestBase
             .Should()
             .StartWith("Stock 'BCP' not found.")
             .And.Contain("listed as XLIS:BCP");
+
+        // Two current US claimants make the ticker ambiguous, not missing, so no venue is offered for it.
+        DbContext.AddRange(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "BCP",
+                Name: "First US Claimant",
+                Cik: "0000000101",
+                MarketIdentifierCode: "XNYS"
+            ),
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "BCP",
+                Name: "Second US Claimant",
+                Cik: "0000000102",
+                MarketIdentifierCode: "XNAS"
+            )
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetDividendHistory("BCP")).Should().Be("Stock 'BCP' not found.");
     }
 }

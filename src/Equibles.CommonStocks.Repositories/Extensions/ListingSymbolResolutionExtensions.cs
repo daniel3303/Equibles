@@ -14,7 +14,7 @@ namespace Equibles.CommonStocks.Repositories.Extensions;
 public static class ListingSymbolResolutionExtensions
 {
     private const int MaxNamedVenueSpellings = 3;
-    private const int MaxVenueCandidates = 8;
+    private const int MaxVenueCandidates = 25;
 
     /// <summary>
     /// A bare ticker resolves as <see cref="CommonStockRepositoryExtensions.ResolveByTicker"/> with no
@@ -92,7 +92,7 @@ public static class ListingSymbolResolutionExtensions
     /// <summary>
     /// The verified listings outside the US that a bare ticker names, each one its own MIC:TICKER spelling answers,
     /// issuers' main lines first; <paramref name="covers"/> keeps only the listings a reader serves, and More says
-    /// further listings use the ticker. A venue symbol, or a blank one, finds none.
+    /// further served listings use the ticker. A venue symbol, or a blank one, finds none.
     /// </summary>
     public static async Task<(
         IReadOnlyList<BareTickerVenue> Venues,
@@ -100,7 +100,7 @@ public static class ListingSymbolResolutionExtensions
     )> FindVenuesForBareTicker(
         this EquityIssuerRepository repository,
         string symbol,
-        Func<EquityListing, bool> covers = null
+        Func<EquityListing, Task<bool>> covers = null
     )
     {
         if (string.IsNullOrWhiteSpace(symbol) || EquityListingSymbol.TryParse(symbol, out _, out _))
@@ -134,7 +134,8 @@ public static class ListingSymbolResolutionExtensions
             .Take(MaxVenueCandidates)
             .ToListAsync();
 
-        // An after-hours line repeats its share's ticker, and a spelling whose own read lands elsewhere would miss.
+        // An after-hours line repeats its share's ticker, and a spelling whose own read lands elsewhere would miss. The
+        // reader's filter runs before the cap, so a served listing past unserved ones is still named.
         var venues = new List<BareTickerVenue>();
         var more = false;
         foreach (
@@ -142,10 +143,12 @@ public static class ListingSymbolResolutionExtensions
                 EquityMarketCatalog
                     .ByMarketIdentifierCode(candidate.Listing.MarketIdentifierCode)
                     ?.IsExtendedSession(candidate.Listing.MarketIdentifierCode) != true
-                && (covers == null || covers(candidate.Listing))
             )
         )
         {
+            var served = covers == null || await covers(candidate.Listing);
+            if (!served)
+                continue;
             if (venues.Count == MaxNamedVenueSpellings)
             {
                 more = true;

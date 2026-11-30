@@ -109,7 +109,7 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         (
             await _repository.FindVenuesForBareTicker(
                 "BCP",
-                listing => listing.MarketIdentifierCode == "XLIS"
+                listing => Task.FromResult(listing.MarketIdentifierCode == "XLIS")
             )
         )
             .Venues.Select(venue => venue.Symbol)
