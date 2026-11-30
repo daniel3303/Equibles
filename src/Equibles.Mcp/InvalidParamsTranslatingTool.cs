@@ -56,6 +56,7 @@ public class InvalidParamsTranslatingTool : McpServerTool
             {
                 RecordItem(McpAnswerOutcome.OutcomeItem, marked.Outcome, overwrite: true);
                 RecordItem(McpAnswerOutcome.SubjectItem, marked.Subject, overwrite: true);
+                RecordItem(McpAnswerOutcome.QueryItem, outcome.Query, overwrite: true);
             }
             NoteIgnoredArguments(result, ProtocolTool, request?.Params?.Arguments);
             return result;

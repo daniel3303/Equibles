@@ -49,6 +49,16 @@ public static class AnswerOutcome
         scope.Add(outcome, subject?.Trim());
     }
 
+    /// <summary>
+    /// Records the free-text request (a search query) behind an answer that found nothing, so a
+    /// host can see what was searched; it is kept apart from the identifiers and only the first one
+    /// a call states is kept. Outside an open scope it does nothing.
+    /// </summary>
+    public static void MarkQuery(string query)
+    {
+        Current.Value?.SetQuery(query?.Trim());
+    }
+
     // Opened around one call (the MCP tool decorator does); the marks of everything the call awaits land in it.
     public static Scope Begin()
     {
@@ -73,6 +83,35 @@ public static class AnswerOutcome
                 if (!string.IsNullOrEmpty(subject) && !subjects.Contains(subject))
                 {
                     subjects.Add(subject);
+                }
+            }
+        }
+
+        private string _query;
+
+        public void SetQuery(string query)
+        {
+            lock (_gate)
+            {
+                if (_query == null && !string.IsNullOrEmpty(query))
+                {
+                    _query =
+                        query.Length <= MaximumSubjectLength
+                            ? query
+                            : query[..MaximumSubjectLength];
+                }
+            }
+        }
+
+        // The free-text request of an answer that found nothing, or null when none was stated or
+        // nothing was marked.
+        public string Query
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _marks.Count == 0 ? null : _query;
                 }
             }
         }
