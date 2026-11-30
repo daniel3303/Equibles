@@ -22,17 +22,19 @@ public static class ReleaseFigureReader
         FinancialFactRepository facts,
         StockSplitRepository splits,
         Guid issuerId,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        DateOnly? knownOn = null
     )
     {
-        var uncovered = await figures.GetUncovered(issuerId, facts, cancellationToken);
+        var uncovered = await figures.GetUncovered(issuerId, facts, cancellationToken, knownOn);
         if (!uncovered.Any(MovesWithASplit))
             return uncovered;
 
         // A release states per-share figures and share counts on its own day's share basis. One
         // a later split moved is left out rather than restated: the periodic report restates it.
+        // Read as of knownOn, only the splits by then count.
         var effective = await splits
-            .GetEffectiveByStock(issuerId, DateOnly.FromDateTime(DateTime.UtcNow))
+            .GetEffectiveByStock(issuerId, knownOn ?? DateOnly.FromDateTime(DateTime.UtcNow))
             .Select(split => split.EffectiveDate)
             .ToListAsync(cancellationToken);
         return uncovered
