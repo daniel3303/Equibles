@@ -82,6 +82,34 @@ public class EquiblesApiClientTests
         thrown.ResetsAt.Should().Be(DateTimeOffset.FromUnixTimeSeconds(1796083200).UtcDateTime);
     }
 
+    // The account's own API and AI assistant use share the daily limit, so the install stops at the reserve.
+    [Fact]
+    public async Task No_request_is_sent_once_only_the_reserve_is_left()
+    {
+        _handler.Answer(
+            HttpStatusCode.OK,
+            BarsPage,
+            ("X-RateLimit-Limit", "100"),
+            ("X-RateLimit-Remaining", "10"),
+            ("X-RateLimit-Reset", "1796083200")
+        );
+        var client = Client();
+        await client.GetDailyBars(
+            "eq_key",
+            "AAPL",
+            new DateOnly(2026, 11, 1),
+            new DateOnly(2026, 11, 28),
+            CancellationToken.None
+        );
+
+        var next = () => client.GetSplits("eq_key", "AAPL", CancellationToken.None);
+
+        (await next.Should().ThrowAsync<EquiblesApiException>())
+            .Which.IsQuotaExhausted.Should()
+            .BeTrue();
+        _handler.Requests.Should().ContainSingle();
+    }
+
     // A proxy or challenge page in front of the API is a failed call the worker retries, never a crash.
     [Fact]
     public async Task An_html_answer_is_a_failed_call()

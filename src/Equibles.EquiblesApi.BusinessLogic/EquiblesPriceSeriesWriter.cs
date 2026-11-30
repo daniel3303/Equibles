@@ -36,11 +36,22 @@ public class EquiblesPriceSeriesWriter
         // An empty answer never stands in for a history: replacing with it would delete every stored bar.
         if (rows.Count == 0)
             return 0;
+        // Sessions older than the account serves stay when the oldest one it serves agrees with the stored close:
+        // they are then on the same split basis. Without that evidence they go, so the series never mixes bases.
+        var oldest = rows.MinBy(row => row.Date);
+        var storedClose = await _priceRepository
+            .GetByListing(listing.Id)
+            .Where(price => price.Date == oldest.Date)
+            .Select(price => (decimal?)price.Close)
+            .FirstOrDefaultAsync(cancellationToken);
+        var replaced = _priceRepository.GetByListing(listing.Id);
+        if (storedClose is { } close && DailyBarGuards.IsSameSplitBasis(close, oldest.Close))
+            replaced = replaced.Where(price => price.Date >= oldest.Date);
         await using var transaction = await _priceRepository.CreateTransaction(
             IsolationLevel.ReadCommitted,
             cancellationToken
         );
-        await _priceRepository.GetByListing(listing.Id).ExecuteDeleteAsync(cancellationToken);
+        await replaced.ExecuteDeleteAsync(cancellationToken);
         _priceRepository.AddRange(rows);
         listing.PriceHistoryBackfilled = true;
         await _priceRepository.SaveChanges();
@@ -113,7 +124,9 @@ public class EquiblesPriceSeriesWriter
                 Volume = bar.Volume,
             })
             .Where(row =>
-                DailyBarGuards.IsValidCandle(row.Open, row.High, row.Low, row.Close, row.Volume)
+                // Today's bar can still be the open session, so only settled sessions are stored.
+                DailyBarGuards.IsSettledDailyBar(row.Date, DateOnly.FromDateTime(DateTime.UtcNow))
+                && DailyBarGuards.IsValidCandle(row.Open, row.High, row.Low, row.Close, row.Volume)
                 && !DailyBarGuards.ExceedsPriceRange(row.AdjustedClose)
             )
             // A page boundary can repeat a session; the unique (listing, date) index allows one.

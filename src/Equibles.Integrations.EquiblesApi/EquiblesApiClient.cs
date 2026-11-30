@@ -97,6 +97,14 @@ public class EquiblesApiClient : IEquiblesApiClient
         CancellationToken cancellationToken
     )
     {
+        // Checked before every request, since one ticker's sync spends several: the account's own API and AI
+        // assistant use share the same daily limit.
+        if (LastQuota is { } quota && quota.Remaining <= Math.Max(0, _options.QuotaReserve))
+            throw new EquiblesApiException(
+                429,
+                $"{quota.Remaining} requests of the daily limit are left, kept for the account's own use.",
+                quota.ResetsAt
+            );
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
             _options.ApiBaseUrl + pathAndQuery
