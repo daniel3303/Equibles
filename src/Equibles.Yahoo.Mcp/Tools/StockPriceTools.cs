@@ -613,7 +613,9 @@ public class StockPriceTools
     [Description(
         "Technical indicators for one stock or ETF, several in one call, in one table aligned by date, newest first. "
             + "Pass indicators as ids with optional parameters in parentheses, positional or named: "
-            + "trend sma(50), ema(20), macd(12,26,9); momentum rsi(14), stoch(14,3); volatility bbands(20,2), atr(14); volume obv. "
+            + "trend sma(50), ema(20), wma, hma, vwma, macd(12,26,9), adx(14), aroon, ichimoku, psar, supertrend; "
+            + "momentum rsi(14), stoch(14,3), stochrsi, willr, cci, mom, roc, ao, uo, bbp; "
+            + "volatility bbands(20,2), keltner, donchian, atr(14); volume obv, mfi, cmf. "
             + "Omitted parameters take their defaults; ListTechnicalIndicators lists every id with its parameters, bounds and columns. "
             + "At most 10 indicators and 16 columns a call. Each indicator warms up on price history before startDate, "
             + "so a value does not depend on the range's left edge or on the other indicators asked for; OBV starts at 0 "

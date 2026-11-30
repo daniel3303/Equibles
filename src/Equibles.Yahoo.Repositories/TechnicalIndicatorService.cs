@@ -1,3 +1,5 @@
+using Equibles.Yahoo.Repositories.Technicals.Formulas;
+
 namespace Equibles.Yahoo.Repositories;
 
 /// <summary>
@@ -56,60 +58,12 @@ public static class TechnicalIndicatorService
         return result;
     }
 
-    public static List<decimal?> ComputeRsi(List<decimal> prices, int period = 14)
-    {
-        var result = new List<decimal?>(prices.Count);
-        if (prices.Count <= period)
-        {
-            result.AddRange(Enumerable.Repeat<decimal?>(null, prices.Count));
-            return result;
-        }
-
-        // First value is null (no change for index 0)
-        result.Add(null);
-
-        // Compute price changes
-        var gains = new decimal[prices.Count];
-        var losses = new decimal[prices.Count];
-        for (var i = 1; i < prices.Count; i++)
-        {
-            var change = prices[i] - prices[i - 1];
-            gains[i] = change > 0 ? change : 0;
-            losses[i] = change < 0 ? -change : 0;
-        }
-
-        // First average gain/loss (simple average over first `period` changes)
-        var avgGain = 0m;
-        var avgLoss = 0m;
-        for (var i = 1; i <= period; i++)
-        {
-            avgGain += gains[i];
-            avgLoss += losses[i];
-        }
-        avgGain /= period;
-        avgLoss /= period;
-
-        // Pad nulls for the lookback period
-        for (var i = 1; i < period; i++)
-            result.Add(null);
-
-        // avgLoss == 0 ⇒ RS is infinite ⇒ RSI is 100 by definition (a window
-        // with no losses is the overbought extreme).
-        static decimal RsiFrom(decimal avgGain, decimal avgLoss) =>
-            avgLoss == 0 ? 100m : Math.Round(100m - 100m / (1m + avgGain / avgLoss), 2);
-
-        result.Add(RsiFrom(avgGain, avgLoss));
-
-        for (var i = period + 1; i < prices.Count; i++)
-        {
-            avgGain = (avgGain * (period - 1) + gains[i]) / period;
-            avgLoss = (avgLoss * (period - 1) + losses[i]) / period;
-
-            result.Add(RsiFrom(avgGain, avgLoss));
-        }
-
-        return result;
-    }
+    // Wilder's RSI, rounded to two decimals; the formula lives with the oscillators so Stochastic RSI reads it unrounded.
+    public static List<decimal?> ComputeRsi(List<decimal> prices, int period = 14) =>
+        OscillatorFormulas
+            .Rsi(prices, period)
+            .Select(value => value is { } rsi ? Math.Round(rsi, 2) : (decimal?)null)
+            .ToList();
 
     /// <summary>
     /// On-Balance Volume. Running cumulative sum seeded at 0: add the bar's volume when

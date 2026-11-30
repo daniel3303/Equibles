@@ -1,6 +1,6 @@
 # Ask your AI assistant for technical indicators
 
-Equibles computes technical indicators on demand from a stock's daily price history and exposes them through the MCP server, so you can ask your AI assistant for a stock's moving averages, MACD, RSI, Stochastic Oscillator, Bollinger Bands, Average True Range or On-Balance Volume as numbers. The web portal draws indicators on the stock's price chart (see [Explore a company's data on the web portal](tutorial-explore-stock.md)), while the assistant returns the computed values for a window you choose.
+Equibles computes technical indicators on demand from a stock's daily price history and exposes them through the MCP server, so you can ask your AI assistant for any of 28 indicators as numbers: moving averages (simple, exponential, weighted, Hull, volume-weighted), MACD, ADX, Aroon, the Ichimoku Cloud, Parabolic SAR, Supertrend, RSI, the Stochastic Oscillator and Stochastic RSI, Williams %R, CCI, momentum, rate of change, the Awesome and Ultimate oscillators, Bull Bear Power, Bollinger Bands, Keltner and Donchian channels, Average True Range, On-Balance Volume, Money Flow Index and Chaikin Money Flow. The web portal draws indicators on the stock's price chart (see [Explore a company's data on the web portal](tutorial-explore-stock.md)), while the assistant returns the computed values for a window you choose.
 
 ## Before you start
 
