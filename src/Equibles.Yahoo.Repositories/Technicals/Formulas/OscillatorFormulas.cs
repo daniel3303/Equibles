@@ -2,6 +2,8 @@ namespace Equibles.Yahoo.Repositories.Technicals.Formulas;
 
 internal static class OscillatorFormulas
 {
+    private const decimal FlatRsiSpread = 0.00000001m;
+
     // Wilder's RSI, unrounded: the average gain and loss seeded with the simple average of the first `period` changes;
     // a window with no losses reads 100.
     public static decimal?[] Rsi(IReadOnlyList<decimal> closes, int period)
@@ -27,7 +29,8 @@ internal static class OscillatorFormulas
     }
 
     // Stochastic RSI as TradingView draws it: %K is the stochastic of RSI over `stochPeriod`, averaged over
-    // `kPeriod`, and %D averages %K over `dPeriod`. A flat RSI window reads 50, as the stochastic does.
+    // `kPeriod`, and %D averages %K over `dPeriod`. A flat RSI window reads 50, as the stochastic does; over unchanged
+    // closes RSI's averages decay together and drift only in their last digits, so a spread below FlatRsiSpread is flat.
     public static IReadOnlyList<IReadOnlyList<decimal?>> StochRsi(
         IReadOnlyList<decimal> closes,
         int rsiPeriod,
@@ -47,7 +50,10 @@ internal static class OscillatorFormulas
                 highest = Math.Max(highest, rsi[j].Value);
                 lowest = Math.Min(lowest, rsi[j].Value);
             }
-            raw[i] = highest == lowest ? 50m : 100m * (rsi[i].Value - lowest) / (highest - lowest);
+            raw[i] =
+                highest - lowest < FlatRsiSpread
+                    ? 50m
+                    : 100m * (rsi[i].Value - lowest) / (highest - lowest);
         }
         var k = SeriesMath.Average(raw, kPeriod);
         var d = SeriesMath.Average(k, dPeriod);
@@ -70,11 +76,15 @@ internal static class OscillatorFormulas
     }
 
     // CCI: the typical price's distance from its simple average, over 0.015 × its mean absolute deviation; null for
-    // a window whose typical price never moved.
+    // a window whose typical price never moved. It works on high + low + close, which the ratio's thirds cancel from,
+    // because a third repeats in decimal and leaves a flat window a deviation of rounding noise instead of 0.
     public static IReadOnlyList<decimal?> Cci(TechnicalIndicatorInput bars, int period)
     {
         var count = bars.Closes.Count;
-        var typical = Enumerable.Range(0, count).Select(i => SeriesMath.Typical(bars, i)).ToArray();
+        var typical = Enumerable
+            .Range(0, count)
+            .Select(i => bars.Highs[i] + bars.Lows[i] + bars.Closes[i])
+            .ToArray();
         var result = SeriesMath.Nulls(count);
         for (var i = period - 1; i < count; i++)
         {
@@ -86,8 +96,9 @@ internal static class OscillatorFormulas
             for (var j = i - period + 1; j <= i; j++)
                 deviation += Math.Abs(typical[j] - mean);
             deviation /= period;
-            if (deviation != 0)
-                result[i] = (typical[i] - mean) / (0.015m * deviation);
+            var scale = 0.015m * deviation;
+            if (scale != 0)
+                result[i] = (typical[i] - mean) / scale;
         }
         return SeriesMath.Rounded(result);
     }

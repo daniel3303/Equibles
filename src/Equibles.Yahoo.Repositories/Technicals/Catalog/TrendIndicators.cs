@@ -5,6 +5,8 @@ namespace Equibles.Yahoo.Repositories.Technicals.Catalog;
 
 internal static class TrendIndicators
 {
+    private static readonly IReadOnlyList<decimal> TrendLine = [25m];
+
     public static IReadOnlyList<TechnicalIndicatorDefinition> All { get; } =
     [
         new()
@@ -144,9 +146,10 @@ internal static class TrendIndicators
             Parameters = [Period(14, 100)],
             Outputs =
             [
-                new("plusDi", "+DI", TechnicalIndicatorUnit.Index, 2),
-                new("minusDi", "-DI", TechnicalIndicatorUnit.Index, 2),
-                new("adx", "ADX", TechnicalIndicatorUnit.Index, 2, ReferenceLevels: [25m]),
+                // The 25 trend line sits on every column, since a pane takes its guide lines from its first one.
+                new("plusDi", "+DI", TechnicalIndicatorUnit.Index, 2, ReferenceLevels: TrendLine),
+                new("minusDi", "-DI", TechnicalIndicatorUnit.Index, 2, ReferenceLevels: TrendLine),
+                new("adx", "ADX", TechnicalIndicatorUnit.Index, 2, ReferenceLevels: TrendLine),
             ],
             // Recursive (Wilder, twice): ten periods leave the seeds' weight near a hundred-thousandth.
             WarmupBars = args => Whole(args[0]) * 10,

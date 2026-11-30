@@ -67,6 +67,9 @@ public class TechnicalIndicatorCatalogTests
             .Select(Bars)
             .Append(Flat(300, volume: 1_000))
             .Append(Flat(300, volume: 0))
+            // Typical prices whose third repeats in decimal: (10.01 + 10 + 10) / 3 and (152.37 + 150.12 + 151) / 3.
+            .Append(Flat(300, 1_000, high: 10.01m, low: 10m, close: 10m))
+            .Append(Flat(300, 1_000, high: 152.37m, low: 150.12m, close: 151m))
             .Append(WithoutVolume(Bars(300)));
 
         foreach (var bars in inputs)
@@ -89,6 +92,41 @@ public class TechnicalIndicatorCatalogTests
             .WarmupBars(largest)
             .Should()
             .BeLessThanOrEqualTo(TechnicalIndicatorCatalog.MaxWarmupBars);
+    }
+
+    [Theory]
+    [InlineData(10.01, 10, 10)]
+    [InlineData(152.37, 150.12, 151)]
+    public void Cci_AWindowWhoseTypicalPriceNeverMoved_HasNoValue(
+        decimal high,
+        decimal low,
+        decimal close
+    )
+    {
+        var values = TechnicalIndicatorCatalog
+            .Find("cci")
+            .Compute(Flat(40, 1_000, high, low, close), [20]);
+
+        values[0].Should().OnlyContain(value => value == null);
+    }
+
+    [Fact]
+    public void StochRsi_UnchangedClosesAfterItStarts_ReadFlatAt50()
+    {
+        // Thirty moving closes start RSI; forty unchanged ones leave its averages decaying together, so RSI is flat.
+        var moving = Bars(30);
+        var closes = moving.Closes.Concat(Enumerable.Repeat(moving.Closes[^1], 40)).ToList();
+        var bars = new TechnicalIndicatorInput(
+            closes,
+            closes,
+            closes,
+            closes.Select(_ => 1_000L).ToList()
+        );
+
+        var values = TechnicalIndicatorCatalog.Find("stochrsi").Compute(bars, [14, 14, 3, 3]);
+
+        values[0][^1].Should().Be(50m);
+        values[1][^1].Should().Be(50m);
     }
 
     [Fact]
@@ -138,11 +176,17 @@ public class TechnicalIndicatorCatalogTests
         );
     }
 
-    private static TechnicalIndicatorInput Flat(int count, long volume) =>
+    private static TechnicalIndicatorInput Flat(
+        int count,
+        long volume,
+        decimal high = 10m,
+        decimal low = 10m,
+        decimal close = 10m
+    ) =>
         new(
-            Enumerable.Repeat(10m, count).ToList(),
-            Enumerable.Repeat(10m, count).ToList(),
-            Enumerable.Repeat(10m, count).ToList(),
+            Enumerable.Repeat(high, count).ToList(),
+            Enumerable.Repeat(low, count).ToList(),
+            Enumerable.Repeat(close, count).ToList(),
             Enumerable.Repeat(volume, count).ToList()
         );
 
