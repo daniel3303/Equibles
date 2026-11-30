@@ -1056,6 +1056,38 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Stored(mc)).Last().Close.Should().Be(400.95m);
     }
 
+    // A market's monthly refresh takes a thirtieth of its own listings a day, less its own fetches of the last day: a
+    // newly named market's first fetches leave a US listing due its refresh.
+    [Fact]
+    public async Task A_newly_named_markets_first_fetches_leave_the_us_its_refreshes()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var aaa = await SeedListing("AAA");
+        await SeedVenueListing("VOD", "XLON", "GB", "GBP", 0.01m);
+        await SeedVenueListing("BP", "XLON", "GB", "GBP", 0.01m);
+        _api.Venues["XLON:VOD"] = ("GB", "GBP");
+        _api.Venues["XLON:BP"] = ("GB", "GBP");
+        foreach (var symbol in new[] { "AAA", "XLON:VOD", "XLON:BP" })
+            _api.Bars[symbol] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportWholeMarket(clock, countries: ["GB"]);
+        clock.Now = WednesdayNoon.AddDays(31);
+        var now = clock.Now.UtcDateTime;
+        foreach (var series in await DbContext.Set<EquiblesPriceSeries>().ToListAsync())
+        {
+            var gb = series.EquityListingId != aaa.Id;
+            (series.HistoryFetchedAt, series.LastSyncedAt, series.CorporateActionsCheckedAt) = gb
+                ? (now.AddHours(-2), now.AddHours(-2), now.AddHours(-2))
+                : (WednesdayNoon.UtcDateTime, now.AddDays(-2), now.AddDays(-1));
+        }
+        await DbContext.SaveChangesAsync();
+        var before = _api.Requested.Count;
+
+        await ImportWholeMarket(clock, countries: ["GB"]);
+
+        RequestedSince(before).Should().Contain("AAA");
+        (await Series(aaa)).HistoryFetchedAt.Should().Be(now);
+    }
+
     // A market the account does not serve is skipped for the cycle; the US and the other markets still sync.
     [Fact]
     public async Task A_market_the_account_does_not_serve_leaves_the_us_to_sync()

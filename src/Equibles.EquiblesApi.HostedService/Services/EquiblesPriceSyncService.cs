@@ -363,8 +363,9 @@ public class EquiblesPriceSyncService : IImporter
 
     // Restated series come first, as their stored history mixes bases. Then listings awaiting a split the account may
     // still confirm, listings never fetched (one the account refused waits a week), the rolling refresh, and last the
-    // weekly corporate-actions read. The refresh takes at most a thirtieth of the listings a day, less what was
-    // fetched in the last day, so listings first fetched together do not all come due again together.
+    // weekly corporate-actions read. The refresh takes at most a thirtieth of each market's listings a day, less what
+    // that market fetched in the last day, so listings first fetched together do not all come due again together, and
+    // a newly named market's first fetches leave the other markets' refreshes their slots.
     private async Task<List<(EquiblesPriceSeries Series, int Cost, bool Whole)>> DueListings(
         IReadOnlyCollection<EquiblesPriceSeries> watched,
         CancellationToken cancellationToken
@@ -373,11 +374,17 @@ public class EquiblesPriceSyncService : IImporter
         var now = Now();
         var awaitingSplits = await ListingsAwaitingSplits(watched, cancellationToken);
         var refreshDays = (int)FullRefreshInterval.TotalDays;
-        var refreshSlots = Math.Max(
-            0,
-            (watched.Count + refreshDays - 1) / refreshDays
-                - watched.Count(series => series.HistoryFetchedAt > now.AddDays(-1))
-        );
+        var refreshSlots = watched
+            .GroupBy(series => series.Listing.MarketCountryCode)
+            .ToDictionary(
+                market => market.Key,
+                market =>
+                    Math.Max(
+                        0,
+                        (market.Count() + refreshDays - 1) / refreshDays
+                            - market.Count(series => series.HistoryFetchedAt > now.AddDays(-1))
+                    )
+            );
         var due = new List<(EquiblesPriceSeries Series, int Rank)>();
         foreach (var series in watched)
         {
@@ -414,8 +421,12 @@ public class EquiblesPriceSyncService : IImporter
         }
         // A refresh past the day's cap still gets its weekly corporate-actions read.
         var overflow = due.Where(item => item.Rank == 3)
-            .OrderBy(item => item.Series.LastSyncedAt ?? DateTime.MinValue)
-            .Skip(refreshSlots)
+            .GroupBy(item => item.Series.Listing.MarketCountryCode)
+            .SelectMany(market =>
+                market
+                    .OrderBy(item => item.Series.LastSyncedAt ?? DateTime.MinValue)
+                    .Skip(refreshSlots[market.Key])
+            )
             .ToHashSet();
         return due.Where(item => !overflow.Contains(item))
             .Concat(
