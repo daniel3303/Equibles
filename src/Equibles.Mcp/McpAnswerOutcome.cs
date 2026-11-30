@@ -11,4 +11,7 @@ public static class McpAnswerOutcome
 
     // HttpContext.Items key holding what was not found: the identifiers the tool named, comma-separated.
     public const string SubjectItem = "Equibles.Mcp.AnswerSubject";
+
+    // HttpContext.Items key holding the free-text request (a search query) of an answer that found nothing.
+    public const string QueryItem = "Equibles.Mcp.AnswerQuery";
 }

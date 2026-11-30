@@ -174,6 +174,7 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
         result.Should().Be("No relevant financial documents found.");
         // A market-wide search names no identifier; the host still learns the search held nothing.
         outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, (string)null));
+        outcome.Query.Should().Be("blockchain cryptocurrency mining");
     }
 
     [Fact]
