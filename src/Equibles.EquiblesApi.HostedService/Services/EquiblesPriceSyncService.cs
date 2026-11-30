@@ -426,7 +426,12 @@ public class EquiblesPriceSyncService : IImporter
         var valuation = await ReadUnlessMissing(() =>
             _apiClient.GetValuation(credential, series.Ticker, cancellationToken)
         );
-        series.MarketCapShareBase = await ShareBase(series, valuation, cancellationToken);
+        // A value that belongs to another of the company's securities says nothing of this listing's.
+        var usable =
+            valuation is { MarketCap: > 0, MarketCapCloseDate: not null }
+            && valuation.MarketCapWithheldReason != "CapOnAnotherSecurity";
+        series.MarketCap = usable ? valuation.MarketCap : null;
+        series.MarketCapCloseDate = usable ? valuation.MarketCapCloseDate : null;
         series.ProfileCheckedAt = Now();
         await _seriesRepository.SaveChanges();
     }
@@ -443,27 +448,6 @@ public class EquiblesPriceSyncService : IImporter
         {
             return null;
         }
-    }
-
-    // A value that belongs to another of the company's securities stands for no shares of this listing.
-    private async Task<double?> ShareBase(
-        EquiblesPriceSeries series,
-        EquiblesValuation valuation,
-        CancellationToken cancellationToken
-    )
-    {
-        if (
-            valuation is not { MarketCap: > 0, MarketCapCloseDate: { } closeDate }
-            || valuation.MarketCapWithheldReason == "CapOnAnotherSecurity"
-        )
-            return null;
-        var close = await _priceRepository
-            .GetByListing(series.EquityListingId)
-            .Where(price => price.Date <= closeDate)
-            .OrderByDescending(price => price.Date)
-            .Select(price => (decimal?)price.Close)
-            .FirstOrDefaultAsync(cancellationToken);
-        return close is > 0 ? valuation.MarketCap / (double)close.Value : null;
     }
 
     private async Task ActionsSync(

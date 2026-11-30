@@ -476,6 +476,34 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         _api.Requested.Count(request => request == "valuation:AAPL").Should().Be(1);
     }
 
+    // A split restates the whole stored series between valuation reads; the value scales from the restated close of its
+    // own session, so it stays the company's value rather than halving with the price.
+    [Fact]
+    public async Task A_split_between_valuation_reads_leaves_the_company_market_value_unchanged()
+    {
+        var listing = await SeedListing("AAPL");
+        var bars = FakeEquiblesApi.Weekdays(new DateOnly(2026, 1, 5), Today.AddDays(-2));
+        _api.Bars["AAPL"] = bars;
+        _api.Valuations["AAPL"] = new EquiblesValuation
+        {
+            MarketCap = 1_000_000 * (double)bars[^3].Close,
+            MarketCapCloseDate = bars[^3].Date,
+        };
+        await Import("AAPL");
+
+        _api.Bars["AAPL"] = bars.Select(bar => FakeEquiblesApi.Bar(bar.Date, bar.Close / 2))
+            .ToList();
+        await Import("AAPL");
+
+        (await Stored(listing)).Last().Close.Should().Be(bars[^1].Close / 2);
+        DbContext
+            .Set<EquitySecurity>()
+            .AsNoTracking()
+            .Single(security => security.Id == listing.EquitySecurityId)
+            .MarketCapitalization.Should()
+            .BeApproximately(1_000_000 * (double)bars[^1].Close, 0.01);
+    }
+
     // A Wednesday noon weeks back, so each session the whole-market tests serve is settled however their clock moves.
     private static readonly DateTimeOffset WednesdayNoon = WeeksBackWednesday();
 

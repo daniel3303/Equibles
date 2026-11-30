@@ -12,9 +12,15 @@ namespace Equibles.Migrations.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.AddColumn<double>(
-                name: "MarketCapShareBase",
+                name: "MarketCap",
                 table: "EquiblesPriceSeries",
                 type: "double precision",
+                nullable: true);
+
+            migrationBuilder.AddColumn<DateOnly>(
+                name: "MarketCapCloseDate",
+                table: "EquiblesPriceSeries",
+                type: "date",
                 nullable: true);
 
             migrationBuilder.AddColumn<DateTime>(
@@ -28,7 +34,11 @@ namespace Equibles.Migrations.Migrations
         protected override void Down(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.DropColumn(
-                name: "MarketCapShareBase",
+                name: "MarketCap",
+                table: "EquiblesPriceSeries");
+
+            migrationBuilder.DropColumn(
+                name: "MarketCapCloseDate",
                 table: "EquiblesPriceSeries");
 
             migrationBuilder.DropColumn(

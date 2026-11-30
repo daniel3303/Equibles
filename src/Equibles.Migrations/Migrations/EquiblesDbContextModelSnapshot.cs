@@ -2117,8 +2117,11 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime?>("LastSyncedAt")
                         .HasColumnType("timestamp with time zone");
 
-                    b.Property<double?>("MarketCapShareBase")
+                    b.Property<double?>("MarketCap")
                         .HasColumnType("double precision");
+
+                    b.Property<DateOnly?>("MarketCapCloseDate")
+                        .HasColumnType("date");
 
                     b.Property<DateTime?>("ProfileCheckedAt")
                         .HasColumnType("timestamp with time zone");

@@ -12,13 +12,14 @@ public class EquiblesPriceSeriesRepository : BaseRepository<EquiblesPriceSeries>
     public IQueryable<EquiblesPriceSeries> GetByListings(IReadOnlyCollection<Guid> listingIds) =>
         GetAll().Where(series => listingIds.Contains(series.EquityListingId));
 
-    // Sets the market value of each mirrored company whose primary listing has a share base: that base times the
-    // listing's latest stored close. One statement, so a whole-market install updates thousands of companies at once.
+    // Sets the market value of each mirrored company whose primary listing has one from the account: that value scaled
+    // by the listing's latest stored close over its stored close of the valued session. One statement, so a
+    // whole-market install updates thousands of companies at once.
     public Task<int> RefreshMarketCaps(CancellationToken cancellationToken) =>
         DbContext.Database.ExecuteSqlRawAsync(
             """
             UPDATE "EquitySecurity" AS security
-            SET "MarketCapitalization" = series."MarketCapShareBase" * latest."Close"
+            SET "MarketCapitalization" = series."MarketCap" * latest."Close" / valued."Close"
             FROM "EquiblesPriceSeries" AS series
             JOIN "EquityIssuerPresentation" AS presentation
                 ON presentation."EquityListingId" = series."EquityListingId"
@@ -30,9 +31,19 @@ public class EquiblesPriceSeriesRepository : BaseRepository<EquiblesPriceSeries>
                 ORDER BY price."Date" DESC
                 LIMIT 1
             ) AS latest ON TRUE
+            JOIN LATERAL (
+                SELECT price."Close"::double precision AS "Close"
+                FROM "EquityDailyStockPrice" AS price
+                WHERE price."EquityListingId" = series."EquityListingId"
+                  AND price."Date" <= series."MarketCapCloseDate"
+                ORDER BY price."Date" DESC
+                LIMIT 1
+            ) AS valued ON TRUE
             WHERE security."Id" = listing."EquitySecurityId"
-              AND series."MarketCapShareBase" IS NOT NULL
-              AND security."MarketCapitalization" IS DISTINCT FROM series."MarketCapShareBase" * latest."Close"
+              AND series."MarketCap" > 0
+              AND valued."Close" > 0
+              AND security."MarketCapitalization"
+                  IS DISTINCT FROM series."MarketCap" * latest."Close" / valued."Close"
             """,
             cancellationToken
         );
