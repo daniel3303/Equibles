@@ -1,4 +1,6 @@
 using Equibles.CommonStocks.BusinessLogic;
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
@@ -417,20 +419,31 @@ public class EquiblesPriceSyncService : IImporter
             _apiClient.GetStockProfile(credential, series.Ticker, cancellationToken)
         );
         if (profile != null)
+        {
             await _classification.Classify(
                 series.Listing,
                 profile.Sector,
                 profile.Industry,
                 cancellationToken
             );
+            var website = profile.Website?.Trim();
+            // A longer address than the company's website column holds could never be stored on it.
+            series.Website = string.IsNullOrEmpty(website) || website.Length > 256 ? null : website;
+        }
         var valuation = await ReadUnlessMissing(() =>
             _apiClient.GetValuation(credential, series.Ticker, cancellationToken)
         );
-        // A value that belongs to another of the company's securities says nothing of this listing's.
-        var usable =
-            valuation is { MarketCap: > 0, MarketCapCloseDate: not null }
-            && valuation.MarketCapWithheldReason != "CapOnAnotherSecurity";
-        series.MarketCap = usable ? valuation.MarketCap : null;
+        // The store keeps a company's market value in its listing's trading currency: USD for a US listing, the
+        // account's local value for one outside the US when it is in that currency. A value that belongs to another of
+        // the company's securities says nothing of this listing's.
+        var marketCap =
+            valuation == null || valuation.MarketCapWithheldReason == "CapOnAnotherSecurity" ? null
+            : series.Listing.MarketCountryCode == "US" ? valuation.MarketCap
+            : valuation.MarketCapCurrency == series.Listing.TradingCurrency
+                ? valuation.LocalMarketCap
+            : null;
+        var usable = marketCap > 0 && valuation.MarketCapCloseDate != null;
+        series.MarketCap = usable ? marketCap : null;
         series.MarketCapCloseDate = usable ? valuation.MarketCapCloseDate : null;
         series.ProfileCheckedAt = Now();
         await _seriesRepository.SaveChanges();
@@ -678,7 +691,11 @@ public class EquiblesPriceSyncService : IImporter
         CancellationToken cancellationToken
     )
     {
-        var watchedIds = watched.Select(series => series.EquityListingId).ToHashSet();
+        // The account confirms a split's restatement for US listings only, so a listing elsewhere never waits on one.
+        var watchedIds = watched
+            .Where(series => series.Listing.MarketCountryCode == "US")
+            .Select(series => series.EquityListingId)
+            .ToHashSet();
         var selection = await PendingSeries(cancellationToken);
         return selection
             .Where(row => row.Splits.Any(MayStillBeConfirmed))
@@ -711,19 +728,22 @@ public class EquiblesPriceSyncService : IImporter
             .Distinct()
             .ToList();
 
-    // One series row per watched ticker (every ticker when null) that names exactly one active US listing quoted in
-    // major units: the API answers prices in major units, so only such a listing can store them unconverted.
+    // One series row per watched symbol (every US listing when null) naming exactly one listing the account prices: an
+    // active US listing by its ticker, or an active verified listing on another exchange by MIC:TICKER.
     private async Task<List<EquiblesPriceSeries>> EnsureSeries(
         IReadOnlyCollection<string> tickers,
         CancellationToken cancellationToken
     )
     {
+        var usTickers = tickers
+            ?.Where(ticker => !ticker.Contains(EquityListingSymbol.DisplaySeparator))
+            .ToList();
+        var venueSymbols =
+            tickers?.Where(ticker => ticker.Contains(EquityListingSymbol.DisplaySeparator)).ToList()
+            ?? [];
         var listings = await _listingRepository
             .GetActiveUsListings()
-            .Where(listing =>
-                (tickers == null || tickers.Contains(listing.Ticker))
-                && (listing.QuoteUnitMultiplier == null || listing.QuoteUnitMultiplier == 1)
-            )
+            .Where(listing => usTickers == null || usTickers.Contains(listing.Ticker))
             .Include(listing => listing.Security)
             .ToListAsync(cancellationToken);
         var unique = listings
@@ -731,10 +751,16 @@ public class EquiblesPriceSyncService : IImporter
             .Where(group => group.Count() == 1)
             .Select(group => group.Single())
             .ToList();
-        foreach (var ticker in (tickers ?? []).Except(unique.Select(listing => listing.Ticker)))
+        if (venueSymbols.Count > 0)
+            unique.AddRange(await VenueListings(venueSymbols, cancellationToken));
+        foreach (
+            var ticker in (tickers ?? []).Except(
+                unique.Select(listing => EquityListingSymbol.Display(listing))
+            )
+        )
         {
             _logger.LogWarning(
-                "Equibles price sync skips {Ticker}: it names no single active US listing in this install",
+                "Equibles price sync skips {Ticker}: it names no single listing in this install that the account prices",
                 ticker
             );
         }
@@ -746,9 +772,11 @@ public class EquiblesPriceSyncService : IImporter
                 .ThenInclude(listing => listing.Security)
             .ToListAsync(cancellationToken);
         // A listing renamed in place keeps its row; the account serves its series under the new symbol.
-        foreach (var row in series.Where(row => row.Ticker != row.Listing.Ticker))
+        foreach (
+            var row in series.Where(row => row.Ticker != EquityListingSymbol.Display(row.Listing))
+        )
         {
-            row.Ticker = row.Listing.Ticker;
+            row.Ticker = EquityListingSymbol.Display(row.Listing);
         }
         var known = series.Select(row => row.EquityListingId).ToHashSet();
         var added = unique
@@ -757,13 +785,35 @@ public class EquiblesPriceSyncService : IImporter
             {
                 EquityListingId = listing.Id,
                 Listing = listing,
-                Ticker = listing.Ticker,
+                Ticker = EquityListingSymbol.Display(listing),
             })
             .ToList();
         _seriesRepository.AddRange(added);
         series.AddRange(added);
         await _seriesRepository.SaveChanges();
         return series;
+    }
+
+    private async Task<List<EquityListing>> VenueListings(
+        IReadOnlyCollection<string> symbols,
+        CancellationToken cancellationToken
+    )
+    {
+        var listings = await _listingRepository
+            .GetAll()
+            .Where(listing =>
+                listing.Active
+                && listing.IdentityState == EquityIdentityState.Verified
+                && listing.MarketCountryCode != "US"
+                && symbols.Contains(listing.MarketIdentifierCode + ":" + listing.Ticker)
+            )
+            .Include(listing => listing.Security)
+            .ToListAsync(cancellationToken);
+        return listings
+            .GroupBy(listing => EquityListingSymbol.Display(listing))
+            .Where(group => group.Count() == 1)
+            .Select(group => group.Single())
+            .ToList();
     }
 
     private async Task Sync(
@@ -815,12 +865,7 @@ public class EquiblesPriceSyncService : IImporter
         );
         if (bars.Count >= EquiblesApiClient.PageSize)
             return false;
-        var merge = await _seriesWriter.MergeRecent(
-            series.Listing,
-            series.Ticker,
-            bars,
-            cancellationToken
-        );
+        var merge = await _seriesWriter.MergeRecent(series.Listing, bars, cancellationToken);
         return !merge.Restated;
     }
 
@@ -854,12 +899,7 @@ public class EquiblesPriceSyncService : IImporter
                 break;
             end = page.Min(bar => bar.Date).AddDays(-1);
         }
-        var stored = await _seriesWriter.ReplaceSeries(
-            series.Listing,
-            series.Ticker,
-            bars,
-            cancellationToken
-        );
+        var stored = await _seriesWriter.ReplaceSeries(series.Listing, bars, cancellationToken);
         if (stored == 0)
         {
             _logger.LogWarning(
@@ -900,17 +940,19 @@ public class EquiblesPriceSyncService : IImporter
             })
             .ToList();
         var splits = await _apiClient.GetSplits(credential, series.Ticker, cancellationToken);
+        // The capture matches the listing's own ticker, which for a listing outside the US is not the MIC:TICKER
+        // symbol the account is asked by.
         await _dividendCapture.CaptureForListing(
             listing.Security.EquityIssuerId,
             listing.Id,
-            series.Ticker,
+            listing.Ticker,
             dividends,
             cancellationToken
         );
         await _splitCapture.CaptureForListing(
             listing.Security.EquityIssuerId,
             listing.Id,
-            series.Ticker,
+            listing.Ticker,
             splits
                 .Select(split => new CapturedSplit
                 {

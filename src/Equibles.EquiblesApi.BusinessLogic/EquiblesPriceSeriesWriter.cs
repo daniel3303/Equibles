@@ -27,12 +27,11 @@ public class EquiblesPriceSeriesWriter
 
     public async Task<int> ReplaceSeries(
         EquityListing listing,
-        string ticker,
         IReadOnlyCollection<EquiblesDailyBar> bars,
         CancellationToken cancellationToken
     )
     {
-        var rows = Storable(listing, ticker, bars);
+        var rows = Storable(listing, bars);
         // An empty answer never stands in for a history: replacing with it would delete every stored bar.
         if (rows.Count == 0)
             return 0;
@@ -61,15 +60,16 @@ public class EquiblesPriceSeriesWriter
 
     // Adds the fetched bars the store lacks and takes volume or intraday revisions of bars it holds. A stored close
     // or adjusted close the fetch disagrees with means the account restated the series (a split, a dividend, a
-    // correction): nothing is written, and the caller fetches the whole series again.
+    // correction): nothing is written, and the caller fetches the whole series again. A session the exchange's own
+    // trade feed wrote stays the feed's: another source's rounding of it is no restatement, only a close on another
+    // split basis or an adjustment the feed's unadjusted row lacks is, and the whole fetch then restates every session.
     public async Task<RecentBarsMerge> MergeRecent(
         EquityListing listing,
-        string ticker,
         IReadOnlyCollection<EquiblesDailyBar> bars,
         CancellationToken cancellationToken
     )
     {
-        var rows = Storable(listing, ticker, bars);
+        var rows = Storable(listing, bars);
         if (rows.Count == 0)
             return new RecentBarsMerge(0, false);
         var from = rows.Min(row => row.Date);
@@ -80,7 +80,13 @@ public class EquiblesPriceSeriesWriter
 
         var restated = rows.Any(row =>
             stored.TryGetValue(row.Date, out var existing)
-            && (existing.Close != row.Close || existing.AdjustedClose != row.AdjustedClose)
+            && (
+                VenuePriceSource.IsVenueOwned(existing)
+                    ? !DailyBarGuards.IsSameSplitBasis(existing.Close, row.Close)
+                        || (existing.AdjustedClose == existing.Close)
+                            != (row.AdjustedClose == row.Close)
+                    : existing.Close != row.Close || existing.AdjustedClose != row.AdjustedClose
+            )
         );
         if (restated)
             return new RecentBarsMerge(0, true);
@@ -94,6 +100,8 @@ public class EquiblesPriceSeriesWriter
                 added++;
                 continue;
             }
+            if (VenuePriceSource.IsVenueOwned(existing))
+                continue;
             existing.Open = row.Open;
             existing.High = row.High;
             existing.Low = row.Low;
@@ -111,7 +119,7 @@ public class EquiblesPriceSeriesWriter
         CancellationToken cancellationToken
     )
     {
-        var rows = bars.SelectMany(item => Storable(item.Listing, item.Bar.Ticker, [item.Bar]))
+        var rows = bars.SelectMany(item => Storable(item.Listing, [item.Bar]))
             .GroupBy(row => row.EquityListingId)
             .Select(group => group.First())
             .ToList();
@@ -151,21 +159,27 @@ public class EquiblesPriceSeriesWriter
     private static decimal Round(decimal price) =>
         Math.Round(price, StoredDecimals, MidpointRounding.AwayFromZero);
 
+    // The account answers a listing outside the US in major units (pounds for a London line quoted in pence), and the
+    // store keeps each listing's quotation unit, so those prices are divided by its multiplier; a US listing's are
+    // served as stored. The source key is the listing's own ticker: a key holding the MIC:TICKER separator would read
+    // as a bar its exchange's trade feed wrote (VenuePriceSource).
     private static List<EquityDailyStockPrice> Storable(
         EquityListing listing,
-        string ticker,
         IEnumerable<EquiblesDailyBar> bars
-    ) =>
-        bars.Select(bar => new EquityDailyStockPrice
+    )
+    {
+        var unit = listing.MarketCountryCode == "US" ? 1m : listing.QuoteUnitMultiplier ?? 1m;
+        decimal Quoted(decimal price) => Round(unit == 1m ? price : price / unit);
+        return bars.Select(bar => new EquityDailyStockPrice
             {
                 EquityListingId = listing.Id,
-                SourceTicker = ticker,
+                SourceTicker = listing.Ticker,
                 Date = bar.Date,
-                Open = Round(bar.Open),
-                High = Round(bar.High),
-                Low = Round(bar.Low),
-                Close = Round(bar.Close),
-                AdjustedClose = Round(bar.AdjustedClose),
+                Open = Quoted(bar.Open),
+                High = Quoted(bar.High),
+                Low = Quoted(bar.Low),
+                Close = Quoted(bar.Close),
+                AdjustedClose = Quoted(bar.AdjustedClose),
                 Volume = bar.Volume,
             })
             .Where(row =>
@@ -178,4 +192,5 @@ public class EquiblesPriceSeriesWriter
             .GroupBy(row => row.Date)
             .Select(group => group.First())
             .ToList();
+    }
 }

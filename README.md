@@ -127,13 +127,14 @@ To get a key:
 
 **Prices from your Equibles account (optional):**
 
-Instead of Yahoo Finance, the worker can read daily prices, dividends and splits for the tickers you name from your [Equibles](https://equibles.com) account through the Equibles API. US listings only for now. Every request counts against your account's daily API limit, so name the tickers to sync:
+Instead of Yahoo Finance, the worker can read daily prices, dividends and splits for the tickers you name from your [Equibles](https://equibles.com) account through the Equibles API. Every request counts against your account's daily API limit, so name the tickers to sync: a US listing by its ticker, a listing on another exchange as `MIC:TICKER`:
 
 ```env
 # .env
 EquiblesApi__Enabled=true
 EquiblesApi__Tickers__0=AAPL
 EquiblesApi__Tickers__1=MSFT
+EquiblesApi__Tickers__2=XLON:BP
 ```
 
 Then sign the install in, one of two ways:
@@ -141,7 +142,7 @@ Then sign the install in, one of two ways:
 - **Connect button:** open **Status**, find **Equibles Price Sync** and click **Manage**, then **Connect your Equibles account**. Approve the code it shows on equibles.com. The install gets read-only access, which you can revoke from your Equibles dashboard.
 - **API key:** create a key on equibles.com and set `EquiblesApi__ApiKey=eq_...`.
 
-The first sync of a ticker reads its history back to `Worker__MinSyncDate`; each later sync reads only the last few sessions. Without `EquiblesApi__Tickers`, the sync uses `Worker__TickersToSync`. `EquiblesApi__QuotaReserve` (default 10) keeps that many requests of the daily limit unspent for your own API and AI assistant use. In this mode no Yahoo worker runs: each company's industry and sector come from your account's stock profile, read about once a month per ticker, share counts come from SEC filings, and market capitalization comes from your account's valuation, read with the profile and moved each day with the latest close.
+The first sync of a ticker reads its history back to `Worker__MinSyncDate`; each later sync reads only the last few sessions. Without `EquiblesApi__Tickers`, the sync uses `Worker__TickersToSync`. `EquiblesApi__QuotaReserve` (default 10) keeps that many requests of the daily limit unspent for your own API and AI assistant use. In this mode no Yahoo worker runs: each company's industry and sector come from your account's stock profile, read about once a month per ticker, share counts come from SEC filings, and market capitalization comes from your account's valuation, read with the profile and moved each day with the latest close. The profile also gives a company's website when its filings and Wikidata name none. A listing on another exchange is stored in the unit it is quoted in (pence for most London lines), and a session its exchange's own trade feed wrote is kept as the feed wrote it.
 
 On the Pro plan, `EquiblesApi__WholeMarket=true` mirrors every US listing of the install instead of the named tickers. Each new session comes from the market's daily file; with a re-read of the last stored session that is about 28 requests a day. A stock whose prices your account adjusted for a split or dividend, about 120 on a typical day, is fetched again whole. The first sync reads each listing's history, about 8 requests a listing, so it spreads over a few days: `EquiblesApi__WholeMarketDailyRequests` (default 20,000) caps what the sync spends in a day. On another plan the install keeps syncing its named tickers.
 

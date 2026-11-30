@@ -9,4 +9,8 @@ public class EquiblesValuation
     // Set when the market value belongs to another of the company's securities (CapOnAnotherSecurity) or the
     // company has several listed share classes (MultipleShareClasses).
     public string MarketCapWithheldReason { get; set; }
+
+    // For a listing outside the US, the market value in the currency of the company's home listing (MarketCapCurrency).
+    public double? LocalMarketCap { get; set; }
+    public string MarketCapCurrency { get; set; }
 }
