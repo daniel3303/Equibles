@@ -18,6 +18,7 @@ using Equibles.ParadeDB.EntityFrameworkCore;
 using Equibles.Sec.Data;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Yahoo.Data;
+using Equibles.EquiblesApi.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.Configuration;
@@ -60,6 +61,7 @@ public class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<EquiblesFi
             new FinraModuleConfiguration(),
             new FredModuleConfiguration(),
             new YahooModuleConfiguration(),
+            new EquiblesApiModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),

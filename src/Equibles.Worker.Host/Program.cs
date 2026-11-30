@@ -36,6 +36,8 @@ using Equibles.Sec.HostedService.Extensions;
 using Equibles.Worker.Extensions;
 using Equibles.Yahoo.Data.Extensions;
 using Equibles.Yahoo.HostedService.Extensions;
+using Equibles.EquiblesApi.HostedService.Extensions;
+using Equibles.Integrations.EquiblesApi.Configuration;
 using Serilog;
 using Serilog.Events;
 
@@ -126,6 +128,12 @@ builder.Services.Configure<Equibles.Fred.HostedService.Configuration.FredScraper
 builder.Services.Configure<Equibles.Integrations.Fred.Configuration.FredOptions>(
     builder.Configuration.GetSection("Fred")
 );
+builder.Services.Configure<EquiblesApiOptions>(builder.Configuration.GetSection(EquiblesApiOptions.SectionName));
+builder.Services.Configure<Equibles.EquiblesApi.HostedService.Configuration.EquiblesPriceSyncOptions>(
+    builder.Configuration.GetSection(
+        Equibles.EquiblesApi.HostedService.Configuration.EquiblesPriceSyncOptions.SectionName
+    )
+);
 builder.Services.Configure<Equibles.Yahoo.HostedService.Configuration.YahooPriceScraperOptions>(
     builder.Configuration.GetSection("YahooPriceScraper")
 );
@@ -181,7 +189,22 @@ builder.Services.AddSecWorker();
 builder.Services.AddSecFinancialFactsWorker();
 builder.Services.AddFinraWorker();
 builder.Services.AddFredWorker();
-builder.Services.AddYahooWorker();
+// Prices, dividends and splits come from Yahoo, or with EquiblesApi:Enabled from the install's Equibles account
+// (an API key, or the Status page's Connect button).
+var equiblesApiOptions = builder.Configuration.GetSection(EquiblesApiOptions.SectionName).Get<EquiblesApiOptions>();
+if (equiblesApiOptions?.Enabled == true)
+{
+    builder.Services.AddEquiblesApiPriceWorker();
+    // Holdings valuation reads the stored closes, whichever source wrote them.
+    builder.Services.AddScoped<
+        Equibles.Core.Contracts.IStockPriceProvider,
+        Equibles.Yahoo.HostedService.Services.YahooStockPriceProvider
+    >();
+}
+else
+{
+    builder.Services.AddYahooWorker();
+}
 builder.Services.AddCftcWorker();
 builder.Services.AddCboeWorker();
 builder.Services.AddCongressWorker();

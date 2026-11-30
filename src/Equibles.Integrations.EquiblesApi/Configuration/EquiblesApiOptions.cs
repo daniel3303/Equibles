@@ -9,6 +9,9 @@ public class EquiblesApiOptions
     // The client id every self-hosted install signs in as; the account server knows no other for this flow.
     public const string SelfHostedClientId = "equibles-self-hosted";
 
+    // Makes the install's Equibles account its price source in place of Yahoo.
+    public bool Enabled { get; set; }
+
     public string ApiKey { get; set; }
 
     public string ApiBaseUrl { get; set; } = "https://api.equibles.com";

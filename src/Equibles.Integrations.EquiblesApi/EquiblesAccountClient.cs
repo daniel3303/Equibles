@@ -1,8 +1,6 @@
-using Equibles.Core.AutoWiring;
 using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Integrations.EquiblesApi.Contracts;
 using Equibles.Integrations.EquiblesApi.Models;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Newtonsoft.Json;
 
@@ -11,7 +9,6 @@ namespace Equibles.Integrations.EquiblesApi;
 // Signs a self-hosted install in to an Equibles account with a device code: the install shows a code, the user
 // approves it on equibles.com, and the install's poll then receives a renewable, read-only access token. No redirect
 // reaches the install, so it works from any LAN or http address.
-[Service(ServiceLifetime.Scoped, typeof(IEquiblesAccountClient))]
 public class EquiblesAccountClient : IEquiblesAccountClient
 {
     private const string DeviceCodeGrantType = "urn:ietf:params:oauth:grant-type:device_code";

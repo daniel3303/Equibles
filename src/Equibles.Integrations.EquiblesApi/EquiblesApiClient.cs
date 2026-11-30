@@ -1,10 +1,8 @@
 using System.Globalization;
 using System.Net.Http.Headers;
-using Equibles.Core.AutoWiring;
 using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Integrations.EquiblesApi.Contracts;
 using Equibles.Integrations.EquiblesApi.Models;
-using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
@@ -13,7 +11,6 @@ namespace Equibles.Integrations.EquiblesApi;
 
 // The REST routes a self-hosted install reads. Every call carries the caller's credential (an API key or an access
 // token) and spends one request of that account's daily limit.
-[Service(ServiceLifetime.Scoped, typeof(IEquiblesApiClient))]
 public class EquiblesApiClient : IEquiblesApiClient
 {
     public const int PageSize = 500;
