@@ -87,7 +87,7 @@ internal static class MoneyFlowFormulas
             for (var j = i - period; j < i; j++)
                 total += bars.Volumes[j];
             if (total != 0)
-                result[i] = bars.Volumes[i] * period / total;
+                result[i] = period * (decimal)bars.Volumes[i] / total;
         }
         return SeriesMath.Rounded(result);
     }
