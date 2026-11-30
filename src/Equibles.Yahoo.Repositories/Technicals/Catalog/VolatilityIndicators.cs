@@ -122,7 +122,7 @@ internal static class VolatilityIndicators
                     Plot: TechnicalIndicatorPlot.BandUpper
                 ),
             ],
-            // Recursive: the EMA's five periods, and ten for the ATR so its seed fades as RSI's does.
+            // Recursive: the EMA's five periods, and ten for the ATR so its seed fades.
             WarmupBars = args => Math.Max(Whole(args[0]) * 5, Whole(args[2]) * 10),
             ReadsBack = _ => null,
             Compute = (bars, args) =>

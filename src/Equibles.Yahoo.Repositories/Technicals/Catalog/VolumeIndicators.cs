@@ -55,14 +55,15 @@ internal static class VolumeIndicators
             Parameters =
             [
                 new("fastPeriod", "Days in the fast EMA.", 3, 2, 100),
-                new("slowPeriod", "Days in the slow EMA.", 10, 3, 200),
+                new("slowPeriod", "Days in the slow EMA.", 10, 3, 100),
             ],
             Outputs =
             [
                 new("value", "CHO", TechnicalIndicatorUnit.Shares, 0, ReferenceLevels: ZeroLine),
             ],
-            // Recursive: ten slow periods, since the line it averages is in shares and its seed starts far off.
-            WarmupBars = args => Whole(args[1]) * 10,
+            // Recursive: twenty slow periods, since the line it averages runs to billions of shares on a heavily traded
+            // stock and its seed starts that far off.
+            WarmupBars = args => Whole(args[1]) * 20,
             ReadsBack = _ => null,
             Validate = args =>
                 args[0] < args[1] ? null : "cho fastPeriod must be below slowPeriod.",

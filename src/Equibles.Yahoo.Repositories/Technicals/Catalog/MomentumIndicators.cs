@@ -112,9 +112,12 @@ internal static class MomentumIndicators
                     ReferenceLevels: Oversold20Overbought80
                 ),
             ],
-            // Recursive through its RSI: RSI's ten periods, then the windows on top of it.
+            // Recursive through its RSI: RSI's twenty periods, then the windows on top of it.
             WarmupBars = args =>
-                Whole(args[0]) * 10 + Whole(args[1]) + Whole(args[2]) + Whole(args[3]),
+                Math.Min(
+                    TechnicalIndicatorCatalog.MaxWarmupBars,
+                    Whole(args[0]) * 20 + Whole(args[1]) + Whole(args[2]) + Whole(args[3])
+                ),
             ReadsBack = _ => null,
             Compute = (bars, args) =>
                 OscillatorFormulas.StochRsi(
@@ -456,8 +459,12 @@ internal static class MomentumIndicators
             [
                 new("value", "CRSI", TechnicalIndicatorUnit.Index, 2, ReferenceLevels: [90m, 10m]),
             ],
-            // The rank's window, then ten periods of the longer RSI so its seed fades as RSI's does.
-            WarmupBars = args => Whole(args[2]) + 1 + Math.Max(Whole(args[0]), Whole(args[1])) * 10,
+            // The rank's window, then twenty periods of the longer RSI, as RSI itself warms up.
+            WarmupBars = args =>
+                Math.Min(
+                    TechnicalIndicatorCatalog.MaxWarmupBars,
+                    Whole(args[2]) + 1 + Math.Max(Whole(args[0]), Whole(args[1])) * 20
+                ),
             ReadsBack = _ => null,
             Compute = (bars, args) =>
                 [

@@ -93,7 +93,7 @@ public class TechnicalIndicatorParserTests
     [InlineData("obv(5)", "obv takes no parameters.")]
     [InlineData("macd(26,12)", "macd fastPeriod must be below slowPeriod.")]
     [InlineData("ao(34,5)", "ao fastPeriod must be below slowPeriod.")]
-    [InlineData("kama(10,30,2)", "kama fastPeriod must be below slowPeriod.")]
+    [InlineData("kama(10,3,2)", "kama fastPeriod must be below slowPeriod.")]
     [InlineData("ppo(26,12)", "ppo fastPeriod must be below slowPeriod.")]
     [InlineData("apo(26,12)", "apo fastPeriod must be below slowPeriod.")]
     [InlineData("cho(10,3)", "cho fastPeriod must be below slowPeriod.")]

@@ -144,7 +144,9 @@ internal static class TrendIndicators
             Parameters =
             [
                 new("period", "Days in the efficiency ratio.", 10, 2, 100),
-                new("fastPeriod", "The EMA period it moves at in a clean trend.", 2, 1, 50),
+                // The constant is squared, so a slow fast speed leaves it near the slow one even in a clean trend and its
+                // start never fades within any warm-up; past 3 the first rows moved with the start date.
+                new("fastPeriod", "The EMA period it moves at in a clean trend.", 2, 1, 3),
                 new("slowPeriod", "The EMA period it moves at in noise.", 30, 2, 100),
             ],
             Outputs = [new("value", "KAMA", TechnicalIndicatorUnit.Price, null, Overlay: true)],
@@ -219,7 +221,13 @@ internal static class TrendIndicators
                     Plot: TechnicalIndicatorPlot.Histogram
                 ),
             ],
-            WarmupBars = args => (Whole(args[1]) + Whole(args[2])) * 5,
+            // Recursive: it prints four decimals of a difference, so ten slow periods and five signal periods; five slow
+            // periods still moved the fourth decimal on a high-priced stock.
+            WarmupBars = args =>
+                Math.Min(
+                    TechnicalIndicatorCatalog.MaxWarmupBars,
+                    Whole(args[1]) * 10 + Whole(args[2]) * 5
+                ),
             ReadsBack = _ => null,
             Validate = args =>
                 args[0] < args[1] ? null : "macd fastPeriod must be below slowPeriod.",
@@ -261,7 +269,12 @@ internal static class TrendIndicators
                     Plot: TechnicalIndicatorPlot.Histogram
                 ),
             ],
-            WarmupBars = args => (Whole(args[1]) + Whole(args[2])) * 5,
+            // As MACD's.
+            WarmupBars = args =>
+                Math.Min(
+                    TechnicalIndicatorCatalog.MaxWarmupBars,
+                    Whole(args[1]) * 10 + Whole(args[2]) * 5
+                ),
             ReadsBack = _ => null,
             Validate = args =>
                 args[0] < args[1] ? null : "ppo fastPeriod must be below slowPeriod.",

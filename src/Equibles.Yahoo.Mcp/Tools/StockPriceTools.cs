@@ -621,9 +621,9 @@ public class StockPriceTools
             + "momentum rsi(14), stoch, stochrsi, willr, cci, mom, roc, ao, uo, bbp, trix, cmo, dpo, coppock, kst, crsi, bop; "
             + "volatility bbands(20,2), keltner, donchian, atr, natr, tr, stddev; volume obv, adl, cho, mfi, cmf, rvol. "
             + "Omitted parameters take their defaults; ListTechnicalIndicators gives each id's parameters, bounds and columns. "
-            + "At most 10 indicators and 16 columns a call. Each indicator warms up on history before startDate, so a value "
-            + "never depends on the range's left edge or the other indicators; running totals (obv, adl) start on the range's "
-            + "first day. A value whose look-back crosses a stock split is left out. maxResults=1 gives the latest values."
+            + "At most 10 indicators and 16 columns a call. Each indicator warms up on history before startDate, so its first "
+            + "rows are complete and a value never depends on the other indicators; running totals (obv, adl) start on the "
+            + "range's first day. A value whose look-back crosses a stock split is left out. maxResults=1 gives the latest values."
     )]
     public Task<string> GetTechnicalIndicators(
         [Description(

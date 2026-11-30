@@ -2,8 +2,9 @@ namespace Equibles.Yahoo.Repositories.Technicals.Formulas;
 
 internal static class ChannelFormulas
 {
-    // Keltner Channels as TradingView draws them: the EMA of the close, with bands `multiplier` ATRs either side. The
-    // middle line is the ema indicator's value and the ATR the atr indicator's, so the three agree.
+    // Keltner Channels as TradingView draws them: the EMA of the close, with bands `multiplier` ATRs either side, from
+    // the ema and atr indicators' formulas. Keltner warms its ATR up longer than the atr column's two periods, so beside
+    // atr in one table the band width can differ until that column's seed fades.
     public static IReadOnlyList<IReadOnlyList<decimal?>> Keltner(
         TechnicalIndicatorInput bars,
         int period,

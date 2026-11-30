@@ -74,16 +74,40 @@ public class TechnicalIndicatorCatalogTests
         changed.Select(line => line[^1]).Should().Equal(values.Select(line => line[^1]));
     }
 
-    [Theory]
-    [MemberData(nameof(Ids))]
-    public void ARecursiveEntry_OnJustItsWarmup_MatchesItsValueOnAMuchLongerHistory(string id)
+    // Every entry at its defaults, plus settings that slow a recursive one down.
+    public static TheoryData<string, bool> RecursiveSpecs()
     {
-        var request = Request(id);
+        var data = new TheoryData<string, bool>();
+        foreach (
+            var spec in TechnicalIndicatorCatalog
+                .All.Select(entry => entry.Id)
+                .Concat(["kama(10,3,30)", "kama(10,2,100)", "crsi(14,14,2)", "macd(26,100,9)"])
+        )
+        {
+            data.Add(spec, false);
+            data.Add(spec, true);
+        }
+        return data;
+    }
+
+    [Theory]
+    [MemberData(nameof(RecursiveSpecs))]
+    public void ARecursiveEntry_OnJustItsWarmup_MatchesItsValueOnAMuchLongerHistory(
+        string spec,
+        bool walk
+    )
+    {
+        var request = Request(spec);
         // A windowed entry reads nothing older, as the test above shows; a running total starts on the range's first
         // day by design; ATR keeps the two periods it always had, and NATR divides that same column.
-        if (request.ReadsBack != null || request.Definition.Anchored || id is "atr" or "natr")
+        if (
+            request.ReadsBack != null
+            || request.Definition.Anchored
+            || request.Definition.Id is "atr" or "natr"
+        )
             return;
-        var longer = Bars(request.WarmupBars * 4 + 100);
+        var length = request.WarmupBars * 4 + 100;
+        var longer = walk ? Walk(length) : Bars(length);
         var shorter = Tail(longer, request.WarmupBars + 1);
 
         var expected = request.Definition.Compute(longer, request.Arguments);
@@ -91,7 +115,8 @@ public class TechnicalIndicatorCatalogTests
 
         for (var line = 0; line < expected.Count; line++)
         {
-            // One step of the last digit the column prints: two values a hair apart can round to neighbours.
+            // One step of the last digit the tool prints, price columns at cents: two values a hair apart can round
+            // to neighbours.
             var tolerance = 1m / Ten(request.Definition.Outputs[line].Decimals ?? 2);
             actual[line][^1].Should().NotBeNull();
             actual[line]
@@ -100,7 +125,7 @@ public class TechnicalIndicatorCatalogTests
                 .BeApproximately(
                     expected[line][^1].Value,
                     tolerance,
-                    $"{id} {request.Definition.Outputs[line].Key} after {request.WarmupBars} bars"
+                    $"{spec} {request.Definition.Outputs[line].Key} after {request.WarmupBars} bars"
                 );
         }
     }
@@ -171,6 +196,25 @@ public class TechnicalIndicatorCatalogTests
         var values = TechnicalIndicatorCatalog.Find("rsi").Compute(bars, [2]);
 
         values[0].Skip(29).Should().OnlyContain(value => value == values[0][29]);
+    }
+
+    [Fact]
+    public void Rsi_AJumpAfterALongFlatRun_ReadsNearTheTop()
+    {
+        // Ninety flat days shrink RSI(2)'s loss to a few steps above zero; the jump's gain over it would pass decimal's
+        // largest value as a ratio.
+        List<decimal> closes = [100m, 101m, 100m, .. Enumerable.Repeat(100m, 90), 200m];
+        var bars = new TechnicalIndicatorInput(
+            closes,
+            closes,
+            closes,
+            closes,
+            closes.Select(_ => 1_000L).ToList()
+        );
+
+        var values = TechnicalIndicatorCatalog.Find("rsi").Compute(bars, [2]);
+
+        values[0][^1].Should().Be(100m);
     }
 
     [Fact]
@@ -313,6 +357,31 @@ public class TechnicalIndicatorCatalogTests
             Enumerable.Repeat(close, count).ToList(),
             Enumerable.Repeat(volume, count).ToList()
         );
+
+    // A seeded random walk, 2% a day around $1,000 on a billion shares a day: wide swings and large running totals,
+    // where a seed that has not faded shows most.
+    private static TechnicalIndicatorInput Walk(int count)
+    {
+        var random = new Random(20261130);
+        var closes = new List<decimal>();
+        var close = 1000.0;
+        for (var i = 0; i < count; i++)
+        {
+            var normal =
+                Math.Sqrt(-2 * Math.Log(1 - random.NextDouble()))
+                * Math.Cos(2 * Math.PI * random.NextDouble());
+            close *= 1 + 0.02 * normal;
+            closes.Add(Math.Round((decimal)close, 2));
+        }
+        var opens = closes.Select((value, i) => i == 0 ? value : closes[i - 1]).ToList();
+        return new TechnicalIndicatorInput(
+            opens,
+            closes.Select((value, i) => Math.Round(Math.Max(value, opens[i]) * 1.005m, 2)).ToList(),
+            closes.Select((value, i) => Math.Round(Math.Min(value, opens[i]) * 0.995m, 2)).ToList(),
+            closes,
+            closes.Select(_ => 1_000_000_000L + random.Next(0, 500_000_000)).ToList()
+        );
+    }
 
     // The bars, then `count` sessions that open, trade and close at the last close, on unchanged volume.
     private static TechnicalIndicatorInput ThenFlat(TechnicalIndicatorInput bars, int count)

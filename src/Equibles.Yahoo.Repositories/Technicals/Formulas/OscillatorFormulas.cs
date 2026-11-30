@@ -41,8 +41,10 @@ internal static class OscillatorFormulas
         return result;
     }
 
+    // 100 − 100 / (1 + gain / loss), written so it cannot overflow: after a long flat run the loss can sit a few steps
+    // above zero while a jump makes the gain large, and their ratio passes decimal's largest value.
     private static decimal Strength(decimal gain, decimal loss) =>
-        loss == 0 ? 100m : 100m - 100m / (1m + gain / loss);
+        loss == 0 ? 100m : 100m * gain / (gain + loss);
 
     // Stochastic RSI as TradingView draws it: %K is the stochastic of RSI over `stochPeriod`, averaged over
     // `kPeriod`, and %D averages %K over `dPeriod`. A flat RSI window reads 50, as the stochastic does.
