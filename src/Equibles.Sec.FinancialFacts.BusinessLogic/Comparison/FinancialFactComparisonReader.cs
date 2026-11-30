@@ -19,14 +19,18 @@ public class FinancialFactComparisonReader
     private readonly FinancialConceptRepository _financialConceptRepository;
     private readonly FinancialConceptResolver _concepts;
     private readonly INetIncomeFactsReader _netIncomeFactsReader;
+    private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
 
-    // The net income reader is optional: a host without one reads every issuer's filed net income.
+    // The net income reader is optional: a host without one reads every issuer's filed net income. The anchor
+    // repository is optional too: without it, capital expenditures read only the lines the alias names.
     public FinancialFactComparisonReader(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
-        INetIncomeFactsReader netIncomeFactsReader = null
+        INetIncomeFactsReader netIncomeFactsReader = null,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
     )
     {
+        _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _financialFactRepository = financialFactRepository;
         _financialConceptRepository = financialConceptRepository;
         _concepts = new FinancialConceptResolver(
@@ -155,6 +159,36 @@ public class FinancialFactComparisonReader
                     conceptsById.TryAdd(conceptId, conceptRef);
                 facts = eps
                     .Facts.Where(f =>
+                        f.FiscalYear == year
+                        && (
+                            f.FiscalPeriod == period
+                            || (includeFullYearForQ4 && f.FiscalPeriod == SecFiscalPeriod.FullYear)
+                        )
+                    )
+                    .ToList();
+            }
+            // An alias with an anchored stand-in is judged on each issuer's whole history too, as GetFinancialFact
+            // reads it (AnchoredStandIn).
+            else if (
+                AnchoredStandIns.For(conceptRefs) is { } anchoredStandIn
+                && _financialConceptAnchorRepository != null
+            )
+            {
+                var standIns = await AnchoredStandInFacts.Load(
+                    anchoredStandIn,
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    _financialConceptAnchorRepository,
+                    stockIds
+                );
+                var history = await _financialFactRepository
+                    .GetConsolidatedByIssuerIds(stockIds)
+                    .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
+                    .ToListAsync();
+                var (folded, foldedPriority) = standIns.Fold(history, conceptPriority);
+                conceptPriority = foldedPriority;
+                facts = folded
+                    .Where(f =>
                         f.FiscalYear == year
                         && (
                             f.FiscalPeriod == period
