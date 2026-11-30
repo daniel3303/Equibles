@@ -11,6 +11,7 @@ using Equibles.Integrations.Sec.Models;
 using Equibles.Integrations.Sec.Models.Responses;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 
@@ -41,6 +42,7 @@ public class SecEdgarClient : ISecEdgarClient
     private readonly HttpClient _httpClient;
     private readonly ILogger<SecEdgarClient> _logger;
     private readonly ISecRateLimitNotifier _rateLimitNotifier;
+    private readonly CancellationToken _hostStopping;
 
     // Caches the current company's submissions artifacts (main CIK*.json plus its
     // paginated CIK*-submissions-*.json archive pages) keyed by URL. The scraper
@@ -60,12 +62,14 @@ public class SecEdgarClient : ISecEdgarClient
         HttpClient httpClient,
         ILogger<SecEdgarClient> logger,
         IConfiguration configuration,
-        ISecRateLimitNotifier rateLimitNotifier = null
+        ISecRateLimitNotifier rateLimitNotifier = null,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         _httpClient = httpClient;
         _logger = logger;
         _rateLimitNotifier = rateLimitNotifier ?? NullSecRateLimitNotifier.Instance;
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
 
         var contactEmail = configuration["Sec:ContactEmail"];
         if (!string.IsNullOrWhiteSpace(contactEmail))
@@ -260,9 +264,13 @@ public class SecEdgarClient : ISecEdgarClient
             _logger.LogError(ex, "HTTP error retrieving metadata for CIK: {Cik}", cik);
             throw;
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException ex)
         {
-            // No caller token reaches this read, so a cancellation is the HttpClient timeout: a
+            // No caller token reaches this read, so any other cancellation is the HttpClient timeout: a
             // failed read like any HTTP error, never the "not found" a null stands for.
             _logger.LogError(ex, "Timed out retrieving metadata for CIK: {Cik}", cik);
             throw new HttpRequestException(
@@ -303,9 +311,13 @@ public class SecEdgarClient : ISecEdgarClient
             _logger.LogError(ex, "HTTP error retrieving company facts for CIK: {Cik}", cik);
             throw;
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException ex)
         {
-            // No caller token reaches this read, so a cancellation is the HttpClient timeout: a
+            // No caller token reaches this read, so any other cancellation is the HttpClient timeout: a
             // failed read like any HTTP error, never the "not found" a null stands for.
             _logger.LogError(ex, "Timed out retrieving company facts for CIK: {Cik}", cik);
             throw new HttpRequestException(
@@ -450,6 +462,10 @@ public class SecEdgarClient : ISecEdgarClient
                 .Select(f => (DateOnly?)f.ReportDate)
                 .FirstOrDefault();
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (HttpRequestException)
         {
             throw;
@@ -557,7 +573,9 @@ public class SecEdgarClient : ISecEdgarClient
             );
             return content;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested || _hostStopping.IsCancellationRequested
+            )
         {
             throw;
         }
@@ -1041,6 +1059,14 @@ public class SecEdgarClient : ISecEdgarClient
         Action<HttpRequestMessage> configureRequest = null
     )
     {
+        // Many callers pass no token, so without the host's stop a backoff (up to five minutes)
+        // or a rate-limit pause would hold the whole host's shutdown open until it is killed.
+        using var stopOrCaller = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            _hostStopping
+        );
+        cancellationToken = stopOrCaller.Token;
+
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
             await RateLimiter.WaitAsync(cancellationToken);
