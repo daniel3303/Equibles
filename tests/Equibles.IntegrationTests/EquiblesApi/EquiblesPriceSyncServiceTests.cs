@@ -1200,6 +1200,30 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         RequestedSince(before).Should().NotContain("AAA");
     }
 
+    // The account names the ticker retired before it has stored the listing's last session: the read is made again
+    // the next day, and done once that session is stored.
+    [Fact]
+    public async Task A_retired_listings_last_session_is_waited_for()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var listing = await SeedListing("AAA");
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportAt(clock, "AAA");
+        _api.Bars["AAA"].Add(FakeEquiblesApi.Bar(Wednesday, 150m));
+        await Retire(listing, Wednesday.AddDays(1));
+        _api.Notices["AAA"] = Delisted("AAA", Wednesday.AddDays(1));
+        clock.Now = WednesdayNoon.AddDays(2);
+        await ImportAt(clock, "AAA");
+        (await Series(listing)).RetiredReadAt.Should().BeNull();
+
+        _api.Bars["AAA"].Add(FakeEquiblesApi.Bar(Wednesday.AddDays(1), 151m));
+        clock.Now = WednesdayNoon.AddDays(3);
+        await ImportAt(clock, "AAA");
+
+        (await Stored(listing)).Last().Close.Should().Be(151m);
+        (await Series(listing)).RetiredReadAt.Should().NotBeNull();
+    }
+
     // The account names what became of a retired US ticker only, so a listing elsewhere is not read after it leaves.
     [Fact]
     public async Task A_listing_elsewhere_is_not_read_after_it_leaves_the_directory()
@@ -1217,8 +1241,8 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         RequestedSince(before).Should().BeEmpty();
     }
 
-    // The account restated the retired listing's history (a last dividend), so it is read whole, and replaces the
-    // stored series only when every page is still the retired listing's own.
+    // The account restated the retired listing's history (a split on its last day), so it is read whole, and replaces
+    // the stored series only when every page is still the retired listing's own; the split is captured with it.
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
@@ -1234,6 +1258,16 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         _api.Bars["AAA"].Add(FakeEquiblesApi.Bar(Wednesday, 150m));
         foreach (var bar in _api.Bars["AAA"])
             bar.AdjustedClose = bar.Close - 1m;
+        _api.Splits["AAA"] =
+        [
+            new EquiblesSplit
+            {
+                EffectiveDate = Wednesday,
+                Numerator = 1,
+                Denominator = 10,
+                PriceHistoryAdjusted = true,
+            },
+        ];
         _api.Notices["AAA"] = Delisted("AAA", Wednesday);
         var answered = 0;
         // The second page of the whole read already answers for a company that took the ticker.
@@ -1253,6 +1287,9 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
             stored.Should().OnlyContain(price => price.AdjustedClose == price.Close - 1m);
             stored[^1].Date.Should().Be(Wednesday);
             (await Series(listing)).RetiredReadAt.Should().NotBeNull();
+            (await DbContext.Set<StockSplit>().AsNoTracking().SingleAsync())
+                .PriceAdjustmentAppliedTime.Should()
+                .NotBeNull("the stored closes carry the split");
         }
         else
         {

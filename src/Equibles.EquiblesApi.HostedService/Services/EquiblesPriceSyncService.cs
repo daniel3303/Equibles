@@ -66,6 +66,13 @@ public class EquiblesPriceSyncService : IImporter
     // this recent, at most once a day until the account's answer is the retired listing's own.
     private const int RetiredReadWindowDays = 30;
 
+    // A retired listing's last read is its bars and its dividends and splits.
+    private const int RetiredReadCost = 1 + ActionsReadCost;
+
+    // The account can name a ticker retired before it has stored the listing's last session; the read waits this long
+    // past the delisting date for that session.
+    private const int RetiredLastSessionWaitDays = 5;
+
     private readonly IEquiblesApiClient _apiClient;
     private readonly EquiblesAccountConnectionManager _connectionManager;
     private readonly EquiblesPriceSeriesWriter _seriesWriter;
@@ -378,7 +385,7 @@ public class EquiblesPriceSyncService : IImporter
         _seriesRepository.ClearChangeTracker();
         foreach (var series in await RetiredSeries(cancellationToken))
         {
-            if (!Affordable(sync, 1))
+            if (!Affordable(sync, RetiredReadCost))
                 return true;
             var go = await SyncGuarded(
                 series,
@@ -1094,7 +1101,9 @@ public class EquiblesPriceSyncService : IImporter
 
     // The sessions a listing traded between its last sync and leaving the directory, written only from an answer with
     // a listing notice: its bars are then the retired listing's own. Without one the ticker still trades at the
-    // account, not retired there yet or another company's by now, and it is asked again the next day.
+    // account, not retired there yet or another company's by now, and it is asked again the next day. Its dividends
+    // and splits are read with it, so a split that restated the history is captured with the restated closes; the read
+    // is done once the listing's last session is stored.
     private async Task ReadRetired(
         string credential,
         EquiblesPriceSeries series,
@@ -1119,10 +1128,37 @@ public class EquiblesPriceSyncService : IImporter
                 || (
                     await _seriesWriter.MergeRecent(series.Listing, history.Data, cancellationToken)
                 ).Restated;
-            if (!whole || await FetchWholeSeries(credential, series, cancellationToken, true))
-                series.RetiredReadAt = Now();
+            var fetchedWhole =
+                whole && await FetchWholeSeries(credential, series, cancellationToken, true);
+            if (!whole || fetchedWhole)
+            {
+                await SyncCorporateActions(
+                    credential,
+                    series,
+                    fetchedWhole,
+                    cancellationToken,
+                    true
+                );
+                if (await HoldsLastSession(series, history.ListingNotice))
+                    series.RetiredReadAt = Now();
+            }
         }
         await _seriesRepository.SaveChanges();
+    }
+
+    private async Task<bool> HoldsLastSession(
+        EquiblesPriceSeries series,
+        EquiblesListingNotice notice
+    )
+    {
+        if (
+            notice.DelistedOn is not { } lastSession
+            || Today() > lastSession.AddDays(RetiredLastSessionWaitDays)
+        )
+            return true;
+        return await _priceRepository
+            .GetByListing(series.EquityListingId)
+            .AnyAsync(price => price.Date >= lastSession);
     }
 
     // Reads every page before writing, so a quota stop part way leaves the stored series as it was. Reaches back to the
@@ -1183,7 +1219,8 @@ public class EquiblesPriceSyncService : IImporter
         string credential,
         EquiblesPriceSeries series,
         bool fetchedWhole,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool retired = false
     )
     {
         var listing = series.Listing;
@@ -1201,30 +1238,56 @@ public class EquiblesPriceSyncService : IImporter
             })
             .ToList();
         var splits = await _apiClient.GetSplits(credential, series.Ticker, cancellationToken);
+        var capturedSplits = splits
+            .Select(split => new CapturedSplit
+            {
+                EffectiveDate = split.EffectiveDate,
+                Numerator = split.Numerator,
+                Denominator = split.Denominator,
+                Source = StockSplitSource.EquiblesApi,
+            })
+            .ToList();
         // The capture matches the listing's own ticker, which for a listing outside the US is not the MIC:TICKER
         // symbol the account is asked by.
-        await _dividendCapture.CaptureForListing(
+        var (issuerId, listingId, ticker) = (
             listing.Security.EquityIssuerId,
             listing.Id,
-            listing.Ticker,
-            dividends,
-            cancellationToken
+            listing.Ticker
         );
-        await _splitCapture.CaptureForListing(
-            listing.Security.EquityIssuerId,
-            listing.Id,
-            listing.Ticker,
-            splits
-                .Select(split => new CapturedSplit
-                {
-                    EffectiveDate = split.EffectiveDate,
-                    Numerator = split.Numerator,
-                    Denominator = split.Denominator,
-                    Source = StockSplitSource.EquiblesApi,
-                })
-                .ToList(),
-            cancellationToken
-        );
+        if (retired)
+        {
+            await _dividendCapture.CaptureForRetiredListing(
+                issuerId,
+                listingId,
+                ticker,
+                dividends,
+                cancellationToken
+            );
+            await _splitCapture.CaptureForRetiredListing(
+                issuerId,
+                listingId,
+                ticker,
+                capturedSplits,
+                cancellationToken
+            );
+        }
+        else
+        {
+            await _dividendCapture.CaptureForListing(
+                issuerId,
+                listingId,
+                ticker,
+                dividends,
+                cancellationToken
+            );
+            await _splitCapture.CaptureForListing(
+                issuerId,
+                listingId,
+                ticker,
+                capturedSplits,
+                cancellationToken
+            );
+        }
         series.CorporateActionsCheckedAt = Now();
 
         await StampReconciled(
@@ -1233,7 +1296,8 @@ public class EquiblesPriceSyncService : IImporter
             dividends,
             splits,
             fetchedWhole,
-            cancellationToken
+            cancellationToken,
+            retired
         );
     }
 
@@ -1247,7 +1311,8 @@ public class EquiblesPriceSyncService : IImporter
         IReadOnlyCollection<CapturedDividend> dividends,
         IReadOnlyCollection<EquiblesSplit> splits,
         bool fetchedWhole,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool retired
     )
     {
         var servedExDates = dividends.Select(dividend => dividend.ExDate).ToHashSet();
@@ -1281,7 +1346,9 @@ public class EquiblesPriceSyncService : IImporter
         if (ready.Count == 0)
             return;
         // Stamping says the stored closes carry the action, so the restated series must be what is stored.
-        if (!fetchedWhole && !await FetchWholeSeries(credential, series, cancellationToken))
+        if (
+            !fetchedWhole && !await FetchWholeSeries(credential, series, cancellationToken, retired)
+        )
             return;
         foreach (var row in ready)
         {

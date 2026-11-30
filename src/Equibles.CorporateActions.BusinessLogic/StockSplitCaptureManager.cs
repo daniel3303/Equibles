@@ -105,6 +105,24 @@ public class StockSplitCaptureManager
             expectedDelistedOn
         );
 
+    // A listing the install's directory retired, read once more for its last splits: matched by its id, whatever
+    // delisting date the directory recorded (none, when the SEC directory dropped it).
+    public Task<int> CaptureForRetiredListing(
+        Guid equityIssuerId,
+        Guid equityListingId,
+        string sourceTicker,
+        IReadOnlyCollection<CapturedSplit> splits,
+        CancellationToken cancellationToken = default
+    ) =>
+        CaptureListing(
+            equityIssuerId,
+            equityListingId,
+            sourceTicker,
+            splits,
+            cancellationToken,
+            retired: true
+        );
+
     private async Task<int> CaptureListing(
         Guid commonStockId,
         Guid? listingId,
@@ -114,7 +132,8 @@ public class StockSplitCaptureManager
         DateOnly? expectedDelistedOn = null,
         EquityListingSourceBinding expectedSourceBinding = null,
         DateOnly? reportedFrom = null,
-        bool captureReported = true
+        bool captureReported = true,
+        bool retired = false
     )
     {
         if (splits == null || splits.Count == 0)
@@ -134,7 +153,7 @@ public class StockSplitCaptureManager
                     (
                         expectedDelistedOn.HasValue
                             ? !listing.Active && listing.DelistedOn == expectedDelistedOn
-                            : listing.Active
+                            : listing.Active != retired
                     )
                     && listing.Ticker == requestedTicker
                     && (
