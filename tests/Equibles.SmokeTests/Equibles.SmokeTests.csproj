@@ -14,6 +14,5 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\..\src\Equibles.Integrations.Yahoo\Equibles.Integrations.Yahoo.csproj" />
   </ItemGroup>
 </Project>

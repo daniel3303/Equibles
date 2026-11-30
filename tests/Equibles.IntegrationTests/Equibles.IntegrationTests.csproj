@@ -177,13 +177,11 @@
     <ProjectReference Include="..\..\src\Equibles.Integrations.Fred\Equibles.Integrations.Fred.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Sec\Equibles.Integrations.Sec.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Finra\Equibles.Integrations.Finra.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Integrations.Yahoo\Equibles.Integrations.Yahoo.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Worker\Equibles.Worker.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Web\Equibles.Web.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Yahoo.Data\Equibles.Yahoo.Data.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquiblesApi.HostedService\Equibles.EquiblesApi.HostedService.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Yahoo.HostedService\Equibles.Yahoo.HostedService.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.Data\Equibles.EquityMarkets.Data.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.Repositories\Equibles.EquityMarkets.Repositories.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.BusinessLogic\Equibles.EquityMarkets.BusinessLogic.csproj" />

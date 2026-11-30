@@ -52,7 +52,7 @@ Five test projects, each with a distinct scope. The `dotnet test` filter at the 
 | [`tests/Equibles.UnitTests`](../../tests/Equibles.UnitTests) | Pure unit tests (no DB, no network) | none | every PR (`ci.yml`) |
 | [`tests/Equibles.IntegrationTests`](../../tests/Equibles.IntegrationTests) | EF Core + Testcontainers (real Postgres in Docker) | none | every PR (`ci.yml`) |
 | [`tests/Equibles.FunctionalTests`](../../tests/Equibles.FunctionalTests) | Playwright e2e against a real running Web host | `Category=Functional` | every PR (`functional.yml`, separate workflow) |
-| [`tests/Equibles.SmokeTests`](../../tests/Equibles.SmokeTests) | Live contract tests against real upstream APIs (Yahoo, SEC, FRED, …) | `Category=Live` | nightly only (`smoke.yml`, `cron: 0 6 * * *`) |
+| [`tests/Equibles.SmokeTests`](../../tests/Equibles.SmokeTests) | Live contract tests against real upstream APIs (SEC, FRED, …) | `Category=Live` | nightly only (`smoke.yml`, `cron: 0 6 * * *`) |
 | [`tests/Equibles.Benchmarks`](../../tests/Equibles.Benchmarks) | BenchmarkDotNet perf harness | not run by `dotnet test` | manual |
 
 ### Common test commands

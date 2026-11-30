@@ -313,10 +313,13 @@ public class StatusController : BaseController
             ),
             _equiblesApiOptions.Enabled
                 ? await EquiblesPriceSyncStatus(databaseConnected)
-                : AlwaysActive(
-                    "Yahoo Price Scraper",
-                    "Daily OHLCV stock prices with technical indicators (SMA, RSI, MACD)"
-                ),
+                : new WorkerStatus
+                {
+                    Name = "Equibles Price Sync",
+                    Description = "Daily prices, dividends and splits from your Equibles account",
+                    Active = false,
+                    Reason = "Disabled (EquiblesApi:Enabled = false)",
+                },
             AlwaysActive("CFTC Scraper", "Commitments of Traders futures positioning data"),
             AlwaysActive("CBOE Scraper", "VIX volatility index and put/call ratios"),
             new WorkerStatus

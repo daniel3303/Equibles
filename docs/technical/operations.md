@@ -56,7 +56,7 @@ Each scraper has its own option section. All scraper option binds live in [`src/
 | `FtdScraper` | SEC Fails-To-Deliver worker cadence. |
 | `FinancialFactsScraper` | XBRL fact ingestion cadence. |
 | `FinancialFactsPersistence` | `InsertBatchSize` (default `1000`): rows per `FinancialFact` upsert for both the Company Facts importer and the dimensional-fact extractor. Peak memory scales with it; lower it (e.g. `FinancialFactsPersistence__InsertBatchSize=250`) on memory-constrained hosts. |
-| `YahooPriceScraper` | Yahoo price worker cadence + per-ticker backoff. |
+| `EquiblesPriceSync` | Price sync cadence from the Equibles account (`SleepIntervalHours`). |
 | `CftcScraper` | CFTC COT worker cadence + contract subset. |
 | `CboeScraper` | CBOE worker cadence. |
 | `FdaCatalystScraper` | FDA advisory-committee calendar worker cadence + source calendar URL. |

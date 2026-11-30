@@ -24,7 +24,7 @@ Equibles scrapes several public and free-tier data sources automatically. Each s
 | **SEC EDGAR financial facts** | Company facts reported in XBRL | Every 24 hours |
 | **SEC EDGAR FTD** | Failure-to-Deliver data | Every 24 hours |
 | **SEC EDGAR 13F** | Institutional holdings (who owns what) | Every 24 hours (daily backfill) plus a 6-hour incremental check |
-| **Yahoo Finance** | Historical stock prices (OHLCV) | Every 24 hours |
+| **Your Equibles account** | Daily stock prices (OHLCV), dividends and splits | Every 6 hours |
 | **FRED** | U.S. economic indicators (GDP, unemployment, CPI, …) | Every 24 hours (requires a [free API key](how-to-set-up-fred-api-key.md)) |
 | **FINRA** | Short-sale volume data | Every 24 hours (requires a [free API key](how-to-set-up-finra-api-key.md)) |
 | **U.S. Congress** | Congressional securities transactions (House disclosures) | Every 12 hours |
@@ -33,7 +33,7 @@ Equibles scrapes several public and free-tier data sources automatically. Each s
 | **USAspending.gov** | Federal government contract awards won by public companies | Every 24 hours |
 | **FDA.gov** | FDA advisory-committee (AdComm) meeting calendar — regulatory catalyst dates for biotech and pharma stocks | Every 24 hours |
 
-The SEC latest-filings feed uses a ten-second default minimum polling interval, and document processing checks for queued work every 15 seconds. Financial-facts and Failure-to-Deliver imports run on separate daily schedules. You don't need API keys for SEC, Yahoo, Congress, CBOE, CFTC, USAspending, or FDA — those work out of the box. FRED and FINRA require free API keys; without them those scrapers are simply skipped.
+The SEC latest-filings feed uses a ten-second default minimum polling interval, and document processing checks for queued work every 15 seconds. Financial-facts and Failure-to-Deliver imports run on separate daily schedules. You don't need API keys for SEC, Congress, CBOE, CFTC, USAspending, or FDA — those work out of the box. FRED and FINRA require free API keys; without them those scrapers are simply skipped. Stock prices need a connected Equibles account.
 
 ## I started the stack but the web portal is nearly empty — is something wrong?
 
@@ -86,7 +86,7 @@ For example, to move the web portal to port 9090, change `"8080:8080"` to `"9090
 | **Disk** | 5 GB free | 10 GB+ (grows as scrapers backfill history) |
 | **CPU** | Any modern x86-64 or ARM64 | 2+ cores for comfortable scraping speed |
 | **OS** | Linux, macOS, or Windows (via Docker Desktop / WSL 2) | Any that runs Docker |
-| **Network** | Outbound HTTPS access to SEC EDGAR, Yahoo Finance, and other data sources | No inbound ports required unless you expose the portal externally |
+| **Network** | Outbound HTTPS access to SEC EDGAR, the Equibles API, and other data sources | No inbound ports required unless you expose the portal externally |
 
 You do **not** need .NET, Node.js, or PostgreSQL installed locally — Docker provides everything. See the [install tutorial](tutorial-install.md) for setup steps.
 
@@ -102,4 +102,4 @@ Foreign companies that file with the SEC (20-F, 40-F, 6-K) and their ADRs are co
 
 ## Does Equibles provide real-time data?
 
-No — Equibles is designed for research and analysis, not live trading. Stock prices from Yahoo Finance are end-of-day and update once every 24 hours. SEC filing discovery uses a ten-second default minimum between polling attempts, but active scrape cycles, SEC publication timing, and downstream processing mean a filing can take minutes to become available in Equibles. Institutional holdings from 13F filings are quarterly and arrive with a 45-day lag. Short volume from FINRA and economic indicators from FRED are published daily or less frequently by those agencies. For the exact sync cadence of each data source, see [What data sources does Equibles pull from?](#what-data-sources-does-equibles-pull-from-and-how-often-do-they-update).
+No — Equibles is designed for research and analysis, not live trading. Stock prices from your Equibles account are end-of-day and sync every few hours. SEC filing discovery uses a ten-second default minimum between polling attempts, but active scrape cycles, SEC publication timing, and downstream processing mean a filing can take minutes to become available in Equibles. Institutional holdings from 13F filings are quarterly and arrive with a 45-day lag. Short volume from FINRA and economic indicators from FRED are published daily or less frequently by those agencies. For the exact sync cadence of each data source, see [What data sources does Equibles pull from?](#what-data-sources-does-equibles-pull-from-and-how-often-do-they-update).

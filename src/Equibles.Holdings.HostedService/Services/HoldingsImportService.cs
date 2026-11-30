@@ -827,7 +827,7 @@ public class HoldingsImportService
     }
 
     /// <summary>
-    /// Pre-fetches Yahoo closing prices for all (stock, reportDate) pairs in this dataset.
+    /// Pre-fetches the stored closing prices for all (stock, reportDate) pairs in this dataset.
     /// Holdings without an available price will be marked as ValuePending during import.
     /// </summary>
     private async Task BuildPriceMap(ImportContext context, CancellationToken cancellationToken)
@@ -853,7 +853,7 @@ public class HoldingsImportService
         );
 
         _logger.LogInformation(
-            "Fetched Yahoo prices for {Found}/{Requested} (stock, date) pairs",
+            "Read stored closing prices for {Found}/{Requested} (stock, date) pairs",
             context.StockPrices.Count,
             requests.Count
         );

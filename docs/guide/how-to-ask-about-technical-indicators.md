@@ -5,7 +5,7 @@ Equibles computes technical indicators on demand from a stock's daily price hist
 ## Before you start
 
 - Connect an AI assistant to the MCP server first, see [Connect an AI assistant](tutorial-connect-ai-assistant.md).
-- Let the worker run after startup so the stock's daily prices have been imported from Yahoo; the indicators are computed from that price history.
+- Connect your [Equibles account](../../README.md#prices-from-your-equibles-account) and let the worker run, so the stock's daily prices have been imported; the indicators are computed from that price history.
 
 ## Ask for indicators
 

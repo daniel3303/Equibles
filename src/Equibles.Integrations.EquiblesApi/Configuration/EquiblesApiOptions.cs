@@ -9,8 +9,8 @@ public class EquiblesApiOptions
     // The client id every self-hosted install signs in as; the account server knows no other for this flow.
     public const string SelfHostedClientId = "equibles-self-hosted";
 
-    // Makes the install's Equibles account its price source in place of Yahoo.
-    public bool Enabled { get; set; }
+    // Syncs prices, dividends and splits from the install's Equibles account; false turns the sync off.
+    public bool Enabled { get; set; } = true;
 
     public string ApiKey { get; set; }
 

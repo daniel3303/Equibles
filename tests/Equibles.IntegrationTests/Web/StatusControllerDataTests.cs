@@ -102,7 +102,7 @@ public class StatusControllerDataTests : IDisposable
             dataCountService,
             new ActivityFeedBroadcaster(),
             Microsoft.Extensions.Options.Options.Create(
-                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions()
+                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions { ApiKey = "eq_test" }
             ),
             null,
             Substitute.For<ILogger<StatusController>>()
@@ -112,6 +112,7 @@ public class StatusControllerDataTests : IDisposable
             HttpContext = new DefaultHttpContext(),
         };
         controller.TempData = Substitute.For<ITempDataDictionary>();
+        controller.Url = Substitute.For<Microsoft.AspNetCore.Mvc.IUrlHelper>();
 
         var result = await controller.Data();
 

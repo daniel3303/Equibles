@@ -245,7 +245,7 @@ public class NativeEquityPriceTests : ParadeDbMcpTestBase
             .Be(10m);
         (await repository.GetByListing(abroad.Id).SingleAsync()).Close.Should().Be(90m);
         (await DbContext.Set<DailyStockPrice>().CountAsync()).Should().Be(1);
-        var provider = new Equibles.Yahoo.HostedService.Services.YahooStockPriceProvider(DbContext);
+        var provider = new Equibles.Yahoo.Repositories.YahooStockPriceProvider(DbContext);
         var prices = await provider.GetClosingPrices([(stock.Id, null, date)]);
         prices[(stock.Id, null, date)].Should().Be(10m);
         await VerifyConservation();

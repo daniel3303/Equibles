@@ -929,7 +929,7 @@ public class StatusControllerTests : IDisposable
             _dataCountService,
             new ActivityFeedBroadcaster(),
             Microsoft.Extensions.Options.Options.Create(
-                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions()
+                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions { ApiKey = "eq_test" }
             ),
             null,
             _logger
@@ -939,6 +939,7 @@ public class StatusControllerTests : IDisposable
             HttpContext = new DefaultHttpContext(),
         };
         controller.TempData = Substitute.For<ITempDataDictionary>();
+        controller.Url = Substitute.For<Microsoft.AspNetCore.Mvc.IUrlHelper>();
         return controller;
     }
 
@@ -1052,7 +1053,7 @@ public class StatusControllerTests : IDisposable
         var model = result.As<ViewResult>().Model.As<SystemStatusViewModel>();
         model.Workers.Should().NotBeEmpty();
         model.Workers.Should().Contain(w => w.Name == "Congressional Trade Scraper" && w.Active);
-        model.Workers.Should().Contain(w => w.Name == "Yahoo Price Scraper" && w.Active);
+        model.Workers.Should().Contain(w => w.Name == "Equibles Price Sync" && w.Active);
     }
 
     [Fact]
