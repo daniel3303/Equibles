@@ -615,16 +615,15 @@ public class StockPriceTools
         ReadOnly = true
     )]
     [Description(
-        "Technical indicators for one stock or ETF, several in one call, in one table aligned by date, newest first. "
-            + "Pass indicators as ids with optional parameters in parentheses, positional or named: "
-            + "trend sma(50), ema(20), wma, hma, vwma, macd(12,26,9), adx(14), aroon, ichimoku, psar, supertrend; "
-            + "momentum rsi(14), stoch(14,3), stochrsi, willr, cci, mom, roc, ao, uo, bbp; "
-            + "volatility bbands(20,2), keltner, donchian, atr(14); volume obv, mfi, cmf. "
-            + "Omitted parameters take their defaults; ListTechnicalIndicators lists every id with its parameters, bounds and columns. "
-            + "At most 10 indicators and 16 columns a call. Each indicator warms up on price history before startDate, "
-            + "so a value does not depend on the range's left edge or on the other indicators asked for; OBV starts at 0 "
-            + "on the range's first day. A value whose look-back reaches across a stock split is left out. "
-            + "maxResults=1 gives only the latest values."
+        "Technical indicators for one stock or ETF, several per call, in one table by date, newest first. "
+            + "Pass ids with optional parameters in parentheses, positional or named: "
+            + "trend sma(50), ema, wma, hma, vwma, dema, tema, trima, kama, t3, macd(12,26,9), ppo, apo, adx, aroon, ichimoku, psar, supertrend; "
+            + "momentum rsi(14), stoch, stochrsi, willr, cci, mom, roc, ao, uo, bbp, trix, cmo, dpo, coppock, kst, crsi, bop; "
+            + "volatility bbands(20,2), keltner, donchian, atr, natr, tr, stddev; volume obv, adl, cho, mfi, cmf, rvol. "
+            + "Omitted parameters take their defaults; ListTechnicalIndicators gives each id's parameters, bounds and columns. "
+            + "At most 10 indicators and 16 columns a call. Each indicator warms up on history before startDate, so a value "
+            + "never depends on the range's left edge or the other indicators; running totals (obv, adl) start on the range's "
+            + "first day. A value whose look-back crosses a stock split is left out. maxResults=1 gives the latest values."
     )]
     public Task<string> GetTechnicalIndicators(
         [Description(
@@ -729,9 +728,14 @@ public class StockPriceTools
                     notes.Add(
                         $"_{Listed(priced)} {(priced.Count == 1 ? "is" : "are")} in the stock's price units (USD for a US listing, otherwise the unit named in the title)._"
                     );
-                if (results.Any(result => result.Request.Definition.Anchored))
+                var totals = results
+                    .Where(result => result.Request.Definition.Anchored)
+                    .Select(result => result.Request.Definition.ShortName)
+                    .Distinct()
+                    .ToList();
+                if (totals.Count > 0)
                     notes.Add(
-                        $"_OBV is anchored at 0 on {records[renderFrom].Date:yyyy-MM-dd} (the first day of the range); its level shifts with startDate, so compare slopes, not levels._"
+                        $"_{Listed(totals)} {(totals.Count == 1 ? "is a running total" : "are running totals")} counted from {records[renderFrom].Date:yyyy-MM-dd} (the first day of the range); {(totals.Count == 1 ? "its level shifts" : "their levels shift")} with startDate, so compare slopes, not levels._"
                     );
                 if (results.Any(result => result.SplitCut) && splitBoundary is { } split)
                     notes.Add(

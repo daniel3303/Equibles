@@ -12,17 +12,17 @@ public class TechnicalIndicatorCalculatorTests
     public void Compute_AnIndicatorBesideOneWithALongerWarmup_KeepsTheValuesItHasAlone()
     {
         var alone = Requests("rsi");
-        var together = Requests("rsi, sma(200)");
-        var aloneBars = Bars(300);
+        var together = Requests("rsi, sma(400)");
+        var aloneBars = Bars(600);
 
-        // The longer warm-up reads 199 bars before the range; RSI alone reads 140.
-        var aloneRead = aloneBars.Skip(199 - 140).ToList();
-        var aloneResult = TechnicalIndicatorCalculator.Compute(alone, aloneRead, 140, null)[0];
-        var togetherResult = TechnicalIndicatorCalculator.Compute(together, aloneBars, 199, null)[
+        // The longer warm-up reads 399 bars before the range; RSI alone reads 280.
+        var aloneRead = aloneBars.Skip(399 - 280).ToList();
+        var aloneResult = TechnicalIndicatorCalculator.Compute(alone, aloneRead, 280, null)[0];
+        var togetherResult = TechnicalIndicatorCalculator.Compute(together, aloneBars, 399, null)[
             0
         ];
 
-        togetherResult.Values[0].Skip(199).Should().Equal(aloneResult.Values[0].Skip(140));
+        togetherResult.Values[0].Skip(399).Should().Equal(aloneResult.Values[0].Skip(280));
     }
 
     [Fact]
@@ -94,7 +94,7 @@ public class TechnicalIndicatorCalculatorTests
     [Fact]
     public void WarmupBars_IsTheLargestAnyIndicatorNeeds()
     {
-        TechnicalIndicatorCalculator.WarmupBars(Requests("sma(50), rsi(14), obv")).Should().Be(140);
+        TechnicalIndicatorCalculator.WarmupBars(Requests("sma(50), rsi(14), obv")).Should().Be(280);
     }
 
     private static List<TechnicalIndicatorRequest> Requests(string text) =>

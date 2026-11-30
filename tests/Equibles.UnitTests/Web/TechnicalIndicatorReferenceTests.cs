@@ -7,21 +7,21 @@ namespace Equibles.UnitTests.Web;
 // own output. The fixture states where a case maps the library onto our convention and from which bar it compares.
 public class TechnicalIndicatorReferenceTests
 {
-    private static readonly Lazy<Reference> Fixture = new(Load);
+    private static readonly Lazy<List<Case>> Cases = new(Load);
 
     public static TheoryData<string> Indicators =>
-        new(Fixture.Value.Cases.Select(reference => reference.Indicator));
+        new(Cases.Value.Select(reference => reference.Indicator));
 
     [Theory]
     [MemberData(nameof(Indicators))]
     public void Compute_MatchesTheReferenceLibrary(string indicator)
     {
-        var reference = Fixture.Value.Cases.Single(entry => entry.Indicator == indicator);
+        var reference = Cases.Value.Single(entry => entry.Indicator == indicator);
         var (requests, error) = TechnicalIndicatorParser.Parse(indicator);
         error.Should().BeNull();
         var request = requests.Single();
 
-        var values = request.Definition.Compute(Fixture.Value.Bars, request.Arguments);
+        var values = request.Definition.Compute(reference.Bars, request.Arguments);
 
         values.Should().HaveCount(request.Definition.Outputs.Count);
         for (var line = 0; line < values.Count; line++)
@@ -51,27 +51,34 @@ public class TechnicalIndicatorReferenceTests
         }
     }
 
-    private static Reference Load()
+    // Every fixture in the folder; each carries its own bars.
+    private static List<Case> Load() =>
+        Directory
+            .GetFiles(
+                Path.Combine(AppContext.BaseDirectory, "TestAssets", "TechnicalIndicators"),
+                "*.json"
+            )
+            .Order()
+            .SelectMany(LoadFixture)
+            .ToList();
+
+    private static IEnumerable<Case> LoadFixture(string path)
     {
-        var path = Path.Combine(
-            AppContext.BaseDirectory,
-            "TestAssets",
-            "TechnicalIndicators",
-            "indicators-batch-a.json"
-        );
         using var document = JsonDocument.Parse(File.ReadAllText(path));
         var bars = document.RootElement.GetProperty("bars").EnumerateArray().ToList();
         var input = new TechnicalIndicatorInput(
+            bars.Select(bar => bar.GetProperty("open").GetDecimal()).ToList(),
             bars.Select(bar => bar.GetProperty("high").GetDecimal()).ToList(),
             bars.Select(bar => bar.GetProperty("low").GetDecimal()).ToList(),
             bars.Select(bar => bar.GetProperty("close").GetDecimal()).ToList(),
             bars.Select(bar => bar.GetProperty("volume").GetInt64()).ToList()
         );
-        var cases = document
+        return document
             .RootElement.GetProperty("cases")
             .EnumerateArray()
             .Select(entry => new Case(
                 entry.GetProperty("indicator").GetString(),
+                input,
                 entry.GetProperty("from").GetInt32(),
                 entry.GetProperty("tolerance").GetDecimal(),
                 entry
@@ -91,13 +98,11 @@ public class TechnicalIndicatorReferenceTests
                     )
             ))
             .ToList();
-        return new Reference(input, cases);
     }
-
-    private sealed record Reference(TechnicalIndicatorInput Bars, List<Case> Cases);
 
     private sealed record Case(
         string Indicator,
+        TechnicalIndicatorInput Bars,
         int From,
         decimal Tolerance,
         Dictionary<string, List<decimal?>> Outputs

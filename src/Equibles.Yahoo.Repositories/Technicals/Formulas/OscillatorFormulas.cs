@@ -2,35 +2,50 @@ namespace Equibles.Yahoo.Repositories.Technicals.Formulas;
 
 internal static class OscillatorFormulas
 {
-    private const decimal FlatRsiSpread = 0.00000001m;
-
     // Wilder's RSI, unrounded: the average gain and loss seeded with the simple average of the first `period` changes;
-    // a window with no losses reads 100.
+    // a window with no losses reads 100. An unchanged value shrinks both averages by the same factor, which leaves RSI
+    // where it was, so the shrinking waits for the next change: over a long flat run the two averages would otherwise
+    // fall below decimal's smallest step on different days and flip RSI to 0 or 100.
     public static decimal?[] Rsi(IReadOnlyList<decimal> closes, int period)
     {
-        var count = closes.Count;
-        var gains = new decimal[count];
-        var losses = new decimal[count];
-        for (var i = 1; i < count; i++)
+        var result = SeriesMath.Nulls(closes.Count);
+        if (closes.Count <= period)
+            return result;
+        decimal gain = 0,
+            loss = 0;
+        for (var i = 1; i <= period; i++)
         {
             var change = closes[i] - closes[i - 1];
-            gains[i] = change > 0 ? change : 0;
-            losses[i] = change < 0 ? -change : 0;
+            gain += Math.Max(change, 0);
+            loss += Math.Max(-change, 0);
         }
-        var averageGain = SeriesMath.Wilder(gains, 1, period);
-        var averageLoss = SeriesMath.Wilder(losses, 1, period);
-        var result = SeriesMath.Nulls(count);
-        for (var i = period; i < count; i++)
+        gain /= period;
+        loss /= period;
+        result[period] = Strength(gain, loss);
+        var keep = (period - 1m) / period;
+        var shrink = 1m;
+        for (var i = period + 1; i < closes.Count; i++)
         {
-            var loss = averageLoss[i].Value;
-            result[i] = loss == 0 ? 100m : 100m - 100m / (1m + averageGain[i].Value / loss);
+            var change = closes[i] - closes[i - 1];
+            if (change == 0)
+            {
+                shrink *= keep;
+                result[i] = result[i - 1];
+                continue;
+            }
+            gain = (gain * shrink * (period - 1) + Math.Max(change, 0)) / period;
+            loss = (loss * shrink * (period - 1) + Math.Max(-change, 0)) / period;
+            shrink = 1m;
+            result[i] = Strength(gain, loss);
         }
         return result;
     }
 
+    private static decimal Strength(decimal gain, decimal loss) =>
+        loss == 0 ? 100m : 100m - 100m / (1m + gain / loss);
+
     // Stochastic RSI as TradingView draws it: %K is the stochastic of RSI over `stochPeriod`, averaged over
-    // `kPeriod`, and %D averages %K over `dPeriod`. A flat RSI window reads 50, as the stochastic does; over unchanged
-    // closes RSI's averages decay together and drift only in their last digits, so a spread below FlatRsiSpread is flat.
+    // `kPeriod`, and %D averages %K over `dPeriod`. A flat RSI window reads 50, as the stochastic does.
     public static IReadOnlyList<IReadOnlyList<decimal?>> StochRsi(
         IReadOnlyList<decimal> closes,
         int rsiPeriod,
@@ -50,10 +65,7 @@ internal static class OscillatorFormulas
                 highest = Math.Max(highest, rsi[j].Value);
                 lowest = Math.Min(lowest, rsi[j].Value);
             }
-            raw[i] =
-                highest - lowest < FlatRsiSpread
-                    ? 50m
-                    : 100m * (rsi[i].Value - lowest) / (highest - lowest);
+            raw[i] = highest == lowest ? 50m : 100m * (rsi[i].Value - lowest) / (highest - lowest);
         }
         var k = SeriesMath.Average(raw, kPeriod);
         var d = SeriesMath.Average(k, dPeriod);
@@ -113,16 +125,8 @@ internal static class OscillatorFormulas
     }
 
     // The change from the close `period` sessions earlier, in percent; null when that close was 0.
-    public static IReadOnlyList<decimal?> RateOfChange(IReadOnlyList<decimal> closes, int period)
-    {
-        var result = SeriesMath.Nulls(closes.Count);
-        for (var i = period; i < closes.Count; i++)
-        {
-            if (closes[i - period] != 0)
-                result[i] = 100m * (closes[i] - closes[i - period]) / closes[i - period];
-        }
-        return SeriesMath.Rounded(result);
-    }
+    public static IReadOnlyList<decimal?> RateOfChange(IReadOnlyList<decimal> closes, int period) =>
+        SeriesMath.Rounded(SeriesMath.PercentChange(closes, period));
 
     // Awesome Oscillator: the fast simple average of the day's midpoint minus the slow one.
     public static IReadOnlyList<decimal?> Awesome(
@@ -196,6 +200,84 @@ internal static class OscillatorFormulas
             power[i] = bull[i] + bear[i];
         }
         return [SeriesMath.Rounded(power), SeriesMath.Rounded(bull), SeriesMath.Rounded(bear)];
+    }
+
+    // Chande's momentum oscillator: the period's up moves minus its down moves over their sum, from −100 to 100; a
+    // window without any change reads 0.
+    public static IReadOnlyList<decimal?> Cmo(IReadOnlyList<decimal> closes, int period)
+    {
+        var result = SeriesMath.Nulls(closes.Count);
+        for (var i = period; i < closes.Count; i++)
+        {
+            decimal up = 0,
+                down = 0;
+            for (var j = i - period + 1; j <= i; j++)
+            {
+                var change = closes[j] - closes[j - 1];
+                up += Math.Max(change, 0);
+                down += Math.Max(-change, 0);
+            }
+            result[i] = up + down == 0 ? 0m : 100m * (up - down) / (up + down);
+        }
+        return SeriesMath.Rounded(result);
+    }
+
+    // Connors RSI as TradingView draws it: the mean of RSI of the close, RSI of the up/down streak (days in a row the
+    // close rose, as a positive count, or fell, as a negative one, 0 on an unchanged close), and the percent of the
+    // previous `rankPeriod` one-day changes at or below today's.
+    public static IReadOnlyList<decimal?> ConnorsRsi(
+        IReadOnlyList<decimal> closes,
+        int rsiPeriod,
+        int streakPeriod,
+        int rankPeriod
+    )
+    {
+        var count = closes.Count;
+        var streak = new decimal[count];
+        for (var i = 1; i < count; i++)
+        {
+            streak[i] =
+                closes[i] == closes[i - 1] ? 0
+                : closes[i] > closes[i - 1] ? Math.Max(streak[i - 1], 0) + 1
+                : Math.Min(streak[i - 1], 0) - 1;
+        }
+        var rsi = Rsi(closes, rsiPeriod);
+        var streakRsi = Rsi(streak, streakPeriod);
+        var change = SeriesMath.PercentChange(closes, 1);
+        var result = SeriesMath.Nulls(count);
+        for (var i = rankPeriod + 1; i < count; i++)
+        {
+            if (
+                rsi[i] is not { } price
+                || streakRsi[i] is not { } run
+                || change[i] is not { } today
+            )
+                continue;
+            var atOrBelow = 0;
+            var complete = true;
+            for (var j = i - rankPeriod; j < i && complete; j++)
+            {
+                complete = change[j] != null;
+                if (change[j] <= today)
+                    atOrBelow++;
+            }
+            if (complete)
+                result[i] = (price + run + 100m * atOrBelow / rankPeriod) / 3;
+        }
+        return SeriesMath.Rounded(result);
+    }
+
+    // Balance of power: the close's distance from the open over the day's range, from −1 to 1; a day without a range
+    // reads 0, as TA-Lib takes it.
+    public static IReadOnlyList<decimal?> BalanceOfPower(TechnicalIndicatorInput bars)
+    {
+        var result = SeriesMath.Nulls(bars.Closes.Count);
+        for (var i = 0; i < result.Length; i++)
+        {
+            var range = bars.Highs[i] - bars.Lows[i];
+            result[i] = range == 0 ? 0m : (bars.Closes[i] - bars.Opens[i]) / range;
+        }
+        return SeriesMath.Rounded(result);
     }
 
     private static decimal? Ratio(decimal[] numerator, decimal[] denominator, int end, int length)

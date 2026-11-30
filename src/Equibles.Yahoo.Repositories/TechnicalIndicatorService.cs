@@ -30,33 +30,11 @@ public static class TechnicalIndicatorService
         return result;
     }
 
-    public static List<decimal?> ComputeEma(List<decimal> prices, int period)
-    {
-        var result = new List<decimal?>(prices.Count);
-        var multiplier = 2m / (period + 1);
-
-        for (var i = 0; i < prices.Count; i++)
-        {
-            if (i < period - 1)
-            {
-                result.Add(null);
-                continue;
-            }
-
-            if (i == period - 1)
-            {
-                // Seed EMA with SMA for the first value
-                var sum = SumWindow(prices, 0, period);
-                result.Add(Math.Round(sum / period, RoundingDigits));
-                continue;
-            }
-
-            var prevEma = result[i - 1].Value;
-            var ema = (prices[i] - prevEma) * multiplier + prevEma;
-            result.Add(Math.Round(ema, RoundingDigits));
-        }
-        return result;
-    }
+    // Seeded with the simple average of the first `period` prices. The running average stays unrounded and only each
+    // value printed rounds: rounding it every day leaves noise that never fades, so two start dates disagreed in the
+    // last digit.
+    public static List<decimal?> ComputeEma(List<decimal> prices, int period) =>
+        SeriesMath.Rounded(SeriesMath.Ema(prices, period)).ToList();
 
     // Wilder's RSI, rounded to two decimals; the formula lives with the oscillators so Stochastic RSI reads it unrounded.
     public static List<decimal?> ComputeRsi(List<decimal> prices, int period = 14) =>
@@ -239,53 +217,17 @@ public static class TechnicalIndicatorService
         int signalPeriod = 9
     )
     {
-        var fastEma = ComputeEma(prices, fastPeriod);
-        var slowEma = ComputeEma(prices, slowPeriod);
-
-        // MACD line = Fast EMA - Slow EMA
-        var macdLine = new List<decimal?>(prices.Count);
-        var macdValues = new List<decimal>(); // non-null values for signal EMA
-        for (var i = 0; i < prices.Count; i++)
-        {
-            if (fastEma[i] == null || slowEma[i] == null)
-            {
-                macdLine.Add(null);
-            }
-            else
-            {
-                var val = Math.Round(fastEma[i].Value - slowEma[i].Value, RoundingDigits);
-                macdLine.Add(val);
-                macdValues.Add(val);
-            }
-        }
-
-        // Signal line = EMA of MACD line
-        var signalFromMacd = ComputeEma(macdValues, signalPeriod);
-
-        // Map signal values back to full-length list
-        var signal = new List<decimal?>(prices.Count);
-        var histogram = new List<decimal?>(prices.Count);
-        var signalIdx = 0;
-
-        for (var i = 0; i < prices.Count; i++)
-        {
-            if (macdLine[i] == null)
-            {
-                signal.Add(null);
-                histogram.Add(null);
-            }
-            else
-            {
-                var sig = signalIdx < signalFromMacd.Count ? signalFromMacd[signalIdx] : null;
-                signal.Add(sig);
-                histogram.Add(
-                    sig != null ? Math.Round(macdLine[i].Value - sig.Value, RoundingDigits) : null
-                );
-                signalIdx++;
-            }
-        }
-
-        return (macdLine, signal, histogram);
+        // Built from the unrounded averages, so the line, its signal and the histogram round once each.
+        var fast = SeriesMath.Ema(prices, fastPeriod);
+        var slow = SeriesMath.Ema(prices, slowPeriod);
+        var line = fast.Select((value, i) => value - slow[i]).ToArray();
+        var signal = SeriesMath.Ema(line, signalPeriod);
+        var histogram = line.Select((value, i) => value - signal[i]).ToArray();
+        return (
+            SeriesMath.Rounded(line).ToList(),
+            SeriesMath.Rounded(signal).ToList(),
+            SeriesMath.Rounded(histogram).ToList()
+        );
     }
 
     /// <summary>

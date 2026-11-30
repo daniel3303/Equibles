@@ -27,8 +27,9 @@ internal static class MomentumIndicators
                     ReferenceLevels: Oversold30Overbought70
                 ),
             ],
-            // Recursive (Wilder): ten periods leave the seed's weight near a hundred-thousandth.
-            WarmupBars = args => Whole(args[0]) * 10,
+            // Recursive (Wilder): ten periods left the seed's weight near a hundred-thousandth, which still moved the
+            // second decimal after a sharp swing; twenty leave it below a billionth.
+            WarmupBars = args => Whole(args[0]) * 20,
             ReadsBack = _ => null,
             Compute = (bars, args) =>
                 [TechnicalIndicatorService.ComputeRsi(bars.Closes, Whole(args[0]))],
@@ -303,10 +304,198 @@ internal static class MomentumIndicators
                     Plot: TechnicalIndicatorPlot.TableOnly
                 ),
             ],
-            // Recursive through its EMA, warmed up as the ema indicator is.
-            WarmupBars = args => Whole(args[0]) * 5,
+            // Recursive through its EMA, and it prints four decimals of a distance from it, so the seed gets ten
+            // periods to fade.
+            WarmupBars = args => Whole(args[0]) * 10,
             ReadsBack = _ => null,
             Compute = (bars, args) => OscillatorFormulas.BullBearPower(bars, Whole(args[0])),
         },
+        new()
+        {
+            Id = "trix",
+            Name = "TRIX",
+            ShortName = "TRIX",
+            Family = TechnicalIndicatorFamily.Momentum,
+            Reading =
+                "The daily percent change of a triple EMA, which filters out short swings; above 0 and rising reads as building momentum.",
+            Aliases = ["tripleexponentialaverage"],
+            Parameters =
+            [
+                Period(15, 100),
+                new("signalPeriod", "Days in the signal line's EMA of TRIX.", 9, 2, 100),
+            ],
+            Outputs =
+            [
+                new("line", "Line", TechnicalIndicatorUnit.Ratio, 4, ReferenceLevels: ZeroLine),
+                new("signal", "Signal", TechnicalIndicatorUnit.Ratio, 4),
+            ],
+            WarmupBars = args => Whole(args[0]) * 15 + Whole(args[1]) * 5,
+            ReadsBack = _ => null,
+            Compute = (bars, args) =>
+                PriceOscillatorFormulas.Trix(bars.Closes, Whole(args[0]), Whole(args[1])),
+        },
+        new()
+        {
+            Id = "cmo",
+            Name = "Chande momentum oscillator (CMO)",
+            ShortName = "CMO",
+            Family = TechnicalIndicatorFamily.Momentum,
+            Reading =
+                "Up moves minus down moves over their sum, from -100 to 100; above 50 reads overbought, below -50 oversold.",
+            Aliases = ["chande", "chandemomentumoscillator"],
+            Parameters = [Period(9, 400)],
+            Outputs =
+            [
+                new("value", "CMO", TechnicalIndicatorUnit.Ratio, 2, ReferenceLevels: [50m, -50m]),
+            ],
+            WarmupBars = args => Whole(args[0]),
+            ReadsBack = args => Whole(args[0]) + 1,
+            Compute = (bars, args) => [OscillatorFormulas.Cmo(bars.Closes, Whole(args[0]))],
+        },
+        new()
+        {
+            Id = "dpo",
+            Name = "Detrended price oscillator (DPO)",
+            ShortName = "DPO",
+            Family = TechnicalIndicatorFamily.Momentum,
+            Reading =
+                "The close against a simple average from half a period earlier, which strips out the trend to show its cycles; above 0 reads above the cycle's middle.",
+            Aliases = ["detrendedpriceoscillator"],
+            Parameters = [Period(21, 400)],
+            Outputs =
+            [
+                new("value", "DPO", TechnicalIndicatorUnit.Price, null, ReferenceLevels: ZeroLine),
+            ],
+            WarmupBars = args => DpoReadsBack(args) - 1,
+            ReadsBack = args => DpoReadsBack(args),
+            Compute = (bars, args) => [PriceOscillatorFormulas.Dpo(bars.Closes, Whole(args[0]))],
+        },
+        new()
+        {
+            Id = "coppock",
+            Name = "Coppock curve",
+            ShortName = "Coppock",
+            Family = TechnicalIndicatorFamily.Momentum,
+            Reading =
+                "A weighted average of a long and a short rate of change; turning up from below 0 reads as the start of a recovery.",
+            Aliases = ["coppockcurve"],
+            Parameters =
+            [
+                new("wmaPeriod", "Days in the weighted average.", 10, 1, 200),
+                new("longPeriod", "Sessions back for the long rate of change.", 14, 1, 400),
+                new("shortPeriod", "Sessions back for the short rate of change.", 11, 1, 400),
+            ],
+            Outputs =
+            [
+                new("value", "Coppock", TechnicalIndicatorUnit.Ratio, 2, ReferenceLevels: ZeroLine),
+            ],
+            WarmupBars = args => CoppockReadsBack(args) - 1,
+            ReadsBack = args => CoppockReadsBack(args),
+            Compute = (bars, args) =>
+                [
+                    PriceOscillatorFormulas.Coppock(
+                        bars.Closes,
+                        Whole(args[0]),
+                        Whole(args[1]),
+                        Whole(args[2])
+                    ),
+                ],
+        },
+        new()
+        {
+            Id = "kst",
+            Name = "Know Sure Thing (KST)",
+            ShortName = "KST",
+            Family = TechnicalIndicatorFamily.Momentum,
+            Reading =
+                "Four smoothed rates of change weighted toward the longest; the line crossing above its signal reads as rising momentum.",
+            Aliases = ["knowsurething"],
+            Parameters =
+            [
+                new("roc1", "Sessions back for the first rate of change.", 10, 1, 300),
+                new("roc2", "Sessions back for the second rate of change.", 15, 1, 300),
+                new("roc3", "Sessions back for the third rate of change.", 20, 1, 300),
+                new("roc4", "Sessions back for the fourth rate of change.", 30, 1, 300),
+                new("sma1", "Days averaged into the first rate of change.", 10, 1, 100),
+                new("sma2", "Days averaged into the second rate of change.", 10, 1, 100),
+                new("sma3", "Days averaged into the third rate of change.", 10, 1, 100),
+                new("sma4", "Days averaged into the fourth rate of change.", 15, 1, 100),
+                new("signalPeriod", "Days in the signal line's simple average.", 9, 1, 100),
+            ],
+            Outputs =
+            [
+                new("line", "Line", TechnicalIndicatorUnit.Ratio, 2, ReferenceLevels: ZeroLine),
+                new("signal", "Signal", TechnicalIndicatorUnit.Ratio, 2),
+            ],
+            WarmupBars = args => KstReadsBack(args) - 1,
+            ReadsBack = args => KstReadsBack(args),
+            Compute = (bars, args) =>
+                PriceOscillatorFormulas.Kst(
+                    bars.Closes,
+                    args.Take(4).Select(Whole).ToList(),
+                    args.Skip(4).Take(4).Select(Whole).ToList(),
+                    Whole(args[8])
+                ),
+        },
+        new()
+        {
+            Id = "crsi",
+            Name = "Connors RSI",
+            ShortName = "CRSI",
+            Family = TechnicalIndicatorFamily.Momentum,
+            Reading =
+                "The mean of a short RSI, an RSI of the up or down streak and the rank of today's change, 0 to 100; above 90 reads overbought, below 10 oversold.",
+            Aliases = ["connors", "connorsrsi"],
+            Parameters =
+            [
+                new("rsiPeriod", "Days in the RSI of the close.", 3, 2, 100),
+                new("streakPeriod", "Days in the RSI of the streak.", 2, 2, 100),
+                new("rankPeriod", "Previous days today's change is ranked against.", 100, 2, 400),
+            ],
+            Outputs =
+            [
+                new("value", "CRSI", TechnicalIndicatorUnit.Index, 2, ReferenceLevels: [90m, 10m]),
+            ],
+            // The rank's window, then ten periods of the longer RSI so its seed fades as RSI's does.
+            WarmupBars = args => Whole(args[2]) + 1 + Math.Max(Whole(args[0]), Whole(args[1])) * 10,
+            ReadsBack = _ => null,
+            Compute = (bars, args) =>
+                [
+                    OscillatorFormulas.ConnorsRsi(
+                        bars.Closes,
+                        Whole(args[0]),
+                        Whole(args[1]),
+                        Whole(args[2])
+                    ),
+                ],
+        },
+        new()
+        {
+            Id = "bop",
+            Name = "Balance of power (BOP)",
+            ShortName = "BOP",
+            Family = TechnicalIndicatorFamily.Momentum,
+            Reading =
+                "The close's distance from the open over the day's range, from -1 to 1; above 0 reads as buyers in control.",
+            Aliases = ["balanceofpower"],
+            Outputs =
+            [
+                new("value", "BOP", TechnicalIndicatorUnit.Ratio, 4, ReferenceLevels: ZeroLine),
+            ],
+            WarmupBars = _ => 0,
+            ReadsBack = _ => 1,
+            Compute = (bars, _) => [OscillatorFormulas.BalanceOfPower(bars)],
+        },
     ];
+
+    private static int DpoReadsBack(IReadOnlyList<decimal> args) =>
+        Whole(args[0]) + PriceOscillatorFormulas.DpoShift(Whole(args[0]));
+
+    // The longer rate of change's look-back, then the weighted average's window over it.
+    private static int CoppockReadsBack(IReadOnlyList<decimal> args) =>
+        Math.Max(Whole(args[1]), Whole(args[2])) + Whole(args[0]);
+
+    // The longest smoothed rate of change, then the signal's window over the sum.
+    private static int KstReadsBack(IReadOnlyList<decimal> args) =>
+        Enumerable.Range(0, 4).Max(k => Whole(args[k]) + Whole(args[k + 4])) + Whole(args[8]) - 1;
 }

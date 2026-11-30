@@ -10,11 +10,26 @@ public class TechnicalIndicatorCatalogTests
     public static TheoryData<string> Ids =>
         new(TechnicalIndicatorCatalog.All.Select(entry => entry.Id));
 
+    // Every entry at its defaults, plus multi-parameter windows where a parameter other than the default's longest
+    // sets the look-back.
+    public static TheoryData<string> Specs =>
+        new(
+            TechnicalIndicatorCatalog
+                .All.Select(entry => entry.Id)
+                .Concat([
+                    "stoch(5,20)",
+                    "ichimoku(9,70,52,26)",
+                    "coppock(10,11,14)",
+                    "kst(40,15,20,30,10,10,10,15,9)",
+                    "kst(10,15,20,30,10,10,40,15,9)",
+                ])
+        );
+
     [Theory]
-    [MemberData(nameof(Ids))]
-    public void AnEntryAtItsDefaults_HasEveryValueOnceItsWarmupFits(string id)
+    [MemberData(nameof(Specs))]
+    public void AnEntry_HasEveryValueOnceItsWarmupFits(string spec)
     {
-        var request = Defaults(id);
+        var request = Request(spec);
         var bars = Bars(request.WarmupBars + 1);
 
         var values = request.Definition.Compute(bars, request.Arguments);
@@ -23,7 +38,7 @@ public class TechnicalIndicatorCatalogTests
             .Should()
             .OnlyContain(
                 line => line[line.Count - 1] != null,
-                $"{id} warms up in {request.WarmupBars} bars"
+                $"{spec} warms up in {request.WarmupBars} bars"
             );
         if (request.ReadsBack != null && request.WarmupBars > 0)
         {
@@ -32,20 +47,21 @@ public class TechnicalIndicatorCatalogTests
                 .Should()
                 .Contain(
                     line => line[line.Count - 1] == null,
-                    $"{id} needs all {request.WarmupBars + 1} bars"
+                    $"{spec} needs all {request.WarmupBars + 1} bars"
                 );
         }
     }
 
     [Theory]
-    [MemberData(nameof(Ids))]
-    public void AWindowedEntry_ReadsNothingOlderThanItsReadsBack(string id)
+    [MemberData(nameof(Specs))]
+    public void AWindowedEntry_ReadsNothingOlderThanItsReadsBack(string spec)
     {
-        var request = Defaults(id);
+        var request = Request(spec);
         if (request.ReadsBack is not { } readsBack)
             return;
         var bars = Bars(readsBack + 20);
         var older = new TechnicalIndicatorInput(
+            bars.Opens.Select((open, i) => i < 20 ? open * 2 : open).ToList(),
             bars.Highs.Select((high, i) => i < 20 ? high * 3 : high).ToList(),
             bars.Lows.Select((low, i) => i < 20 ? low / 3 : low).ToList(),
             bars.Closes.Select((close, i) => i < 20 ? close * 2 : close).ToList(),
@@ -60,9 +76,40 @@ public class TechnicalIndicatorCatalogTests
 
     [Theory]
     [MemberData(nameof(Ids))]
+    public void ARecursiveEntry_OnJustItsWarmup_MatchesItsValueOnAMuchLongerHistory(string id)
+    {
+        var request = Request(id);
+        // A windowed entry reads nothing older, as the test above shows; a running total starts on the range's first
+        // day by design; ATR keeps the two periods it always had, and NATR divides that same column.
+        if (request.ReadsBack != null || request.Definition.Anchored || id is "atr" or "natr")
+            return;
+        var longer = Bars(request.WarmupBars * 4 + 100);
+        var shorter = Tail(longer, request.WarmupBars + 1);
+
+        var expected = request.Definition.Compute(longer, request.Arguments);
+        var actual = request.Definition.Compute(shorter, request.Arguments);
+
+        for (var line = 0; line < expected.Count; line++)
+        {
+            // One step of the last digit the column prints: two values a hair apart can round to neighbours.
+            var tolerance = 1m / Ten(request.Definition.Outputs[line].Decimals ?? 2);
+            actual[line][^1].Should().NotBeNull();
+            actual[line]
+                [^1]
+                .Value.Should()
+                .BeApproximately(
+                    expected[line][^1].Value,
+                    tolerance,
+                    $"{id} {request.Definition.Outputs[line].Key} after {request.WarmupBars} bars"
+                );
+        }
+    }
+
+    [Theory]
+    [MemberData(nameof(Ids))]
     public void AnyInput_GivesOneValueListPerOutputAsLongAsTheBars(string id)
     {
-        var request = Defaults(id);
+        var request = Request(id);
         var inputs = new[] { 0, 1, 2, 5 }
             .Select(Bars)
             .Append(Flat(300, volume: 1_000))
@@ -70,7 +117,8 @@ public class TechnicalIndicatorCatalogTests
             // Typical prices whose third repeats in decimal: (10.01 + 10 + 10) / 3 and (152.37 + 150.12 + 151) / 3.
             .Append(Flat(300, 1_000, high: 10.01m, low: 10m, close: 10m))
             .Append(Flat(300, 1_000, high: 152.37m, low: 150.12m, close: 151m))
-            .Append(WithoutVolume(Bars(300)));
+            .Append(WithoutVolume(Bars(300)))
+            .Append(ThenFlat(Bars(60), 300));
 
         foreach (var bars in inputs)
         {
@@ -92,6 +140,77 @@ public class TechnicalIndicatorCatalogTests
             .WarmupBars(largest)
             .Should()
             .BeLessThanOrEqualTo(TechnicalIndicatorCatalog.MaxWarmupBars);
+    }
+
+    [Theory]
+    [InlineData("willr(14)", -50)]
+    [InlineData("cmo(9)", 0)]
+    [InlineData("dpo(21)", 0)]
+    [InlineData("coppock(10,14,11)", 0)]
+    [InlineData("kst(10,15,20,30,10,10,10,15,9)", 0)]
+    [InlineData("bop", 0)]
+    [InlineData("tr", 0)]
+    [InlineData("stddev(20)", 0)]
+    [InlineData("rvol(20)", 1)]
+    public void AnEntry_OverMovingThenFlatBars_ReadsItsFlatValueExactly(string spec, decimal flat)
+    {
+        var request = Request(spec);
+
+        var values = request.Definition.Compute(ThenFlat(Bars(60), 60), request.Arguments);
+
+        values[0][^1].Should().Be(flat);
+    }
+
+    [Fact]
+    public void Rsi_ALongFlatRunAfterMoves_HoldsTheLastValue()
+    {
+        // RSI(2)'s averages halve each flat day, so they would fall below decimal's smallest step within a hundred
+        // days, not together.
+        var bars = ThenFlat(Bars(30), 400);
+
+        var values = TechnicalIndicatorCatalog.Find("rsi").Compute(bars, [2]);
+
+        values[0].Skip(29).Should().OnlyContain(value => value == values[0][29]);
+    }
+
+    [Fact]
+    public void ConnorsRsi_ALongFlatRunAfterMoves_SettlesOnOneValue()
+    {
+        var bars = ThenFlat(Bars(130), 400);
+
+        var values = TechnicalIndicatorCatalog.Find("crsi").Compute(bars, [3, 2, 100]);
+
+        values[0].TakeLast(250).Distinct().Should().ContainSingle();
+    }
+
+    [Fact]
+    public void ConnorsRsi_AnEarlierChangeEqualToToday_CountsAsAtOrBelowIt()
+    {
+        // Closes alternate exactly ±10%, so today's +10% ties one of the three changes before it. RSI(2) of the
+        // close is 66.4799 and of the streak 67.7419 (worked by hand); counting the tie ranks today at 100, not 66.67.
+        List<decimal> closes = [100m, 110m, 99m, 108.9m, 98.01m, 107.811m];
+        var bars = new TechnicalIndicatorInput(
+            closes,
+            closes,
+            closes,
+            closes,
+            closes.Select(_ => 1_000L).ToList()
+        );
+
+        var values = TechnicalIndicatorCatalog.Find("crsi").Compute(bars, [2, 2, 3]);
+
+        values[0][^1].Should().Be(78.0739m);
+    }
+
+    [Fact]
+    public void Kama_AFlatRunAfterMoves_ReachesTheClose()
+    {
+        // A window without any change counts as fully efficient, so KAMA moves at the fast EMA's speed onto the close.
+        var bars = ThenFlat(Bars(60), 60);
+
+        var values = TechnicalIndicatorCatalog.Find("kama").Compute(bars, [10, 2, 30]);
+
+        values[0][^1].Should().Be(bars.Closes[^1]);
     }
 
     [Theory]
@@ -120,6 +239,7 @@ public class TechnicalIndicatorCatalogTests
             closes,
             closes,
             closes,
+            closes,
             closes.Select(_ => 1_000L).ToList()
         );
 
@@ -134,6 +254,7 @@ public class TechnicalIndicatorCatalogTests
     {
         // Highs over aroon(4): the window's top, 15, is set on day 1 and matched on day 4, the day read.
         var bars = new TechnicalIndicatorInput(
+            [11, 12, 14, 10, 12],
             [12, 15, 11, 13, 15],
             [10, 10, 9, 8, 7],
             [11, 14, 10, 12, 14],
@@ -146,14 +267,15 @@ public class TechnicalIndicatorCatalogTests
         values[1][4].Should().Be(100m);
     }
 
-    private static TechnicalIndicatorRequest Defaults(string id)
+    private static TechnicalIndicatorRequest Request(string spec)
     {
-        var definition = TechnicalIndicatorCatalog.Find(id);
-        return new TechnicalIndicatorRequest(
-            definition,
-            definition.Parameters.Select(parameter => parameter.Default).ToList()
-        );
+        var (requests, error) = TechnicalIndicatorParser.Parse(spec);
+        error.Should().BeNull();
+        return requests.Single();
     }
+
+    private static decimal Ten(int power) =>
+        Enumerable.Repeat(10m, power).Aggregate(1m, (x, y) => x * y);
 
     // Two waves over a slow rise, so trends turn often and every range is open.
     private static TechnicalIndicatorInput Bars(int count)
@@ -165,6 +287,7 @@ public class TechnicalIndicatorCatalogTests
             )
             .ToList();
         return new TechnicalIndicatorInput(
+            closes.Select((close, i) => (decimal)(i == 0 ? close : closes[i - 1])).ToList(),
             closes
                 .Select((close, i) => (decimal)Math.Round(close + 1 + Math.Abs(Math.Sin(i)), 2))
                 .ToList(),
@@ -184,11 +307,39 @@ public class TechnicalIndicatorCatalogTests
         decimal close = 10m
     ) =>
         new(
+            Enumerable.Repeat(close, count).ToList(),
             Enumerable.Repeat(high, count).ToList(),
             Enumerable.Repeat(low, count).ToList(),
             Enumerable.Repeat(close, count).ToList(),
             Enumerable.Repeat(volume, count).ToList()
         );
+
+    // The bars, then `count` sessions that open, trade and close at the last close, on unchanged volume.
+    private static TechnicalIndicatorInput ThenFlat(TechnicalIndicatorInput bars, int count)
+    {
+        var last = bars.Closes[^1];
+        List<decimal> Extend(List<decimal> values) =>
+            [.. values, .. Enumerable.Repeat(last, count)];
+        return new(
+            Extend(bars.Opens),
+            Extend(bars.Highs),
+            Extend(bars.Lows),
+            Extend(bars.Closes),
+            [.. bars.Volumes, .. Enumerable.Repeat(1_000_000L, count)]
+        );
+    }
+
+    private static TechnicalIndicatorInput Tail(TechnicalIndicatorInput bars, int count)
+    {
+        List<T> Last<T>(List<T> values) => values.Skip(values.Count - count).ToList();
+        return new(
+            Last(bars.Opens),
+            Last(bars.Highs),
+            Last(bars.Lows),
+            Last(bars.Closes),
+            Last(bars.Volumes)
+        );
+    }
 
     private static TechnicalIndicatorInput WithoutVolume(TechnicalIndicatorInput bars) =>
         bars with
