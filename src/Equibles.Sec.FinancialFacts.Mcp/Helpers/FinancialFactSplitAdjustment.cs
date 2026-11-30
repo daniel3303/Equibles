@@ -16,4 +16,20 @@ internal static class FinancialFactSplitAdjustment
     internal const string UnresolvedNote =
         "Values marked 'as filed' retain the source value because split attribution is unresolved; "
         + "they have not been normalized to today's share basis.";
+
+    // A statement read as of a past day is restated only by the splits effective by then, so its notes name that
+    // day's share basis; read without one, the notes above stand.
+    internal static string NoteOn(DateOnly? day) =>
+        day is { } known
+            ? Note.Replace("today's share basis", Basis(known), StringComparison.Ordinal)
+            : Note;
+
+    internal static string UnresolvedNoteOn(DateOnly? day) =>
+        day is { } known
+            ? UnresolvedNote.Replace("today's share basis", Basis(known), StringComparison.Ordinal)
+            : UnresolvedNote;
+
+    private static string Basis(DateOnly day) =>
+        "the share basis of "
+        + day.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture);
 }

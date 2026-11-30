@@ -16,6 +16,6 @@ public class StatementFactRepository : FinancialFactRepository
 
     public override IQueryable<FinancialFact> GetAll()
     {
-        return GetDbSet().AsQueryable();
+        return Known(GetDbSet().AsQueryable());
     }
 }
