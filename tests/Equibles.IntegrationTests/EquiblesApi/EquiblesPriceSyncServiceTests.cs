@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.BusinessLogic;
+using Equibles.CommonStocks.BusinessLogic.Websites;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
@@ -16,6 +17,7 @@ using Equibles.Integrations.EquiblesApi.Contracts;
 using Equibles.Integrations.EquiblesApi.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Yahoo.Data.Models;
+using Equibles.Yahoo.Data.Prices;
 using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -94,6 +96,31 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
             Name: ticker,
             Cik: $"CIK-{ticker}"
         );
+        DbContext.Add(issuer);
+        await DbContext.SaveChangesAsync();
+        return issuer.Presentation.Listing;
+    }
+
+    private async Task<EquityListing> SeedVenueListing(
+        string ticker,
+        string mic,
+        string country,
+        string currency,
+        decimal quoteUnitMultiplier,
+        EquityIdentityState identity = EquityIdentityState.Verified
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: ticker,
+            Name: ticker,
+            MarketCountryCode: country,
+            MarketIdentifierCode: mic,
+            IdentityState: identity,
+            TradingCurrency: currency,
+            QuoteUnitMultiplier: quoteUnitMultiplier
+        );
+        issuer.Presentation.Listing.IdentitySourceUrl = "https://venue.test/listing";
         DbContext.Add(issuer);
         await DbContext.SaveChangesAsync();
         return issuer.Presentation.Listing;
@@ -386,6 +413,233 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         split.PriceAdjustmentAppliedTime.Should().BeNull("the account has not confirmed it");
         var dividend = await DbContext.Set<CashDividend>().AsNoTracking().SingleAsync();
         dividend.PriceAdjustmentAppliedTime.Should().NotBeNull();
+    }
+
+    // A London line is quoted in pence and the account answers in pounds, so each price is stored in the line's own
+    // unit; its dividends are stored as the account declares them, in pounds. The bars keep the listing's own ticker as
+    // their source, never a MIC:TICKER key that would read as a bar the exchange's own trade feed wrote.
+    [Fact]
+    public async Task A_listing_on_another_exchange_is_stored_in_its_quotation_unit()
+    {
+        var listing = await SeedVenueListing("BP", "XLON", "GB", "GBP", 0.01m);
+        _api.Bars["XLON:BP"] =
+        [
+            FakeEquiblesApi.Bar(Today.AddDays(-2), 4.2345m),
+            FakeEquiblesApi.Bar(Today.AddDays(-1), 4.31m),
+        ];
+        _api.Dividends["XLON:BP"] =
+        [
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-20),
+                AmountPerShare = 0.0832m,
+                Currency = "GBP",
+            },
+        ];
+
+        await Import("xlon:bp");
+
+        var stored = await Stored(listing);
+        stored.Select(bar => bar.Close).Should().Equal(423.45m, 431m);
+        stored.Should().OnlyContain(bar => bar.SourceTicker == "BP" && bar.High == bar.Close + 100);
+        (await Series(listing)).Ticker.Should().Be("XLON:BP");
+        var dividend = await DbContext.Set<CashDividend>().AsNoTracking().SingleAsync();
+        (dividend.AmountPerShare, dividend.Currency).Should().Be((0.0832m, "GBP"));
+    }
+
+    // An unverified listing is not one the account prices.
+    [Fact]
+    public async Task An_unverified_listing_on_another_exchange_is_not_synced()
+    {
+        await SeedVenueListing("OR", "XPAR", "FR", "EUR", 1m, EquityIdentityState.Legacy);
+        _api.Bars["XPAR:OR"] = FakeEquiblesApi.Weekdays(
+            new DateOnly(2026, 1, 5),
+            Today.AddDays(-1)
+        );
+
+        await Import("XPAR:OR");
+
+        _api.Calls.Should().Be(0);
+    }
+
+    // The exchange's own trade feed writes a listing's newest sessions as they settle, and its rounding of a session can
+    // differ from the account's by a tick: the feed's row stays as written, the listing keeps its account sync, and no
+    // whole history is fetched again for that difference.
+    [Fact]
+    public async Task A_session_the_exchange_feed_wrote_is_kept_and_the_listing_stays_synced()
+    {
+        var listing = await SeedVenueListing("MC", "XPAR", "FR", "EUR", 1m);
+        _api.Bars["XPAR:MC"] = FakeEquiblesApi.Weekdays(
+            new DateOnly(2026, 1, 5),
+            Today.AddDays(-1)
+        );
+        await Import("XPAR:MC");
+        var newest = await DbContext
+            .Set<EquityDailyStockPrice>()
+            .Where(price => price.EquityListingId == listing.Id)
+            .OrderByDescending(price => price.Date)
+            .FirstAsync();
+        newest.SourceTicker = VenuePriceSource.Key("XPAR", "FR0000121014");
+        newest.Close += 0.01m;
+        newest.AdjustedClose = newest.Close;
+        newest.Volume = 7;
+        await DbContext.SaveChangesAsync();
+        var callsBefore = _api.Calls;
+
+        await Import("XPAR:MC");
+
+        var kept = await DbContext
+            .Set<EquityDailyStockPrice>()
+            .AsNoTracking()
+            .SingleAsync(price => price.EquityListingId == listing.Id && price.Date == newest.Date);
+        (kept.SourceTicker, kept.Close, kept.Volume)
+            .Should()
+            .Be((newest.SourceTicker, newest.Close, 7L));
+        _api.Calls.Should().Be(callsBefore + 1, "only the recent sessions are read");
+    }
+
+    // A dividend adjusts the sessions before it, and the feed's row of such a session is unadjusted: the account's
+    // adjusted row is a restatement, so the whole history is fetched again and every session is on one basis.
+    [Fact]
+    public async Task An_adjustment_the_feed_row_lacks_restates_the_history()
+    {
+        var listing = await SeedVenueListing("MC", "XPAR", "FR", "EUR", 1m);
+        _api.Bars["XPAR:MC"] = FakeEquiblesApi.Weekdays(
+            new DateOnly(2026, 1, 5),
+            Today.AddDays(-1)
+        );
+        await Import("XPAR:MC");
+        var newest = await DbContext
+            .Set<EquityDailyStockPrice>()
+            .Where(price => price.EquityListingId == listing.Id)
+            .OrderByDescending(price => price.Date)
+            .FirstAsync();
+        // The feed has written every session since the account's history was read.
+        await DbContext
+            .Set<EquityDailyStockPrice>()
+            .Where(price => price.EquityListingId == listing.Id)
+            .ExecuteUpdateAsync(update =>
+                update.SetProperty(
+                    price => price.SourceTicker,
+                    VenuePriceSource.Key("XPAR", "FR0000121014")
+                )
+            );
+        _api.Bars["XPAR:MC"] = _api.Bars["XPAR:MC"]
+            .Select(bar =>
+            {
+                bar.AdjustedClose = Math.Round(bar.Close * 0.98m, 4);
+                return bar;
+            })
+            .ToList();
+
+        await Import("XPAR:MC");
+
+        var restated = await DbContext
+            .Set<EquityDailyStockPrice>()
+            .AsNoTracking()
+            .SingleAsync(price => price.EquityListingId == listing.Id && price.Date == newest.Date);
+        restated.AdjustedClose.Should().Be(Math.Round(newest.Close * 0.98m, 4));
+        restated.SourceTicker.Should().Be("MC");
+    }
+
+    // The account confirms a split's restatement for US listings only, so a split elsewhere is never waited on: the
+    // listing's corporate actions are not read again every cycle for a confirmation that cannot come.
+    [Fact]
+    public async Task A_split_on_another_exchange_is_not_waited_on()
+    {
+        var listing = await SeedVenueListing("SIE", "XETR", "DE", "EUR", 1m);
+        _api.Bars["XETR:SIE"] = FakeEquiblesApi.Weekdays(
+            new DateOnly(2026, 1, 5),
+            Today.AddDays(-1)
+        );
+        _api.Splits["XETR:SIE"] =
+        [
+            new EquiblesSplit
+            {
+                EffectiveDate = Today.AddDays(-10),
+                Numerator = 2,
+                Denominator = 1,
+                PriceHistoryAdjusted = false,
+            },
+        ];
+        await Import("XETR:SIE");
+        var callsBefore = _api.Calls;
+
+        await Import("XETR:SIE");
+
+        _api.Calls.Should().Be(callsBefore + 1, "only the recent sessions are read");
+        (await DbContext.Set<StockSplit>().AsNoTracking().SingleAsync())
+            .PriceAdjustmentAppliedTime.Should()
+            .BeNull();
+        (await Series(listing)).HistoryFetchedAt.Should().NotBeNull();
+    }
+
+    // A company listed only outside the US keeps its market value in its listing's currency: the account's local value,
+    // never the USD one. One the account values from its US listing answers in USD only, which is no value of this
+    // listing's, so none is kept.
+    [Fact]
+    public async Task A_company_listed_outside_the_us_keeps_its_local_market_value()
+    {
+        var siemens = await SeedVenueListing("SIE", "XETR", "DE", "EUR", 1m);
+        var vodafone = await SeedVenueListing("VOD", "XLON", "GB", "GBP", 0.01m);
+        _api.Bars["XETR:SIE"] = [FakeEquiblesApi.Bar(Today.AddDays(-1), 252.6m)];
+        _api.Bars["XLON:VOD"] = [FakeEquiblesApi.Bar(Today.AddDays(-1), 1.0395m)];
+        _api.Valuations["XETR:SIE"] = new EquiblesValuation
+        {
+            MarketCap = 228_900_000_000,
+            LocalMarketCap = 197_600_000_000,
+            MarketCapCurrency = "EUR",
+            MarketCapCloseDate = Today.AddDays(-1),
+        };
+        _api.Valuations["XLON:VOD"] = new EquiblesValuation
+        {
+            MarketCap = 31_509_350_250,
+            MarketCapCloseDate = Today.AddDays(-1),
+        };
+
+        await Import("XETR:SIE", "XLON:VOD");
+
+        double Cap(EquityListing listing) =>
+            DbContext
+                .Set<EquitySecurity>()
+                .AsNoTracking()
+                .Single(security => security.Id == listing.EquitySecurityId)
+                .MarketCapitalization;
+        Cap(siemens).Should().BeApproximately(197_600_000_000, 1);
+        Cap(vodafone).Should().Be(0);
+    }
+
+    // The account's profile names the company's website, which website discovery asks for once the filings and
+    // Wikidata name none; it costs no request beyond the monthly profile read.
+    [Fact]
+    public async Task The_profile_website_is_offered_to_website_discovery()
+    {
+        var listing = await SeedListing("AAPL");
+        _api.Bars["AAPL"] = [FakeEquiblesApi.Bar(Today.AddDays(-1), 230m)];
+        _api.Profiles["AAPL"] = new EquiblesStockProfile
+        {
+            Ticker = "AAPL",
+            Website = " https://www.apple.com ",
+        };
+        await Import("AAPL");
+        var issuerId = (
+            await DbContext
+                .Set<EquityListing>()
+                .AsNoTracking()
+                .Include(row => row.Security)
+                .SingleAsync(row => row.Id == listing.Id)
+        )
+            .Security
+            .EquityIssuerId;
+
+        var found = await new EquiblesAccountWebsiteSource(
+            new EquiblesPriceSeriesRepository(DbContext)
+        ).FindWebsites(
+            [new WebsiteSourceStock(issuerId, "AAPL", "CIK-AAPL")],
+            CancellationToken.None
+        );
+
+        found.Should().Equal(new Dictionary<Guid, string> { [issuerId] = "https://www.apple.com" });
     }
 
     // An install switching from another source keeps the bars it holds until the account serves a history.
