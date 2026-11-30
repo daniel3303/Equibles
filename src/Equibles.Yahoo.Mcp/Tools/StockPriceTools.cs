@@ -304,17 +304,32 @@ public class StockPriceTools
                 // Quote unit of each venue row, named in a note because the table has no currency column.
                 var venueUnits = new Dictionary<string, string>(StringComparer.Ordinal);
                 var placeholderByTicker = new Dictionary<string, string>();
+                // A bare ticker listed only outside the US is named in one note with its MIC:TICKER spellings.
+                var venueSpellings = new List<string>();
                 var hold = await GetHold();
 
                 foreach (var ticker in tickerList)
                 {
-                    var (listing, _) = await ResolveTicker(
-                        dottedSpelling.GetValueOrDefault(ticker) ?? ticker
-                    );
+                    var lookup = dottedSpelling.GetValueOrDefault(ticker) ?? ticker;
+                    var (listing, _, usMiss) = await ResolveTickerOrUsMiss(lookup);
                     if (listing == null)
                     {
                         AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
                         placeholderByTicker[ticker] = "Not found";
+                        var (venues, more) = usMiss
+                            ? await _commonStockRepository.FindVenuesForBareTicker(lookup)
+                            : ([], false);
+                        if (venues.Count > 0)
+                            venueSpellings.Add(
+                                $"{MarkdownTable.EscapeCell(ticker)} → "
+                                    + string.Join(
+                                        ", ",
+                                        venues.Select(venue =>
+                                            $"{venue.Symbol} ({MarkdownTable.EscapeCell(venue.IssuerName)})"
+                                        )
+                                    )
+                                    + (more ? ", among others" : "")
+                            );
                         continue;
                     }
 
@@ -589,6 +604,16 @@ public class StockPriceTools
                     result.AppendLine();
                     result.AppendLine(
                         "Note: an \"Invalid ticker\" row is not a listing symbol (1-32 ASCII letters, digits, dots, or dashes; MIC:TICKER outside the US). Index symbols such as ^GSPC are not listings."
+                    );
+                }
+                if (venueSpellings.Count > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        "Note: a bare ticker reads US listings. These \"Not found\" tickers are listed outside "
+                            + "the US; pass the MIC:TICKER spelling of the one you mean: "
+                            + string.Join("; ", venueSpellings)
+                            + "."
                     );
                 }
                 if (unread > 0)
@@ -971,7 +996,19 @@ public class StockPriceTools
 
     // Resolves a ticker to its exact listing, folding BRK.B to the stored BRK-B, so a secondary listing
     // never falls through to the filer's primary bars; MIC:TICKER, or MC.PA after a US miss, names a venue.
+    // A bare ticker no US issuer owns is answered with the MIC:TICKER spellings that read it abroad.
     private async Task<(PricedListing Listing, string Error)> ResolveTicker(string ticker)
+    {
+        var (listing, error, usMiss) = await ResolveTickerOrUsMiss(ticker);
+        return usMiss
+            ? (null, await _commonStockRepository.NameVenueSpellingsAfterUsMiss(ticker, error))
+            : (listing, error);
+    }
+
+    // UsMiss is true only when no US issuer owns a bare ticker, the one miss a venue spelling may answer instead.
+    private async Task<(PricedListing Listing, string Error, bool UsMiss)> ResolveTickerOrUsMiss(
+        string ticker
+    )
     {
         if (!EquityListingSymbol.TryParse(ticker, out _, out _))
         {
@@ -982,24 +1019,29 @@ public class StockPriceTools
                 if (dashed.Stock != null)
                     resolved = dashed;
             }
-            if (resolved.Stock != null || ticker == null || !ticker.Contains('.'))
-                return resolved.Stock == null
-                    ? (null, resolved.Error)
-                    : (new PricedListing(resolved.Stock, resolved.PriceTicker, null), null);
+            if (resolved.Stock != null)
+                return (new PricedListing(resolved.Stock, resolved.PriceTicker, null), null, false);
+            var usMiss = resolved.UsError == CommonStockRepositoryExtensions.NotFound(ticker);
+            if (ticker == null || !ticker.Contains('.'))
+                return (null, resolved.Error, usMiss);
 
             var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
                 ticker,
                 resolved.UsError
             );
             return suffixed.Venue == null
-                ? (null, resolved.Error)
-                : (new PricedListing(suffixed.Stock, suffixed.Venue.Ticker, suffixed.Venue), null);
+                ? (null, resolved.Error, usMiss)
+                : (
+                    new PricedListing(suffixed.Stock, suffixed.Venue.Ticker, suffixed.Venue),
+                    null,
+                    false
+                );
         }
 
         var (stock, venue, error) = await _commonStockRepository.ResolveListing(ticker);
         return venue == null
-            ? (null, error)
-            : (new PricedListing(stock, venue.Ticker, venue), null);
+            ? (null, error, false)
+            : (new PricedListing(stock, venue.Ticker, venue), null, false);
     }
 
     // UsError is the issuer lookup's own error, null when a US issuer owns the spelling, so a suffix never
