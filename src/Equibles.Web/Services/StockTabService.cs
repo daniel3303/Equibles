@@ -54,6 +54,9 @@ public class StockTabService
     private readonly MarketActivityShareRestater _marketActivityShareRestater;
     private readonly StockSplitRepository _stockSplitRepository;
 
+    // Optional: without it, capital expenditures read only the lines the alias names.
+    private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+
     // Data before the configured sync floor is partial — the scrapers only
     // backfill from it — so historical series clamp to it rather than render
     // misleading low/zero readings. Null = no floor configured, no clamp.
@@ -96,9 +99,11 @@ public class StockTabService
         EquityIssuerRepository commonStockRepository,
         IOptions<WorkerOptions> workerOptions = null,
         MarketActivityShareRestater marketActivityShareRestater = null,
-        StockSplitRepository stockSplitRepository = null
+        StockSplitRepository stockSplitRepository = null,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
     )
     {
+        _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _minSyncDate = workerOptions?.Value.MinSyncDate is { } floor
             ? DateOnly.FromDateTime(floor)
             : null;
@@ -839,6 +844,23 @@ public class StockTabService
                 facts,
                 fiscalYear
             );
+        // A line with an anchored stand-in reads it, labelled, where its own concepts state nothing, the figure
+        // the MCP statement tool shows (AnchoredStandIn).
+        if (_financialConceptAnchorRepository != null)
+            foreach (
+                var standIn in AnchoredStandIns.All.Where(s =>
+                    statementLines.Any(line => s.IsFamily(line.Concepts))
+                )
+            )
+                facts = await AnchoredStandInFacts.ForStatement(
+                    standIn,
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    _financialConceptAnchorRepository,
+                    stock.Id,
+                    facts,
+                    fiscalYear
+                );
         // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
         // figure the fact series shows for the period (ContinuingOperationsEps).
         if (statementLines.Any(line => ContinuingOperationsEps.IsFamily(line.Concepts)))
@@ -945,6 +967,7 @@ public class StockTabService
                     row.Derived = StatementQuarterDerivation.IsDerived(fact);
                     row.Summed = DepreciationTotal.IsSum(fact);
                     row.WithImpairment = DepreciationTotal.IsImpairmentInclusive(fact);
+                    row.StandIn = AnchoredStandIns.Of(fact);
                 }
                 return row;
             })

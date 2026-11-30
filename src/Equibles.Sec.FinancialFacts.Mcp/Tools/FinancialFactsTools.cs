@@ -50,6 +50,7 @@ public class FinancialFactsTools
     private readonly INetIncomeFactsReader _netIncomeFactsReader;
     private readonly FinancialConceptResolver _conceptResolver;
     private readonly FinancialFactComparisonReader _comparisonReader;
+    private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
 
     // The document repository is optional: a host without the filings module has no stored
     // earnings release to point at.
@@ -62,10 +63,12 @@ public class FinancialFactsTools
         ILogger<FinancialFactsTools> logger,
         DocumentRepository documentRepository = null,
         ReleaseStatementFigureRepository releaseFigureRepository = null,
-        INetIncomeFactsReader netIncomeFactsReader = null
+        INetIncomeFactsReader netIncomeFactsReader = null,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
     )
     {
         _netIncomeFactsReader = netIncomeFactsReader;
+        _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _documentRepository = documentRepository;
         _releaseFigureRepository = releaseFigureRepository;
         _financialFactRepository = financialFactRepository;
@@ -80,7 +83,8 @@ public class FinancialFactsTools
         _comparisonReader = new FinancialFactComparisonReader(
             financialFactRepository,
             financialConceptRepository,
-            netIncomeFactsReader
+            netIncomeFactsReader,
+            financialConceptAnchorRepository
         );
     }
 
@@ -209,6 +213,22 @@ public class FinancialFactsTools
                     facts = await issuerFacts
                         .Where(f => conceptPriority.Keys.Contains(f.FinancialConceptId))
                         .ToListAsync();
+                // An alias with an anchored stand-in reads it, labelled, where its own lines state nothing
+                // (AnchoredStandIn).
+                if (
+                    AnchoredStandIns.For(conceptRefs) is { } anchoredStandIn
+                    && _financialConceptAnchorRepository != null
+                )
+                {
+                    var history = await AnchoredStandInFacts.Load(
+                        anchoredStandIn,
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        _financialConceptAnchorRepository,
+                        [stock.Id]
+                    );
+                    (facts, conceptPriority) = history.Fold(facts, conceptPriority);
+                }
                 if (BankTopLine.IsRevenue(conceptRefs))
                 {
                     var bankComponents = await LoadBankTopLineComponents(issuerFacts);
@@ -396,6 +416,11 @@ public class FinancialFactsTools
                 {
                     table += ImpairmentFootnote;
                     notes.Add(ImpairmentFootnoteCardText);
+                }
+                foreach (var standIn in AnchoredStandIns.All.Where(s => shown.Any(s.IsStandIn)))
+                {
+                    table += StandInFootnote(standIn);
+                    notes.Add(StandInFootnoteCardText(standIn));
                 }
                 // A quarter derived from a negated cumulative figure carries the proven sign too.
                 if (
@@ -681,6 +706,15 @@ public class FinancialFactsTools
                     table += ImpairmentFootnote;
                     notes.Add(ImpairmentFootnoteCardText);
                 }
+                foreach (
+                    var standIn in AnchoredStandIns.All.Where(s =>
+                        rows.Any(row => s.IsStandIn(row.Fact))
+                    )
+                )
+                {
+                    table += StandInFootnote(standIn);
+                    notes.Add(StandInFootnoteCardText(standIn));
+                }
                 // A calendar table prints each company's own year label in its Fiscal Year column.
                 var ownNaming = calendar ? "" : OwnNamingFootnote(rows, stocks);
                 table += ownNaming;
@@ -744,10 +778,12 @@ public class FinancialFactsTools
         return named.Count == 0 ? "" : $"\n_Own naming: {string.Join("; ", named)}._\n";
     }
 
-    // A depreciation and amortization stand-in is marked on its own row, so a table that mixes
-    // reported totals and stand-ins says which is which; the footnote explains the mark.
+    // A stand-in (depreciation and amortization's, or an anchored one) is marked on its own row, so a table that
+    // mixes stated figures and stand-ins says which is which; the footnote explains the mark.
     private static string SumMark(FinancialFact fact) =>
-        DepreciationTotal.MarkerFor(fact) is { } marker ? " " + marker : "";
+        (DepreciationTotal.MarkerFor(fact) ?? AnchoredStandIns.MarkerFor(fact)) is { } marker
+            ? " " + marker
+            : "";
 
     private const string SumFootnoteText =
         DepreciationTotal.SumMarker + ": " + DepreciationTotal.SumNote;
@@ -768,6 +804,12 @@ public class FinancialFactsTools
     private const string ImpairmentFootnoteCardText =
         DepreciationTotal.ImpairmentMarker
         + " marks depreciation & amortization that includes impairment.";
+
+    private static string StandInFootnote(AnchoredStandIn standIn) =>
+        "\n_" + standIn.Marker + ": " + standIn.Note + "_\n";
+
+    private static string StandInFootnoteCardText(AnchoredStandIn standIn) =>
+        standIn.Marker + " marks " + standIn.Describes + ".";
 
     private const string DerivedMarker = "(derived)";
 
@@ -934,7 +976,8 @@ public class FinancialFactsTools
             fact.Form?.DisplayName,
             fact.FiledDate,
             derived,
-            DepreciationTotal.IsImpairmentInclusive(fact)
+            DepreciationTotal.IsImpairmentInclusive(fact),
+            AnchoredStandIns.MarkerFor(fact)
         );
 
     internal static string BuildCoverageNote(

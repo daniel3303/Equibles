@@ -1,3 +1,5 @@
+using Equibles.Sec.FinancialFacts.Data.Statements;
+
 namespace Equibles.Web.ViewModels.Stocks;
 
 /// <summary>
@@ -26,6 +28,9 @@ public class FinancialsLineViewModel
     /// (<c>DepreciationTotal</c>).
     /// </summary>
     public bool WithImpairment { get; set; }
+
+    /// <summary>The anchored stand-in the figure is, or null for a stated one.</summary>
+    public AnchoredStandIn StandIn { get; set; }
 
     public string Unit { get; set; }
 
