@@ -96,6 +96,22 @@ public class FinancialConceptAliasesIfrsTests
     }
 
     [Fact]
+    public void ShortTermDebt_ReadsTheIfrsTotalBeforeItsParts()
+    {
+        FinancialConceptAliases.TryResolve("short-term-debt", out var refs).Should().BeTrue();
+
+        refs.Where(reference => reference.Taxonomy == FactTaxonomy.IfrsFull)
+            .Select(reference => reference.Tag)
+            .Should()
+            .Equal(
+                "CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings",
+                "CurrentBorrowings",
+                "CurrentPortionOfLongtermBorrowings",
+                "ShorttermBorrowings"
+            );
+    }
+
+    [Fact]
     public void CapitalExpenditures_ReadsTheCombinedIfrsLineOnlyAfterThePropertyLine()
     {
         FinancialConceptAliases.TryResolve("capital-expenditures", out var refs).Should().BeTrue();
