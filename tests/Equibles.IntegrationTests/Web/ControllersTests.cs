@@ -928,6 +928,10 @@ public class StatusControllerTests : IDisposable
             _dbContext,
             _dataCountService,
             new ActivityFeedBroadcaster(),
+            Microsoft.Extensions.Options.Options.Create(
+                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions()
+            ),
+            null,
             _logger
         );
         controller.ControllerContext = new ControllerContext

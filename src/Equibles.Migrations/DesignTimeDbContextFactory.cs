@@ -5,6 +5,7 @@ using Equibles.Congress.Data;
 using Equibles.CorporateActions.Data;
 using Equibles.Data;
 using Equibles.DelayedTrades.Data;
+using Equibles.EquiblesApi.Data;
 using Equibles.EquityMarkets.Data;
 using Equibles.Errors.Data;
 using Equibles.FdaCatalysts.Data;
@@ -60,6 +61,7 @@ public class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<EquiblesFi
             new FinraModuleConfiguration(),
             new FredModuleConfiguration(),
             new YahooModuleConfiguration(),
+            new EquiblesApiModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),

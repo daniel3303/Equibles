@@ -39,7 +39,8 @@ public sealed record NewerEarningsRelease(
     public static async Task<NewerEarningsRelease> Find(
         FinancialFactRepository facts,
         DocumentRepository documents,
-        Guid issuerId
+        Guid issuerId,
+        DateOnly? knownOn = null
     )
     {
         if (documents == null)
@@ -73,7 +74,8 @@ public sealed record NewerEarningsRelease(
         var after = latest.Filed > nextQuarterEnd ? latest.Filed : nextQuarterEnd;
         var release = await documents
             .GetEarningsReleasesByIssuerId(issuerId)
-            .Where(d => d.ReportingDate > after)
+            // Read as of knownOn, with facts limited to the same day, only a release filed by then counts.
+            .Where(d => d.ReportingDate > after && (knownOn == null || d.ReportingDate <= knownOn))
             .OrderByDescending(d => d.ReportingDate)
             .Select(d => new { d.Id, d.ReportingDate })
             .FirstOrDefaultAsync();

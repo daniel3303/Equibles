@@ -32,7 +32,7 @@ Everything marked **Self-hosted** is scraped, stored, and served by this repo �
 | **Congressional Trading** | House/Senate disclosures | ✅ | ✅ | Securities transactions by members of Congress, including the filed stock, option, bond, or other instrument |
 | **Short Data** | SEC / FINRA | ✅ | ✅ | Fails-to-deliver (SEC), daily short volume and short interest (FINRA) |
 | **Economic Indicators** | FRED (Federal Reserve), Bank of Canada, Statistics Canada | ✅ | ✅ | US and Canadian interest rates, inflation, employment, GDP, yield spreads, and more |
-| **Stock Prices** | Yahoo Finance | ✅ | ✅ | Daily OHLCV prices with technical indicators (SMA, RSI, MACD) |
+| **Stock Prices** | Yahoo Finance, or your [Equibles account](#prices-from-your-equibles-account-optional) | ✅ | ✅ | Daily OHLCV prices with technical indicators (SMA, RSI, MACD) |
 | **European Listings** | ESMA/FCA FIRDS + exchange directories | ✅ | ✅ | Verified share listings on Euronext (Paris, Amsterdam, Brussels, Dublin, Oslo, Milan, Lisbon), Xetra, Nasdaq Stockholm, Helsinki and Copenhagen (main market and First North), BME, GPW and the London Stock Exchange (main market and AIM), keyed by ISIN and venue, with daily prices in the listing's own currency; every market with a directory adapter runs automatically; the price, dividend, financial-statement and fund-holding MCP tools accept them as `MIC:TICKER` (`XPAR:AIR`; see `docs/equity-identity.md`) |
 | **Futures Positioning** | CFTC | ✅ | ✅ | Commitments of Traders (COT) data for 30+ futures contracts |
 | **Market Indicators** | CBOE | ✅ | ✅ | VIX volatility index (1990+) and put/call ratios by category |
@@ -124,6 +124,26 @@ To get a key:
 1. Register at [fred.stlouisfed.org/docs/api/api_key.html](https://fred.stlouisfed.org/docs/api/api_key.html)
 2. Copy the 32-character API key
 3. Set `Fred__ApiKey` in your `.env` file or environment variables
+
+**Prices from your Equibles account (optional):**
+
+Instead of Yahoo Finance, the worker can read daily prices, dividends and splits for the tickers you name from your [Equibles](https://equibles.com) account through the Equibles API. US listings only for now. Every request counts against your account's daily API limit, so name the tickers to sync:
+
+```env
+# .env
+EquiblesApi__Enabled=true
+EquiblesApi__Tickers__0=AAPL
+EquiblesApi__Tickers__1=MSFT
+```
+
+Then sign the install in, one of two ways:
+
+- **Connect button:** open **Status**, find **Equibles Price Sync** and click **Manage**, then **Connect your Equibles account**. Approve the code it shows on equibles.com. The install gets read-only access, which you can revoke from your Equibles dashboard.
+- **API key:** create a key on equibles.com and set `EquiblesApi__ApiKey=eq_...`.
+
+The first sync of a ticker reads its history back to `Worker__MinSyncDate`; each later sync reads only the last few sessions. Without `EquiblesApi__Tickers`, the sync uses `Worker__TickersToSync`. `EquiblesApi__QuotaReserve` (default 10) keeps that many requests of the daily limit unspent for your own API and AI assistant use. In this mode no Yahoo worker runs, so the sector, industry and share counts Yahoo adds are not filled in.
+
+On the Pro plan, `EquiblesApi__WholeMarket=true` mirrors every US listing of the install instead of the named tickers. Each new session comes from the market's daily file; with a re-read of the last stored session that is about 28 requests a day. A stock whose prices your account adjusted for a split or dividend, about 120 on a typical day, is fetched again whole. The first sync reads each listing's history, about 6 requests a listing, so it spreads over a few days: `EquiblesApi__WholeMarketDailyRequests` (default 20,000) caps what the sync spends in a day. On another plan the install keeps syncing its named tickers.
 
 **Ticker Filtering (optional):**
 

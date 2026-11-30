@@ -13,4 +13,8 @@ public enum CashDividendSource
     // A non-primary external data integration configured by the hosting deployment.
     [Display(Name = "External")]
     External,
+
+    // The install's Equibles account, the primary price feed of a self-hosted install that mirrors it.
+    [Display(Name = "Equibles API")]
+    EquiblesApi,
 }

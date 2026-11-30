@@ -31,4 +31,7 @@ public class WorkerStatus
     public string Description { get; set; }
     public bool Active { get; set; }
     public string Reason { get; set; }
+
+    // A page where the worker is set up, linked from its row.
+    public string ManageUrl { get; set; }
 }

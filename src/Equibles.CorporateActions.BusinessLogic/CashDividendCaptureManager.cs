@@ -289,7 +289,9 @@ public class CashDividendCaptureManager
         {
             CashDividendSource.External => 0,
             CashDividendSource.Yahoo => 1,
-            CashDividendSource.Manual => 2,
+            // Above Yahoo, so an install that switched to its Equibles account takes the account's corrections.
+            CashDividendSource.EquiblesApi => 2,
+            CashDividendSource.Manual => 3,
             _ => int.MinValue,
         };
 

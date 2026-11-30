@@ -21,6 +21,12 @@ public class FinancialsLineViewModel
     /// </summary>
     public bool Summed { get; set; }
 
+    /// <summary>
+    /// True for a depreciation and amortization read from a line that includes impairment
+    /// (<c>DepreciationTotal</c>).
+    /// </summary>
+    public bool WithImpairment { get; set; }
+
     public string Unit { get; set; }
 
     public DateOnly PeriodEnd { get; set; }

@@ -20,13 +20,17 @@ public class ReleaseStatementFigureRepository : BaseRepository<ReleaseStatementF
     /// periodic report is then the source, whatever the release said. The test is on the period
     /// end alone because a release's period start is derived and can sit a day off the filing's.
     /// </summary>
+    // knownOn keeps only releases filed by that day, before the latest one is chosen, so a release
+    // corrected later still reads as it was out then; pass facts limited to the same day.
     public async Task<List<ReleaseStatementFigure>> GetUncovered(
         Guid issuerId,
         FinancialFactRepository facts,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        DateOnly? knownOn = null
     )
     {
         var figures = await GetByIssuerId(issuerId)
+            .Where(figure => knownOn == null || figure.FiledDate <= knownOn)
             .Include(figure => figure.FinancialConcept)
             .AsNoTracking()
             .ToListAsync(cancellationToken);

@@ -1,0 +1,173 @@
+using Equibles.Integrations.EquiblesApi;
+using Equibles.Integrations.EquiblesApi.Contracts;
+using Equibles.Integrations.EquiblesApi.Models;
+
+namespace Equibles.IntegrationTests.EquiblesApi;
+
+// Serves per-ticker series the way the REST routes do: bars newest first inside the asked window, one page at a time,
+// each call spending one request of a daily counter that answers 429 once it is used up.
+internal sealed class FakeEquiblesApi : IEquiblesApiClient
+{
+    public Dictionary<string, List<EquiblesDailyBar>> Bars { get; } = [];
+    public Dictionary<string, List<EquiblesDividend>> Dividends { get; } = [];
+    public Dictionary<string, List<EquiblesSplit>> Splits { get; } = [];
+    public HashSet<string> Failing { get; } = [];
+    public List<string> Requested { get; } = [];
+    public int Remaining { get; set; } = 1_000;
+    public int Calls { get; private set; }
+
+    // The price adjustments the account lists per day; the market file is built from Bars.
+    public Dictionary<DateOnly, List<EquiblesPriceAdjustment>> Adjustments { get; } = [];
+
+    // Refuses the market file and the price adjustments, as the account does below the Pro plan.
+    public bool MarketRefused { get; set; }
+
+    // What one market file costs; a US session costs about 14.
+    public int MarketFileCost { get; set; } = 1;
+
+    public EquiblesApiQuota LastQuota { get; private set; }
+
+    public int RequestsSpent { get; private set; }
+
+    public Task<EquiblesBulkDay> GetBulkPrices(
+        string credential,
+        DateOnly date,
+        CancellationToken cancellationToken
+    )
+    {
+        Spend($"bulk:{date:yyyy-MM-dd}");
+        if (MarketRefused)
+            throw new EquiblesApiException(403, "Bulk data needs the Pro plan.");
+        RequestsSpent += MarketFileCost - 1;
+        var rows = Bars.Where(series => series.Value.Any(bar => bar.Date == date))
+            .OrderBy(series => series.Key, StringComparer.Ordinal)
+            .Select(series =>
+            {
+                var bar = series.Value.First(candidate => candidate.Date == date);
+                return new EquiblesBulkBar
+                {
+                    Ticker = series.Key,
+                    Currency = "USD",
+                    Date = date,
+                    Open = bar.Open,
+                    High = bar.High,
+                    Low = bar.Low,
+                    Close = bar.Close,
+                    AdjustedClose = bar.AdjustedClose,
+                    Volume = bar.Volume,
+                };
+            })
+            .ToList();
+        return Task.FromResult(
+            new EquiblesBulkDay
+            {
+                Date = date,
+                Count = rows.Count,
+                Data = rows,
+            }
+        );
+    }
+
+    public Task<EquiblesPriceAdjustments> GetPriceAdjustments(
+        string credential,
+        DateOnly date,
+        CancellationToken cancellationToken
+    )
+    {
+        Spend($"adjustments:{date:yyyy-MM-dd}");
+        if (MarketRefused)
+            throw new EquiblesApiException(403, "Bulk data needs the Pro plan.");
+        var rows = Adjustments.GetValueOrDefault(date, []);
+        return Task.FromResult(
+            new EquiblesPriceAdjustments
+            {
+                Date = date,
+                Count = rows.Count,
+                Data = rows,
+            }
+        );
+    }
+
+    public Task<IReadOnlyList<EquiblesDailyBar>> GetDailyBars(
+        string credential,
+        string ticker,
+        DateOnly startDate,
+        DateOnly endDate,
+        CancellationToken cancellationToken
+    )
+    {
+        Spend(ticker);
+        IReadOnlyList<EquiblesDailyBar> page = Bars.GetValueOrDefault(ticker, [])
+            .Where(bar => bar.Date >= startDate && bar.Date <= endDate)
+            .OrderByDescending(bar => bar.Date)
+            .Take(EquiblesApiClient.PageSize)
+            .ToList();
+        return Task.FromResult(page);
+    }
+
+    public Task<IReadOnlyList<EquiblesDividend>> GetDividends(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    )
+    {
+        Spend(ticker);
+        return Task.FromResult<IReadOnlyList<EquiblesDividend>>(
+            Dividends.GetValueOrDefault(ticker, [])
+        );
+    }
+
+    public Task<IReadOnlyList<EquiblesSplit>> GetSplits(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    )
+    {
+        Spend(ticker);
+        return Task.FromResult<IReadOnlyList<EquiblesSplit>>(Splits.GetValueOrDefault(ticker, []));
+    }
+
+    private void Spend(string ticker)
+    {
+        Calls++;
+        RequestsSpent++;
+        Requested.Add(ticker);
+        if (Remaining <= 0)
+            throw new EquiblesApiException(
+                429,
+                "Daily limit reached.",
+                DateTime.UtcNow.Date.AddDays(1)
+            );
+        if (Failing.Contains(ticker))
+            throw new HttpRequestException("Equibles answered 503.");
+        Remaining--;
+        LastQuota = new EquiblesApiQuota(1_000, Remaining, DateTime.UtcNow.Date.AddDays(1));
+    }
+
+    // Weekday bars from startDate through endDate, rising a cent a session.
+    public static List<EquiblesDailyBar> Weekdays(DateOnly startDate, DateOnly endDate)
+    {
+        var bars = new List<EquiblesDailyBar>();
+        var close = 100m;
+        for (var date = startDate; date <= endDate; date = date.AddDays(1))
+        {
+            if (date.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+                continue;
+            close += 0.01m;
+            bars.Add(Bar(date, close));
+        }
+        return bars;
+    }
+
+    public static EquiblesDailyBar Bar(DateOnly date, decimal close) =>
+        new()
+        {
+            Date = date,
+            Open = close,
+            High = close + 1,
+            Low = close - 1,
+            Close = close,
+            AdjustedClose = close,
+            Volume = 1_000_000,
+        };
+}
