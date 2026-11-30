@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Integrations.Sec.Contracts;
@@ -524,18 +525,22 @@ public class FilingDiscoveryServiceDiscoveryTests
     private static readonly EquityIssuer AnnovisBio = Tracked("ANVS", "1477845");
     private static readonly EquityIssuer Sunoco = Tracked("SUN", "1552275");
 
-    // The feed as recorded at the 06:00 ET release of Monday 2026-11-30. Over the weekend it held Friday's
-    // evening under one transfer agent form EDGAR accepted on Saturday (08:52 ET as recorded); at 06:06 ET the
+    // The feed as recorded at the 06:00 ET release of Monday 2026-11-30. While EDGAR was closed it held Friday's
+    // evening under one transfer agent form accepted on Saturday (08:52 ET as recorded); at 06:06 ET the
     // morning's first filings and the effectiveness notices stamped 00:15 ET headed page 0, and the 8-Ks held
     // since Friday sat among the evening entries: Annovis Bio (18:58 ET) on the second page, Sunoco (18:11 ET)
-    // on the third.
-    private static ISecEdgarClient WeekendReleaseFeed(TimeSpan saturdayTime)
+    // on the third. The other days move the same feed to another closure.
+    private static ISecEdgarClient ClosureReleaseFeed(
+        DateTime eveningDay,
+        DateTime acceptedWhileClosed,
+        DateTime releaseDay
+    )
     {
-        var saturday = FeedEntry(
+        var whileClosed = FeedEntry(
             "0000735286",
             "TA-1/A",
             1,
-            new DateTimeOffset(new DateTime(2026, 11, 28) + saturdayTime, Eastern)
+            new DateTimeOffset(acceptedWhileClosed, Eastern)
         );
         List<EdgarRecentFilingEntry> evening =
         [
@@ -546,11 +551,11 @@ public class FilingDiscoveryServiceDiscoveryTests
                         "0000999999",
                         "4",
                         i,
-                        new DateTimeOffset(2026, 11, 27, 21, 58, 0, Eastern).AddMinutes(-i)
+                        new DateTimeOffset(eveningDay.AddHours(21).AddMinutes(58 - i), Eastern)
                     )
                 ),
         ];
-        List<EdgarRecentFilingEntry> weekend = [saturday, .. evening];
+        List<EdgarRecentFilingEntry> closed = [whileClosed, .. evening];
         List<EdgarRecentFilingEntry> morning =
         [
             .. Enumerable
@@ -560,7 +565,7 @@ public class FilingDiscoveryServiceDiscoveryTests
                         "0000888888",
                         "6-K",
                         i,
-                        new DateTimeOffset(2026, 11, 30, 6, 5, 0, Eastern).AddMinutes(-i)
+                        new DateTimeOffset(releaseDay.AddHours(6).AddMinutes(5 - i), Eastern)
                     )
                 ),
             .. Enumerable
@@ -570,23 +575,23 @@ public class FilingDiscoveryServiceDiscoveryTests
                         "0000777777",
                         "EFFECT",
                         i,
-                        new DateTimeOffset(2026, 11, 30, 0, 15, 6, Eastern)
+                        new DateTimeOffset(releaseDay.AddMinutes(15).AddSeconds(6), Eastern)
                     )
                 ),
-            saturday,
+            whileClosed,
             .. evening.Take(180),
             FeedEntry(
                 "0001477845",
                 "8-K",
                 132551,
-                new DateTimeOffset(2026, 11, 27, 18, 58, 2, Eastern)
+                new DateTimeOffset(eveningDay.Add(new TimeSpan(18, 58, 2)), Eastern)
             ),
             .. evening.Skip(180).Take(46),
             FeedEntry(
                 "0001552275",
                 "8-K",
                 480465,
-                new DateTimeOffset(2026, 11, 27, 18, 11, 51, Eastern)
+                new DateTimeOffset(eveningDay.Add(new TimeSpan(18, 11, 51)), Eastern)
             ),
             .. evening.Skip(226),
         ];
@@ -595,27 +600,38 @@ public class FilingDiscoveryServiceDiscoveryTests
         {
             client
                 .GetRecentFilings(start, 100, Arg.Any<CancellationToken>())
-                .Returns([.. weekend.Skip(start).Take(100)], [.. morning.Skip(start).Take(100)]);
+                .Returns([.. closed.Skip(start).Take(100)], [.. morning.Skip(start).Take(100)]);
         }
         return client;
     }
 
     // A floor dated by the Saturday filing ended this sweep on page 0, and both 8-Ks waited three hours and
-    // forty minutes for a worker restart's full walk. A Saturday evening's filing dates no floor either.
+    // forty minutes for a worker restart's full walk. No filing accepted while EDGAR is closed dates the floor:
+    // not a Saturday evening's, and not a holiday morning's (Thanksgiving, with Wednesday's evening held).
     [Theory]
-    [InlineData("08:52:48")]
-    [InlineData("19:05:00")]
-    public async Task Feed_AfterAWeekend_SweepsToFridaysEveningPastAFilingAcceptedOnSaturday(
-        string saturdayTime
+    [InlineData("2026-11-27", "2026-11-28T08:52:48", "2026-11-30")]
+    [InlineData("2026-11-27", "2026-11-28T19:05:00", "2026-11-30")]
+    [InlineData("2026-11-25", "2026-11-26T08:52:48", "2026-11-27")]
+    public async Task Feed_AfterEdgarWasClosed_SweepsToTheHeldEveningPastAFilingAcceptedMeanwhile(
+        string eveningDay,
+        string acceptedWhileClosed,
+        string releaseDay
     )
     {
         await using var context = CreateContext();
-        var client = WeekendReleaseFeed(TimeSpan.Parse(saturdayTime));
-        var clock = new Clock(new DateTimeOffset(2026, 11, 30, 10, 50, 0, TimeSpan.Zero));
+        var release = DateTime.Parse(releaseDay, CultureInfo.InvariantCulture);
+        var client = ClosureReleaseFeed(
+            DateTime.Parse(eveningDay, CultureInfo.InvariantCulture),
+            DateTime.Parse(acceptedWhileClosed, CultureInfo.InvariantCulture),
+            release
+        );
+        var clock = new Clock(
+            new DateTimeOffset(release.Add(new TimeSpan(10, 50, 0)), TimeSpan.Zero)
+        );
         var service = ServiceAt(client, context, clock);
 
         var night = await service.DiscoverCompaniesFromRecentFeed([AnnovisBio, Sunoco]);
-        clock.Now = new DateTimeOffset(2026, 11, 30, 11, 6, 0, TimeSpan.Zero);
+        clock.Now = new DateTimeOffset(release.Add(new TimeSpan(11, 6, 0)), TimeSpan.Zero);
         var released = await service.DiscoverCompaniesFromRecentFeed([AnnovisBio, Sunoco]);
 
         night.Should().BeEmpty();
