@@ -35,6 +35,10 @@ public class YahooFinanceClient : IYahooFinanceClient
         backgroundReserve: 12
     );
 
+    // The budget every request waits on. The provider limits each sending address on its own, so a derived
+    // client that sends from another address overrides it; one sending from this host keeps this one.
+    protected virtual Common.RateLimiter.RateLimiter Budget => RateLimiter;
+
     // The profile read rides the key-statistics request; see GetKeyStatistics.
     private static readonly TimeSpan ProfileCarryLifetime = TimeSpan.FromMinutes(5);
     private readonly ConcurrentDictionary<
@@ -478,16 +482,16 @@ public class YahooFinanceClient : IYahooFinanceClient
 
     // ── HTTP with retry (hybrid of FINRA's auth-retry and FRED's simple retry) ──
 
-    // Protected so a derived client reuses this session, rate limiter and retry ladder. Both the
-    // limiter and the crumb cache are static, so a separate client class would open a second
-    // budget against the same host and block the lane that gets there first.
+    // Protected so a derived client reuses this session, budget and retry ladder. Both the budget and
+    // the crumb cache are static, so a separate client class sending from this host would open a second
+    // budget against the same address and block the lane that gets there first.
     protected async Task<string> SendWithRetry(string baseUrl)
     {
         var (crumb, cookieHeader) = await EnsureSession();
 
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
-            await RateLimiter.WaitAsync(YahooRequestPriority.IsUrgent);
+            await Budget.WaitAsync(YahooRequestPriority.IsUrgent);
 
             var separator = baseUrl.Contains('?') ? "&" : "?";
             var url = $"{baseUrl}{separator}crumb={Uri.EscapeDataString(crumb)}";
@@ -551,9 +555,9 @@ public class YahooFinanceClient : IYahooFinanceClient
     // Thin forwarder so existing reflection-based backoff tests still find the method.
     private static TimeSpan ExponentialBackoff(int attempt) => RetryBackoff.Exponential(attempt);
 
-    private static async Task WaitForRetry(TimeSpan delay)
+    private async Task WaitForRetry(TimeSpan delay)
     {
-        RateLimiter.PauseFor(delay);
+        Budget.PauseFor(delay);
         await Task.Delay(delay);
     }
 
