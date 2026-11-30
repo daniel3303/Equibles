@@ -111,6 +111,8 @@ public static class AnchoredStandInFacts
             .Where(f =>
                 documentIds.Contains(f.DocumentId) && conceptIds.Contains(f.FinancialConceptId)
             )
+            // Read only: a stand-in is a copy, and a reader of many issuers in one scope would hold every fact.
+            .AsNoTracking()
             .ToListAsync(cancellationToken);
         var anchored = facts
             .Where(f =>
@@ -131,7 +133,8 @@ public static class AnchoredStandInFacts
         Guid issuerId,
         IReadOnlyCollection<FinancialFact> statementFacts,
         int fiscalYear,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        DateOnly? balanceSheetDate = null
     )
     {
         var history = await Load(
@@ -168,8 +171,15 @@ public static class AnchoredStandInFacts
         var familyFacts = await financialFactRepository
             .GetConsolidatedByIssuerIds([issuerId])
             .Where(f => conceptIds.Contains(f.FinancialConceptId))
+            .AsNoTracking()
             .ToListAsync(cancellationToken);
         var (folded, _) = history.Fold(familyFacts, priority);
-        return standIn.ForStatement(statementFacts, fiscalYear, folded, history.CombinedConceptIds);
+        return standIn.ForStatement(
+            statementFacts,
+            fiscalYear,
+            folded,
+            history.CombinedConceptIds,
+            balanceSheetDate
+        );
     }
 }

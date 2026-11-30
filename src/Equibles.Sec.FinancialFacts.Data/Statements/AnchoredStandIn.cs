@@ -95,17 +95,27 @@ public sealed record AnchoredStandIn(
     /// <summary>
     /// A statement's facts as <see cref="Fold"/> reads the issuer's history: the IFRS line that states the wider
     /// measure left out and the stand-ins of <paramref name="fiscalYear"/> added, so a statement shows the figure a
-    /// series shows for the same period. <paramref name="folded"/> is the fold of the issuer's consolidated facts.
+    /// series shows for the same period. <paramref name="folded"/> is the fold of the issuer's consolidated facts. A
+    /// balance sheet loaded by its date (<paramref name="balanceSheetDate"/>) takes only the stand-ins of that date:
+    /// the statement keeps the facts of its latest date, so a later one would push every stated line out.
     /// </summary>
     public List<FinancialFact> ForStatement(
         IReadOnlyCollection<FinancialFact> statementFacts,
         int fiscalYear,
         IReadOnlyCollection<FinancialFact> folded,
-        IReadOnlySet<Guid> combinedConceptIds
+        IReadOnlySet<Guid> combinedConceptIds,
+        DateOnly? balanceSheetDate = null
     ) =>
         [
             .. statementFacts.Where(f => !IsCombined(f, combinedConceptIds)),
-            .. folded.Where(f => IsStandIn(f) && f.FiscalYear == fiscalYear),
+            .. folded.Where(f =>
+                IsStandIn(f)
+                && (
+                    balanceSheetDate is { } date
+                        ? f.PeriodEnd == date && f.PeriodStart == date
+                        : f.FiscalYear == fiscalYear
+                )
+            ),
         ];
 
     /// <summary>

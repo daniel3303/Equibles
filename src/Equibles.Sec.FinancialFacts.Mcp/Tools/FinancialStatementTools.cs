@@ -401,7 +401,8 @@ public class FinancialStatementTools
                     _financialConceptAnchorRepository,
                     stock.Id,
                     facts,
-                    selectedYear
+                    selectedYear,
+                    balanceSheetDate: balanceSheetDate
                 );
         // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
         // figure the fact series shows for the period (ContinuingOperationsEps).

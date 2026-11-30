@@ -294,4 +294,30 @@ public class AnchoredStandInTests
             .Should()
             .BeEquivalentTo([new DateOnly(2022, 12, 31), new DateOnly(2023, 12, 31)]);
     }
+
+    // A balance sheet loaded by its date keeps the facts of its latest date, so a later stand-in of the same fiscal
+    // year would push every stated line out: it takes only the stand-ins of its own date.
+    [Fact]
+    public void ForStatement_DatedBalanceSheet_TakesOnlyThatDatesStandIns()
+    {
+        var midYear = YearEnd(LegrandLine, 2024, 80m);
+        midYear.PeriodStart = midYear.PeriodEnd = new DateOnly(2024, 6, 30);
+        midYear.FiscalPeriod = SecFiscalPeriod.Q2;
+        var (folded, _) = Balance.Fold(
+            [],
+            Balance.FromAnchored([midYear, YearEnd(LegrandLine, 2024, 95m)]),
+            FamilyPriority,
+            new HashSet<Guid>()
+        );
+
+        var facts = Balance.ForStatement(
+            [],
+            2024,
+            folded,
+            new HashSet<Guid>(),
+            balanceSheetDate: new DateOnly(2024, 6, 30)
+        );
+
+        facts.Should().ContainSingle().Which.Value.Should().Be(80_000_000m);
+    }
 }
