@@ -1225,7 +1225,8 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
     }
 
     // Another company takes the ticker at the account between the price read and the dividend read: its dividends are
-    // not the retired listing's, so none is written and the read is made again the next day.
+    // not the retired listing's, so nothing is written, the last session included, and the read is made again the
+    // next day.
     [Fact]
     public async Task A_retired_listings_actions_are_written_only_from_its_own_answers()
     {
@@ -1251,6 +1252,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         await ImportAt(clock, "AAA");
 
         (await DbContext.Set<CashDividend>().AsNoTracking().CountAsync()).Should().Be(0);
+        (await Stored(listing)).Last().Date.Should().Be(Tuesday);
         (await Series(listing)).RetiredReadAt.Should().BeNull();
     }
 

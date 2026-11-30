@@ -1121,7 +1121,21 @@ public class EquiblesPriceSyncService : IImporter
             Today(),
             cancellationToken
         );
-        if (history.ListingNotice != null)
+        // The dividends and splits are read, each answer its own too, before anything is written: the history is
+        // never replaced without the actions that restated it.
+        var served =
+            history.ListingNotice == null
+                ? null
+                : await _apiClient.GetRetiredDividends(
+                    credential,
+                    series.Ticker,
+                    cancellationToken
+                );
+        var splits =
+            served == null
+                ? null
+                : await _apiClient.GetRetiredSplits(credential, series.Ticker, cancellationToken);
+        if (splits != null)
         {
             var whole =
                 history.Data.Count >= EquiblesApiClient.PageSize
@@ -1130,18 +1144,20 @@ public class EquiblesPriceSyncService : IImporter
                 ).Restated;
             var fetchedWhole =
                 whole && await FetchWholeSeries(credential, series, cancellationToken, true);
-            if (
-                (!whole || fetchedWhole)
-                && await SyncCorporateActions(
+            if (!whole || fetchedWhole)
+            {
+                await CaptureActions(
                     credential,
                     series,
+                    served,
+                    splits,
                     fetchedWhole,
                     cancellationToken,
                     true
-                )
-                && await HoldsLastSession(series, history.ListingNotice)
-            )
-                series.RetiredReadAt = Now();
+                );
+                if (await HoldsLastSession(series, history.ListingNotice))
+                    series.RetiredReadAt = Now();
+            }
         }
         await _seriesRepository.SaveChanges();
     }
@@ -1215,25 +1231,37 @@ public class EquiblesPriceSyncService : IImporter
         return true;
     }
 
-    // False when a retired listing's answers were not all its own, so nothing was written.
-    private async Task<bool> SyncCorporateActions(
+    private async Task SyncCorporateActions(
         string credential,
         EquiblesPriceSeries series,
         bool fetchedWhole,
+        CancellationToken cancellationToken
+    )
+    {
+        var served = await _apiClient.GetDividends(credential, series.Ticker, cancellationToken);
+        var splits = await _apiClient.GetSplits(credential, series.Ticker, cancellationToken);
+        await CaptureActions(
+            credential,
+            series,
+            served,
+            splits,
+            fetchedWhole,
+            cancellationToken,
+            false
+        );
+    }
+
+    private async Task CaptureActions(
+        string credential,
+        EquiblesPriceSeries series,
+        IReadOnlyCollection<EquiblesDividend> served,
+        IReadOnlyCollection<EquiblesSplit> splits,
+        bool fetchedWhole,
         CancellationToken cancellationToken,
-        bool retired = false
+        bool retired
     )
     {
         var listing = series.Listing;
-        var served = retired
-            ? await _apiClient.GetRetiredDividends(credential, series.Ticker, cancellationToken)
-            : await _apiClient.GetDividends(credential, series.Ticker, cancellationToken);
-        var splits = retired
-            ? await _apiClient.GetRetiredSplits(credential, series.Ticker, cancellationToken)
-            : await _apiClient.GetSplits(credential, series.Ticker, cancellationToken);
-        // A retired listing's actions are written only from answers that are all its own.
-        if (served == null || splits == null)
-            return false;
         var dividends = served
             .Select(dividend => new CapturedDividend
             {
@@ -1306,7 +1334,6 @@ public class EquiblesPriceSyncService : IImporter
             cancellationToken,
             retired
         );
-        return true;
     }
 
     // A captured action counts as applied to stored prices (StockSplitQueries.AppliedEffective, the backtest loader)
