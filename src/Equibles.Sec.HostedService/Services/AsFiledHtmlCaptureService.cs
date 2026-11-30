@@ -66,8 +66,9 @@ public class AsFiledHtmlCaptureService
     /// references. Returns <see cref="AsFiledHtmlCaptureResult.None"/> when capture is disabled or
     /// the filing has no displayable supported original. Throws on a malformed envelope — the caller
     /// decides whether that's a swallowed best-effort miss (live ingest) or a counted retry
-    /// (backfill). A per-image download failure is swallowed (the image is skipped), so one bad
-    /// asset never loses the stitched page.
+    /// (backfill). A per-image download failure is swallowed (the image is skipped and the result
+    /// marked <see cref="AsFiledHtmlCaptureResult.ImagesIncomplete"/>), so one bad asset never
+    /// loses the stitched page.
     /// </summary>
     public async Task<AsFiledHtmlCaptureResult> Capture(
         string submissionContent,
@@ -95,15 +96,15 @@ public class AsFiledHtmlCaptureService
         if (bytes.Length > MaxHtmlBytes)
             return AsFiledHtmlCaptureResult.None;
 
-        var images = await DownloadImages(filing, imageFileNames, cancellationToken);
-        return AsFiledHtmlCaptureResult.Built(bytes, images);
+        var (images, incomplete) = await DownloadImages(filing, imageFileNames, cancellationToken);
+        return AsFiledHtmlCaptureResult.Built(bytes, images) with { ImagesIncomplete = incomplete };
     }
 
     // Fetches each referenced image from the filing's EDGAR folder through the shared rate-limited
     // SEC client (compliant UA, retries, request logging). Skips a missing (404 → empty), oversized,
     // or individually-failing image rather than aborting, and stops once the per-document count or
     // total-bytes cap is hit so an image-heavy deck can't run unbounded.
-    private async Task<IReadOnlyList<CapturedImage>> DownloadImages(
+    private async Task<(IReadOnlyList<CapturedImage> Images, bool Incomplete)> DownloadImages(
         FilingData filing,
         IReadOnlyList<string> fileNames,
         CancellationToken cancellationToken
@@ -114,9 +115,10 @@ public class AsFiledHtmlCaptureService
             || string.IsNullOrEmpty(filing.Cik)
             || string.IsNullOrEmpty(filing.AccessionNumber)
         )
-            return [];
+            return ([], false);
 
         var captured = new List<CapturedImage>();
+        var incomplete = false;
         long totalBytes = 0;
 
         foreach (var fileName in fileNames)
@@ -162,6 +164,7 @@ public class AsFiledHtmlCaptureService
                     fileName,
                     filing.AccessionNumber
                 );
+                incomplete = true;
                 continue;
             }
 
@@ -193,7 +196,7 @@ public class AsFiledHtmlCaptureService
             captured.Add(new CapturedImage(fileName, bytes, contentType));
         }
 
-        return captured;
+        return (captured, incomplete);
     }
 
     // The MIME type for a bare image filename. The parser already filtered to these extensions;

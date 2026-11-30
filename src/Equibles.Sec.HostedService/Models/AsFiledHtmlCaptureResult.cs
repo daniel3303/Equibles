@@ -11,6 +11,12 @@ namespace Equibles.Sec.HostedService.Models;
 /// </summary>
 public record AsFiledHtmlCaptureResult(byte[] Html, IReadOnlyList<CapturedImage> Images)
 {
+    /// <summary>
+    /// An image download failed (a 404 or a cap skip does not count), so <see cref="Images"/> is
+    /// missing some of the page's images: the page is stored but left pending for the backfill.
+    /// </summary>
+    public bool ImagesIncomplete { get; init; }
+
     /// <summary>The filing carries no displayable exhibit (or capture is disabled) — nothing to stitch.</summary>
     public static readonly AsFiledHtmlCaptureResult None = new(null, []);
 
