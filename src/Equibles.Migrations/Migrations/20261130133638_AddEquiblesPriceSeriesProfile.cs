@@ -6,11 +6,17 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Equibles.Migrations.Migrations
 {
     /// <inheritdoc />
-    public partial class AddEquiblesPriceSeriesProfileCheckedAt : Migration
+    public partial class AddEquiblesPriceSeriesProfile : Migration
     {
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.AddColumn<double>(
+                name: "MarketCapShareBase",
+                table: "EquiblesPriceSeries",
+                type: "double precision",
+                nullable: true);
+
             migrationBuilder.AddColumn<DateTime>(
                 name: "ProfileCheckedAt",
                 table: "EquiblesPriceSeries",
@@ -21,6 +27,10 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropColumn(
+                name: "MarketCapShareBase",
+                table: "EquiblesPriceSeries");
+
             migrationBuilder.DropColumn(
                 name: "ProfileCheckedAt",
                 table: "EquiblesPriceSeries");

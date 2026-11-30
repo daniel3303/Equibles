@@ -47,9 +47,9 @@ public class EquiblesPriceSyncService : IImporter
     private const int FirstMarketDays = 7;
 
     // What whole-market work is expected to cost against the daily budget: a market file about 14 requests, a whole
-    // history four pages plus its dividends, splits and profile, a corporate-actions read two.
+    // history four pages plus its dividends, splits, profile and valuation, a corporate-actions read two.
     private const int MarketDayCost = 15;
-    private const int FullSyncCost = 7;
+    private const int FullSyncCost = 8;
     private const int ActionsReadCost = 2;
 
     private readonly IEquiblesApiClient _apiClient;
@@ -110,6 +110,12 @@ public class EquiblesPriceSyncService : IImporter
     }
 
     public async Task Import(CancellationToken cancellationToken)
+    {
+        await ImportSeries(cancellationToken);
+        await _seriesRepository.RefreshMarketCaps(cancellationToken);
+    }
+
+    private async Task ImportSeries(CancellationToken cancellationToken)
     {
         if (await Credential(cancellationToken) == null)
         {
@@ -397,7 +403,8 @@ public class EquiblesPriceSyncService : IImporter
         await _seriesRepository.SaveChanges();
     }
 
-    // The account's stock profile files the company under an industry and sector, as Yahoo's did; read about monthly.
+    // The account's stock profile files the company under an industry and sector, and its valuation gives the market
+    // value's share base, as Yahoo's lane did; both are read about monthly.
     private async Task SyncProfileIfDue(
         string credential,
         EquiblesPriceSeries series,
@@ -406,30 +413,57 @@ public class EquiblesPriceSyncService : IImporter
     {
         if (series.ProfileCheckedAt > Now() - FullRefreshInterval)
             return;
-        try
-        {
-            var profile = await _apiClient.GetStockProfile(
-                credential,
-                series.Ticker,
-                cancellationToken
-            );
+        var profile = await ReadUnlessMissing(() =>
+            _apiClient.GetStockProfile(credential, series.Ticker, cancellationToken)
+        );
+        if (profile != null)
             await _classification.Classify(
                 series.Listing,
                 profile.Sector,
                 profile.Industry,
                 cancellationToken
             );
+        var valuation = await ReadUnlessMissing(() =>
+            _apiClient.GetValuation(credential, series.Ticker, cancellationToken)
+        );
+        series.MarketCapShareBase = await ShareBase(series, valuation, cancellationToken);
+        series.ProfileCheckedAt = Now();
+        await _seriesRepository.SaveChanges();
+    }
+
+    // The account answers 404 when it holds no figure at all for the stock, such as a fund's valuation.
+    private static async Task<T> ReadUnlessMissing<T>(Func<Task<T>> read)
+        where T : class
+    {
+        try
+        {
+            return await read();
         }
         catch (EquiblesApiException exception) when (exception.StatusCode == 404)
         {
-            _logger.LogInformation(
-                "Equibles has no profile for {Ticker}: {Message}",
-                series.Ticker,
-                exception.Message
-            );
+            return null;
         }
-        series.ProfileCheckedAt = Now();
-        await _seriesRepository.SaveChanges();
+    }
+
+    // A value that belongs to another of the company's securities stands for no shares of this listing.
+    private async Task<double?> ShareBase(
+        EquiblesPriceSeries series,
+        EquiblesValuation valuation,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            valuation is not { MarketCap: > 0, MarketCapCloseDate: { } closeDate }
+            || valuation.MarketCapWithheldReason == "CapOnAnotherSecurity"
+        )
+            return null;
+        var close = await _priceRepository
+            .GetByListing(series.EquityListingId)
+            .Where(price => price.Date <= closeDate)
+            .OrderByDescending(price => price.Date)
+            .Select(price => (decimal?)price.Close)
+            .FirstOrDefaultAsync(cancellationToken);
+        return close is > 0 ? valuation.MarketCap / (double)close.Value : null;
     }
 
     private async Task ActionsSync(

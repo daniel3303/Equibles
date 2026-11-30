@@ -25,7 +25,11 @@ public class EquiblesPriceSeries
 
     public DateTime? CorporateActionsCheckedAt { get; set; }
 
-    // When the company's industry and sector were last read from the account's stock profile.
+    // When the company's industry, sector and market value were last read from the account.
     public DateTime? ProfileCheckedAt { get; set; }
+
+    // The shares the account's market value stands for: that value divided by the close it was taken at. Each cycle
+    // the listing's company gets this times its latest stored close, so the value moves with the price between reads.
+    public double? MarketCapShareBase { get; set; }
     public DateTime? LastSyncedAt { get; set; }
 }

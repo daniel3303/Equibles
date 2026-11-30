@@ -129,8 +129,8 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         await Import("AAPL");
 
         (await Stored(listing)).Should().HaveCount(history);
-        // Three pages of bars back to Worker:MinSyncDate, then the dividends, the splits and the stock profile.
-        _api.Calls.Should().Be((history + 499) / 500 + 3);
+        // Three pages of bars back to Worker:MinSyncDate, then the dividends, the splits, the profile and the valuation.
+        _api.Calls.Should().Be((history + 499) / 500 + 4);
 
         _api.Bars["AAPL"].Add(FakeEquiblesApi.Bar(Today.AddDays(-1), 150.12345m));
         // The open session: the store keeps only settled ones.
@@ -444,6 +444,38 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         issuer.Industry.Sector.Name.Should().Be("Technology");
     }
 
+    // The account's market value is read about monthly; between reads it moves with each new close, as the shares it
+    // stands for stay the same.
+    [Fact]
+    public async Task The_company_market_value_follows_each_new_close_from_the_account_share_base()
+    {
+        var listing = await SeedListing("AAPL");
+        var bars = FakeEquiblesApi.Weekdays(new DateOnly(2026, 1, 5), Today.AddDays(-2));
+        _api.Bars["AAPL"] = bars;
+        var valuedOn = bars[^3];
+        _api.Valuations["AAPL"] = new EquiblesValuation
+        {
+            MarketCap = 1_000_000 * (double)valuedOn.Close,
+            MarketCapCloseDate = valuedOn.Date,
+        };
+        await Import("AAPL");
+        var marketCap = () =>
+            DbContext
+                .Set<EquitySecurity>()
+                .AsNoTracking()
+                .Where(security => security.Id == listing.EquitySecurityId)
+                .Select(security => security.MarketCapitalization)
+                .SingleAsync();
+
+        (await marketCap()).Should().BeApproximately(1_000_000 * (double)bars[^1].Close, 0.01);
+
+        _api.Bars["AAPL"].Add(FakeEquiblesApi.Bar(Today.AddDays(-1), 250m));
+        await Import("AAPL");
+
+        (await marketCap()).Should().BeApproximately(250_000_000, 0.01);
+        _api.Requested.Count(request => request == "valuation:AAPL").Should().Be(1);
+    }
+
     // A Wednesday noon weeks back, so each session the whole-market tests serve is settled however their clock moves.
     private static readonly DateTimeOffset WednesdayNoon = WeeksBackWednesday();
 
@@ -637,13 +669,13 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
                 .AsNoTracking()
                 .CountAsync(series => series.HistoryFetchedAt != null);
 
-        await ImportWholeMarket(clock, budget: 8);
-        await ImportWholeMarket(clock, budget: 8);
+        await ImportWholeMarket(clock, budget: 9);
+        await ImportWholeMarket(clock, budget: 9);
 
         (await fetched()).Should().Be(1);
 
         clock.Now = WednesdayNoon.AddDays(1);
-        await ImportWholeMarket(clock, budget: 8);
+        await ImportWholeMarket(clock, budget: 9);
 
         (await fetched()).Should().Be(2);
     }

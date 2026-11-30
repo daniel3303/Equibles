@@ -14,8 +14,8 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261130131300_AddEquiblesPriceSeriesProfileCheckedAt")]
-    partial class AddEquiblesPriceSeriesProfileCheckedAt
+    [Migration("20261130133638_AddEquiblesPriceSeriesProfile")]
+    partial class AddEquiblesPriceSeriesProfile
     {
         /// <inheritdoc />
         protected override void BuildTargetModel(ModelBuilder modelBuilder)
@@ -2119,6 +2119,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<DateTime?>("LastSyncedAt")
                         .HasColumnType("timestamp with time zone");
+
+                    b.Property<double?>("MarketCapShareBase")
+                        .HasColumnType("double precision");
 
                     b.Property<DateTime?>("ProfileCheckedAt")
                         .HasColumnType("timestamp with time zone");

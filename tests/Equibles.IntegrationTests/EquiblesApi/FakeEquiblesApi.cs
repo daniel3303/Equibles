@@ -18,6 +18,9 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
 
     public Dictionary<string, EquiblesStockProfile> Profiles { get; } = [];
 
+    // A ticker without one answers 404, as the account does for a stock it holds no figure for.
+    public Dictionary<string, EquiblesValuation> Valuations { get; } = [];
+
     // The price adjustments the account lists per day; the market file is built from Bars.
     public Dictionary<DateOnly, List<EquiblesPriceAdjustment>> Adjustments { get; } = [];
 
@@ -41,6 +44,18 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
         return Task.FromResult(
             Profiles.GetValueOrDefault(ticker) ?? new EquiblesStockProfile { Ticker = ticker }
         );
+    }
+
+    public Task<EquiblesValuation> GetValuation(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    )
+    {
+        Spend($"valuation:{ticker}");
+        return Valuations.TryGetValue(ticker, out var valuation)
+            ? Task.FromResult(valuation)
+            : throw new EquiblesApiException(404, "No valuation figures.");
     }
 
     public Task<EquiblesBulkDay> GetBulkPrices(
