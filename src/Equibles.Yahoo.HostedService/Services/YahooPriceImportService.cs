@@ -3343,6 +3343,92 @@ public class YahooPriceImportService
     }
 
     /// <summary>
+    /// Re-reads the full history of up to <paramref name="batchSize"/> minor-unit venue listings not
+    /// yet attempted whose stored bars carry a dividend adjustment but which hold no dividend, so
+    /// the reconciliation captures the payments refused before <see cref="YahooDividendCapture"/>
+    /// scaled them. Returns the listings attempted; an empty result means the pass is done.
+    /// </summary>
+    public async Task<IReadOnlyList<Guid>> RecaptureMinorUnitDividends(
+        IReadOnlyCollection<Guid> attempted,
+        int batchSize,
+        CancellationToken cancellationToken
+    )
+    {
+        var attemptedIds = attempted.ToList();
+        List<PendingPriceReconciliationSeries> batch;
+        using (var scope = _scopeFactory.CreateScope())
+        {
+            var dividends = scope
+                .ServiceProvider.GetRequiredService<CashDividendRepository>()
+                .GetAll();
+            var prices = scope
+                .ServiceProvider.GetRequiredService<EquityDailyStockPriceRepository>()
+                .GetAll();
+            var rows = await scope
+                .ServiceProvider.GetRequiredService<EquityListingRepository>()
+                .GetAll()
+                .Where(listing =>
+                    listing.Active
+                    && listing.MarketCountryCode != "US"
+                    && listing.QuoteUnitMultiplier != null
+                    && listing.QuoteUnitMultiplier != 1m
+                    && !attemptedIds.Contains(listing.Id)
+                    && !dividends.Any(dividend => dividend.EquityListingId == listing.Id)
+                    && prices.Any(price =>
+                        price.EquityListingId == listing.Id && price.AdjustedClose < price.Close
+                    )
+                )
+                .OrderBy(listing => listing.Id)
+                .Select(listing => new
+                {
+                    listing.Id,
+                    listing.Ticker,
+                    listing.Security.EquityIssuerId,
+                })
+                .Take(batchSize)
+                .ToListAsync(cancellationToken);
+            batch = rows.Select(row => new PendingPriceReconciliationSeries(
+                    row.EquityIssuerId,
+                    row.Ticker,
+                    [],
+                    [],
+                    row.Id
+                ))
+                .ToList();
+        }
+
+        var floor = PriceHistoryFloor();
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        foreach (var series in batch)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await ReconcileStock(series, floor, today, cancellationToken, DateTime.UtcNow);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            // A client timeout is an OperationCanceledException too; it is one listing's failure.
+            catch (Exception ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Dividend re-read for minor-unit listing {Ticker} failed; leaving it for the next pass",
+                    series.ListedTicker
+                );
+            }
+        }
+        if (batch.Count > 0)
+            _logger.LogInformation(
+                "Minor-unit dividend re-read: {Listings} listings re-read",
+                batch.Count
+            );
+        return batch.Select(series => series.EquityListingId).ToList();
+    }
+
+    /// <summary>
     /// Repairs a bounded batch of impossible historical OHLC rows from a fresh authoritative
     /// response. A row with no valid same-basis replacement is removed rather than continuing to
     /// publish data that is known to be impossible. Returns true once the corpus is clean.
@@ -3622,18 +3708,7 @@ public class YahooPriceImportService
         if (chartData.Dividends.Count == 0 || !ReadsDividendEvents(target, chartData))
             return [];
 
-        // Map Yahoo's dividend shape onto the source-neutral capture DTO at the
-        // worker boundary, stamping Yahoo as the source, so the domain manager
-        // stays decoupled from this integration.
-        var captured = chartData
-            .Dividends.Select(d => new CapturedDividend
-            {
-                ExDate = d.Date,
-                AmountPerShare = d.Amount,
-                Currency = chartData.SourceIdentity.Currency,
-                Source = CashDividendSource.Yahoo,
-            })
-            .ToList();
+        var captured = YahooDividendCapture.Map(chartData);
 
         using var scope = _scopeFactory.CreateScope();
         var captureManager = scope.ServiceProvider.GetRequiredService<CashDividendCaptureManager>();
