@@ -4682,11 +4682,6 @@ namespace Equibles.Migrations.Migrations
                         .HasFilter("\"Value\" = 0 AND NOT \"ValuePending\" AND NOT \"ValueUnavailable\" AND \"FiledValue\" IS NOT NULL AND \"FiledValue\" > 0")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
-                    b.HasIndex("EquityIssuerId", "FilingDate")
-                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
-
-                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("EquityIssuerId", "FilingDate"), new[] { "AccessionNumber", "InstitutionalHolderId" });
-
                     b.HasIndex("EquityIssuerId", "ReportDate")
                         .HasDatabaseName("IX_InstitutionalHolding_StockQuarterExposure")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);

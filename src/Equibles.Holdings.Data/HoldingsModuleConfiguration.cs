@@ -110,26 +110,12 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
             .HasFilter("\"FilingType\" = 0 AND \"OptionType\" IS NULL")
             .IsCreatedConcurrently();
 
-        // Covering index for the stock shell's recent-filing badge:
-        // WHERE CommonStockId = @stock AND FilingDate >= @since, followed by
-        // COUNT(DISTINCT AccessionNumber/InstitutionalHolderId). The ReportDate
-        // index above made Postgres read every historical position for a stock and
-        // heap-filter FilingDate; during 13F ingest pressure this exhausted the
-        // portal's 30-second command timeout (#6049). Lead with the exact range
-        // predicate and carry both distinct-count keys so the query stays bounded
-        // to the recent filing window and can run index-only.
-        builder
-            .Entity<InstitutionalHolding>()
-            .HasIndex(h => new { h.EquityIssuerId, h.FilingDate })
-            .IncludeProperties(h => new { h.AccessionNumber, h.InstitutionalHolderId })
-            .IsCreatedConcurrently();
-
-        // The same key, carrying the badge's filters too: the index above leaves FilingType and
-        // ListedTicker on the heap, so a secondary listing's badge (ListedTicker = @ticker) was
-        // served by the unique key instead, whose issuer, FilingType and ListedTicker columns match
-        // that filter, and read every position the listing ever had to keep the recent window; a
-        // primary listing's badge visited the heap for each row of the window. With both columns
-        // here, each badge can read its issuer's recent window index-only.
+        // Covering index for the stock shell's recent-filing badge (EquityIssuerId = @issuer AND
+        // FilingDate >= @since, counting distinct accessions and holders): the range predicate leads,
+        // so the read stays inside the recent filing window instead of every position the stock ever
+        // had, which exhausted the portal's command timeout under 13F ingest (#6049). It carries the
+        // count keys and the badge's filters (FilingType, ListedTicker), so a primary listing's badge
+        // and a secondary one's (ListedTicker = @ticker) both run index-only.
         builder
             .Entity<InstitutionalHolding>()
             .HasIndex(h => new { h.EquityIssuerId, h.FilingDate }, FilingActivityIndex)
