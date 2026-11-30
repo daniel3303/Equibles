@@ -32,7 +32,10 @@ public class EquiblesAccountConnectionManager
     }
 
     public Task<EquiblesAccountConnection> Get(CancellationToken cancellationToken = default) =>
-        _repository.GetAll().OrderBy(connection => connection.UpdatedAt).FirstOrDefaultAsync(cancellationToken);
+        _repository
+            .GetAll()
+            .OrderBy(connection => connection.UpdatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
 
     public async Task<DeviceCodeGrant> StartSignIn(CancellationToken cancellationToken)
     {
@@ -64,12 +67,20 @@ public class EquiblesAccountConnectionManager
         var status = DeviceSignInStatus.Expired;
         if (connection.PendingExpiresAt > DateTime.UtcNow)
         {
-            var poll = await _accountClient.PollSignIn(connection.PendingDeviceCode, cancellationToken);
+            var poll = await _accountClient.PollSignIn(
+                connection.PendingDeviceCode,
+                cancellationToken
+            );
             status = poll.Status;
             if (status == DeviceSignInStatus.Approved)
                 Store(connection, poll.Tokens);
         }
-        if (status is DeviceSignInStatus.Approved or DeviceSignInStatus.Denied or DeviceSignInStatus.Expired)
+        if (
+            status
+            is DeviceSignInStatus.Approved
+                or DeviceSignInStatus.Denied
+                or DeviceSignInStatus.Expired
+        )
         {
             connection.PendingDeviceCode = null;
             connection.PendingUserCode = null;
@@ -96,7 +107,10 @@ public class EquiblesAccountConnectionManager
         var connection = await Get(cancellationToken);
         if (connection is not { IsConnected: true })
             return null;
-        if (connection.AccessToken != null && connection.AccessTokenExpiresAt > DateTime.UtcNow.Add(RefreshMargin))
+        if (
+            connection.AccessToken != null
+            && connection.AccessTokenExpiresAt > DateTime.UtcNow.Add(RefreshMargin)
+        )
             return connection.AccessToken;
 
         var tokens = await _accountClient.Refresh(connection.RefreshToken, cancellationToken);

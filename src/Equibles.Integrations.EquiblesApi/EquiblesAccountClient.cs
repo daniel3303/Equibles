@@ -36,19 +36,27 @@ public class EquiblesAccountClient : IEquiblesAccountClient
         );
         var response = EquiblesApiClient.Parse<TokenEndpointResponse>(body);
         if (!ok || string.IsNullOrEmpty(response?.DeviceCode))
-            throw new EquiblesApiException(400, response?.ErrorDescription ?? "The account server refused to start the sign-in.");
+            throw new EquiblesApiException(
+                400,
+                response?.ErrorDescription ?? "The account server refused to start the sign-in."
+            );
         return new DeviceCodeGrant
         {
             DeviceCode = response.DeviceCode,
             UserCode = response.UserCode,
             VerificationUri = response.VerificationUri,
             VerificationUriComplete = response.VerificationUriComplete ?? response.VerificationUri,
-            ExpiresAt = DateTime.UtcNow.AddSeconds(response.ExpiresIn > 0 ? response.ExpiresIn : 600),
+            ExpiresAt = DateTime.UtcNow.AddSeconds(
+                response.ExpiresIn > 0 ? response.ExpiresIn : 600
+            ),
             IntervalSeconds = response.Interval > 0 ? response.Interval : 5,
         };
     }
 
-    public async Task<DeviceSignInPoll> PollSignIn(string deviceCode, CancellationToken cancellationToken)
+    public async Task<DeviceSignInPoll> PollSignIn(
+        string deviceCode,
+        CancellationToken cancellationToken
+    )
     {
         var (ok, body) = await Post(
             "/connect/token",
@@ -75,7 +83,10 @@ public class EquiblesAccountClient : IEquiblesAccountClient
         );
     }
 
-    public async Task<AccountTokens> Refresh(string refreshToken, CancellationToken cancellationToken)
+    public async Task<AccountTokens> Refresh(
+        string refreshToken,
+        CancellationToken cancellationToken
+    )
     {
         var (ok, body) = await Post(
             "/connect/token",
@@ -93,14 +104,18 @@ public class EquiblesAccountClient : IEquiblesAccountClient
         // invalid_grant is final; anything else (a 5xx) is worth retrying later.
         if (response?.Error == "invalid_grant")
             return null;
-        throw new HttpRequestException($"The account server could not refresh the sign-in: {response?.Error ?? "no answer"}.");
+        throw new HttpRequestException(
+            $"The account server could not refresh the sign-in: {response?.Error ?? "no answer"}."
+        );
     }
 
     private static AccountTokens Tokens(TokenEndpointResponse response) =>
         new()
         {
             AccessToken = response.AccessToken,
-            AccessTokenExpiresAt = DateTime.UtcNow.AddSeconds(response.ExpiresIn > 0 ? response.ExpiresIn : 3600),
+            AccessTokenExpiresAt = DateTime.UtcNow.AddSeconds(
+                response.ExpiresIn > 0 ? response.ExpiresIn : 3600
+            ),
             RefreshToken = response.RefreshToken,
         };
 
@@ -117,8 +132,15 @@ public class EquiblesAccountClient : IEquiblesAccountClient
         request.Headers.UserAgent.ParseAdd(EquiblesApiClient.UserAgent);
         using var response = await _httpClient.SendAsync(request, cancellationToken);
         if ((int)response.StatusCode >= 500)
-            throw new HttpRequestException($"The account server answered {(int)response.StatusCode}.", null, response.StatusCode);
-        return (response.IsSuccessStatusCode, await response.Content.ReadAsStringAsync(cancellationToken));
+            throw new HttpRequestException(
+                $"The account server answered {(int)response.StatusCode}.",
+                null,
+                response.StatusCode
+            );
+        return (
+            response.IsSuccessStatusCode,
+            await response.Content.ReadAsStringAsync(cancellationToken)
+        );
     }
 
     // The device authorization and token endpoint answers (RFC 8628, RFC 6749), in their snake_case wire names.

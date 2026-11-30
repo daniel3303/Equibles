@@ -17,7 +17,8 @@ public class EquiblesApiClient : IEquiblesApiClient
 
     // The API caps offsets, so past the cap a page repeats; no ticker has this many dividends or splits.
     private const int MaxPages = 20;
-    internal const string UserAgent = "Equibles-SelfHosted/1.0 (+https://github.com/daniel3303/Equibles)";
+    internal const string UserAgent =
+        "Equibles-SelfHosted/1.0 (+https://github.com/daniel3303/Equibles)";
 
     private readonly HttpClient _httpClient;
     private readonly EquiblesApiOptions _options;
@@ -50,13 +51,23 @@ public class EquiblesApiClient : IEquiblesApiClient
         string credential,
         string ticker,
         CancellationToken cancellationToken
-    ) => GetAllPages<EquiblesDividend>(credential, $"/v1/stocks/{Uri.EscapeDataString(ticker)}/dividends", cancellationToken);
+    ) =>
+        GetAllPages<EquiblesDividend>(
+            credential,
+            $"/v1/stocks/{Uri.EscapeDataString(ticker)}/dividends",
+            cancellationToken
+        );
 
     public Task<IReadOnlyList<EquiblesSplit>> GetSplits(
         string credential,
         string ticker,
         CancellationToken cancellationToken
-    ) => GetAllPages<EquiblesSplit>(credential, $"/v1/stocks/{Uri.EscapeDataString(ticker)}/splits", cancellationToken);
+    ) =>
+        GetAllPages<EquiblesSplit>(
+            credential,
+            $"/v1/stocks/{Uri.EscapeDataString(ticker)}/splits",
+            cancellationToken
+        );
 
     private async Task<IReadOnlyList<T>> GetAllPages<T>(
         string credential,
@@ -80,7 +91,11 @@ public class EquiblesApiClient : IEquiblesApiClient
         return rows;
     }
 
-    private async Task<T> Get<T>(string credential, string pathAndQuery, CancellationToken cancellationToken)
+    private async Task<T> Get<T>(
+        string credential,
+        string pathAndQuery,
+        CancellationToken cancellationToken
+    )
     {
         using var request = new HttpRequestMessage(
             HttpMethod.Get,
@@ -96,7 +111,11 @@ public class EquiblesApiClient : IEquiblesApiClient
             var status = (int)response.StatusCode;
             // A server-side failure is transient: the worker's error backoff retries it.
             if (status >= 500)
-                throw new HttpRequestException($"Equibles API answered {status}.", null, response.StatusCode);
+                throw new HttpRequestException(
+                    $"Equibles API answered {status}.",
+                    null,
+                    response.StatusCode
+                );
             throw new EquiblesApiException(
                 status,
                 ErrorMessage(body) ?? $"Equibles API answered {status}.",
@@ -116,7 +135,10 @@ public class EquiblesApiClient : IEquiblesApiClient
         }
         catch (JsonException exception)
         {
-            throw new HttpRequestException("Equibles answered something other than JSON.", exception);
+            throw new HttpRequestException(
+                "Equibles answered something other than JSON.",
+                exception
+            );
         }
     }
 
@@ -125,11 +147,25 @@ public class EquiblesApiClient : IEquiblesApiClient
         if (
             Header(response, "X-RateLimit-Limit") is not { } limitText
             || Header(response, "X-RateLimit-Remaining") is not { } remainingText
-            || !int.TryParse(limitText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var limit)
-            || !int.TryParse(remainingText, NumberStyles.Integer, CultureInfo.InvariantCulture, out var remaining)
+            || !int.TryParse(
+                limitText,
+                NumberStyles.Integer,
+                CultureInfo.InvariantCulture,
+                out var limit
+            )
+            || !int.TryParse(
+                remainingText,
+                NumberStyles.Integer,
+                CultureInfo.InvariantCulture,
+                out var remaining
+            )
         )
             return null;
-        return new EquiblesApiQuota(limit, remaining, ResetsAt(response) ?? DateTime.UtcNow.Date.AddDays(1));
+        return new EquiblesApiQuota(
+            limit,
+            remaining,
+            ResetsAt(response) ?? DateTime.UtcNow.Date.AddDays(1)
+        );
     }
 
     private static DateTime? ResetsAt(HttpResponseMessage response) =>
@@ -158,5 +194,6 @@ public class EquiblesApiClient : IEquiblesApiClient
         }
     }
 
-    private static string Day(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+    private static string Day(DateOnly date) =>
+        date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 }

@@ -1,9 +1,9 @@
 using Equibles.Data;
 using Equibles.EquiblesApi.BusinessLogic;
-using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Errors.Repositories;
+using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Messaging.Contracts.Activity;
 using Equibles.Web.Controllers.Abstract;
 using Equibles.Web.FlashMessage.Contracts;
@@ -339,11 +339,13 @@ public class StatusController : BaseController
             databaseConnected && string.IsNullOrEmpty(_equiblesApiOptions.ApiKey)
                 ? await _equiblesAccountConnectionManager.Get()
                 : null;
-        var active = !string.IsNullOrEmpty(_equiblesApiOptions.ApiKey) || connection?.IsConnected == true;
+        var active =
+            !string.IsNullOrEmpty(_equiblesApiOptions.ApiKey) || connection?.IsConnected == true;
         return new WorkerStatus
         {
             Name = "Equibles Price Sync",
-            Description = "Daily OHLCV stock prices, dividends and splits from your Equibles account",
+            Description =
+                "Daily OHLCV stock prices, dividends and splits from your Equibles account",
             Active = active,
             Reason =
                 !string.IsNullOrEmpty(_equiblesApiOptions.ApiKey) ? "Equibles API key configured"

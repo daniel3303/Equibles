@@ -39,8 +39,14 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
             new EquiblesPriceSeriesRepository(DbContext),
             new EquityListingRepository(DbContext),
             new EquityDailyStockPriceRepository(DbContext),
-            new CashDividendCaptureManager(new CashDividendRepository(DbContext), new EquityIssuerRepository(DbContext)),
-            new StockSplitCaptureManager(new StockSplitRepository(DbContext), new EquityIssuerRepository(DbContext)),
+            new CashDividendCaptureManager(
+                new CashDividendRepository(DbContext),
+                new EquityIssuerRepository(DbContext)
+            ),
+            new StockSplitCaptureManager(
+                new StockSplitRepository(DbContext),
+                new EquityIssuerRepository(DbContext)
+            ),
             new CorporateActionPriceReconciliationManager(
                 new StockSplitRepository(DbContext),
                 new CashDividendRepository(DbContext),
@@ -93,24 +99,26 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         // Three pages of bars back to Worker:MinSyncDate, then the dividends and the splits.
         _api.Calls.Should().Be((history + 499) / 500 + 2);
 
-        _api.Bars["AAPL"].Add(
-            new EquiblesDailyBar
-            {
-                Date = Today,
-                Open = 150m,
-                High = 151m,
-                Low = 149m,
-                Close = 150.12345m,
-                AdjustedClose = 150.12345m,
-                Volume = 2_000_000,
-            }
-        );
+        _api.Bars["AAPL"]
+            .Add(
+                new EquiblesDailyBar
+                {
+                    Date = Today,
+                    Open = 150m,
+                    High = 151m,
+                    Low = 149m,
+                    Close = 150.12345m,
+                    AdjustedClose = 150.12345m,
+                    Volume = 2_000_000,
+                }
+            );
         var callsBefore = _api.Calls;
         DbContext.ChangeTracker.Clear();
 
         await Service("AAPL").Import(CancellationToken.None);
 
-        _api.Calls.Should().Be(callsBefore + 1, "the stored history agrees with the account's recent sessions");
+        _api.Calls.Should()
+            .Be(callsBefore + 1, "the stored history agrees with the account's recent sessions");
         var stored = await Stored(listing);
         stored.Should().HaveCount(history + 1);
         stored[^1].Close.Should().Be(150.1235m);
@@ -159,11 +167,19 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
 
         var stored = await Stored(listing);
         stored.Should().HaveCount(bars.Count);
-        stored.First().Close.Should().Be(Math.Round(bars.First().Close / 2, 4, MidpointRounding.AwayFromZero));
-        stored.Single(price => price.Date == splitDate).Close.Should().Be(bars.Single(bar => bar.Date == splitDate).Close);
+        stored
+            .First()
+            .Close.Should()
+            .Be(Math.Round(bars.First().Close / 2, 4, MidpointRounding.AwayFromZero));
+        stored
+            .Single(price => price.Date == splitDate)
+            .Close.Should()
+            .Be(bars.Single(bar => bar.Date == splitDate).Close);
         var split = await DbContext.Set<StockSplit>().AsNoTracking().SingleAsync();
         split.Source.Should().Be(StockSplitSource.EquiblesApi);
-        split.PriceAdjustmentAppliedTime.Should().NotBeNull("the stored closes now carry the split");
+        split
+            .PriceAdjustmentAppliedTime.Should()
+            .NotBeNull("the stored closes now carry the split");
     }
 
     [Fact]

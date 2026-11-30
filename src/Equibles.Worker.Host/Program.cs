@@ -11,6 +11,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
 using Equibles.Data.Extensions;
 using Equibles.DelayedTrades.HostedService.Extensions;
+using Equibles.EquiblesApi.HostedService.Extensions;
 using Equibles.EquityMarkets.HostedService.Configuration;
 using Equibles.EquityMarkets.HostedService.Extensions;
 using Equibles.Errors.Data.Extensions;
@@ -25,6 +26,7 @@ using Equibles.GovernmentContracts.HostedService.Extensions;
 using Equibles.Holdings.Data.Extensions;
 using Equibles.Holdings.HostedService.Extensions;
 using Equibles.InsiderTrading.Data.Extensions;
+using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Media.Data.Extensions;
 using Equibles.Media.HostedService.Extensions;
 using Equibles.Messaging.Extensions;
@@ -36,8 +38,6 @@ using Equibles.Sec.HostedService.Extensions;
 using Equibles.Worker.Extensions;
 using Equibles.Yahoo.Data.Extensions;
 using Equibles.Yahoo.HostedService.Extensions;
-using Equibles.EquiblesApi.HostedService.Extensions;
-using Equibles.Integrations.EquiblesApi.Configuration;
 using Serilog;
 using Serilog.Events;
 
@@ -128,7 +128,9 @@ builder.Services.Configure<Equibles.Fred.HostedService.Configuration.FredScraper
 builder.Services.Configure<Equibles.Integrations.Fred.Configuration.FredOptions>(
     builder.Configuration.GetSection("Fred")
 );
-builder.Services.Configure<EquiblesApiOptions>(builder.Configuration.GetSection(EquiblesApiOptions.SectionName));
+builder.Services.Configure<EquiblesApiOptions>(
+    builder.Configuration.GetSection(EquiblesApiOptions.SectionName)
+);
 builder.Services.Configure<Equibles.EquiblesApi.HostedService.Configuration.EquiblesPriceSyncOptions>(
     builder.Configuration.GetSection(
         Equibles.EquiblesApi.HostedService.Configuration.EquiblesPriceSyncOptions.SectionName
@@ -189,9 +191,12 @@ builder.Services.AddSecWorker();
 builder.Services.AddSecFinancialFactsWorker();
 builder.Services.AddFinraWorker();
 builder.Services.AddFredWorker();
+
 // Prices, dividends and splits come from Yahoo, or with EquiblesApi:Enabled from the install's Equibles account
 // (an API key, or the Status page's Connect button).
-var equiblesApiOptions = builder.Configuration.GetSection(EquiblesApiOptions.SectionName).Get<EquiblesApiOptions>();
+var equiblesApiOptions = builder
+    .Configuration.GetSection(EquiblesApiOptions.SectionName)
+    .Get<EquiblesApiOptions>();
 if (equiblesApiOptions?.Enabled == true)
 {
     builder.Services.AddEquiblesApiPriceWorker();

@@ -32,7 +32,11 @@ internal sealed class StubHttpHandler : HttpMessageHandler
     )
     {
         Requests.Add(request);
-        Bodies.Add(request.Content == null ? null : await request.Content.ReadAsStringAsync(cancellationToken));
+        Bodies.Add(
+            request.Content == null
+                ? null
+                : await request.Content.ReadAsStringAsync(cancellationToken)
+        );
         return _responses.Dequeue()();
     }
 }

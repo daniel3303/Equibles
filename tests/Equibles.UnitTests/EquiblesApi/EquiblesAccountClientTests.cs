@@ -14,7 +14,9 @@ public class EquiblesAccountClientTests
     private EquiblesAccountClient Client() =>
         new(
             new HttpClient(_handler),
-            Options.Create(new EquiblesApiOptions { AccountBaseUrl = "https://account.example.test" })
+            Options.Create(
+                new EquiblesApiOptions { AccountBaseUrl = "https://account.example.test" }
+            )
         );
 
     [Fact]
@@ -32,8 +34,15 @@ public class EquiblesAccountClientTests
         grant.VerificationUriComplete.Should().EndWith("?user_code=ABCD-EFGH");
         grant.IntervalSeconds.Should().Be(5);
         grant.ExpiresAt.Should().BeCloseTo(DateTime.UtcNow.AddMinutes(10), TimeSpan.FromMinutes(1));
-        _handler.Requests.Single().RequestUri!.ToString().Should().Be("https://account.example.test/connect/device");
-        _handler.Bodies.Single().Should().Be("client_id=equibles-self-hosted&scope=api+offline_access");
+        _handler
+            .Requests.Single()
+            .RequestUri!.ToString()
+            .Should()
+            .Be("https://account.example.test/connect/device");
+        _handler
+            .Bodies.Single()
+            .Should()
+            .Be("client_id=equibles-self-hosted&scope=api+offline_access");
     }
 
     [Theory]
@@ -67,7 +76,8 @@ public class EquiblesAccountClientTests
         poll.Status.Should().Be(DeviceSignInStatus.Approved);
         poll.Tokens.AccessToken.Should().Be("at-1");
         poll.Tokens.RefreshToken.Should().Be("rt-1");
-        poll.Tokens.AccessTokenExpiresAt.Should().BeCloseTo(DateTime.UtcNow.AddHours(1), TimeSpan.FromMinutes(1));
+        poll.Tokens.AccessTokenExpiresAt.Should()
+            .BeCloseTo(DateTime.UtcNow.AddHours(1), TimeSpan.FromMinutes(1));
     }
 
     [Fact]
@@ -82,7 +92,10 @@ public class EquiblesAccountClientTests
     [Theory]
     [InlineData(HttpStatusCode.ServiceUnavailable, "")]
     [InlineData(HttpStatusCode.Forbidden, "<html>blocked</html>")]
-    public async Task A_refresh_the_server_could_not_answer_keeps_the_connection(HttpStatusCode status, string body)
+    public async Task A_refresh_the_server_could_not_answer_keeps_the_connection(
+        HttpStatusCode status,
+        string body
+    )
     {
         _handler.Answer(status, body);
 

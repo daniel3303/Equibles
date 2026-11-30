@@ -60,10 +60,13 @@ public class EquiblesAccountController : BaseController
             await _connectionManager.StartSignIn(cancellationToken);
         }
         catch (Exception exception)
-            when (exception is EquiblesApiException or HttpRequestException or TaskCanceledException)
+            when (exception is EquiblesApiException or HttpRequestException or TaskCanceledException
+            )
         {
             Logger.LogWarning(exception, "Equibles account sign-in could not start");
-            _flashMessage.Error($"Could not reach {_options.AccountBaseUrl} to start the sign-in. Try again later.");
+            _flashMessage.Error(
+                $"Could not reach {_options.AccountBaseUrl} to start the sign-in. Try again later."
+            );
         }
         return RedirectToAction(nameof(Index));
     }
@@ -78,7 +81,8 @@ public class EquiblesAccountController : BaseController
         {
             status = await _connectionManager.CompleteSignIn(cancellationToken);
         }
-        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
+        catch (Exception exception)
+            when (exception is HttpRequestException or TaskCanceledException)
         {
             Logger.LogWarning(exception, "Equibles account sign-in poll failed");
             status = DeviceSignInStatus.Pending;
@@ -86,9 +90,13 @@ public class EquiblesAccountController : BaseController
         if (status == DeviceSignInStatus.Denied)
             _flashMessage.Error("The sign-in was denied on your Equibles account.");
         else if (status == DeviceSignInStatus.Expired)
-            _flashMessage.Error("The code expired before it was approved. Connect again for a new one.");
+            _flashMessage.Error(
+                "The code expired before it was approved. Connect again for a new one."
+            );
         else if (status == DeviceSignInStatus.Approved)
-            _flashMessage.Success("Connected. The price sync uses your Equibles account from its next run.");
+            _flashMessage.Success(
+                "Connected. The price sync uses your Equibles account from its next run."
+            );
         return Json(new { status = (status ?? DeviceSignInStatus.Expired).ToString() });
     }
 

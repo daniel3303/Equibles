@@ -25,7 +25,8 @@ public class EquiblesAccountConnectionManagerTests : IDisposable
             new EquiblesApiModuleConfiguration(),
         }
     );
-    private readonly IEquiblesAccountClient _accountClient = Substitute.For<IEquiblesAccountClient>();
+    private readonly IEquiblesAccountClient _accountClient =
+        Substitute.For<IEquiblesAccountClient>();
 
     public void Dispose() => _context.Dispose();
 
@@ -90,7 +91,9 @@ public class EquiblesAccountConnectionManagerTests : IDisposable
 
         status.Should().Be(DeviceSignInStatus.Expired);
         await _accountClient.DidNotReceiveWithAnyArgs().PollSignIn(default, default);
-        (await _context.Set<EquiblesAccountConnection>().SingleAsync()).PendingDeviceCode.Should().BeNull();
+        (await _context.Set<EquiblesAccountConnection>().SingleAsync())
+            .PendingDeviceCode.Should()
+            .BeNull();
     }
 
     [Fact]
@@ -120,7 +123,9 @@ public class EquiblesAccountConnectionManagerTests : IDisposable
 
         token.Should().Be("at-new");
         var connection = await _context.Set<EquiblesAccountConnection>().SingleAsync();
-        connection.RefreshToken.Should().Be("rt-new", "the account server stops honouring the previous one");
+        connection
+            .RefreshToken.Should()
+            .Be("rt-new", "the account server stops honouring the previous one");
     }
 
     [Fact]

@@ -49,11 +49,16 @@ public class EquiblesApiClientTests
         bars[0].Volume.Should().Be(41234567);
         client.LastQuota.Limit.Should().Be(100);
         client.LastQuota.Remaining.Should().Be(97);
-        client.LastQuota.ResetsAt.Should().Be(DateTimeOffset.FromUnixTimeSeconds(1796083200).UtcDateTime);
+        client
+            .LastQuota.ResetsAt.Should()
+            .Be(DateTimeOffset.FromUnixTimeSeconds(1796083200).UtcDateTime);
         var request = _handler.Requests.Single();
-        request.RequestUri!.ToString().Should().Be(
-            "https://api.example.test/v1/stocks/AAPL/prices?startDate=2020-01-01&endDate=2026-11-28&limit=500"
-        );
+        request
+            .RequestUri!.ToString()
+            .Should()
+            .Be(
+                "https://api.example.test/v1/stocks/AAPL/prices?startDate=2020-01-01&endDate=2026-11-28&limit=500"
+            );
         request.Headers.Authorization!.ToString().Should().Be("Bearer eq_key");
         request.Headers.UserAgent.ToString().Should().StartWith("Equibles-SelfHosted/");
     }
@@ -69,8 +74,7 @@ public class EquiblesApiClientTests
             ("X-RateLimit-Reset", "1796083200")
         );
 
-        var call = () =>
-            Client().GetSplits("eq_key", "AAPL", CancellationToken.None);
+        var call = () => Client().GetSplits("eq_key", "AAPL", CancellationToken.None);
 
         var thrown = (await call.Should().ThrowAsync<EquiblesApiException>()).Which;
         thrown.IsQuotaExhausted.Should().BeTrue();
@@ -104,12 +108,14 @@ public class EquiblesApiClientTests
 
         var dividends = await Client().GetDividends("eq_key", "AAPL", CancellationToken.None);
 
-        dividends.Select(dividend => dividend.ExDate)
+        dividends
+            .Select(dividend => dividend.ExDate)
             .Should()
             .Equal(new DateOnly(2026, 11, 10), new DateOnly(2026, 8, 11));
         dividends[0].PaymentDate.Should().Be(new DateOnly(2026, 11, 14));
         dividends[1].PaymentDate.Should().BeNull();
-        _handler.Requests.Select(request => request.RequestUri!.Query)
+        _handler
+            .Requests.Select(request => request.RequestUri!.Query)
             .Should()
             .Equal("?limit=500&offset=0", "?limit=500&offset=500");
     }
