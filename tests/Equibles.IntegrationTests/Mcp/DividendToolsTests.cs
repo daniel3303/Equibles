@@ -228,4 +228,46 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         (await Sut().GetDividendHistory("MC.PA")).Should().Contain("LVMH (XPAR:MC)");
         (await Sut().GetDividendHistory("MC")).Should().NotContain("LVMH");
     }
+
+    // A bare ticker only a listing abroad uses names that MIC:TICKER spelling to retry with.
+    [Fact]
+    public async Task GetDividendHistory_BareTickerListedOnlyAbroad_NamesItsMicTickerSpelling()
+    {
+        EquityIssuer bcp = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BCP",
+            Name: "Banco Comercial Portugues",
+            MarketCountryCode: "PT",
+            MarketIdentifierCode: "XLIS",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m
+        );
+        bcp.Presentation.Listing.IdentitySourceUrl = "https://example.test/cmvm-register";
+        DbContext.Add(bcp);
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetDividendHistory("BCP"))
+            .Should()
+            .StartWith("Stock 'BCP' not found.")
+            .And.Contain("listed as XLIS:BCP");
+
+        // Two current US claimants make the ticker ambiguous, not missing, so no venue is offered for it.
+        DbContext.AddRange(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "BCP",
+                Name: "First US Claimant",
+                Cik: "0000000101",
+                MarketIdentifierCode: "XNYS"
+            ),
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "BCP",
+                Name: "Second US Claimant",
+                Cik: "0000000102",
+                MarketIdentifierCode: "XNAS"
+            )
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetDividendHistory("BCP")).Should().Be("Stock 'BCP' not found.");
+    }
 }
