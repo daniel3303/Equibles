@@ -88,6 +88,31 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task GetTechnicalIndicators_ThePriceUnitNote_NamesTheIndicatorsInPriceUnits()
+    {
+        await Seed(40, i => 100m + i);
+        var sut = Sut();
+
+        var priced = await sut.GetTechnicalIndicators(
+            "AAPL",
+            "rsi(5), sma(5), mom(3), donchian(5)",
+            startDate: Date(0),
+            endDate: Date(40),
+            maxResults: 1
+        );
+        var unpriced = await sut.GetTechnicalIndicators(
+            "AAPL",
+            "rsi(5), cmf(5)",
+            startDate: Date(0),
+            endDate: Date(40),
+            maxResults: 1
+        );
+
+        priced.Should().Contain("_SMA, MOM and DC are in the stock's price units");
+        unpriced.Should().NotContain("price units");
+    }
+
+    [Fact]
     public async Task GetTechnicalIndicators_TheMcpArgument_TakesAListOrOneString()
     {
         await Seed(30, i => 100m + i % 5);
