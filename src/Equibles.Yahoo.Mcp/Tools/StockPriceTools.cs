@@ -145,6 +145,8 @@ public class StockPriceTools
                     .ToListAsync();
 
                 if (records.Count == 0)
+                    McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, listing.Symbol);
+                if (records.Count == 0)
                     return WithHoldNote(
                         $"No price data found for {listing.Symbol} in the specified date range.",
                         holdNote
@@ -310,6 +312,7 @@ public class StockPriceTools
                     );
                     if (listing == null)
                     {
+                        McpAnswerOutcome.Mark(McpAnswerOutcome.UnknownIdentifier, ticker);
                         placeholderByTicker[ticker] = "Not found";
                         continue;
                     }
@@ -1054,6 +1057,8 @@ public class StockPriceTools
             DateOnly.FromDateTime(DateTime.UtcNow)
         );
         if (bars.Count == 0)
+            McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, listing.Symbol);
+        if (bars.Count == 0)
             return $"No price data found for {listing.Symbol} in the specified date range.";
 
         var shown = bars.Skip(Math.Max(0, bars.Count - maxResults)).ToList();
@@ -1151,6 +1156,8 @@ public class StockPriceTools
         var holdNote = ClampToRelease(await GetHold(), ref end);
         var records = await Traded(listing, start, end).OrderBy(p => p.Date).ToListAsync();
 
+        if (records.Count == 0)
+            McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, listing.Symbol);
         if (records.Count == 0)
             return (
                 listing,

@@ -34,7 +34,20 @@ public static class McpToolExecutor
         );
 
     // A venue symbol that reached a US-only reader is not missing; the reader covers US listings only.
-    public static string StockNotFound(string ticker) =>
+    // This is the tool's final answer and marks the call's outcome; StockNotFoundText builds the
+    // same reply for a lookup that still has a fallback to try.
+    public static string StockNotFound(string ticker)
+    {
+        McpAnswerOutcome.Mark(
+            EquityListingSymbol.TryParse(ticker, out _, out _)
+                ? McpAnswerOutcome.OutsideCoverage
+                : McpAnswerOutcome.UnknownIdentifier,
+            ticker
+        );
+        return StockNotFoundText(ticker);
+    }
+
+    public static string StockNotFoundText(string ticker) =>
         EquityListingSymbol.TryParse(ticker, out _, out _)
             ? EquityListingSymbol.UsOnlyNotice(ticker)
             : $"Stock '{ticker}' not found.";

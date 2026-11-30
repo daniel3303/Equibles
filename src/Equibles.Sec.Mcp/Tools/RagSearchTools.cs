@@ -170,6 +170,9 @@ public class RagSearchTools
                     );
                 }
 
+                if (outcome.Chunks.Count == 0)
+                    McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, ticker);
+
                 var context = await _ragManager.BuildContext(
                     outcome.Chunks,
                     includeDocumentIds: true,
@@ -248,7 +251,15 @@ public class RagSearchTools
                     // about the topic" — tell the caller the ID itself is wrong.
                     var document = await _documentRepository.Get(documentId);
                     if (document == null)
+                    {
+                        McpAnswerOutcome.Mark(
+                            McpAnswerOutcome.UnknownIdentifier,
+                            documentId.ToString()
+                        );
                         return $"Document {documentId} not found — obtain a valid document ID from ListFilings.";
+                    }
+
+                    McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, documentId.ToString());
 
                     return $"No matching excerpts found in this document ({document.DocumentType} filed {McpFormat.Invariant(document.ReportingDate, "yyyy-MM-dd")}). Try searchMode 'exact' for literal-term matches.";
                 }
@@ -358,9 +369,12 @@ public class RagSearchTools
                         || parsedType != null
                         || normalizedItemNumber != null;
                     if (!hasFilters)
+                    {
+                        McpAnswerOutcome.Mark(McpAnswerOutcome.NoData, filer);
                         return stock == null
                             ? "No filings are stored."
                             : $"No documents found for ticker {filer}";
+                    }
 
                     var scope = stock == null ? "the market-wide corpus" : filer;
                     var unfiltered = await _secDocumentService.CountDocuments(filer);
@@ -505,13 +519,12 @@ public class RagSearchTools
         if (stock != null)
             return (stock, stock.Presentation.Listing.Ticker, null);
 
-        var notFound = McpToolExecutor.StockNotFound(ticker);
         var (suffixStock, suffixVenue, _) = await _commonStockRepository.ResolveSuffixAfterUsMiss(
             ticker,
-            notFound
+            McpToolExecutor.StockNotFoundText(ticker)
         );
         return suffixVenue == null
-            ? (null, null, notFound)
+            ? (null, null, McpToolExecutor.StockNotFound(ticker))
             : (suffixStock, EquityListingSymbol.Display(suffixVenue), null);
     }
 
