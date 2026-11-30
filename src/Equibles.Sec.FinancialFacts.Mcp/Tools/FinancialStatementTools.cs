@@ -40,6 +40,9 @@ public class FinancialStatementTools
 
     // The document repository is optional: a host without the filings module has no stored
     // earnings release to point at.
+    // Optional: without it, capital expenditures read only the lines the alias names.
+    private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -48,9 +51,11 @@ public class FinancialStatementTools
         ErrorManager errorManager,
         ILogger<FinancialStatementTools> logger,
         DocumentRepository documentRepository = null,
-        ReleaseStatementFigureRepository releaseFigureRepository = null
+        ReleaseStatementFigureRepository releaseFigureRepository = null,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
     )
     {
+        _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _documentRepository = documentRepository;
         _releaseFigureRepository = releaseFigureRepository;
         _financialFactRepository = financialFactRepository;
@@ -381,6 +386,24 @@ public class FinancialStatementTools
                 facts,
                 selectedYear
             );
+        // A line with an anchored stand-in reads as the issuer's whole history folds it, the figure the fact series
+        // shows for the period (AnchoredStandIn).
+        if (_financialConceptAnchorRepository != null)
+            foreach (
+                var standIn in AnchoredStandIns.All.Where(s =>
+                    statementLines.Any(line => s.IsFamily(line.Concepts))
+                )
+            )
+                facts = await AnchoredStandInFacts.ForStatement(
+                    standIn,
+                    knownFacts,
+                    _financialConceptRepository,
+                    _financialConceptAnchorRepository,
+                    stock.Id,
+                    facts,
+                    selectedYear,
+                    balanceSheetDate: balanceSheetDate
+                );
         // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
         // figure the fact series shows for the period (ContinuingOperationsEps).
         if (statementLines.Any(line => ContinuingOperationsEps.IsFamily(line.Concepts)))
@@ -644,6 +667,7 @@ public class FinancialStatementTools
         var grossProfitReplaced = false;
         var depreciationSummed = false;
         var depreciationWithImpairment = false;
+        var standInsShown = new List<AnchoredStandIn>();
         var netIncomeNegated = false;
         var netIncomeWithheld = false;
         DateOnly? earliestFiled = null;
@@ -695,6 +719,9 @@ public class FinancialStatementTools
             depreciationSummed |= summed;
             var withImpairment = DepreciationTotal.IsImpairmentInclusive(fact);
             depreciationWithImpairment |= withImpairment;
+            var anchoredStandIn = AnchoredStandIns.Of(fact);
+            if (anchoredStandIn != null && !standInsShown.Contains(anchoredStandIn))
+                standInsShown.Add(anchoredStandIn);
             // A quarter derived from a negated cumulative figure carries the proven sign too.
             netIncomeNegated |=
                 line.Alias == NetIncomeAlias
@@ -710,6 +737,7 @@ public class FinancialStatementTools
                 replaced ? "Derived"
                 : summed ? "Sum of reported parts"
                 : withImpairment ? "Includes impairment"
+                : anchoredStandIn != null ? anchoredStandIn.Basis
                 : StatementQuarterDerivation.IsDerived(fact) ? "Derived quarter"
                 : "Reported";
             lines.Add(
@@ -728,7 +756,8 @@ public class FinancialStatementTools
                         summed,
                         fact.Form?.DisplayName,
                         fact.FiledDate,
-                        WithImpairment: withImpairment
+                        WithImpairment: withImpairment,
+                        StandInMarker: anchoredStandIn?.Marker
                     )
                 )
             );
@@ -788,6 +817,8 @@ public class FinancialStatementTools
                 DepreciationTotal.ImpairmentNote,
                 "Depreciation & amortization includes impairment where no charge without it is tagged."
             );
+        foreach (var standIn in standInsShown)
+            Note(standIn.Note, standIn.Marker + " marks " + standIn.Describes + ".");
         if (netIncomeNegated)
             Note(
                 OwnersProfitSign.NegatedNote,
