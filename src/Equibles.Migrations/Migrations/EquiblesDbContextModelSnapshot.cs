@@ -2117,6 +2117,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime?>("LastSyncedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("ProfileCheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateTime?>("RestatedAt")
                         .HasColumnType("timestamp with time zone");
 

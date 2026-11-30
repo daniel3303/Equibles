@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
@@ -46,9 +47,9 @@ public class EquiblesPriceSyncService : IImporter
     private const int FirstMarketDays = 7;
 
     // What whole-market work is expected to cost against the daily budget: a market file about 14 requests, a whole
-    // history four pages plus its dividends and splits, a corporate-actions read two.
+    // history four pages plus its dividends, splits and profile, a corporate-actions read two.
     private const int MarketDayCost = 15;
-    private const int FullSyncCost = 6;
+    private const int FullSyncCost = 7;
     private const int ActionsReadCost = 2;
 
     private readonly IEquiblesApiClient _apiClient;
@@ -61,6 +62,7 @@ public class EquiblesPriceSyncService : IImporter
     private readonly CashDividendCaptureManager _dividendCapture;
     private readonly StockSplitCaptureManager _splitCapture;
     private readonly CorporateActionPriceReconciliationManager _reconciliation;
+    private readonly IndustryClassificationManager _classification;
     private readonly EquiblesApiOptions _options;
     private readonly WorkerOptions _workerOptions;
     private readonly ErrorReporter _errorReporter;
@@ -81,6 +83,7 @@ public class EquiblesPriceSyncService : IImporter
         CashDividendCaptureManager dividendCapture,
         StockSplitCaptureManager splitCapture,
         CorporateActionPriceReconciliationManager reconciliation,
+        IndustryClassificationManager classification,
         IOptions<EquiblesApiOptions> options,
         IOptions<WorkerOptions> workerOptions,
         ErrorReporter errorReporter,
@@ -98,6 +101,7 @@ public class EquiblesPriceSyncService : IImporter
         _dividendCapture = dividendCapture;
         _splitCapture = splitCapture;
         _reconciliation = reconciliation;
+        _classification = classification;
         _options = options.Value;
         _workerOptions = workerOptions.Value;
         _errorReporter = errorReporter;
@@ -385,8 +389,46 @@ public class EquiblesPriceSyncService : IImporter
     )
     {
         if (await FetchWholeSeries(credential, series, cancellationToken))
+        {
             await SyncCorporateActions(credential, series, true, cancellationToken);
+            await SyncProfileIfDue(credential, series, cancellationToken);
+        }
         series.LastSyncedAt = Now();
+        await _seriesRepository.SaveChanges();
+    }
+
+    // The account's stock profile files the company under an industry and sector, as Yahoo's did; read about monthly.
+    private async Task SyncProfileIfDue(
+        string credential,
+        EquiblesPriceSeries series,
+        CancellationToken cancellationToken
+    )
+    {
+        if (series.ProfileCheckedAt > Now() - FullRefreshInterval)
+            return;
+        try
+        {
+            var profile = await _apiClient.GetStockProfile(
+                credential,
+                series.Ticker,
+                cancellationToken
+            );
+            await _classification.Classify(
+                series.Listing,
+                profile.Sector,
+                profile.Industry,
+                cancellationToken
+            );
+        }
+        catch (EquiblesApiException exception) when (exception.StatusCode == 404)
+        {
+            _logger.LogInformation(
+                "Equibles has no profile for {Ticker}: {Message}",
+                series.Ticker,
+                exception.Message
+            );
+        }
+        series.ProfileCheckedAt = Now();
         await _seriesRepository.SaveChanges();
     }
 
@@ -727,6 +769,7 @@ public class EquiblesPriceSyncService : IImporter
             || series.CorporateActionsCheckedAt < Now() - CorporateActionsInterval;
         if (fetchedWhole || actionsDue)
             await SyncCorporateActions(credential, series, fetchedWhole, cancellationToken);
+        await SyncProfileIfDue(credential, series, cancellationToken);
 
         series.LastSyncedAt = Now();
         await _seriesRepository.SaveChanges();

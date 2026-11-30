@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
@@ -70,6 +71,11 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
                 new EquityIssuerRepository(DbContext),
                 new CorporateActionPriceReconciliationCursorRepository(DbContext)
             ),
+            new IndustryClassificationManager(
+                new EquityIssuerRepository(DbContext),
+                new IndustryRepository(DbContext),
+                new SectorRepository(DbContext)
+            ),
             Options.Create(options),
             Options.Create(new WorkerOptions { MinSyncDate = new DateTime(2022, 1, 1) }),
             new ErrorReporter(
@@ -123,8 +129,8 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         await Import("AAPL");
 
         (await Stored(listing)).Should().HaveCount(history);
-        // Three pages of bars back to Worker:MinSyncDate, then the dividends and the splits.
-        _api.Calls.Should().Be((history + 499) / 500 + 2);
+        // Three pages of bars back to Worker:MinSyncDate, then the dividends, the splits and the stock profile.
+        _api.Calls.Should().Be((history + 499) / 500 + 3);
 
         _api.Bars["AAPL"].Add(FakeEquiblesApi.Bar(Today.AddDays(-1), 150.12345m));
         // The open session: the store keeps only settled ones.
@@ -409,6 +415,33 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Series(listing))
             .HistoryFetchedAt.Should()
             .BeNull("the next cycle asks for the history again");
+    }
+
+    // Yahoo filed each company under an industry and sector; without it the account's stock profile does, about monthly.
+    [Fact]
+    public async Task A_sync_files_the_company_under_the_industry_the_account_profile_names_once_a_month()
+    {
+        var listing = await SeedListing("AAPL");
+        _api.Bars["AAPL"] = FakeEquiblesApi.Weekdays(new DateOnly(2026, 1, 5), Today.AddDays(-1));
+        _api.Profiles["AAPL"] = new EquiblesStockProfile
+        {
+            Ticker = "AAPL",
+            Sector = "Technology",
+            Industry = "Consumer Electronics",
+        };
+
+        await Import("AAPL");
+        await Import("AAPL");
+
+        _api.Requested.Count(request => request == "profile:AAPL").Should().Be(1);
+        var issuer = await DbContext
+            .Set<EquityIssuer>()
+            .AsNoTracking()
+            .Include(candidate => candidate.Industry)
+                .ThenInclude(industry => industry.Sector)
+            .SingleAsync(candidate => candidate.Id == listing.Security.EquityIssuerId);
+        issuer.Industry.Name.Should().Be("Consumer Electronics");
+        issuer.Industry.Sector.Name.Should().Be("Technology");
     }
 
     // A Wednesday noon weeks back, so each session the whole-market tests serve is settled however their clock moves.

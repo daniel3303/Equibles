@@ -32,6 +32,12 @@ public interface IEquiblesApiClient
         CancellationToken cancellationToken
     );
 
+    Task<EquiblesStockProfile> GetStockProfile(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    );
+
     // Every US listing's bar of one session; needs the Pro plan and costs one request for each 1,000 rows.
     Task<EquiblesBulkDay> GetBulkPrices(
         string credential,

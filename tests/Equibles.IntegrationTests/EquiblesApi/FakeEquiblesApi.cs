@@ -16,6 +16,8 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
     public int Remaining { get; set; } = 1_000;
     public int Calls { get; private set; }
 
+    public Dictionary<string, EquiblesStockProfile> Profiles { get; } = [];
+
     // The price adjustments the account lists per day; the market file is built from Bars.
     public Dictionary<DateOnly, List<EquiblesPriceAdjustment>> Adjustments { get; } = [];
 
@@ -28,6 +30,18 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
     public EquiblesApiQuota LastQuota { get; private set; }
 
     public int RequestsSpent { get; private set; }
+
+    public Task<EquiblesStockProfile> GetStockProfile(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    )
+    {
+        Spend($"profile:{ticker}");
+        return Task.FromResult(
+            Profiles.GetValueOrDefault(ticker) ?? new EquiblesStockProfile { Ticker = ticker }
+        );
+    }
 
     public Task<EquiblesBulkDay> GetBulkPrices(
         string credential,

@@ -24,5 +24,8 @@ public class EquiblesPriceSeries
     public DateTime? RestatedAt { get; set; }
 
     public DateTime? CorporateActionsCheckedAt { get; set; }
+
+    // When the company's industry and sector were last read from the account's stock profile.
+    public DateTime? ProfileCheckedAt { get; set; }
     public DateTime? LastSyncedAt { get; set; }
 }
