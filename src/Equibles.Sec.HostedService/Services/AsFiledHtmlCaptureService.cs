@@ -5,6 +5,7 @@ using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Models;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
@@ -41,16 +42,19 @@ public class AsFiledHtmlCaptureService
     private readonly AsFiledHtmlCaptureOptions _options;
     private readonly ISecEdgarClient _secEdgarClient;
     private readonly ILogger<AsFiledHtmlCaptureService> _logger;
+    private readonly CancellationToken _hostStopping;
 
     public AsFiledHtmlCaptureService(
         IOptions<AsFiledHtmlCaptureOptions> options,
         ISecEdgarClient secEdgarClient,
-        ILogger<AsFiledHtmlCaptureService> logger
+        ILogger<AsFiledHtmlCaptureService> logger,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         _options = options.Value;
         _secEdgarClient = secEdgarClient;
         _logger = logger;
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
     }
 
     /// <summary>The same form scope is used by live ingestion and the original-document backfill.</summary>
@@ -143,6 +147,12 @@ public class AsFiledHtmlCaptureService
                     fileName,
                     cancellationToken
                 );
+            }
+            catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+            {
+                // A host stop fails every remaining download at once; skipping them would store a
+                // page missing its images, stamped current and never captured again.
+                throw;
             }
             catch (Exception ex)
             {
