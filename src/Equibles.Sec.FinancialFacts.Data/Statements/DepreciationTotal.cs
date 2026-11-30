@@ -80,20 +80,32 @@ public static class DepreciationTotal
     ];
 
     /// <summary>
+    /// The two parts the sum adds, depreciation first: a reader that asks whether a filing states
+    /// both reads these, never the lines that include impairment.
+    /// </summary>
+    public static IReadOnlyList<FinancialConceptAliases.ConceptRef> SumPartRefs { get; } =
+    [
+        new(FactTaxonomy.UsGaap, "Depreciation"),
+        new(FactTaxonomy.UsGaap, "AmortizationOfIntangibleAssets"),
+    ];
+
+    /// <summary>The IFRS lines that include impairment, the statement line first.</summary>
+    public static IReadOnlyList<FinancialConceptAliases.ConceptRef> ImpairmentPartRefs { get; } =
+    [
+        .. ImpairmentTags.Select(tag => new FinancialConceptAliases.ConceptRef(
+            FactTaxonomy.IfrsFull,
+            tag
+        )),
+    ];
+
+    /// <summary>
     /// What a stand-in is built from: the two parts summed for a filer without a total, then the
     /// IFRS lines that include impairment. They are not members of the alias, so a reader that
     /// folds nothing never shows depreciation alone, or a charge with impairment, as the whole
     /// charge; a caller loads them beside the alias's own concepts.
     /// </summary>
     public static IReadOnlyList<FinancialConceptAliases.ConceptRef> PartRefs { get; } =
-    [
-        new(FactTaxonomy.UsGaap, "Depreciation"),
-        new(FactTaxonomy.UsGaap, "AmortizationOfIntangibleAssets"),
-        .. ImpairmentTags.Select(tag => new FinancialConceptAliases.ConceptRef(
-            FactTaxonomy.IfrsFull,
-            tag
-        )),
-    ];
+    [.. SumPartRefs, .. ImpairmentPartRefs];
 
     /// <summary>
     /// The ingested concepts the fold tells apart. Several ids can share one role: a respelled
