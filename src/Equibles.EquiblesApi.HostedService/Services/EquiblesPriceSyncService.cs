@@ -48,17 +48,26 @@ public class EquiblesPriceSyncService : IImporter
     // before loses no session.
     private const int FirstMarketDays = 7;
 
-    // What whole-market work is expected to cost against the daily budget: a market file about 14 requests, a whole
-    // history four pages plus its dividends, splits, profile and valuation, a corporate-actions read two.
+    // What whole-market work is expected to cost against the daily budget: a US market file about 14 requests (another
+    // market's one for each 1,000 of its listings, plus one), a whole history four pages plus its dividends, splits,
+    // profile and valuation, a corporate-actions read two.
     private const int MarketDayCost = 15;
     private const int FullSyncCost = 8;
     private const int ActionsReadCost = 2;
+
+    // The stored sessions read again before a market's new ones. A US file is complete by the next morning; another
+    // market's bars can land two days after their session (a Xetra close does), so its last three sessions are read again.
+    private const int UsSessionsReadAgain = 1;
+    private const int VenueSessionsReadAgain = 3;
+
+    private const string UnitedStates = "US";
 
     private readonly IEquiblesApiClient _apiClient;
     private readonly EquiblesAccountConnectionManager _connectionManager;
     private readonly EquiblesPriceSeriesWriter _seriesWriter;
     private readonly EquiblesPriceSeriesRepository _seriesRepository;
     private readonly EquiblesMarketSyncRepository _marketSyncRepository;
+    private readonly EquiblesMarketCursorRepository _marketCursorRepository;
     private readonly EquityListingRepository _listingRepository;
     private readonly EquityDailyStockPriceRepository _priceRepository;
     private readonly CashDividendCaptureManager _dividendCapture;
@@ -80,6 +89,7 @@ public class EquiblesPriceSyncService : IImporter
         EquiblesPriceSeriesWriter seriesWriter,
         EquiblesPriceSeriesRepository seriesRepository,
         EquiblesMarketSyncRepository marketSyncRepository,
+        EquiblesMarketCursorRepository marketCursorRepository,
         EquityListingRepository listingRepository,
         EquityDailyStockPriceRepository priceRepository,
         CashDividendCaptureManager dividendCapture,
@@ -98,6 +108,7 @@ public class EquiblesPriceSyncService : IImporter
         _seriesWriter = seriesWriter;
         _seriesRepository = seriesRepository;
         _marketSyncRepository = marketSyncRepository;
+        _marketCursorRepository = marketCursorRepository;
         _listingRepository = listingRepository;
         _priceRepository = priceRepository;
         _dividendCapture = dividendCapture;
@@ -242,16 +253,51 @@ public class EquiblesPriceSyncService : IImporter
         var credential = await Credential(cancellationToken);
         if (credential == null)
             return true;
-        var watched = await EnsureSeries(null, cancellationToken);
+        var markets = WholeMarkets();
+        var watched = await EnsureSeries(null, cancellationToken, markets);
         var bySymbol = watched.ToDictionary(series => series.Ticker, StringComparer.Ordinal);
         var sync = await MarketSync(cancellationToken);
+        var cursors = await MarketCursors(markets, cancellationToken);
         // The planning list stays detached and each unit of work (a day's adjustments, a market file, a listing) runs in
         // a cleared change tracker: a cycle of thousands of whole fetches would otherwise keep every stored bar tracked.
         _seriesRepository.ClearChangeTracker();
         try
         {
-            await ReadAdjustments(credential, sync, bySymbol, cancellationToken);
-            await ReadMarketDays(credential, sync, bySymbol, cancellationToken);
+            foreach (var cursor in cursors)
+            {
+                var inMarket = watched
+                    .Where(series => series.Listing.MarketCountryCode == cursor.Market)
+                    .ToList();
+                try
+                {
+                    await ReadAdjustments(
+                        credential,
+                        sync,
+                        cursor,
+                        inMarket,
+                        bySymbol,
+                        cancellationToken
+                    );
+                    await ReadMarketDays(
+                        credential,
+                        sync,
+                        cursor,
+                        inMarket.Count,
+                        bySymbol,
+                        cancellationToken
+                    );
+                }
+                // A market the account does not serve leaves the others to sync.
+                catch (EquiblesApiException exception) when (exception.StatusCode is 400 or 404)
+                {
+                    _logger.LogWarning(
+                        "Equibles whole-market sync skips market {Market}: {Message}",
+                        cursor.Market,
+                        exception.Message
+                    );
+                    await SaveSpent(sync);
+                }
+            }
         }
         catch (EquiblesApiException exception) when (exception.StatusCode == 403)
         {
@@ -350,11 +396,13 @@ public class EquiblesPriceSyncService : IImporter
                 && awaitingSplits.Contains(series.EquityListingId)
             )
                 due.Add((series, 1));
+            // A market named for the first time costs a whole history per listing, so its first fetches wait for the
+            // day's US upkeep.
             else if (
                 series.HistoryFetchedAt == null
                 && !(series.LastSyncedAt > now - CorporateActionsInterval)
             )
-                due.Add((series, 2));
+                due.Add((series, series.Listing.MarketCountryCode == UnitedStates ? 2 : 5));
             // A listing the account stopped answering for is tried again a day later, not every cycle.
             else if (
                 series.HistoryFetchedAt < now - FullRefreshInterval
@@ -476,19 +524,21 @@ public class EquiblesPriceSyncService : IImporter
 
     // A series fetched before the end of a day the account lists it as adjusted holds the old basis, so it is flagged
     // for a whole fetch; so is one fetched in the hour after, since an adjustment is dated before its restated prices
-    // commit. Days are read from that of the oldest stored fetch on, so no adjustment after one is missed.
+    // commit. A market's days are read from that of its oldest stored fetch on, so no adjustment after one is missed.
     private async Task ReadAdjustments(
         string credential,
         EquiblesMarketSync sync,
+        EquiblesMarketCursor cursor,
+        IReadOnlyCollection<EquiblesPriceSeries> inMarket,
         IReadOnlyDictionary<string, EquiblesPriceSeries> bySymbol,
         CancellationToken cancellationToken
     )
     {
         var now = Now();
         var day =
-            sync.AdjustmentsReadThrough?.AddDays(1)
+            cursor.AdjustmentsReadThrough?.AddDays(1)
             ?? (
-                bySymbol.Values.Min(series => series.HistoryFetchedAt) is { } oldest
+                inMarket.Min(series => series.HistoryFetchedAt) is { } oldest
                     ? DateOnly.FromDateTime(oldest - AdjustmentsCompleteAfter)
                     : Today()
             );
@@ -497,6 +547,7 @@ public class EquiblesPriceSyncService : IImporter
             var adjustments = await _apiClient.GetPriceAdjustments(
                 credential,
                 day,
+                cursor.Market,
                 cancellationToken
             );
             var restatedBy = Midnight(day.AddDays(1)) + AdjustmentsCompleteAfter;
@@ -510,11 +561,12 @@ public class EquiblesPriceSyncService : IImporter
                 )
                 .ToList();
             await FlagRestated(flagged, cancellationToken);
-            sync.AdjustmentsReadThrough = day;
-            await SaveSpent(sync);
+            cursor.AdjustmentsReadThrough = day;
+            await SaveSpent(sync, cursor);
             _seriesRepository.ClearChangeTracker();
             _logger.LogInformation(
-                "Equibles price adjustments of {Day}: {Count} stocks, {Flagged} stored series to fetch again",
+                "Equibles price adjustments of {Market} on {Day}: {Count} stocks, {Flagged} stored series to fetch again",
+                cursor.Market,
                 day,
                 adjustments.Data.Count,
                 flagged.Count
@@ -523,53 +575,75 @@ public class EquiblesPriceSyncService : IImporter
         }
     }
 
-    // Each complete session after the last stored one comes from the market file. The last stored session is read
+    // Each complete session after the last stored one comes from the market file. The last stored sessions are read
     // again first: a restatement the account has not listed as an adjustment yet (a split held for review) shows as a
-    // stored bar that disagrees, and its series is flagged before a session on the new basis extends it.
+    // stored bar that disagrees, and its series is flagged before a session on the new basis extends it; and a bar that
+    // landed after its session's file was read is added.
     private async Task ReadMarketDays(
         string credential,
         EquiblesMarketSync sync,
+        EquiblesMarketCursor cursor,
+        int listings,
         IReadOnlyDictionary<string, EquiblesPriceSeries> bySymbol,
         CancellationToken cancellationToken
     )
     {
+        var us = cursor.Market == UnitedStates;
+        var cost = us ? MarketDayCost : EquiblesApiClient.BulkCost(listings) + 1;
         var last = LastCompleteSession();
-        if (sync.BarsReadThrough is not { } readThrough)
+        if (cursor.BarsReadThrough is not { } readThrough)
             readThrough = last.AddDays(-FirstMarketDays);
         else if (readThrough < last)
         {
-            if (!Affordable(sync, MarketDayCost))
-                return;
-            await MergeMarketDay(credential, readThrough, bySymbol, cancellationToken);
-            await SaveSpent(sync);
-            _seriesRepository.ClearChangeTracker();
+            foreach (
+                var day in TrailingSessions(
+                    readThrough,
+                    us ? UsSessionsReadAgain : VenueSessionsReadAgain
+                )
+            )
+            {
+                if (!Affordable(sync, cost))
+                    return;
+                await MergeMarketDay(credential, cursor.Market, day, bySymbol, cancellationToken);
+                await SaveSpent(sync, cursor);
+                _seriesRepository.ClearChangeTracker();
+            }
         }
         for (
             var day = NextWeekday(readThrough);
-            day <= last && Affordable(sync, MarketDayCost);
+            day <= last && Affordable(sync, cost);
             day = NextWeekday(day)
         )
         {
-            await MergeMarketDay(credential, day, bySymbol, cancellationToken);
-            sync.BarsReadThrough = day;
-            await SaveSpent(sync);
+            await MergeMarketDay(credential, cursor.Market, day, bySymbol, cancellationToken);
+            cursor.BarsReadThrough = day;
+            await SaveSpent(sync, cursor);
             _seriesRepository.ClearChangeTracker();
         }
     }
 
-    // A series not fetched yet, or flagged for a whole fetch, takes its sessions from that fetch instead.
+    // A series not fetched yet, or flagged for a whole fetch, takes its sessions from that fetch instead. A row in
+    // another currency than its listing trades in is no price of that listing.
     private async Task MergeMarketDay(
         string credential,
+        string market,
         DateOnly day,
         IReadOnlyDictionary<string, EquiblesPriceSeries> bySymbol,
         CancellationToken cancellationToken
     )
     {
-        var file = await _apiClient.GetBulkPrices(credential, day, cancellationToken);
+        var file = await _apiClient.GetBulkPrices(credential, day, market, cancellationToken);
         var mapped = file
-            .Data.Where(bar => bar.Ticker != null && bar.Currency is null or "USD")
+            .Data.Where(bar => bar.Ticker != null)
             .Select(bar => (Bar: bar, Series: bySymbol.GetValueOrDefault(bar.Ticker)))
-            .Where(item => item.Series != null)
+            .Where(item =>
+                item.Series != null
+                && (
+                    item.Series.Listing.MarketCountryCode == UnitedStates
+                        ? item.Bar.Currency is null or "USD"
+                        : item.Bar.Currency == item.Series.Listing.TradingCurrency
+                )
+            )
             .ToList();
         var writable = mapped
             .Where(item => item.Series.HistoryFetchedAt != null && item.Series.RestatedAt == null)
@@ -586,7 +660,8 @@ public class EquiblesPriceSyncService : IImporter
             cancellationToken
         );
         _logger.LogInformation(
-            "Equibles market file of {Day}: {Rows} rows, {Mapped} of this install's listings, {Written} written, {Restated} restated",
+            "Equibles market file of {Market} on {Day}: {Rows} rows, {Mapped} of this install's listings, {Written} written, {Restated} restated",
+            market,
             day,
             file.Data.Count,
             mapped.Count,
@@ -613,6 +688,36 @@ public class EquiblesPriceSyncService : IImporter
             row.RestatedAt = now;
         foreach (var series in flagged)
             series.RestatedAt = now;
+    }
+
+    // The markets the whole-market sync mirrors: the US first, then each country named.
+    private List<string> WholeMarkets() =>
+        _options
+            .WholeMarketCountries.Select(code => code?.Trim().ToUpperInvariant())
+            .Where(code => code is { Length: 2 } && code != UnitedStates)
+            .Distinct()
+            .Prepend(UnitedStates)
+            .ToList();
+
+    private async Task<List<EquiblesMarketCursor>> MarketCursors(
+        IReadOnlyList<string> markets,
+        CancellationToken cancellationToken
+    )
+    {
+        var stored = await _marketCursorRepository
+            .GetAll()
+            .Where(cursor => markets.Contains(cursor.Market))
+            .ToDictionaryAsync(cursor => cursor.Market, cancellationToken);
+        var cursors = markets
+            .Select(market =>
+                stored.GetValueOrDefault(market) ?? new EquiblesMarketCursor { Market = market }
+            )
+            .ToList();
+        _marketCursorRepository.AddRange(
+            cursors.Where(cursor => !stored.ContainsKey(cursor.Market))
+        );
+        await _marketCursorRepository.SaveChanges();
+        return cursors;
     }
 
     private async Task<EquiblesMarketSync> MarketSync(CancellationToken cancellationToken)
@@ -645,14 +750,16 @@ public class EquiblesPriceSyncService : IImporter
             <= _options.WholeMarketDailyRequests;
     }
 
-    // One save carries the spend, the cursors and the series flags, so a crash never advances a cursor without them.
-    // The row is detached after each unit of work clears the tracker, so it is attached again here.
-    private async Task SaveSpent(EquiblesMarketSync sync)
+    // One save carries the spend, the cursor and the series flags, so a crash never advances a cursor without them.
+    // The rows are detached after each unit of work clears the tracker, so they are attached again here.
+    private async Task SaveSpent(EquiblesMarketSync sync, EquiblesMarketCursor cursor = null)
     {
         RollBudgetDay(sync);
         sync.RequestsSpent += _apiClient.RequestsSpent - _countedRequests;
         _countedRequests = _apiClient.RequestsSpent;
         _marketSyncRepository.Update(sync);
+        if (cursor != null)
+            _marketCursorRepository.Update(cursor);
         await _marketSyncRepository.SaveChanges();
     }
 
@@ -665,6 +772,20 @@ public class EquiblesPriceSyncService : IImporter
         while (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
             day = day.AddDays(-1);
         return day;
+    }
+
+    // The given session and the weekdays before it, oldest first.
+    private static List<DateOnly> TrailingSessions(DateOnly newest, int count)
+    {
+        var days = new List<DateOnly> { newest };
+        while (days.Count < count)
+        {
+            var day = days[0];
+            do day = day.AddDays(-1);
+            while (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday);
+            days.Insert(0, day);
+        }
+        return days;
     }
 
     private static DateOnly NextWeekday(DateOnly day)
@@ -732,7 +853,8 @@ public class EquiblesPriceSyncService : IImporter
     // active US listing by its ticker, or an active verified listing on another exchange by MIC:TICKER.
     private async Task<List<EquiblesPriceSeries>> EnsureSeries(
         IReadOnlyCollection<string> tickers,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<string> markets = null
     )
     {
         var usTickers = tickers
@@ -752,7 +874,28 @@ public class EquiblesPriceSyncService : IImporter
             .Select(group => group.Single())
             .ToList();
         if (venueSymbols.Count > 0)
-            unique.AddRange(await VenueListings(venueSymbols, cancellationToken));
+            unique.AddRange(
+                await VerifiedVenueListings(
+                    _listingRepository
+                        .GetAll()
+                        .Where(listing =>
+                            venueSymbols.Contains(
+                                listing.MarketIdentifierCode + ":" + listing.Ticker
+                            )
+                        ),
+                    cancellationToken
+                )
+            );
+        var countries = markets?.Where(market => market != UnitedStates).ToList() ?? [];
+        if (countries.Count > 0)
+            unique.AddRange(
+                await VerifiedVenueListings(
+                    _listingRepository
+                        .GetAll()
+                        .Where(listing => countries.Contains(listing.MarketCountryCode)),
+                    cancellationToken
+                )
+            );
         foreach (
             var ticker in (tickers ?? []).Except(
                 unique.Select(listing => EquityListingSymbol.Display(listing))
@@ -794,18 +937,17 @@ public class EquiblesPriceSyncService : IImporter
         return series;
     }
 
-    private async Task<List<EquityListing>> VenueListings(
-        IReadOnlyCollection<string> symbols,
+    // Active, verified listings outside the US, one per MIC:TICKER symbol the account knows them by.
+    private static async Task<List<EquityListing>> VerifiedVenueListings(
+        IQueryable<EquityListing> candidates,
         CancellationToken cancellationToken
     )
     {
-        var listings = await _listingRepository
-            .GetAll()
+        var listings = await candidates
             .Where(listing =>
                 listing.Active
                 && listing.IdentityState == EquityIdentityState.Verified
-                && listing.MarketCountryCode != "US"
-                && symbols.Contains(listing.MarketIdentifierCode + ":" + listing.Ticker)
+                && listing.MarketCountryCode != UnitedStates
             )
             .Include(listing => listing.Security)
             .ToListAsync(cancellationToken);

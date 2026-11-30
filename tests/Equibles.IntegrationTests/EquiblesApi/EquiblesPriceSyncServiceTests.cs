@@ -57,6 +57,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
             new EquiblesPriceSeriesWriter(new EquityDailyStockPriceRepository(DbContext)),
             new EquiblesPriceSeriesRepository(DbContext),
             new EquiblesMarketSyncRepository(DbContext),
+            new EquiblesMarketCursorRepository(DbContext),
             new EquityListingRepository(DbContext),
             new EquityDailyStockPriceRepository(DbContext),
             new CashDividendCaptureManager(
@@ -779,7 +780,12 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         public override DateTimeOffset GetUtcNow() => Now;
     }
 
-    private async Task ImportWholeMarket(Clock clock, int budget = 20_000, params string[] tickers)
+    private async Task ImportWholeMarket(
+        Clock clock,
+        int budget = 20_000,
+        string[] countries = null,
+        params string[] tickers
+    )
     {
         DbContext.ChangeTracker.Clear();
         await Service(
@@ -789,6 +795,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
                     ApiKey = "eq_test",
                     WholeMarket = true,
                     WholeMarketDailyRequests = budget,
+                    WholeMarketCountries = [.. countries ?? []],
                     Tickers = [.. tickers],
                 },
                 clock
@@ -930,6 +937,168 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Stored(bbb)).Last().Close.Should().Be(160m);
     }
 
+    // A market named beside the US is mirrored as the US is: each listing's history once, then each new session from
+    // that market's daily file, stored in the listing's quotation unit. A row in another currency than the listing
+    // trades in is no price of that listing.
+    [Fact]
+    public async Task A_named_market_is_mirrored_from_its_daily_file()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var aaa = await SeedListing("AAA");
+        var vod = await SeedVenueListing("VOD", "XLON", "GB", "GBP", 0.01m);
+        var bp = await SeedVenueListing("BP", "XLON", "GB", "GBP", 0.01m);
+        _api.Venues["XLON:VOD"] = ("GB", "GBP");
+        _api.Venues["XLON:BP"] = ("GB", "USD");
+        foreach (var symbol in new[] { "AAA", "XLON:VOD", "XLON:BP" })
+            _api.Bars[symbol] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportWholeMarket(clock, countries: ["gb"]);
+        (await Stored(vod)).Last().Date.Should().Be(Tuesday);
+
+        _api.Bars["AAA"].Add(FakeEquiblesApi.Bar(Wednesday, 150m));
+        _api.Bars["XLON:VOD"].Add(FakeEquiblesApi.Bar(Wednesday, 1.0395m));
+        _api.Bars["XLON:BP"].Add(FakeEquiblesApi.Bar(Wednesday, 4.31m));
+        clock.Now = WednesdayNoon.AddDays(1);
+        var before = _api.Requested.Count;
+
+        await ImportWholeMarket(clock, countries: ["GB"]);
+
+        RequestedSince(before)
+            .Should()
+            .Contain([$"adjustments:GB:{Wednesday:yyyy-MM-dd}", $"bulk:GB:{Wednesday:yyyy-MM-dd}"])
+            .And.NotContain(request => request == "XLON:VOD", "no listing's history is read again");
+        (await Stored(aaa)).Last().Close.Should().Be(150m);
+        var newest = (await Stored(vod)).Last();
+        (newest.Date, newest.Close, newest.SourceTicker).Should().Be((Wednesday, 103.95m, "VOD"));
+        (await Stored(bp)).Last().Date.Should().Be(Tuesday);
+        (
+            await DbContext
+                .Set<EquiblesMarketCursor>()
+                .AsNoTracking()
+                .OrderBy(cursor => cursor.Market)
+                .Select(cursor => new { cursor.Market, cursor.BarsReadThrough })
+                .ToListAsync()
+        )
+            .Should()
+            .BeEquivalentTo([
+                new { Market = "GB", BarsReadThrough = (DateOnly?)Wednesday },
+                new { Market = "US", BarsReadThrough = (DateOnly?)Wednesday },
+            ]);
+    }
+
+    // A Xetra close can land two days after its session, after that session's file was read: a market's last sessions
+    // are read again before its new ones, so the late bar is stored.
+    [Fact]
+    public async Task A_bar_that_lands_after_its_market_file_was_read_is_stored()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var sie = await SeedVenueListing("SIE", "XETR", "DE", "EUR", 1m);
+        _api.Venues["XETR:SIE"] = ("DE", "EUR");
+        _api.Bars["XETR:SIE"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportWholeMarket(clock, countries: ["DE"]);
+        clock.Now = WednesdayNoon.AddDays(1);
+        await ImportWholeMarket(clock, countries: ["DE"]);
+        _api.Bars["XETR:SIE"].Add(FakeEquiblesApi.Bar(Wednesday.AddDays(1), 250.3m));
+        clock.Now = WednesdayNoon.AddDays(2);
+        await ImportWholeMarket(clock, countries: ["DE"]);
+        (await Stored(sie))
+            .Select(price => price.Date)
+            .Should()
+            .NotContain(Wednesday, "Wednesday's close has not landed");
+
+        _api.Bars["XETR:SIE"].Add(FakeEquiblesApi.Bar(Wednesday, 252.6m));
+        _api.Bars["XETR:SIE"].Add(FakeEquiblesApi.Bar(Wednesday.AddDays(2), 251.1m));
+        clock.Now = WednesdayNoon.AddDays(5);
+
+        await ImportWholeMarket(clock, countries: ["DE"]);
+
+        (await Stored(sie))
+            .TakeLast(3)
+            .Select(price => (price.Date, price.Close))
+            .Should()
+            .Equal(
+                (Wednesday, 252.6m),
+                (Wednesday.AddDays(1), 250.3m),
+                (Wednesday.AddDays(2), 251.1m)
+            );
+    }
+
+    // The exchange's own trade feed wrote a session the market file is read again for, a tick away from the account's:
+    // the feed's row stays as written and its listing is not fetched whole again.
+    [Fact]
+    public async Task A_session_the_exchange_feed_wrote_survives_its_market_file_read_again()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var mc = await SeedVenueListing("MC", "XPAR", "FR", "EUR", 1m);
+        _api.Venues["XPAR:MC"] = ("FR", "EUR");
+        _api.Bars["XPAR:MC"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportWholeMarket(clock, countries: ["FR"]);
+        var tuesday = await DbContext
+            .Set<EquityDailyStockPrice>()
+            .SingleAsync(price => price.EquityListingId == mc.Id && price.Date == Tuesday);
+        tuesday.SourceTicker = VenuePriceSource.Key("XPAR", "FR0000121014");
+        tuesday.Close += 0.01m;
+        tuesday.AdjustedClose = tuesday.Close;
+        tuesday.Volume = 7;
+        await DbContext.SaveChangesAsync();
+        _api.Bars["XPAR:MC"].Add(FakeEquiblesApi.Bar(Wednesday, 400.95m));
+        clock.Now = WednesdayNoon.AddDays(1);
+
+        await ImportWholeMarket(clock, countries: ["FR"]);
+
+        var kept = await DbContext
+            .Set<EquityDailyStockPrice>()
+            .AsNoTracking()
+            .SingleAsync(price => price.EquityListingId == mc.Id && price.Date == Tuesday);
+        (kept.SourceTicker, kept.Close, kept.Volume)
+            .Should()
+            .Be((tuesday.SourceTicker, tuesday.Close, 7L));
+        (await Series(mc)).RestatedAt.Should().BeNull();
+        (await Stored(mc)).Last().Close.Should().Be(400.95m);
+    }
+
+    // A market the account does not serve is skipped for the cycle; the US and the other markets still sync.
+    [Fact]
+    public async Task A_market_the_account_does_not_serve_leaves_the_us_to_sync()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var aaa = await SeedListing("AAA");
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        _api.UnservedMarkets.Add("ZZ");
+        await ImportWholeMarket(clock, countries: ["ZZ"]);
+
+        _api.Bars["AAA"].Add(FakeEquiblesApi.Bar(Wednesday, 150m));
+        clock.Now = WednesdayNoon.AddDays(1);
+
+        await ImportWholeMarket(clock, countries: ["ZZ"]);
+
+        (await Stored(aaa)).Last().Close.Should().Be(150m);
+    }
+
+    // A market named for the first time costs a whole history per listing, so its first fetches come after the day's US
+    // upkeep, here a US listing's weekly corporate-actions read.
+    [Fact]
+    public async Task A_newly_named_markets_first_fetches_wait_for_the_us_upkeep()
+    {
+        var clock = new Clock(WednesdayNoon);
+        await SeedListing("AAA");
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportWholeMarket(clock);
+
+        await SeedVenueListing("VOD", "XLON", "GB", "GBP", 0.01m);
+        _api.Venues["XLON:VOD"] = ("GB", "GBP");
+        _api.Bars["XLON:VOD"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        clock.Now = WednesdayNoon.AddDays(8);
+        var before = _api.Requested.Count;
+
+        await ImportWholeMarket(clock, countries: ["GB"]);
+
+        var reads = RequestedSince(before)
+            .Where(request => !request.StartsWith("bulk:") && !request.StartsWith("adjustments:"))
+            .ToList();
+        reads.IndexOf("AAA").Should().BeGreaterThanOrEqualTo(0);
+        reads.IndexOf("AAA").Should().BeLessThan(reads.IndexOf("XLON:VOD"));
+    }
+
     // The account's own API and AI assistant use share its daily limit, so a first sync of every listing spreads over
     // days, and a restarted worker keeps the day's count.
     [Fact]
@@ -942,7 +1111,12 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
             _api.Bars[ticker] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
         }
         DbContext.Add(
-            new EquiblesMarketSync { BarsReadThrough = Tuesday, AdjustmentsReadThrough = Wednesday }
+            new EquiblesMarketCursor
+            {
+                Market = "US",
+                BarsReadThrough = Tuesday,
+                AdjustmentsReadThrough = Wednesday,
+            }
         );
         await DbContext.SaveChangesAsync();
         var fetched = () =>

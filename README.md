@@ -146,6 +146,8 @@ The first sync of a ticker reads its history back to `Worker__MinSyncDate`; each
 
 On the Pro plan, `EquiblesApi__WholeMarket=true` mirrors every US listing of the install instead of the named tickers. Each new session comes from the market's daily file; with a re-read of the last stored session that is about 28 requests a day. A stock whose prices your account adjusted for a split or dividend, about 120 on a typical day, is fetched again whole. The first sync reads each listing's history, about 8 requests a listing, so it spreads over a few days: `EquiblesApi__WholeMarketDailyRequests` (default 20,000) caps what the sync spends in a day. On another plan the install keeps syncing its named tickers.
 
+To mirror other markets as well, name their countries: `EquiblesApi__WholeMarketCountries__0=GB`, `EquiblesApi__WholeMarketCountries__1=JP`, and so on. Every verified listing of each country in the install's catalog is then mirrored the same way, in the unit it is quoted in, from that market's daily file (one request a day for each 1,000 listings); its last three sessions are read again each day, since some exchanges' closes land a day or two late. A country's first sync costs about 8 requests a listing (Germany has about 3,600 listings, India about 6,800), and it waits each day until the US listings' upkeep is done.
+
 **Ticker Filtering (optional):**
 
 By default, all tickers are synced. To limit data syncing to specific stocks, set a single ticker list that applies to all scrapers:
