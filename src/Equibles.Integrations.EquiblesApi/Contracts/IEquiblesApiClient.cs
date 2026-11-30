@@ -42,6 +42,20 @@ public interface IEquiblesApiClient
         CancellationToken cancellationToken
     );
 
+    // A retired ticker's dividends and splits, or null when a page of the answer carries no listing notice, so is not
+    // the retired listing's own.
+    Task<IReadOnlyList<EquiblesDividend>> GetRetiredDividends(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    );
+
+    Task<IReadOnlyList<EquiblesSplit>> GetRetiredSplits(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    );
+
     Task<EquiblesStockProfile> GetStockProfile(
         string credential,
         string ticker,

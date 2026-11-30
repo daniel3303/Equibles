@@ -189,6 +189,26 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
         return history;
     }
 
+    public async Task<IReadOnlyList<EquiblesDividend>> GetRetiredDividends(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    )
+    {
+        var dividends = await GetDividends(credential, ticker, cancellationToken);
+        return Notices.ContainsKey(ticker) ? dividends : null;
+    }
+
+    public async Task<IReadOnlyList<EquiblesSplit>> GetRetiredSplits(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    )
+    {
+        var splits = await GetSplits(credential, ticker, cancellationToken);
+        return Notices.ContainsKey(ticker) ? splits : null;
+    }
+
     public Task<IReadOnlyList<EquiblesDividend>> GetDividends(
         string credential,
         string ticker,

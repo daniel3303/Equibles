@@ -89,6 +89,30 @@ public class EquiblesApiClient : IEquiblesApiClient
             cancellationToken
         );
 
+    public Task<IReadOnlyList<EquiblesDividend>> GetRetiredDividends(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    ) =>
+        GetAllPages<EquiblesDividend>(
+            credential,
+            $"/v1/stocks/{Uri.EscapeDataString(ticker)}/dividends",
+            cancellationToken,
+            true
+        );
+
+    public Task<IReadOnlyList<EquiblesSplit>> GetRetiredSplits(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    ) =>
+        GetAllPages<EquiblesSplit>(
+            credential,
+            $"/v1/stocks/{Uri.EscapeDataString(ticker)}/splits",
+            cancellationToken,
+            true
+        );
+
     public Task<EquiblesStockProfile> GetStockProfile(
         string credential,
         string ticker,
@@ -152,10 +176,12 @@ public class EquiblesApiClient : IEquiblesApiClient
     public static int BulkCost(int rows) =>
         Math.Max(1, (rows + BulkRowsPerRequest - 1) / BulkRowsPerRequest);
 
+    // Null when retired is asked and a page is not a retired listing's own (it carries no listing notice).
     private async Task<IReadOnlyList<T>> GetAllPages<T>(
         string credential,
         string path,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool retired = false
     )
     {
         var rows = new List<T>();
@@ -167,6 +193,8 @@ public class EquiblesApiClient : IEquiblesApiClient
                 $"{path}?limit={PageSize}&offset={offset}",
                 cancellationToken
             );
+            if (retired && page.ListingNotice == null)
+                return null;
             rows.AddRange(page.Data);
             if (page.Meta?.HasMore != true || page.Data.Count == 0)
                 break;

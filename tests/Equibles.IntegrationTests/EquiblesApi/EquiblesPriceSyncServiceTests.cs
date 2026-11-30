@@ -1224,6 +1224,36 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Series(listing)).RetiredReadAt.Should().NotBeNull();
     }
 
+    // Another company takes the ticker at the account between the price read and the dividend read: its dividends are
+    // not the retired listing's, so none is written and the read is made again the next day.
+    [Fact]
+    public async Task A_retired_listings_actions_are_written_only_from_its_own_answers()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var listing = await SeedListing("AAA");
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportAt(clock, "AAA");
+        _api.Bars["AAA"].Add(FakeEquiblesApi.Bar(Wednesday, 150m));
+        await Retire(listing, Wednesday);
+        _api.Notices["AAA"] = Delisted("AAA", Wednesday);
+        _api.Dividends["AAA"] =
+        [
+            new EquiblesDividend
+            {
+                ExDate = Wednesday.AddDays(1),
+                AmountPerShare = 9.99m,
+                Currency = "USD",
+            },
+        ];
+        _api.AfterPriceHistory = ticker => _api.Notices.Remove(ticker);
+        clock.Now = WednesdayNoon.AddDays(2);
+
+        await ImportAt(clock, "AAA");
+
+        (await DbContext.Set<CashDividend>().AsNoTracking().CountAsync()).Should().Be(0);
+        (await Series(listing)).RetiredReadAt.Should().BeNull();
+    }
+
     // The account names what became of a retired US ticker only, so a listing elsewhere is not read after it leaves.
     [Fact]
     public async Task A_listing_elsewhere_is_not_read_after_it_leaves_the_directory()

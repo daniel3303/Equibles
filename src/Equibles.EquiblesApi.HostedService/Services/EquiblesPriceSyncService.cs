@@ -1130,18 +1130,18 @@ public class EquiblesPriceSyncService : IImporter
                 ).Restated;
             var fetchedWhole =
                 whole && await FetchWholeSeries(credential, series, cancellationToken, true);
-            if (!whole || fetchedWhole)
-            {
-                await SyncCorporateActions(
+            if (
+                (!whole || fetchedWhole)
+                && await SyncCorporateActions(
                     credential,
                     series,
                     fetchedWhole,
                     cancellationToken,
                     true
-                );
-                if (await HoldsLastSession(series, history.ListingNotice))
-                    series.RetiredReadAt = Now();
-            }
+                )
+                && await HoldsLastSession(series, history.ListingNotice)
+            )
+                series.RetiredReadAt = Now();
         }
         await _seriesRepository.SaveChanges();
     }
@@ -1215,7 +1215,8 @@ public class EquiblesPriceSyncService : IImporter
         return true;
     }
 
-    private async Task SyncCorporateActions(
+    // False when a retired listing's answers were not all its own, so nothing was written.
+    private async Task<bool> SyncCorporateActions(
         string credential,
         EquiblesPriceSeries series,
         bool fetchedWhole,
@@ -1224,9 +1225,16 @@ public class EquiblesPriceSyncService : IImporter
     )
     {
         var listing = series.Listing;
-        var dividends = (
-            await _apiClient.GetDividends(credential, series.Ticker, cancellationToken)
-        )
+        var served = retired
+            ? await _apiClient.GetRetiredDividends(credential, series.Ticker, cancellationToken)
+            : await _apiClient.GetDividends(credential, series.Ticker, cancellationToken);
+        var splits = retired
+            ? await _apiClient.GetRetiredSplits(credential, series.Ticker, cancellationToken)
+            : await _apiClient.GetSplits(credential, series.Ticker, cancellationToken);
+        // A retired listing's actions are written only from answers that are all its own.
+        if (served == null || splits == null)
+            return false;
+        var dividends = served
             .Select(dividend => new CapturedDividend
             {
                 ExDate = dividend.ExDate,
@@ -1237,7 +1245,6 @@ public class EquiblesPriceSyncService : IImporter
                 Source = CashDividendSource.EquiblesApi,
             })
             .ToList();
-        var splits = await _apiClient.GetSplits(credential, series.Ticker, cancellationToken);
         var capturedSplits = splits
             .Select(split => new CapturedSplit
             {
@@ -1299,6 +1306,7 @@ public class EquiblesPriceSyncService : IImporter
             cancellationToken,
             retired
         );
+        return true;
     }
 
     // A captured action counts as applied to stored prices (StockSplitQueries.AppliedEffective, the backtest loader)

@@ -5,6 +5,7 @@ internal class EquiblesPage<T>
 {
     public List<T> Data { get; set; } = [];
     public EquiblesPageMeta Meta { get; set; }
+    public EquiblesListingNotice ListingNotice { get; set; }
 }
 
 internal class EquiblesPageMeta
