@@ -83,8 +83,8 @@ public class DocumentScraper : IDocumentScraper
         _workerOptions = workerOptions.Value;
         _logger = logger;
         _errorReporter = errorReporter;
-        _retryPipeline = BuildRetryPipeline();
         _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
+        _retryPipeline = BuildRetryPipeline();
     }
 
     public async Task<ScrapingResult> ScrapeDocuments(CancellationToken cancellationToken = default)
@@ -1413,7 +1413,13 @@ public class DocumentScraper : IDocumentScraper
             .AddRetry(
                 new RetryStrategyOptions
                 {
-                    ShouldHandle = new PredicateBuilder().Handle<Exception>(),
+                    // Retrying a host stop's cancellation would only hold the stop for the backoff.
+                    ShouldHandle = new PredicateBuilder().Handle<Exception>(exception =>
+                        !(
+                            exception is OperationCanceledException
+                            && _hostStopping.IsCancellationRequested
+                        )
+                    ),
                     BackoffType = DelayBackoffType.Exponential,
                     UseJitter = true,
                     MaxRetryAttempts = maxRetryAttempts,
