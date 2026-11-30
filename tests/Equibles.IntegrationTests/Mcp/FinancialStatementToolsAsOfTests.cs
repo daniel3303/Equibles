@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
@@ -31,6 +32,46 @@ public class FinancialStatementToolsAsOfTests(ParadeDbFixture fixture)
         dated.Should().Contain("1,111,000,000").And.NotContain("2,222,000,000");
         current.Should().Contain("2,222,000,000");
         _ = stock;
+    }
+
+    // A split between the filing and the day asked for moves the EPS, so its note names that day's share basis.
+    // This split names no listing, so the EPS stays as filed and the 'as filed' note carries the day.
+    [Fact]
+    public async Task GetFinancialStatement_AsOf_RestatesPerShareValuesToThatDaysShareBasis()
+    {
+        var stock = await SeedRestatedRevenue();
+        var eps = new FinancialConcept
+        {
+            Id = Guid.NewGuid(),
+            Taxonomy = FactTaxonomy.IfrsFull,
+            Tag = "DilutedEarningsLossPerShare",
+            Label = "Diluted EPS",
+        };
+        DbContext.Set<FinancialConcept>().Add(eps);
+        var dilutedEps = Fact(stock, eps, 4m, new DateOnly(2026, 1, 20), "0001999998-26-000001");
+        dilutedEps.Unit = "EUR/shares";
+        DbContext.Set<FinancialFact>().Add(dilutedEps);
+        DbContext
+            .Set<StockSplit>()
+            .Add(
+                new StockSplit
+                {
+                    EquityIssuerId = stock.Id,
+                    PriceSeriesTicker = "PIT",
+                    EffectiveDate = new DateOnly(2026, 1, 25),
+                    Numerator = 2,
+                    Denominator = 1,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var dated = await Tools()
+            .GetFinancialStatement("PIT", statement: "income", year: 2025, asOf: "2026-02-01");
+
+        dated
+            .Should()
+            .Contain("the share basis of 2026-02-01")
+            .And.NotContain("today's share basis");
     }
 
     [Fact]

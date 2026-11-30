@@ -545,7 +545,8 @@ public class FinancialStatementTools
             splits,
             operatingCostsClaimant,
             derivedOperatingIncomeRounding,
-            ownersProfitSign
+            ownersProfitSign,
+            knownOn
         );
         return (
             table,
@@ -622,7 +623,8 @@ public class FinancialStatementTools
         IReadOnlyList<StockSplit> splits,
         string operatingCostsClaimant,
         decimal derivedOperatingIncomeRounding,
-        OwnersProfitSign.Reading ownersProfitSign = null
+        OwnersProfitSign.Reading ownersProfitSign = null,
+        DateOnly? knownOn = null
     )
     {
         var result = MarkdownTable.Start(
@@ -762,10 +764,13 @@ public class FinancialStatementTools
             );
 
         if (splitAdjusted)
-            Note(FinancialFactSplitAdjustment.Note, FinancialFactSplitAdjustment.CardNote);
+            Note(
+                FinancialFactSplitAdjustment.NoteOn(knownOn),
+                FinancialFactSplitAdjustment.CardNote
+            );
         if (unresolvedBasis)
             Note(
-                FinancialFactSplitAdjustment.UnresolvedNote,
+                FinancialFactSplitAdjustment.UnresolvedNoteOn(knownOn),
                 FinancialFactSplitAdjustment.UnresolvedCardNote
             );
         if (grossProfitReplaced)
