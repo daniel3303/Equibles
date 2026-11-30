@@ -108,6 +108,23 @@ public sealed record AnchoredStandIn(
             .. folded.Where(f => IsStandIn(f) && f.FiscalYear == fiscalYear),
         ];
 
+    /// <summary>
+    /// The period ends where a stand-in in <paramref name="folded"/> is the alias's figure, for a reader that marks
+    /// points by period end: a stand-in's end where no stated figure of the alias ends, so a stated cell is never
+    /// marked. A quarter derived from a year's stand-ins ends on that year's end.
+    /// </summary>
+    public HashSet<DateOnly> AnsweredPeriodEnds(IReadOnlyCollection<FinancialFact> folded)
+    {
+        var statedEnds = folded
+            .Where(f => !IsStandIn(f) && IsConsolidated(f))
+            .Select(f => f.PeriodEnd)
+            .ToHashSet();
+        return folded
+            .Where(f => IsStandIn(f) && !statedEnds.Contains(f.PeriodEnd))
+            .Select(f => f.PeriodEnd)
+            .ToHashSet();
+    }
+
     private bool IsCombined(FinancialFact fact, IReadOnlySet<Guid> combinedConceptIds) =>
         combinedConceptIds.Contains(fact.FinancialConceptId) && IsConsolidated(fact);
 

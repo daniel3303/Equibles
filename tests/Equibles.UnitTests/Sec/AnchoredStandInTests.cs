@@ -269,4 +269,29 @@ public class AnchoredStandInTests
 
         Read(facts).Should().BeEquivalentTo([(2022, 177.6m, true)]);
     }
+
+    // The IFRS line keeps the years property purchases leave empty, but a year-end property purchases state is no
+    // stand-in's, so a reader marking by period end marks only the stand-in's own periods.
+    [Fact]
+    public void AnsweredPeriodEnds_LeavesOutEndsAStatedFigureShares()
+    {
+        var (folded, _) = Capex.Fold(
+            [
+                Year(Combined, 2022, 177.6m),
+                Year(Combined, 2023, 400m),
+                FirstQuarter(Combined, 2023, 80m),
+                FirstQuarter(PropertyPurchases, 2023, 60m),
+                Year(PropertyPurchases, 2024, 150m),
+                Year(Combined, 2024, 500m),
+            ],
+            [],
+            FamilyPriority,
+            CombinedIds
+        );
+
+        Capex
+            .AnsweredPeriodEnds(folded)
+            .Should()
+            .BeEquivalentTo([new DateOnly(2022, 12, 31), new DateOnly(2023, 12, 31)]);
+    }
 }
