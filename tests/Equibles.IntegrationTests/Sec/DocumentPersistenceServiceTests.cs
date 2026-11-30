@@ -7,6 +7,7 @@ using Equibles.Media.BusinessLogic;
 using Equibles.Media.Data;
 using Equibles.Media.Data.Models;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using MassTransit;
@@ -205,5 +206,77 @@ public class DocumentPersistenceServiceTests : IDisposable
         persisted.AsFiledPdfContent.Extension.Should().Be("pdf");
         persisted.AsFiledPdfContent.FileContent.Bytes.Should().Equal(pdf);
         persisted.AsFiledPdfContent.Should().NotBeSameAs(persisted.Content);
+    }
+
+    // An image that failed to download leaves the page pending, so the backfill captures it again.
+    [Theory]
+    [InlineData(true, 0)]
+    [InlineData(false, Document.AsFiledHtmlBuilderVersion)]
+    public async Task UpdateAsFiledHtml_ImagesIncomplete_StoresThePageButLeavesItPending(
+        bool imagesIncomplete,
+        int expectedVersion
+    )
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "TST",
+            Name: "Test Fund",
+            SecondaryTickers: []
+        );
+        var document = new Document
+        {
+            Id = Guid.NewGuid(),
+            EquityIssuerId = stock.Id,
+            DocumentType = DocumentType.EightK,
+            ReportingDate = new DateOnly(2026, 11, 30),
+            AccessionNumber = "0001234567-26-000001",
+        };
+        _dbContext.AddRange(stock, document);
+        await _dbContext.SaveChangesAsync();
+        var fileManager = Substitute.For<IFileManager>();
+        fileManager
+            .SaveInternalFile(
+                Arg.Any<byte[]>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string>()
+            )
+            .Returns(call =>
+            {
+                // The real file manager adds the file it saves to the same unit of work.
+                var file = new File
+                {
+                    Name = call.ArgAt<string>(1),
+                    Extension = call.ArgAt<string>(2),
+                    ContentType = call.ArgAt<string>(3),
+                    FileContent = new FileContent { Bytes = call.ArgAt<byte[]>(0) },
+                };
+                _dbContext.Add(file);
+                return file;
+            });
+        var sut = new DocumentPersistenceService(
+            new DocumentRepository(_dbContext),
+            new ChunkRepository(_dbContext),
+            fileManager,
+            new DocumentImageService(
+                new DocumentImageRepository(_dbContext),
+                new Equibles.Media.Repositories.FileRepository(_dbContext),
+                Substitute.For<IBufferedFileWriter>()
+            ),
+            Substitute.For<IBus>()
+        );
+
+        await sut.UpdateAsFiledHtml(
+            document,
+            AsFiledHtmlCaptureResult.Built("<html></html>"u8.ToArray(), []) with
+            {
+                ImagesIncomplete = imagesIncomplete,
+            }
+        );
+
+        var persisted = await _dbContext.Set<Document>().AsNoTracking().SingleAsync();
+        persisted.AsFiledHtmlContentId.Should().NotBeNull();
+        persisted.AsFiledHtmlVersion.Should().Be(expectedVersion);
     }
 }

@@ -29,16 +29,47 @@ public static class FundReportCoverPeriod
         @"(?:\d{1,2}/\d{1,2}/(?:\d{4}|\d{2})(?!\d)|(?:January|February|March|April|May|June|July|August|September"
         + @"|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?\s+\d{1,2},?[^\S\r\n]+\d{4})";
 
-    // The statement directly after the label: one day, a range ending in the period, or the periods of several series
-    // filed together, whose latest is the filing's period as EDGAR states it. Markdown punctuation (a table cell, bold,
-    // a colon or a line break) may separate it from the label.
+    // One day, a range ending in the period, or the periods of several series filed together, whose latest is the
+    // filing's period as EDGAR states it.
+    private const string Days =
+        @"(?<day>"
+        + Day
+        + @")(?:[\s*_]*(?:through|thru|to|and|&|,|[\-‐-—])[\s*_]*(?<day>"
+        + Day
+        + @"))*";
+
+    // The statement directly after the label. Markdown punctuation (a table cell, bold, a colon or a line break) may
+    // separate it from the label.
     private static readonly Regex Statement = new(
-        @"\G[\s:|*_]*(?<day>"
-            + Day
-            + @")(?:[\s*_]*(?:through|thru|to|and|&|,|[\-‐-—])[\s*_]*(?<day>"
-            + Day
-            + @"))*",
+        @"\G[\s:|*_]*" + Days,
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
+    );
+
+    // Some covers print each value above its caption, as a paper form does ("March 31, 2023" over "Date of Reporting
+    // Period"). A cover whose values follow their labels looks the same at that caption, with its fiscal year end on the
+    // line above, so the line above counts only when the cover proves its layout: the reporting period caption stands
+    // alone with no colon awaiting a value, the date alone sits above it, and above that the fiscal year end caption
+    // stands under its own value ("March 31" over "Date of Fiscal Year End").
+    private static readonly Regex DatesAlone = new(
+        @"^[\s|*_#]*" + Days + @"[\s|*_]*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
+    );
+
+    private static readonly Regex FiscalYearEndCaption = new(
+        @"^[\s|*_#]*date\s+of\s+fiscal\s+year\s+end[\s|*_]*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
+    );
+
+    private static readonly Regex FiscalYearEndAlone = new(
+        @"^[\s|*_#]*(?:\d{1,2}/\d{1,2}(?:/(?:\d{4}|\d{2}))?|(?:January|February|March|April|May|June|July|August"
+            + @"|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)\.?\s+\d{1,2}"
+            + @"(?:,?\s+\d{4})?)[\s|*_]*$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
+    );
+
+    private static readonly Regex CaptionMarkup = new(
+        @"^[\s|*_#]*$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled
     );
 
     private static readonly Regex Numeric = new(
@@ -83,6 +114,8 @@ public static class FundReportCoverPeriod
 
         var statement = Statement.Match(cover, label.Index + label.Length);
         if (!statement.Success)
+            statement = ValueAbove(cover, label);
+        if (!statement.Success)
             return null;
 
         var days = statement
@@ -93,6 +126,33 @@ public static class FundReportCoverPeriod
             return null;
         var period = days.Max()!.Value;
         return period <= filedOn ? period : null;
+    }
+
+    private static Match ValueAbove(string cover, Match label)
+    {
+        var labelEnd = label.Index + label.Length;
+        var lineStart = cover.LastIndexOf('\n', Math.Max(label.Index - 1, 0)) + 1;
+        var lineEnd = cover.IndexOf('\n', labelEnd);
+        if (lineEnd < 0)
+            lineEnd = cover.Length;
+        if (
+            !CaptionMarkup.IsMatch(cover[lineStart..label.Index])
+            || !CaptionMarkup.IsMatch(cover[labelEnd..lineEnd])
+        )
+            return Match.Empty;
+
+        var above = cover[..lineStart]
+            .Split('\n')
+            .Where(line => !string.IsNullOrWhiteSpace(line))
+            .TakeLast(3)
+            .ToList();
+        if (
+            above.Count < 3
+            || !FiscalYearEndAlone.IsMatch(above[0])
+            || !FiscalYearEndCaption.IsMatch(above[1])
+        )
+            return Match.Empty;
+        return DatesAlone.Match(above[2]);
     }
 
     private static DateOnly? Parse(string value)

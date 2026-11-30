@@ -59,6 +59,42 @@ public class FundReportCoverPeriodTests
         FundReportCoverPeriod.Read(cover, Filed).Should().Be(DateOnly.Parse(period));
     }
 
+    // Covers that print each value above its caption, as the paper form does.
+    [Theory]
+    // The cover's last caption, before the report (0001193125-23-152993).
+    [InlineData(
+        "(Registrant’s Telephone Number)\n\nMarch 31\n\nDate of Fiscal Year End\n\nMarch 31, 2023\n\nDate of Reporting Period\n\n***\n\n| Item 1. | Reports to Stockholders |",
+        "2023-03-31"
+    )]
+    // An amendment's explanatory note under the caption (0001193125-22-253915).
+    [InlineData(
+        "(Registrant’s Telephone Number)\n\nDecember 31\n\nDate of Fiscal Year End\n\nJune 30, 2022\n\nDate of Reporting Period\n\nExplanatory Note:\n\nThis Form\n\nN-CSR/A",
+        "2022-06-30"
+    )]
+    public void Read_ValueAboveItsCaption_IsThePeriod(string cover, string period)
+    {
+        FundReportCoverPeriod.Read(cover, Filed).Should().Be(DateOnly.Parse(period));
+    }
+
+    // A cover whose values follow their labels has its fiscal year end on the line above the reporting period caption;
+    // that date never stands in for a period the cover states some other way, or not at all.
+    [Theory]
+    [InlineData(
+        "Date of fiscal year end\n\nDecember 31, 2022\n\nDate of reporting period\n\nJune 30\n\nForm N-CSR is to be used"
+    )]
+    [InlineData(
+        "Date of fiscal year end\n\nDecember 31, 2022\n\nDate of reporting period\n\nSix months ended June 30, 2022\n\nItem 1."
+    )]
+    [InlineData(
+        "| Date of fiscal year end |\n| --- |\n| December 31, 2022 |\n\n| Date of reporting period |\n| --- |\n| June 30, 2022 |"
+    )]
+    [InlineData("Date of fiscal year end\n\nDecember 31, 2022\n\nDate of reporting period\n\n***")]
+    [InlineData("Date of fiscal year end\n\nDecember 31, 2022\n\nDate of reporting period:\n\n***")]
+    public void Read_ValuesAfterTheirLabels_NeverTakeTheFiscalYearEnd(string cover)
+    {
+        FundReportCoverPeriod.Read(cover, Filed).Should().BeNull();
+    }
+
     // The label states no full date, so the next date in the report, or a year opening the next paragraph, never
     // completes it.
     [Theory]
@@ -66,6 +102,10 @@ public class FundReportCoverPeriodTests
         "Date of fiscal year end: December 31\n\nDate of reporting period: December 31\n\nAnnual Report June 30, 2022"
     )]
     [InlineData("Date of reporting period: December 31\n\n2022 Annual Report")]
+    // A range with no year (0001387131-23-001433).
+    [InlineData(
+        "### Date of fiscal year end: November 30\n\n### Date of reporting period: December 1 – November 30\n\n## ITEM 1. REPORT TO STOCKHOLDERS."
+    )]
     public void Read_LabelWithoutAFullDate_IsNull(string cover)
     {
         FundReportCoverPeriod.Read(cover, Filed).Should().BeNull();
