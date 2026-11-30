@@ -84,7 +84,7 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
         // Newest bar: closes 135..139 average 137, a close at the top of a rising range reads 100 on the
         // stochastic, and OBV adds 1,000 shares on each of the 39 up days after its zero anchor.
         rows[0].Should().Be($"| {Date(39)} | 139.00 | 137.00 | 100.00 | 100.00 | 39,000 |");
-        result.Should().Contain($"OBV is anchored at 0 on {Date(0)}");
+        result.Should().Contain($"OBV is a running total counted from {Date(0)}");
     }
 
     [Fact]

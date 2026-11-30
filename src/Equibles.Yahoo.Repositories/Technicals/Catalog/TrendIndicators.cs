@@ -88,6 +88,114 @@ internal static class TrendIndicators
         },
         new()
         {
+            Id = "dema",
+            Name = "Double exponential moving average (DEMA)",
+            ShortName = "DEMA",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "Twice the EMA minus the EMA of that EMA, which follows the close with less lag than the EMA.",
+            Aliases = ["doubleema", "doubleexponentialmovingaverage"],
+            Parameters = [Period(20, 200)],
+            Outputs = [new("value", "DEMA", TechnicalIndicatorUnit.Price, null, Overlay: true)],
+            // Recursive: two EMAs in a chain, each five periods past its seed.
+            WarmupBars = args => Whole(args[0]) * 10,
+            ReadsBack = _ => null,
+            Compute = (bars, args) => [MovingAverageFormulas.Dema(bars.Closes, Whole(args[0]))],
+        },
+        new()
+        {
+            Id = "tema",
+            Name = "Triple exponential moving average (TEMA)",
+            ShortName = "TEMA",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "Three EMAs in a chain combined to cancel most of their lag, so it turns with the close.",
+            Aliases = ["tripleema", "tripleexponentialmovingaverage"],
+            Parameters = [Period(20, 130)],
+            Outputs = [new("value", "TEMA", TechnicalIndicatorUnit.Price, null, Overlay: true)],
+            WarmupBars = args => Whole(args[0]) * 15,
+            ReadsBack = _ => null,
+            Compute = (bars, args) => [MovingAverageFormulas.Tema(bars.Closes, Whole(args[0]))],
+        },
+        new()
+        {
+            Id = "trima",
+            Name = "Triangular moving average (TRIMA)",
+            ShortName = "TRIMA",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "A simple average of simple averages, weighted toward the middle of the window, so it is smoother and slower than the SMA.",
+            Aliases = ["tma", "triangular", "triangularmovingaverage"],
+            Parameters = [Period(20, 400)],
+            Outputs = [new("value", "TRIMA", TechnicalIndicatorUnit.Price, null, Overlay: true)],
+            WarmupBars = args => Whole(args[0]) - 1,
+            ReadsBack = args => Whole(args[0]),
+            Compute = (bars, args) => [MovingAverageFormulas.Trima(bars.Closes, Whole(args[0]))],
+        },
+        new()
+        {
+            Id = "kama",
+            Name = "Kaufman adaptive moving average (KAMA)",
+            ShortName = "KAMA",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "An average that speeds up when the price trends cleanly and slows down in choppy trading; a flat KAMA reads as noise.",
+            Aliases = ["kaufman", "kaufmanadaptivemovingaverage"],
+            Parameters =
+            [
+                new("period", "Days in the efficiency ratio.", 10, 2, 50),
+                // The constant is squared, so a slow fast speed leaves it near the slow one even in a clean trend and its
+                // start never fades within any warm-up; past 3 the first rows moved with the start date.
+                new("fastPeriod", "The EMA period it moves at in a clean trend.", 2, 1, 3),
+                new("slowPeriod", "The EMA period it moves at in noise.", 30, 2, 100),
+            ],
+            Outputs = [new("value", "KAMA", TechnicalIndicatorUnit.Price, null, Overlay: true)],
+            // Recursive at a speed the market sets: in noise it moves near the slow EMA's speed squared, and a longer
+            // efficiency window reads noisy prices as less efficient, so it gets ten slow periods and forty windows.
+            WarmupBars = args =>
+                Math.Max(PathWarmupBars, Math.Max(Whole(args[2]) * 10, Whole(args[0]) * 40)),
+            ReadsBack = _ => null,
+            Validate = args =>
+                args[1] < args[2] ? null : "kama fastPeriod must be below slowPeriod.",
+            Compute = (bars, args) =>
+                [
+                    MovingAverageFormulas.Kama(
+                        bars.Closes,
+                        Whole(args[0]),
+                        Whole(args[1]),
+                        Whole(args[2])
+                    ),
+                ],
+        },
+        new()
+        {
+            Id = "t3",
+            Name = "Tillson T3 moving average",
+            ShortName = "T3",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "Six EMAs in a chain blended into a smooth line that stays close to price; its slope reads as the trend.",
+            Aliases = ["tillson", "tillsont3"],
+            Parameters =
+            [
+                Period(5, 65),
+                new(
+                    "volumeFactor",
+                    "How much smoothing, from 0 to 1.",
+                    0.7m,
+                    0,
+                    1,
+                    WholeNumber: false
+                ),
+            ],
+            Outputs = [new("value", "T3", TechnicalIndicatorUnit.Price, null, Overlay: true)],
+            WarmupBars = args => Whole(args[0]) * 30,
+            ReadsBack = _ => null,
+            Compute = (bars, args) =>
+                [MovingAverageFormulas.T3(bars.Closes, Whole(args[0]), args[1])],
+        },
+        new()
+        {
             Id = "macd",
             Name = "Moving average convergence divergence (MACD)",
             ShortName = "MACD",
@@ -113,7 +221,13 @@ internal static class TrendIndicators
                     Plot: TechnicalIndicatorPlot.Histogram
                 ),
             ],
-            WarmupBars = args => (Whole(args[1]) + Whole(args[2])) * 5,
+            // Recursive: it prints four decimals of a difference, so ten slow periods and five signal periods; five slow
+            // periods still moved the fourth decimal on a high-priced stock.
+            WarmupBars = args =>
+                Math.Min(
+                    TechnicalIndicatorCatalog.MaxWarmupBars,
+                    Whole(args[1]) * 10 + Whole(args[2]) * 5
+                ),
             ReadsBack = _ => null,
             Validate = args =>
                 args[0] < args[1] ? null : "macd fastPeriod must be below slowPeriod.",
@@ -127,6 +241,76 @@ internal static class TrendIndicators
                 );
                 return [line, signal, histogram];
             },
+        },
+        new()
+        {
+            Id = "ppo",
+            Name = "Percentage price oscillator (PPO)",
+            ShortName = "PPO",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "MACD as a percent of the slow EMA, so stocks at any price compare; the line crossing above its signal reads as rising momentum.",
+            Aliases = ["percentagepriceoscillator"],
+            Parameters =
+            [
+                new("fastPeriod", "Days in the fast EMA.", 12, 2, 100),
+                new("slowPeriod", "Days in the slow EMA.", 26, 3, 200),
+                new("signalPeriod", "Days in the signal line's EMA of the PPO line.", 9, 2, 100),
+            ],
+            Outputs =
+            [
+                new("line", "Line", TechnicalIndicatorUnit.Ratio, 4, ReferenceLevels: ZeroLine),
+                new("signal", "Signal", TechnicalIndicatorUnit.Ratio, 4),
+                new(
+                    "histogram",
+                    "Histogram",
+                    TechnicalIndicatorUnit.Ratio,
+                    4,
+                    Plot: TechnicalIndicatorPlot.Histogram
+                ),
+            ],
+            // As MACD's.
+            WarmupBars = args =>
+                Math.Min(
+                    TechnicalIndicatorCatalog.MaxWarmupBars,
+                    Whole(args[1]) * 10 + Whole(args[2]) * 5
+                ),
+            ReadsBack = _ => null,
+            Validate = args =>
+                args[0] < args[1] ? null : "ppo fastPeriod must be below slowPeriod.",
+            Compute = (bars, args) =>
+                PriceOscillatorFormulas.Ppo(
+                    bars.Closes,
+                    Whole(args[0]),
+                    Whole(args[1]),
+                    Whole(args[2])
+                ),
+        },
+        new()
+        {
+            Id = "apo",
+            Name = "Absolute price oscillator (APO)",
+            ShortName = "APO",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "The fast EMA minus the slow EMA in price units, the MACD line for any two periods; above 0 reads as an uptrend.",
+            Aliases = ["absolutepriceoscillator"],
+            Parameters =
+            [
+                new("fastPeriod", "Days in the fast EMA.", 12, 2, 100),
+                new("slowPeriod", "Days in the slow EMA.", 26, 3, 200),
+            ],
+            Outputs =
+            [
+                new("value", "APO", TechnicalIndicatorUnit.Price, 4, ReferenceLevels: ZeroLine),
+            ],
+            // Recursive: it prints four decimals of a difference, so the slow EMA's seed gets ten periods to fade.
+            WarmupBars = args => Whole(args[1]) * 10,
+            ReadsBack = _ => null,
+            Validate = args =>
+                args[0] < args[1] ? null : "apo fastPeriod must be below slowPeriod.",
+            Compute = (bars, args) =>
+                [PriceOscillatorFormulas.Apo(bars.Closes, Whole(args[0]), Whole(args[1]))],
         },
         new()
         {
@@ -151,8 +335,9 @@ internal static class TrendIndicators
                 new("minusDi", "-DI", TechnicalIndicatorUnit.Index, 2, ReferenceLevels: TrendLine),
                 new("adx", "ADX", TechnicalIndicatorUnit.Index, 2, ReferenceLevels: TrendLine),
             ],
-            // Recursive (Wilder, twice): ten periods leave the seeds' weight near a hundred-thousandth.
-            WarmupBars = args => Whole(args[0]) * 10,
+            // Recursive (Wilder, twice): ten periods left the seeds' weight near a hundred-thousandth, which still moved
+            // the second decimal; twenty leave it below a billionth.
+            WarmupBars = args => Whole(args[0]) * 20,
             ReadsBack = _ => null,
             Compute = (bars, args) => DirectionalFormulas.Adx(bars, Whole(args[0])),
         },

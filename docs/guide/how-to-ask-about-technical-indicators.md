@@ -1,6 +1,6 @@
 # Ask your AI assistant for technical indicators
 
-Equibles computes technical indicators on demand from a stock's daily price history and exposes them through the MCP server, so you can ask your AI assistant for any of 28 indicators as numbers: moving averages (simple, exponential, weighted, Hull, volume-weighted), MACD, ADX, Aroon, the Ichimoku Cloud, Parabolic SAR, Supertrend, RSI, the Stochastic Oscillator and Stochastic RSI, Williams %R, CCI, momentum, rate of change, the Awesome and Ultimate oscillators, Bull Bear Power, Bollinger Bands, Keltner and Donchian channels, Average True Range, On-Balance Volume, Money Flow Index and Chaikin Money Flow. The web portal draws indicators on the stock's price chart (see [Explore a company's data on the web portal](tutorial-explore-stock.md)), while the assistant returns the computed values for a window you choose.
+Equibles computes technical indicators on demand from a stock's daily price history and exposes them through the MCP server, so you can ask your AI assistant for any of 48 indicators as numbers: moving averages (simple, exponential, weighted, Hull, volume-weighted, double and triple exponential, triangular, Kaufman adaptive, Tillson T3), MACD, the percentage and absolute price oscillators, ADX, Aroon, the Ichimoku Cloud, Parabolic SAR, Supertrend, RSI, Connors RSI, the Stochastic Oscillator and Stochastic RSI, Williams %R, CCI, the Chande momentum oscillator, momentum, rate of change, TRIX, Know Sure Thing, the Coppock curve, the detrended price oscillator, the Awesome and Ultimate oscillators, Bull Bear Power, balance of power, Bollinger Bands, Keltner and Donchian channels, Average True Range and its percent of the close, true range, standard deviation, On-Balance Volume, the accumulation/distribution line, the Chaikin oscillator, Money Flow Index, Chaikin Money Flow and relative volume. The web portal draws indicators on the stock's price chart (see [Explore a company's data on the web portal](tutorial-explore-stock.md)), while the assistant returns the computed values for a window you choose.
 
 ## Before you start
 
@@ -29,6 +29,7 @@ One table over the recent trading days, newest first, with a column for each ind
 - **Bollinger Bands**: a middle band (the SMA of the close) with upper and lower bands a number of standard deviations away, plus %B and bandwidth. Wide bands mean high volatility.
 - **Average True Range**: Wilder's average daily range, allowing for gaps, in the stock's price units.
 - **On-Balance Volume**: a running total that adds a day's volume on up closes and subtracts it on down closes, starting at 0 on the first day of the window.
+- **Accumulation/distribution line**: a running total of each day's volume weighted by where the close sits in its range, also counted from the first day of the window.
 
 A dash means the indicator has too little earlier history for that day, or that its look-back reaches across a stock split, where stored prices on the two sides may sit on different bases.
 
