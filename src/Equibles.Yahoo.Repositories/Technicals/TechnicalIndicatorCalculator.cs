@@ -49,7 +49,7 @@ public static class TechnicalIndicatorCalculator
             var aligned = new decimal?[records.Count];
             for (var i = sliceStart; i < records.Count; i++)
             {
-                if (restartAt is { } restartIndex && i >= restartIndex)
+                if (restarted != null && restartAt is { } restartIndex && i >= restartIndex)
                 {
                     var afterSplit = restarted[line][i - restartIndex];
                     if (afterSplit == null)
