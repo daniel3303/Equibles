@@ -3,7 +3,7 @@ namespace Equibles.CommonStocks.BusinessLogic.Websites;
 /// <summary>
 /// A source of company-website candidates for stocks whose
 /// <c>CommonStock.Website</c> is still missing. Implementations live in the module
-/// that owns the underlying data (SEC filings, Wikidata, Yahoo, …) and are
+/// that owns the underlying data (SEC filings, Wikidata, the Equibles account, …) and are
 /// resolved together by the website discovery worker, which consults them in
 /// <see cref="Priority"/> order and only hands each source the stocks every
 /// earlier source left unfilled. Candidates are reachability-probed by the

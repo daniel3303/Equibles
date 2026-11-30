@@ -83,7 +83,7 @@ Click **Status**. The page will show worker counts (initially all zero or near-z
 Behind the scenes, the worker is doing several things at once:
 
 - Calling SEC EDGAR for the list of companies, then filings.
-- Calling Yahoo Finance for daily stock prices.
+- Reading daily stock prices from your Equibles account, once one is connected.
 - Calling CBOE for VIX and put/call ratio data.
 - Calling CFTC for Commitments-of-Traders reports.
 

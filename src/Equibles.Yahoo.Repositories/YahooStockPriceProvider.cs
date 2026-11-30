@@ -5,7 +5,7 @@ using Equibles.Data.Extensions;
 using Equibles.Yahoo.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
-namespace Equibles.Yahoo.HostedService.Services;
+namespace Equibles.Yahoo.Repositories;
 
 public class YahooStockPriceProvider : IStockPriceProvider
 {

@@ -37,7 +37,6 @@ using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Worker.Extensions;
 using Equibles.Yahoo.Data.Extensions;
-using Equibles.Yahoo.HostedService.Extensions;
 using Serilog;
 using Serilog.Events;
 
@@ -136,9 +135,6 @@ builder.Services.Configure<Equibles.EquiblesApi.HostedService.Configuration.Equi
         Equibles.EquiblesApi.HostedService.Configuration.EquiblesPriceSyncOptions.SectionName
     )
 );
-builder.Services.Configure<Equibles.Yahoo.HostedService.Configuration.YahooPriceScraperOptions>(
-    builder.Configuration.GetSection("YahooPriceScraper")
-);
 builder.Services.Configure<Equibles.Cftc.HostedService.Configuration.CftcScraperOptions>(
     builder.Configuration.GetSection("CftcScraper")
 );
@@ -192,26 +188,19 @@ builder.Services.AddSecFinancialFactsWorker();
 builder.Services.AddFinraWorker();
 builder.Services.AddFredWorker();
 
-// Prices, dividends and splits come from Yahoo, or with EquiblesApi:Enabled from the install's Equibles account
-// (an API key, or the Status page's Connect button).
-var equiblesApiOptions = builder
-    .Configuration.GetSection(EquiblesApiOptions.SectionName)
-    .Get<EquiblesApiOptions>();
-if (equiblesApiOptions?.Enabled == true)
-{
+// Prices, dividends and splits come from the install's Equibles account (an API key, or the Status page's Connect
+// button); until one is connected the sync is idle. EquiblesApi:Enabled=false turns it off.
+var equiblesApiOptions =
+    builder.Configuration.GetSection(EquiblesApiOptions.SectionName).Get<EquiblesApiOptions>()
+    ?? new EquiblesApiOptions();
+if (equiblesApiOptions.Enabled)
     builder.Services.AddEquiblesApiPriceWorker();
-    // Holdings valuation reads only the stored closes, whichever source wrote them. The account's valuation is
-    // the one market cap writer here: the restatement on a Yahoo snapshot's share count would rewrite it back and
-    // forth, on an install that ran Yahoo before, until that snapshot aged out.
-    builder.Services.AddScoped<
-        Equibles.Core.Contracts.IStockPriceProvider,
-        Equibles.Yahoo.HostedService.Services.YahooStockPriceProvider
-    >();
-}
-else
-{
-    builder.Services.AddYahooWorker();
-}
+
+// Holdings valuation reads the stored closes.
+builder.Services.AddScoped<
+    Equibles.Core.Contracts.IStockPriceProvider,
+    Equibles.Yahoo.Repositories.YahooStockPriceProvider
+>();
 builder.Services.AddCftcWorker();
 builder.Services.AddCboeWorker();
 builder.Services.AddCongressWorker();

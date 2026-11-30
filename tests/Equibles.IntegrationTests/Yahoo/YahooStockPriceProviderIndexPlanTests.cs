@@ -3,7 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.TestSupport;
 using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.HostedService.Services;
+using Equibles.Yahoo.Repositories;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Npgsql;

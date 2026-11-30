@@ -4,7 +4,7 @@ namespace Equibles.Web.Models;
 
 public class EquiblesAccountViewModel
 {
-    // EquiblesApi:Enabled: the worker syncs prices from the account instead of Yahoo.
+    // EquiblesApi:Enabled: the worker syncs prices from the account (the default).
     public bool Enabled { get; set; }
 
     // An API key in the environment signs every call, so the Connect button is not offered.
