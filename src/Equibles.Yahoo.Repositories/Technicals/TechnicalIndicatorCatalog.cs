@@ -63,7 +63,13 @@ public static class TechnicalIndicatorCatalog
             [
                 new("line", "Line", TechnicalIndicatorUnit.Price, 4),
                 new("signal", "Signal", TechnicalIndicatorUnit.Price, 4),
-                new("histogram", "Histogram", TechnicalIndicatorUnit.Price, 4),
+                new(
+                    "histogram",
+                    "Histogram",
+                    TechnicalIndicatorUnit.Price,
+                    4,
+                    Plot: TechnicalIndicatorPlot.Histogram
+                ),
             ],
             WarmupBars = args => (Whole(args[1]) + Whole(args[2])) * 5,
             ReadsBack = _ => null,
@@ -174,11 +180,37 @@ public static class TechnicalIndicatorCatalog
             ],
             Outputs =
             [
-                new("lower", "Lower", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new(
+                    "lower",
+                    "Lower",
+                    TechnicalIndicatorUnit.Price,
+                    null,
+                    Overlay: true,
+                    Plot: TechnicalIndicatorPlot.BandLower
+                ),
                 new("middle", "Middle", TechnicalIndicatorUnit.Price, null, Overlay: true),
-                new("upper", "Upper", TechnicalIndicatorUnit.Price, null, Overlay: true),
-                new("percentB", "%B", TechnicalIndicatorUnit.Ratio, 2),
-                new("bandwidth", "Bandwidth", TechnicalIndicatorUnit.Ratio, 4),
+                new(
+                    "upper",
+                    "Upper",
+                    TechnicalIndicatorUnit.Price,
+                    null,
+                    Overlay: true,
+                    Plot: TechnicalIndicatorPlot.BandUpper
+                ),
+                new(
+                    "percentB",
+                    "%B",
+                    TechnicalIndicatorUnit.Ratio,
+                    2,
+                    Plot: TechnicalIndicatorPlot.TableOnly
+                ),
+                new(
+                    "bandwidth",
+                    "Bandwidth",
+                    TechnicalIndicatorUnit.Ratio,
+                    4,
+                    Plot: TechnicalIndicatorPlot.TableOnly
+                ),
             ],
             WarmupBars = args => Whole(args[0]) - 1,
             ReadsBack = args => Whole(args[0]),
