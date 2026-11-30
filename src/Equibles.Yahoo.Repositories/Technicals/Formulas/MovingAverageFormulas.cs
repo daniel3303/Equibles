@@ -44,7 +44,7 @@ internal static class MovingAverageFormulas
     private static decimal?[] Weighted(IReadOnlyList<decimal?> values, int period)
     {
         var result = SeriesMath.Nulls(values.Count);
-        var divisor = period * (period + 1) / 2m;
+        var divisor = period * (period + 1m) / 2;
         var run = 0;
         for (var i = 0; i < values.Count; i++)
         {
