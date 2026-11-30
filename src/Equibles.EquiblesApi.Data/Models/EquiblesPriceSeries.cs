@@ -34,8 +34,9 @@ public class EquiblesPriceSeries
     public double? MarketCap { get; set; }
     public DateOnly? MarketCapCloseDate { get; set; }
 
-    // The company website the account's stock profile names, kept from the monthly profile read for website discovery.
-    [MaxLength(2000)]
+    // The company website the account's stock profile names, kept from the monthly profile read for website discovery;
+    // as long as the company's own website column allows.
+    [MaxLength(256)]
     public string Website { get; set; }
     public DateTime? LastSyncedAt { get; set; }
 }

@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261130160604_AddEquiblesPriceSeriesWebsite")]
+    [Migration("20261130161706_AddEquiblesPriceSeriesWebsite")]
     partial class AddEquiblesPriceSeriesWebsite
     {
         /// <inheritdoc />
@@ -2137,8 +2137,8 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("character varying(32)");
 
                     b.Property<string>("Website")
-                        .HasMaxLength(2000)
-                        .HasColumnType("character varying(2000)");
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
 
                     b.HasKey("Id");
 

@@ -2134,8 +2134,8 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("character varying(32)");
 
                     b.Property<string>("Website")
-                        .HasMaxLength(2000)
-                        .HasColumnType("character varying(2000)");
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
 
                     b.HasKey("Id");
 

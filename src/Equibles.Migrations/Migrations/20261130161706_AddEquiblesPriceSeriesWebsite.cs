@@ -13,8 +13,8 @@ namespace Equibles.Migrations.Migrations
             migrationBuilder.AddColumn<string>(
                 name: "Website",
                 table: "EquiblesPriceSeries",
-                type: "character varying(2000)",
-                maxLength: 2000,
+                type: "character varying(256)",
+                maxLength: 256,
                 nullable: true);
         }
 

@@ -427,9 +427,9 @@ public class EquiblesPriceSyncService : IImporter
                 profile.Industry,
                 cancellationToken
             );
-            series.Website = string.IsNullOrWhiteSpace(profile.Website)
-                ? null
-                : profile.Website.Trim();
+            var website = profile.Website?.Trim();
+            // A longer address than the company's website column holds could never be stored on it.
+            series.Website = string.IsNullOrEmpty(website) || website.Length > 256 ? null : website;
         }
         var valuation = await ReadUnlessMissing(() =>
             _apiClient.GetValuation(credential, series.Ticker, cancellationToken)
