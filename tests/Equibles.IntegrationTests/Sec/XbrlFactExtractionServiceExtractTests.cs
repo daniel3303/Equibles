@@ -1,5 +1,6 @@
 using System.Reflection;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
@@ -268,7 +269,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         context ??= DbContext;
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), context),
-            (typeof(FinancialConceptRepository), new FinancialConceptRepository(context))
+            (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
+            (typeof(EquityListingRepository), new EquityListingRepository(context))
         );
         var fileManager = Substitute.For<IFileManager>();
         fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
@@ -533,6 +535,99 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                     },
                 },
                 options => options.WithStrictOrdering()
+            );
+    }
+
+    // Wolters Kluwer's FY2025 report tags its EPS as AED per share beside euro statements. The re-read
+    // stores euros and removes the rows an earlier read kept under the filed currency.
+    [Fact]
+    public async Task Extract_EsefPerShareInAnUnusedCurrency_StoresTheReportCurrencyAndDropsTheFiledRows()
+    {
+        var json = await System.IO.File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "wolterskluwer-2025-json-excerpt.json"
+            )
+        );
+        var document = await SeedDocument(json);
+        document.DocumentType = DocumentType.EsefAnnualReport;
+        document.XbrlType = XbrlType.JsonXbrl;
+        document.AccessionNumber = "724500TEM53I0U077B74-20251231-NL";
+        document.ReportingForDate = new DateOnly(2025, 12, 31);
+        document.ReportingDate = new DateOnly(2026, 3, 18);
+        document.Issuer.Cik = null;
+        document.Issuer.LegalEntityIdentifier = "724500TEM53I0U077B74";
+        await DbContext.SaveChangesAsync();
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        // The row a read before the correction stored under the filed currency.
+        var diluted = await DbContext
+            .Set<FinancialFact>()
+            .AsNoTracking()
+            .SingleAsync(f =>
+                f.EquityIssuerId == document.EquityIssuerId
+                && f.FinancialConcept.Tag == "DilutedEarningsLossPerShare"
+                && f.PeriodEnd == new DateOnly(2025, 12, 31)
+            );
+        DbContext.Add(
+            new FinancialFact
+            {
+                FinancialConceptId = diluted.FinancialConceptId,
+                DocumentId = diluted.DocumentId,
+                EquityIssuerId = diluted.EquityIssuerId,
+                Unit = "AED/shares",
+                PeriodType = diluted.PeriodType,
+                PeriodStart = diluted.PeriodStart,
+                PeriodEnd = diluted.PeriodEnd,
+                Value = diluted.Value,
+                FiscalYear = diluted.FiscalYear,
+                FiscalPeriod = diluted.FiscalPeriod,
+                Form = diluted.Form,
+                FiledDate = diluted.FiledDate,
+                AccessionNumber = diluted.AccessionNumber,
+                DimensionsKey = diluted.DimensionsKey,
+                Source = diluted.Source,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var perShare = await DbContext
+            .Set<FinancialFact>()
+            .Where(f => f.EquityIssuerId == document.EquityIssuerId && f.Unit.EndsWith("/shares"))
+            .Select(f => new
+            {
+                f.FinancialConcept.Tag,
+                f.PeriodEnd,
+                f.Unit,
+                f.Value,
+            })
+            .ToListAsync();
+        perShare.Should().NotContain(f => f.Unit == "AED/shares");
+        perShare
+            .Where(f => f.Tag == "DilutedEarningsLossPerShare")
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    new
+                    {
+                        Tag = "DilutedEarningsLossPerShare",
+                        PeriodEnd = new DateOnly(2024, 12, 31),
+                        Unit = "EUR/shares",
+                        Value = 4.52m,
+                    },
+                    new
+                    {
+                        Tag = "DilutedEarningsLossPerShare",
+                        PeriodEnd = new DateOnly(2025, 12, 31),
+                        Unit = "EUR/shares",
+                        Value = 5.64m,
+                    },
+                }
             );
     }
 
