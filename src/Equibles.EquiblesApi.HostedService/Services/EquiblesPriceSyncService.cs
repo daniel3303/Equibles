@@ -156,8 +156,8 @@ public class EquiblesPriceSyncService : IImporter
         var watchedIds = watched.Select(series => series.EquityListingId).ToHashSet();
         var selection = await _reconciliation.SelectPendingSeries(0, Today(), cancellationToken);
         return selection
-            .Series.Where(row => row.EquityListingId is { } id && watchedIds.Contains(id))
-            .Select(row => row.EquityListingId.Value)
+            .Series.Select(row => row.EquityListingId)
+            .Where(watchedIds.Contains)
             .ToHashSet();
     }
 
