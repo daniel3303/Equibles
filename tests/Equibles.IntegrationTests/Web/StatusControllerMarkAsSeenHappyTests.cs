@@ -115,6 +115,10 @@ public class StatusControllerMarkAsSeenHappyTests : IDisposable
             _dbContext,
             dataCountService,
             new ActivityFeedBroadcaster(),
+            Microsoft.Extensions.Options.Options.Create(
+                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions()
+            ),
+            null,
             Substitute.For<ILogger<StatusController>>()
         );
         controller.ControllerContext = new ControllerContext

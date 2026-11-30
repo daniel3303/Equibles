@@ -75,6 +75,10 @@ services:
       Sec__ContactEmail: ${SEC_CONTACT_EMAIL:-}
       Finra__ClientId: ${Finra__ClientId:-}
       Fred__ApiKey: ${Fred__ApiKey:-}
+      # The Equibles account page needs to know whether the worker syncs from the account and how it signs in.
+      EquiblesApi__Enabled: ${EquiblesApi__Enabled:-false}
+      EquiblesApi__ApiKey: ${EquiblesApi__ApiKey:-}
+      EquiblesApi__AccountBaseUrl: ${EquiblesApi__AccountBaseUrl:-}
       MinimumLogLevel: ${MINIMUM_LOG_LEVEL:-Warning}
       CheckForUpdates: ${CHECK_FOR_UPDATES:-true}
       # Same backfill floor the worker uses — historical charts/tables clamp to it.

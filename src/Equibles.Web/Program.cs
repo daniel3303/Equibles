@@ -103,6 +103,16 @@ public partial class Program
             builder.Configuration.GetSection("Worker")
         );
 
+        // The Equibles account page signs the install in; the worker then syncs prices with it.
+        builder.Services.Configure<Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions>(
+            builder.Configuration.GetSection(
+                Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions.SectionName
+            )
+        );
+        Equibles.EquiblesApi.BusinessLogic.Extensions.ServiceCollectionExtensions.AddEquiblesApiAccount(
+            builder.Services
+        );
+
         builder
             .Services.AddAuthentication(EnvAuthHandler.SchemeName)
             .AddScheme<AuthenticationSchemeOptions, EnvAuthHandler>(

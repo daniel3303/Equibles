@@ -181,6 +181,7 @@
     <ProjectReference Include="..\..\src\Equibles.Worker\Equibles.Worker.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Web\Equibles.Web.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Yahoo.Data\Equibles.Yahoo.Data.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.EquiblesApi.HostedService\Equibles.EquiblesApi.HostedService.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Yahoo.HostedService\Equibles.Yahoo.HostedService.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.Data\Equibles.EquityMarkets.Data.csproj" />

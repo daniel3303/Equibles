@@ -1,0 +1,360 @@
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Configuration;
+using Equibles.CorporateActions.BusinessLogic;
+using Equibles.CorporateActions.Data.Models;
+using Equibles.CorporateActions.Repositories;
+using Equibles.EquiblesApi.BusinessLogic;
+using Equibles.EquiblesApi.Data.Models;
+using Equibles.EquiblesApi.HostedService.Services;
+using Equibles.EquiblesApi.Repositories;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Data.Models;
+using Equibles.Integrations.EquiblesApi.Configuration;
+using Equibles.Integrations.EquiblesApi.Contracts;
+using Equibles.Integrations.EquiblesApi.Models;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Yahoo.Data.Models;
+using Equibles.Yahoo.Repositories;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+using NSubstitute;
+
+namespace Equibles.IntegrationTests.EquiblesApi;
+
+// A self-hosted install mirroring its watchlist's daily bars and splits from its Equibles account, on Postgres so the
+// stored precision, the unique (listing, date) index and the bulk replace all run as in production.
+[Collection(ParadeDbCollection.Name)]
+public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+{
+    private static readonly DateOnly Today = DateOnly.FromDateTime(DateTime.UtcNow);
+    private readonly FakeEquiblesApi _api = new();
+
+    private EquiblesPriceSyncService Service(params string[] tickers) =>
+        new(
+            _api,
+            new EquiblesAccountConnectionManager(
+                new EquiblesAccountConnectionRepository(DbContext),
+                Substitute.For<IEquiblesAccountClient>()
+            ),
+            new EquiblesPriceSeriesWriter(new EquityDailyStockPriceRepository(DbContext)),
+            new EquiblesPriceSeriesRepository(DbContext),
+            new EquityListingRepository(DbContext),
+            new EquityDailyStockPriceRepository(DbContext),
+            new CashDividendCaptureManager(
+                new CashDividendRepository(DbContext),
+                new EquityIssuerRepository(DbContext)
+            ),
+            new StockSplitCaptureManager(
+                new StockSplitRepository(DbContext),
+                new EquityIssuerRepository(DbContext)
+            ),
+            new CorporateActionPriceReconciliationManager(
+                new StockSplitRepository(DbContext),
+                new CashDividendRepository(DbContext),
+                new EquityIssuerRepository(DbContext),
+                new CorporateActionPriceReconciliationCursorRepository(DbContext)
+            ),
+            Options.Create(
+                new EquiblesApiOptions
+                {
+                    Enabled = true,
+                    ApiKey = "eq_test",
+                    Tickers = [.. tickers],
+                }
+            ),
+            Options.Create(new WorkerOptions { MinSyncDate = new DateTime(2022, 1, 1) }),
+            new ErrorReporter(
+                ServiceScopeSubstitute.Create((typeof(ErrorManager), ErrorManager)),
+                Substitute.For<ILogger<ErrorReporter>>()
+            ),
+            NullLogger<EquiblesPriceSyncService>()
+        );
+
+    private async Task<EquityListing> SeedListing(string ticker)
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: ticker,
+            Name: ticker,
+            Cik: $"CIK-{ticker}"
+        );
+        DbContext.Add(issuer);
+        await DbContext.SaveChangesAsync();
+        return issuer.Presentation.Listing;
+    }
+
+    private async Task Import(params string[] tickers)
+    {
+        DbContext.ChangeTracker.Clear();
+        await Service(tickers).Import(CancellationToken.None);
+    }
+
+    private Task<List<EquityDailyStockPrice>> Stored(EquityListing listing) =>
+        DbContext
+            .Set<EquityDailyStockPrice>()
+            .AsNoTracking()
+            .Where(price => price.EquityListingId == listing.Id)
+            .OrderBy(price => price.Date)
+            .ToListAsync();
+
+    private Task<EquiblesPriceSeries> Series(EquityListing listing) =>
+        DbContext
+            .Set<EquiblesPriceSeries>()
+            .AsNoTracking()
+            .SingleAsync(series => series.EquityListingId == listing.Id);
+
+    [Fact]
+    public async Task A_first_sync_reads_the_whole_history_and_a_later_cycle_spends_one_request()
+    {
+        var listing = await SeedListing("AAPL");
+        _api.Bars["AAPL"] = FakeEquiblesApi.Weekdays(new DateOnly(2022, 1, 3), Today.AddDays(-2));
+        var history = _api.Bars["AAPL"].Count;
+
+        await Import("AAPL");
+
+        (await Stored(listing)).Should().HaveCount(history);
+        // Three pages of bars back to Worker:MinSyncDate, then the dividends and the splits.
+        _api.Calls.Should().Be((history + 499) / 500 + 2);
+
+        _api.Bars["AAPL"].Add(FakeEquiblesApi.Bar(Today.AddDays(-1), 150.12345m));
+        // The open session: the store keeps only settled ones.
+        _api.Bars["AAPL"].Add(FakeEquiblesApi.Bar(Today, 151m));
+        var callsBefore = _api.Calls;
+
+        await Import("AAPL");
+
+        _api.Calls.Should()
+            .Be(callsBefore + 1, "the stored history agrees with the account's recent sessions");
+        var stored = await Stored(listing);
+        stored.Should().HaveCount(history + 1);
+        stored[^1].Date.Should().Be(Today.AddDays(-1));
+        stored[^1].Close.Should().Be(150.1235m);
+        stored.Should().OnlyContain(price => price.SourceTicker == "AAPL");
+    }
+
+    // The account restates history for a split it has applied; the install replaces its series with the restated one
+    // and marks the split applied to its stored prices.
+    [Fact]
+    public async Task A_restated_history_replaces_the_stored_series_and_marks_the_split_applied()
+    {
+        var listing = await SeedListing("NVDA");
+        var bars = FakeEquiblesApi.Weekdays(new DateOnly(2024, 1, 2), Today.AddDays(-1));
+        _api.Bars["NVDA"] = bars;
+        await Import("NVDA");
+
+        var splitDate = bars[^5].Date;
+        _api.Bars["NVDA"] = bars.Select(bar =>
+                bar.Date >= splitDate
+                    ? bar
+                    : new EquiblesDailyBar
+                    {
+                        Date = bar.Date,
+                        Open = bar.Open / 2,
+                        High = bar.High / 2,
+                        Low = bar.Low / 2,
+                        Close = bar.Close / 2,
+                        AdjustedClose = bar.AdjustedClose / 2,
+                        Volume = bar.Volume * 2,
+                    }
+            )
+            .ToList();
+        _api.Splits["NVDA"] =
+        [
+            new EquiblesSplit
+            {
+                EffectiveDate = splitDate,
+                Numerator = 2,
+                Denominator = 1,
+                PriceHistoryAdjusted = true,
+            },
+        ];
+
+        await Import("NVDA");
+
+        var stored = await Stored(listing);
+        stored.Should().HaveCount(bars.Count);
+        stored
+            .First()
+            .Close.Should()
+            .Be(Math.Round(bars.First().Close / 2, 4, MidpointRounding.AwayFromZero));
+        stored
+            .Single(price => price.Date == splitDate)
+            .Close.Should()
+            .Be(bars.Single(bar => bar.Date == splitDate).Close);
+        var split = await DbContext.Set<StockSplit>().AsNoTracking().SingleAsync();
+        split.Source.Should().Be(StockSplitSource.EquiblesApi);
+        split
+            .PriceAdjustmentAppliedTime.Should()
+            .NotBeNull("the stored closes now carry the split");
+    }
+
+    [Fact]
+    public async Task A_used_up_daily_limit_ends_the_cycle()
+    {
+        var first = await SeedListing("MSFT");
+        var second = await SeedListing("AMZN");
+        _api.Bars["MSFT"] = FakeEquiblesApi.Weekdays(new DateOnly(2026, 6, 1), Today.AddDays(-1));
+        _api.Bars["AMZN"] = FakeEquiblesApi.Weekdays(new DateOnly(2026, 6, 1), Today.AddDays(-1));
+        // One page of bars, the dividends and the splits use the day up; the next call answers 429.
+        _api.Remaining = 3;
+
+        await Import("MSFT", "AMZN");
+
+        _api.Calls.Should().Be(4, "nothing is asked after the limit answers 429");
+        var synced = new[] { (await Stored(first)).Count, (await Stored(second)).Count };
+        synced.Should().ContainSingle(count => count > 0).And.ContainSingle(count => count == 0);
+    }
+
+    // A ticker the account keeps failing for goes to the back of the queue and is reported, and the rest still sync.
+    [Fact]
+    public async Task A_failing_ticker_is_reported_and_the_others_still_sync()
+    {
+        var failing = await SeedListing("FAIL");
+        var healthy = await SeedListing("GOOD");
+        _api.Failing.Add("FAIL");
+        _api.Bars["GOOD"] = FakeEquiblesApi.Weekdays(new DateOnly(2026, 6, 1), Today.AddDays(-1));
+
+        await Import("FAIL", "GOOD");
+
+        (await Stored(healthy)).Should().NotBeEmpty();
+        (await Series(failing))
+            .LastSyncedAt.Should()
+            .NotBeNull("the next cycle takes the others first");
+        var error = await DbContext.Set<Error>().AsNoTracking().SingleAsync();
+        error.Source.Should().Be(ErrorSource.EquiblesPriceSync);
+        error.Context.Should().Be("Syncing FAIL");
+    }
+
+    // A listing renamed in place keeps its row, and the account is asked for the new symbol.
+    [Fact]
+    public async Task A_renamed_listing_is_synced_under_its_new_symbol()
+    {
+        var listing = await SeedListing("FB");
+        _api.Bars["FB"] = FakeEquiblesApi.Weekdays(new DateOnly(2026, 6, 1), Today.AddDays(-2));
+        await Import("FB");
+        await DbContext
+            .Set<EquityListing>()
+            .Where(row => row.Id == listing.Id)
+            .ExecuteUpdateAsync(update => update.SetProperty(row => row.Ticker, "META"));
+        _api.Bars["META"] = [.. _api.Bars["FB"], FakeEquiblesApi.Bar(Today.AddDays(-1), 200m)];
+        _api.Requested.Clear();
+
+        await Import("META");
+
+        _api.Requested.Should().OnlyContain(ticker => ticker == "META");
+        (await Series(listing)).Ticker.Should().Be("META");
+        (await Stored(listing)).Should().HaveCount(_api.Bars["META"].Count);
+    }
+
+    // An install switching from another source keeps the sessions it holds from before the account's history, when
+    // the oldest session the account serves agrees with the stored close.
+    [Fact]
+    public async Task Older_stored_sessions_on_the_same_basis_survive_a_whole_fetch()
+    {
+        var listing = await SeedListing("KO");
+        var bars = FakeEquiblesApi.Weekdays(new DateOnly(2021, 1, 4), Today.AddDays(-1));
+        DbContext.AddRange(
+            bars.Where(bar => bar.Date < new DateOnly(2022, 6, 1))
+                .Select(bar => new EquityDailyStockPrice
+                {
+                    EquityListingId = listing.Id,
+                    SourceTicker = "KO",
+                    Date = bar.Date,
+                    Open = bar.Open,
+                    High = bar.High,
+                    Low = bar.Low,
+                    Close = bar.Close,
+                    AdjustedClose = bar.AdjustedClose,
+                    Volume = bar.Volume,
+                })
+        );
+        await DbContext.SaveChangesAsync();
+        // The account serves only from 2022 on.
+        _api.Bars["KO"] = bars.Where(bar => bar.Date >= new DateOnly(2022, 1, 3)).ToList();
+
+        await Import("KO");
+
+        var stored = await Stored(listing);
+        stored.First().Date.Should().Be(bars.First().Date);
+        stored.Should().HaveCount(bars.Count);
+    }
+
+    // A dividend another source captured that the account does not list can never be marked applied here, so it must
+    // not send the install into a whole fetch every time its corporate actions are read.
+    [Fact]
+    public async Task A_pending_dividend_the_account_does_not_list_costs_no_whole_fetch()
+    {
+        var listing = await SeedListing("PEP");
+        _api.Bars["PEP"] = FakeEquiblesApi.Weekdays(new DateOnly(2026, 1, 5), Today.AddDays(-1));
+        await Import("PEP");
+        var issuerId = await DbContext
+            .Set<EquityListing>()
+            .Where(row => row.Id == listing.Id)
+            .Select(row => row.Security.EquityIssuerId)
+            .SingleAsync();
+        await new CashDividendCaptureManager(
+            new CashDividendRepository(DbContext),
+            new EquityIssuerRepository(DbContext)
+        ).CaptureForListing(
+            issuerId,
+            listing.Id,
+            "PEP",
+            [
+                new CapturedDividend
+                {
+                    ExDate = new DateOnly(2026, 3, 6),
+                    AmountPerShare = 1.42m,
+                    Currency = "USD",
+                    Source = CashDividendSource.Yahoo,
+                },
+            ]
+        );
+        var fetchedAt = (await Series(listing)).HistoryFetchedAt;
+        await DbContext
+            .Set<EquiblesPriceSeries>()
+            .ExecuteUpdateAsync(update =>
+                update.SetProperty(
+                    row => row.CorporateActionsCheckedAt,
+                    DateTime.UtcNow.AddDays(-8)
+                )
+            );
+        var callsBefore = _api.Calls;
+
+        await Import("PEP");
+
+        _api.Calls.Should()
+            .Be(callsBefore + 3, "the recent sessions, then the dividends and the splits");
+        (await Series(listing)).HistoryFetchedAt.Should().Be(fetchedAt);
+    }
+
+    // An install switching from another source keeps the bars it holds until the account serves a history.
+    [Fact]
+    public async Task An_empty_answer_keeps_the_stored_history()
+    {
+        var listing = await SeedListing("TSLA");
+        DbContext.Add(
+            new EquityDailyStockPrice
+            {
+                EquityListingId = listing.Id,
+                SourceTicker = "TSLA",
+                Date = Today.AddDays(-3),
+                Open = 10m,
+                High = 11m,
+                Low = 9m,
+                Close = 10m,
+                AdjustedClose = 10m,
+                Volume = 100,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await Import("TSLA");
+
+        (await Stored(listing)).Should().ContainSingle();
+        (await Series(listing))
+            .HistoryFetchedAt.Should()
+            .BeNull("the next cycle asks for the history again");
+    }
+}

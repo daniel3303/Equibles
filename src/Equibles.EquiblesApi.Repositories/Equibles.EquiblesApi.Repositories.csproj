@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="..\Equibles.Core\Equibles.Core.csproj" />
+    <ProjectReference Include="..\Equibles.EquiblesApi.Data\Equibles.EquiblesApi.Data.csproj" />
+  </ItemGroup>
+</Project>

@@ -11,6 +11,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
 using Equibles.Data.Extensions;
 using Equibles.DelayedTrades.HostedService.Extensions;
+using Equibles.EquiblesApi.HostedService.Extensions;
 using Equibles.EquityMarkets.HostedService.Configuration;
 using Equibles.EquityMarkets.HostedService.Extensions;
 using Equibles.Errors.Data.Extensions;
@@ -25,6 +26,7 @@ using Equibles.GovernmentContracts.HostedService.Extensions;
 using Equibles.Holdings.Data.Extensions;
 using Equibles.Holdings.HostedService.Extensions;
 using Equibles.InsiderTrading.Data.Extensions;
+using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Media.Data.Extensions;
 using Equibles.Media.HostedService.Extensions;
 using Equibles.Messaging.Extensions;
@@ -126,6 +128,14 @@ builder.Services.Configure<Equibles.Fred.HostedService.Configuration.FredScraper
 builder.Services.Configure<Equibles.Integrations.Fred.Configuration.FredOptions>(
     builder.Configuration.GetSection("Fred")
 );
+builder.Services.Configure<EquiblesApiOptions>(
+    builder.Configuration.GetSection(EquiblesApiOptions.SectionName)
+);
+builder.Services.Configure<Equibles.EquiblesApi.HostedService.Configuration.EquiblesPriceSyncOptions>(
+    builder.Configuration.GetSection(
+        Equibles.EquiblesApi.HostedService.Configuration.EquiblesPriceSyncOptions.SectionName
+    )
+);
 builder.Services.Configure<Equibles.Yahoo.HostedService.Configuration.YahooPriceScraperOptions>(
     builder.Configuration.GetSection("YahooPriceScraper")
 );
@@ -181,7 +191,28 @@ builder.Services.AddSecWorker();
 builder.Services.AddSecFinancialFactsWorker();
 builder.Services.AddFinraWorker();
 builder.Services.AddFredWorker();
-builder.Services.AddYahooWorker();
+
+// Prices, dividends and splits come from Yahoo, or with EquiblesApi:Enabled from the install's Equibles account
+// (an API key, or the Status page's Connect button).
+var equiblesApiOptions = builder
+    .Configuration.GetSection(EquiblesApiOptions.SectionName)
+    .Get<EquiblesApiOptions>();
+if (equiblesApiOptions?.Enabled == true)
+{
+    builder.Services.AddEquiblesApiPriceWorker();
+    // Read only the stored closes, whichever source wrote them: holdings valuation, and market caps restated on
+    // each listing's newest close. No Yahoo worker runs, so Yahoo's sector, industry and share-count enrichment stops.
+    builder.Services.AddScoped<
+        Equibles.Core.Contracts.IStockPriceProvider,
+        Equibles.Yahoo.HostedService.Services.YahooStockPriceProvider
+    >();
+    builder.Services.AddScoped<Equibles.Yahoo.HostedService.Services.MarketCapitalizationRestatementService>();
+    builder.Services.AddHostedService<Equibles.Yahoo.HostedService.MarketCapitalizationRestatementWorker>();
+}
+else
+{
+    builder.Services.AddYahooWorker();
+}
 builder.Services.AddCftcWorker();
 builder.Services.AddCboeWorker();
 builder.Services.AddCongressWorker();

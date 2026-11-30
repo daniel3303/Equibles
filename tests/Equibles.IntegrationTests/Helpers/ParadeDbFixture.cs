@@ -183,6 +183,7 @@ public class ParadeDbFixture : IAsyncLifetime
             new FinraModuleConfiguration(),
             new FredModuleConfiguration(),
             new YahooModuleConfiguration(),
+            new Equibles.EquiblesApi.Data.EquiblesApiModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration(),
             new FdaCatalystsModuleConfiguration(),
