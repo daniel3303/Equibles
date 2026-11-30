@@ -136,6 +136,12 @@ public class DividendTools
     private static string Day(DateOnly? date) =>
         date.HasValue ? McpFormat.Invariant(date.Value, "yyyy-MM-dd") : "";
 
+    private async Task<string> NotFoundNamingVenues(string ticker) =>
+        await _commonStockRepository.NameVenueSpellingsAfterUsMiss(
+            ticker,
+            McpToolExecutor.StockNotFound(ticker)
+        );
+
     // A bare ticker is the exact US listing; MIC:TICKER, or a provider suffix once the US lookup
     // misses, is one venue listing.
     private async Task<(
@@ -166,7 +172,7 @@ public class DividendTools
                 }
             }
             if (ticker == null || !ticker.Contains('.'))
-                return (null, null, false, McpToolExecutor.StockNotFound(ticker));
+                return (null, null, false, await NotFoundNamingVenues(ticker));
         }
 
         var (venueStock, venue, error) = await _commonStockRepository.ResolveListing(ticker);
@@ -177,7 +183,7 @@ public class DividendTools
                 false,
                 EquityListingSymbol.TryParse(ticker, out _, out _)
                     ? error
-                    : McpToolExecutor.StockNotFound(ticker)
+                    : await NotFoundNamingVenues(ticker)
             );
         return (
             venue,

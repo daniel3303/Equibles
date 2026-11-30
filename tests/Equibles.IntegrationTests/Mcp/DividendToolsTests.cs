@@ -228,4 +228,27 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         (await Sut().GetDividendHistory("MC.PA")).Should().Contain("LVMH (XPAR:MC)");
         (await Sut().GetDividendHistory("MC")).Should().NotContain("LVMH");
     }
+
+    // A bare ticker only a listing abroad uses names that MIC:TICKER spelling to retry with.
+    [Fact]
+    public async Task GetDividendHistory_BareTickerListedOnlyAbroad_NamesItsMicTickerSpelling()
+    {
+        EquityIssuer bcp = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BCP",
+            Name: "Banco Comercial Portugues",
+            MarketCountryCode: "PT",
+            MarketIdentifierCode: "XLIS",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m
+        );
+        bcp.Presentation.Listing.IdentitySourceUrl = "https://example.test/cmvm-register";
+        DbContext.Add(bcp);
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetDividendHistory("BCP"))
+            .Should()
+            .StartWith("Stock 'BCP' not found.")
+            .And.Contain("listed as XLIS:BCP");
+    }
 }
