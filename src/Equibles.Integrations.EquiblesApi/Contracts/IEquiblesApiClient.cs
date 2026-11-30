@@ -20,6 +20,16 @@ public interface IEquiblesApiClient
         CancellationToken cancellationToken
     );
 
+    // One page of a ticker's daily bars with the account's notice of what became of it, for a listing that no longer
+    // trades: the notice tells the retired listing's own history from that of a company trading the ticker today.
+    Task<EquiblesPriceHistory> GetPriceHistory(
+        string credential,
+        string ticker,
+        DateOnly startDate,
+        DateOnly endDate,
+        CancellationToken cancellationToken
+    );
+
     Task<IReadOnlyList<EquiblesDividend>> GetDividends(
         string credential,
         string ticker,
@@ -27,6 +37,20 @@ public interface IEquiblesApiClient
     );
 
     Task<IReadOnlyList<EquiblesSplit>> GetSplits(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    );
+
+    // A retired ticker's dividends and splits, or null when a page of the answer carries no listing notice, so is not
+    // the retired listing's own.
+    Task<IReadOnlyList<EquiblesDividend>> GetRetiredDividends(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    );
+
+    Task<IReadOnlyList<EquiblesSplit>> GetRetiredSplits(
         string credential,
         string ticker,
         CancellationToken cancellationToken

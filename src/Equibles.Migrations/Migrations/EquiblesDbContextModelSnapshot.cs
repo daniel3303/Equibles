@@ -2140,6 +2140,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime?>("RestatedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<DateTime?>("RetiredReadAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<string>("Ticker")
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");

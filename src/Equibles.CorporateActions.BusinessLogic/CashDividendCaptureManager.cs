@@ -69,6 +69,24 @@ public class CashDividendCaptureManager
             expectedDelistedOn
         );
 
+    // A listing the install's directory retired, read once more for its last dividends: matched by its id, whatever
+    // delisting date the directory recorded (none, when the SEC directory dropped it).
+    public Task<int> CaptureForRetiredListing(
+        Guid equityIssuerId,
+        Guid equityListingId,
+        string sourceTicker,
+        IReadOnlyCollection<CapturedDividend> dividends,
+        CancellationToken cancellationToken = default
+    ) =>
+        CaptureListing(
+            equityIssuerId,
+            equityListingId,
+            sourceTicker,
+            dividends,
+            cancellationToken,
+            retired: true
+        );
+
     private async Task<int> CaptureListing(
         Guid commonStockId,
         Guid? listingId,
@@ -76,7 +94,8 @@ public class CashDividendCaptureManager
         IReadOnlyCollection<CapturedDividend> dividends,
         CancellationToken cancellationToken,
         DateOnly? expectedDelistedOn = null,
-        EquityListingSourceBinding expectedSourceBinding = null
+        EquityListingSourceBinding expectedSourceBinding = null,
+        bool retired = false
     )
     {
         if (dividends == null || dividends.Count == 0)
@@ -100,7 +119,7 @@ public class CashDividendCaptureManager
                     (
                         expectedDelistedOn.HasValue
                             ? !listing.Active && listing.DelistedOn == expectedDelistedOn
-                            : listing.Active
+                            : listing.Active != retired
                     )
                     && listing.Ticker == requestedTicker
                     && (

@@ -213,6 +213,64 @@ public class EquiblesApiClientTests
             );
     }
 
+    // A retired ticker's history comes with the notice of what became of it, beside the page's bars.
+    [Fact]
+    public async Task A_retired_tickers_history_carries_its_listing_notice()
+    {
+        _handler.Answer(
+            HttpStatusCode.OK,
+            """{"ticker":"KOYN","currency":"USD","listingNotice":{"status":"renamed","ticker":"KOYN","delistedOn":"2026-11-19","successorTicker":"FDGX"},"data":[{"date":"2026-11-19","open":10.38,"high":10.38,"low":10.37,"close":10.38,"adjustedClose":10.38,"volume":35036}],"meta":{"limit":500,"offset":0,"count":1,"hasMore":false}}"""
+        );
+
+        var history = await Client()
+            .GetPriceHistory(
+                "eq_key",
+                "KOYN",
+                new DateOnly(2026, 11, 9),
+                new DateOnly(2026, 11, 30),
+                CancellationToken.None
+            );
+
+        (
+            history.ListingNotice.Status,
+            history.ListingNotice.DelistedOn,
+            history.ListingNotice.SuccessorTicker
+        )
+            .Should()
+            .Be(("renamed", new DateOnly(2026, 11, 19), "FDGX"));
+        history.Data.Single().Close.Should().Be(10.38m);
+    }
+
+    // Every page of a retired ticker's dividends must be the retired listing's own: a page without the notice voids
+    // the whole read.
+    [Fact]
+    public async Task A_retired_tickers_dividends_are_null_when_a_page_is_not_its_own()
+    {
+        var rows = string.Join(
+            ",",
+            Enumerable
+                .Range(0, 500)
+                .Select(index =>
+                    "{\"exDate\":\"2020-01-"
+                    + (index % 28 + 1).ToString("00")
+                    + "\",\"amountPerShare\":0.1,\"currency\":\"USD\"}"
+                )
+        );
+        _handler.Answer(
+            HttpStatusCode.OK,
+            $$$"""{"listingNotice":{"status":"delisted","ticker":"XYZ"},"data":[{{{rows}}}],"meta":{"limit":500,"offset":0,"count":500,"hasMore":true}}"""
+        );
+        _handler.Answer(
+            HttpStatusCode.OK,
+            """{"data":[{"exDate":"2026-11-27","amountPerShare":5.0,"currency":"USD"}],"meta":{"limit":500,"offset":500,"count":1,"hasMore":false}}"""
+        );
+
+        var dividends = await Client().GetRetiredDividends("eq_key", "XYZ", CancellationToken.None);
+
+        dividends.Should().BeNull();
+        _handler.Requests.Should().HaveCount(2);
+    }
+
     [Fact]
     public async Task A_stock_profile_names_the_company_sector_and_industry()
     {
