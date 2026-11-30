@@ -103,6 +103,51 @@ public class EquiblesPriceSeriesWriter
         return new RecentBarsMerge(added, false);
     }
 
+    // Writes one session of many listings from the market's daily file, as MergeRecent does for one listing's recent
+    // sessions: a listing whose stored close or adjusted close disagrees was restated by the account, so nothing is
+    // written for it and it is returned for a whole fetch.
+    public async Task<HashSet<Guid>> MergeDay(
+        IReadOnlyCollection<(EquityListing Listing, EquiblesBulkBar Bar)> bars,
+        CancellationToken cancellationToken
+    )
+    {
+        var rows = bars.SelectMany(item => Storable(item.Listing, item.Bar.Ticker, [item.Bar]))
+            .GroupBy(row => row.EquityListingId)
+            .Select(group => group.First())
+            .ToList();
+        if (rows.Count == 0)
+            return [];
+        var date = rows[0].Date;
+        if (rows.Any(row => row.Date != date))
+            throw new ArgumentException("A market file holds one session.", nameof(bars));
+        var listingIds = rows.Select(row => row.EquityListingId).ToList();
+        var stored = await _priceRepository
+            .GetAllSeries()
+            .Where(price => price.Date == date && listingIds.Contains(price.EquityListingId))
+            .ToDictionaryAsync(price => price.EquityListingId, cancellationToken);
+
+        var restated = new HashSet<Guid>();
+        foreach (var row in rows)
+        {
+            if (!stored.TryGetValue(row.EquityListingId, out var existing))
+            {
+                _priceRepository.Add(row);
+                continue;
+            }
+            if (existing.Close != row.Close || existing.AdjustedClose != row.AdjustedClose)
+            {
+                restated.Add(row.EquityListingId);
+                continue;
+            }
+            existing.Open = row.Open;
+            existing.High = row.High;
+            existing.Low = row.Low;
+            existing.Volume = row.Volume;
+        }
+        await _priceRepository.SaveChanges();
+        return restated;
+    }
+
     private static decimal Round(decimal price) =>
         Math.Round(price, StoredDecimals, MidpointRounding.AwayFromZero);
 

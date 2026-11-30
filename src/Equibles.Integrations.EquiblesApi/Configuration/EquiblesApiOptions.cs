@@ -31,6 +31,14 @@ public class EquiblesApiOptions
     // The tickers to sync. Empty falls back to Worker:TickersToSync.
     public List<string> Tickers { get; set; } = [];
 
+    // Mirrors every US listing of the install, from the market's daily file, in place of the tickers above. Needs the
+    // Pro plan; on another plan the install keeps syncing its tickers.
+    public bool WholeMarket { get; set; }
+
+    // The most requests the whole-market sync spends in one UTC day. Its first sync reads each listing's history,
+    // about 6 requests a listing, so it takes a few days at this pace; later days cost a few thousand.
+    public int WholeMarketDailyRequests { get; set; } = 20_000;
+
     // Requests left unspent each day, so the install never uses up the daily limit the account's own API and AI
     // assistant calls share with it.
     public int QuotaReserve { get; set; } = 10;

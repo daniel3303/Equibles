@@ -19,6 +19,10 @@ public class EquiblesPriceSeries
     // which a new listing and a restated series (a split, a corrected bar) both need.
     public DateTime? HistoryFetchedAt { get; set; }
 
+    // When the account was seen restating the series after that fetch (a price adjustment listed for it, or a
+    // re-read session disagreeing with the stored bar); such a series is fetched whole before any other work.
+    public DateTime? RestatedAt { get; set; }
+
     public DateTime? CorporateActionsCheckedAt { get; set; }
     public DateTime? LastSyncedAt { get; set; }
 }

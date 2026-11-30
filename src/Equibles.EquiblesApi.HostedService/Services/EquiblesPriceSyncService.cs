@@ -20,9 +20,9 @@ using Microsoft.Extensions.Options;
 
 namespace Equibles.EquiblesApi.HostedService.Services;
 
-// Mirrors the daily bars, dividends and splits of the install's watchlist from its Equibles account. Each call
-// spends one request of the account's daily limit, so a cycle stops while QuotaReserve requests remain and the
-// least recently synced listings go first next time.
+// Mirrors the daily bars, dividends and splits of the install's watchlist, or of every US listing it holds, from its
+// Equibles account. Each call spends requests of the account's daily limit, so a cycle stops while QuotaReserve
+// requests remain and the least recently synced listings go first next time.
 [Service]
 public class EquiblesPriceSyncService : IImporter
 {
@@ -36,10 +36,26 @@ public class EquiblesPriceSyncService : IImporter
     // days of its effective date.
     private const int SplitConfirmationWindowDays = 30;
 
+    // A US session's market file is complete from about 00:05 New York time the next day, and the account answers a
+    // day's price adjustments from 01:00 UTC the next day; an earlier read still spends its request.
+    private static readonly TimeSpan MarketDayCompleteAfter = TimeSpan.FromHours(6);
+    private static readonly TimeSpan AdjustmentsCompleteAfter = TimeSpan.FromHours(1);
+
+    // Sessions behind the last complete one a first whole-market cycle reads, so a listing synced as a watchlist
+    // before loses no session.
+    private const int FirstMarketDays = 7;
+
+    // What whole-market work is expected to cost against the daily budget: a market file about 14 requests, a whole
+    // history four pages plus its dividends and splits, a corporate-actions read two.
+    private const int MarketDayCost = 15;
+    private const int FullSyncCost = 6;
+    private const int ActionsReadCost = 2;
+
     private readonly IEquiblesApiClient _apiClient;
     private readonly EquiblesAccountConnectionManager _connectionManager;
     private readonly EquiblesPriceSeriesWriter _seriesWriter;
     private readonly EquiblesPriceSeriesRepository _seriesRepository;
+    private readonly EquiblesMarketSyncRepository _marketSyncRepository;
     private readonly EquityListingRepository _listingRepository;
     private readonly EquityDailyStockPriceRepository _priceRepository;
     private readonly CashDividendCaptureManager _dividendCapture;
@@ -49,12 +65,17 @@ public class EquiblesPriceSyncService : IImporter
     private readonly WorkerOptions _workerOptions;
     private readonly ErrorReporter _errorReporter;
     private readonly ILogger<EquiblesPriceSyncService> _logger;
+    private readonly TimeProvider _clock;
+
+    // The client's spend already added to the market sync's daily count.
+    private int _countedRequests;
 
     public EquiblesPriceSyncService(
         IEquiblesApiClient apiClient,
         EquiblesAccountConnectionManager connectionManager,
         EquiblesPriceSeriesWriter seriesWriter,
         EquiblesPriceSeriesRepository seriesRepository,
+        EquiblesMarketSyncRepository marketSyncRepository,
         EquityListingRepository listingRepository,
         EquityDailyStockPriceRepository priceRepository,
         CashDividendCaptureManager dividendCapture,
@@ -63,13 +84,15 @@ public class EquiblesPriceSyncService : IImporter
         IOptions<EquiblesApiOptions> options,
         IOptions<WorkerOptions> workerOptions,
         ErrorReporter errorReporter,
-        ILogger<EquiblesPriceSyncService> logger
+        ILogger<EquiblesPriceSyncService> logger,
+        TimeProvider clock = null
     )
     {
         _apiClient = apiClient;
         _connectionManager = connectionManager;
         _seriesWriter = seriesWriter;
         _seriesRepository = seriesRepository;
+        _marketSyncRepository = marketSyncRepository;
         _listingRepository = listingRepository;
         _priceRepository = priceRepository;
         _dividendCapture = dividendCapture;
@@ -79,6 +102,7 @@ public class EquiblesPriceSyncService : IImporter
         _workerOptions = workerOptions.Value;
         _errorReporter = errorReporter;
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task Import(CancellationToken cancellationToken)
@@ -90,6 +114,9 @@ public class EquiblesPriceSyncService : IImporter
             );
             return;
         }
+
+        if (_options.WholeMarket && await ImportWholeMarket(cancellationToken))
+            return;
 
         var tickers = Watchlist();
         if (tickers.Count == 0)
@@ -104,70 +131,420 @@ public class EquiblesPriceSyncService : IImporter
         var awaitingSplits = await ListingsAwaitingSplits(watched, cancellationToken);
         foreach (var series in watched.OrderBy(series => series.LastSyncedAt ?? DateTime.MinValue))
         {
-            // Read per ticker: a long first sync can outlive an access token, which this refreshes.
-            var credential = await Credential(cancellationToken);
-            if (credential == null)
-                return;
-            try
-            {
-                await Sync(
-                    credential,
+            var awaiting = awaitingSplits.Contains(series.EquityListingId);
+            if (
+                !await SyncGuarded(
                     series,
-                    awaitingSplits.Contains(series.EquityListingId),
+                    credential => Sync(credential, series, awaiting, cancellationToken),
                     cancellationToken
-                );
-            }
-            catch (EquiblesApiException exception) when (exception.IsQuotaExhausted)
-            {
-                _logger.LogInformation(
-                    "Equibles price sync paused until {ResetsAt:u}: {Message}",
-                    exception.ResetsAt,
-                    exception.Message
-                );
-                return;
-            }
-            catch (EquiblesApiException exception) when (exception.StatusCode == 404)
-            {
-                _logger.LogWarning(
-                    "Equibles has no prices for {Ticker}: {Message}",
-                    series.Ticker,
-                    exception.Message
-                );
-                series.LastSyncedAt = DateTime.UtcNow;
-                await _seriesRepository.SaveChanges();
-            }
-            catch (EquiblesApiException exception)
-                when (exception.IsCredentialRejected && string.IsNullOrEmpty(_options.ApiKey))
-            {
-                // An access token can be revoked before it expires; the next cycle refreshes, and a refused refresh
-                // shows the account page's "connect again" message.
-                await _connectionManager.ForgetAccessToken(cancellationToken);
-                _logger.LogWarning(
-                    "Equibles rejected this install's access token: {Message}",
-                    exception.Message
-                );
-                return;
-            }
-            catch (Exception exception)
-                when (exception
-                        is EquiblesApiException { IsCredentialRejected: false }
-                            or HttpRequestException
-                    || exception is TaskCanceledException
-                        && !cancellationToken.IsCancellationRequested
                 )
-            {
-                // A ticker that keeps failing goes to the back of the queue, so it neither holds up the others nor
-                // spends the daily limit on every retry of the cycle.
-                await _errorReporter.Report(
-                    ErrorSource.EquiblesPriceSync,
-                    $"Syncing {series.Ticker}",
-                    exception
-                );
-                series.LastSyncedAt = DateTime.UtcNow;
-                await _seriesRepository.SaveChanges();
-            }
+            )
+                return;
         }
     }
+
+    // Runs one listing's work. False stops the cycle: the daily limit is spent or the account refused the credential.
+    private async Task<bool> SyncGuarded(
+        EquiblesPriceSeries series,
+        Func<string, Task> work,
+        CancellationToken cancellationToken
+    )
+    {
+        // Read per ticker: a long first sync can outlive an access token, which this refreshes.
+        var credential = await Credential(cancellationToken);
+        if (credential == null)
+            return false;
+        try
+        {
+            await work(credential);
+            return true;
+        }
+        catch (EquiblesApiException exception) when (exception.IsQuotaExhausted)
+        {
+            LogPaused(exception);
+            return false;
+        }
+        catch (EquiblesApiException exception) when (exception.StatusCode == 404)
+        {
+            _logger.LogWarning(
+                "Equibles has no prices for {Ticker}: {Message}",
+                series.Ticker,
+                exception.Message
+            );
+            series.LastSyncedAt = Now();
+            await _seriesRepository.SaveChanges();
+            return true;
+        }
+        catch (EquiblesApiException exception)
+            when (exception.IsCredentialRejected && string.IsNullOrEmpty(_options.ApiKey))
+        {
+            await ForgetAccessToken(exception, cancellationToken);
+            return false;
+        }
+        catch (Exception exception) when (IsTransient(exception, cancellationToken))
+        {
+            // A ticker that keeps failing goes to the back of the queue, so it neither holds up the others nor
+            // spends the daily limit on every retry of the cycle.
+            await _errorReporter.Report(
+                ErrorSource.EquiblesPriceSync,
+                $"Syncing {series.Ticker}",
+                exception
+            );
+            series.LastSyncedAt = Now();
+            await _seriesRepository.SaveChanges();
+            return true;
+        }
+    }
+
+    private void LogPaused(EquiblesApiException exception) =>
+        _logger.LogInformation(
+            "Equibles price sync paused until {ResetsAt:u}: {Message}",
+            exception.ResetsAt,
+            exception.Message
+        );
+
+    // An access token can be revoked before it expires; the next cycle refreshes, and a refused refresh shows the
+    // account page's "connect again" message.
+    private async Task ForgetAccessToken(
+        EquiblesApiException exception,
+        CancellationToken cancellationToken
+    )
+    {
+        await _connectionManager.ForgetAccessToken(cancellationToken);
+        _logger.LogWarning(
+            "Equibles rejected this install's access token: {Message}",
+            exception.Message
+        );
+    }
+
+    private static bool IsTransient(Exception exception, CancellationToken cancellationToken) =>
+        exception is EquiblesApiException { IsCredentialRejected: false } or HttpRequestException
+        || exception is TaskCanceledException && !cancellationToken.IsCancellationRequested;
+
+    // Mirrors every US listing of the install. The market file brings each new session, the account's price
+    // adjustments name the series it restated, and a listing's history is fetched whole when it is new, restated or
+    // due its rolling refresh, within a daily budget. False when the account's plan has no market file, so the
+    // install syncs its tickers instead.
+    private async Task<bool> ImportWholeMarket(CancellationToken cancellationToken)
+    {
+        var credential = await Credential(cancellationToken);
+        if (credential == null)
+            return true;
+        var watched = await EnsureSeries(null, cancellationToken);
+        var bySymbol = watched.ToDictionary(series => series.Ticker, StringComparer.Ordinal);
+        var sync = await MarketSync(cancellationToken);
+        try
+        {
+            await ReadAdjustments(credential, sync, bySymbol, cancellationToken);
+            await ReadMarketDays(credential, sync, bySymbol, cancellationToken);
+        }
+        catch (EquiblesApiException exception) when (exception.StatusCode == 403)
+        {
+            _logger.LogWarning(
+                "Equibles whole-market sync needs the Pro plan, so this install syncs its tickers: {Message}",
+                exception.Message
+            );
+            await SaveSpent(sync);
+            return false;
+        }
+        catch (EquiblesApiException exception) when (exception.IsQuotaExhausted)
+        {
+            LogPaused(exception);
+            await SaveSpent(sync);
+            return true;
+        }
+        catch (EquiblesApiException exception)
+            when (exception.IsCredentialRejected && string.IsNullOrEmpty(_options.ApiKey))
+        {
+            await ForgetAccessToken(exception, cancellationToken);
+            return true;
+        }
+        catch (Exception exception) when (IsTransient(exception, cancellationToken))
+        {
+            await _errorReporter.Report(
+                ErrorSource.EquiblesPriceSync,
+                "Reading the market file",
+                exception
+            );
+            await SaveSpent(sync);
+            return true;
+        }
+
+        foreach (var (series, cost, whole) in await DueListings(watched, cancellationToken))
+        {
+            if (!Affordable(sync, cost))
+            {
+                _logger.LogInformation(
+                    "Equibles whole-market sync spent its {Budget} requests of the day",
+                    _options.WholeMarketDailyRequests
+                );
+                return true;
+            }
+            var go = await SyncGuarded(
+                series,
+                whole
+                    ? credential => FullSync(credential, series, cancellationToken)
+                    : credential => ActionsSync(credential, series, cancellationToken),
+                cancellationToken
+            );
+            await SaveSpent(sync);
+            if (!go)
+                return true;
+        }
+        return true;
+    }
+
+    // Restated series come first, as their stored history mixes bases. Then listings awaiting a split the account may
+    // still confirm, listings never fetched (one the account refused waits a week), the rolling refresh, and last the
+    // weekly corporate-actions read. The refresh takes at most a thirtieth of the listings a day, less what was
+    // fetched in the last day, so listings first fetched together do not all come due again together.
+    private async Task<List<(EquiblesPriceSeries Series, int Cost, bool Whole)>> DueListings(
+        IReadOnlyCollection<EquiblesPriceSeries> watched,
+        CancellationToken cancellationToken
+    )
+    {
+        var now = Now();
+        var awaitingSplits = await ListingsAwaitingSplits(watched, cancellationToken);
+        var refreshDays = (int)FullRefreshInterval.TotalDays;
+        var refreshSlots = Math.Max(
+            0,
+            (watched.Count + refreshDays - 1) / refreshDays
+                - watched.Count(series => series.HistoryFetchedAt > now.AddDays(-1))
+        );
+        var due = new List<(EquiblesPriceSeries Series, int Rank)>();
+        foreach (var series in watched)
+        {
+            if (
+                series.RestatedAt is { } restatedAt
+                && series.HistoryFetchedAt != null
+                && (
+                    series.LastSyncedAt is not { } tried
+                    || tried < restatedAt
+                    || tried < now.AddDays(-1)
+                )
+            )
+                due.Add((series, 0));
+            else if (
+                series.HistoryFetchedAt != null
+                && awaitingSplits.Contains(series.EquityListingId)
+            )
+                due.Add((series, 1));
+            else if (
+                series.HistoryFetchedAt == null
+                && !(series.LastSyncedAt > now - CorporateActionsInterval)
+            )
+                due.Add((series, 2));
+            else if (series.HistoryFetchedAt < now - FullRefreshInterval)
+                due.Add((series, 3));
+            else if (
+                series.HistoryFetchedAt != null
+                && !(series.CorporateActionsCheckedAt > now - CorporateActionsInterval)
+            )
+                due.Add((series, 4));
+        }
+        var ordered = due.OrderBy(item => item.Rank)
+            .ThenBy(item => item.Series.LastSyncedAt ?? DateTime.MinValue)
+            .ToList();
+        var refreshes = ordered.Where(item => item.Rank == 3).Take(refreshSlots).ToHashSet();
+        return ordered
+            .Where(item => item.Rank != 3 || refreshes.Contains(item))
+            .Select(item =>
+                item.Rank is 1 or 4
+                    ? (item.Series, ActionsReadCost, false)
+                    : (item.Series, FullSyncCost, true)
+            )
+            .ToList();
+    }
+
+    private async Task FullSync(
+        string credential,
+        EquiblesPriceSeries series,
+        CancellationToken cancellationToken
+    )
+    {
+        if (await FetchWholeSeries(credential, series, cancellationToken))
+            await SyncCorporateActions(credential, series, true, cancellationToken);
+        series.LastSyncedAt = Now();
+        await _seriesRepository.SaveChanges();
+    }
+
+    private async Task ActionsSync(
+        string credential,
+        EquiblesPriceSeries series,
+        CancellationToken cancellationToken
+    )
+    {
+        await SyncCorporateActions(credential, series, false, cancellationToken);
+        series.LastSyncedAt = Now();
+        await _seriesRepository.SaveChanges();
+    }
+
+    // A series fetched before the end of a day the account lists it as adjusted holds the old basis, so it is flagged
+    // for a whole fetch. Days are read from that of the oldest stored fetch on, so no adjustment after one is missed.
+    private async Task ReadAdjustments(
+        string credential,
+        EquiblesMarketSync sync,
+        IReadOnlyDictionary<string, EquiblesPriceSeries> bySymbol,
+        CancellationToken cancellationToken
+    )
+    {
+        var now = Now();
+        var day =
+            sync.AdjustmentsReadThrough?.AddDays(1)
+            ?? (
+                bySymbol.Values.Min(series => series.HistoryFetchedAt) is { } oldest
+                    ? DateOnly.FromDateTime(oldest)
+                    : Today()
+            );
+        while (now >= Midnight(day.AddDays(1)) + AdjustmentsCompleteAfter && Affordable(sync, 1))
+        {
+            var adjustments = await _apiClient.GetPriceAdjustments(
+                credential,
+                day,
+                cancellationToken
+            );
+            var dayEnd = Midnight(day.AddDays(1));
+            var flagged = 0;
+            foreach (var adjustment in adjustments.Data)
+            {
+                if (
+                    adjustment.Ticker != null
+                    && bySymbol.TryGetValue(adjustment.Ticker, out var series)
+                    && series.HistoryFetchedAt < dayEnd
+                    && series.RestatedAt == null
+                )
+                {
+                    series.RestatedAt = now;
+                    flagged++;
+                }
+            }
+            sync.AdjustmentsReadThrough = day;
+            await SaveSpent(sync);
+            _logger.LogInformation(
+                "Equibles price adjustments of {Day}: {Count} stocks, {Flagged} stored series to fetch again",
+                day,
+                adjustments.Data.Count,
+                flagged
+            );
+            day = day.AddDays(1);
+        }
+    }
+
+    // Each complete session after the last stored one comes from the market file. The last stored session is read
+    // again first: a restatement the account has not listed as an adjustment yet (a split held for review) shows as a
+    // stored bar that disagrees, and its series is flagged before a session on the new basis extends it.
+    private async Task ReadMarketDays(
+        string credential,
+        EquiblesMarketSync sync,
+        IReadOnlyDictionary<string, EquiblesPriceSeries> bySymbol,
+        CancellationToken cancellationToken
+    )
+    {
+        var last = LastCompleteSession();
+        if (sync.BarsReadThrough is not { } readThrough)
+            readThrough = last.AddDays(-FirstMarketDays);
+        else if (readThrough < last)
+        {
+            if (!Affordable(sync, MarketDayCost))
+                return;
+            await MergeMarketDay(credential, readThrough, bySymbol, cancellationToken);
+            await SaveSpent(sync);
+        }
+        for (
+            var day = NextWeekday(readThrough);
+            day <= last && Affordable(sync, MarketDayCost);
+            day = NextWeekday(day)
+        )
+        {
+            await MergeMarketDay(credential, day, bySymbol, cancellationToken);
+            sync.BarsReadThrough = day;
+            await SaveSpent(sync);
+        }
+    }
+
+    // A series not fetched yet, or flagged for a whole fetch, takes its sessions from that fetch instead.
+    private async Task MergeMarketDay(
+        string credential,
+        DateOnly day,
+        IReadOnlyDictionary<string, EquiblesPriceSeries> bySymbol,
+        CancellationToken cancellationToken
+    )
+    {
+        var file = await _apiClient.GetBulkPrices(credential, day, cancellationToken);
+        var mapped = file
+            .Data.Where(bar => bar.Ticker != null && bar.Currency is null or "USD")
+            .Select(bar => (Bar: bar, Series: bySymbol.GetValueOrDefault(bar.Ticker)))
+            .Where(item => item.Series != null)
+            .ToList();
+        var writable = mapped
+            .Where(item => item.Series.HistoryFetchedAt != null && item.Series.RestatedAt == null)
+            .ToList();
+        var restated = await _seriesWriter.MergeDay(
+            writable.Select(item => (item.Series.Listing, item.Bar)).ToList(),
+            cancellationToken
+        );
+        var now = Now();
+        foreach (var item in writable.Where(item => restated.Contains(item.Series.EquityListingId)))
+            item.Series.RestatedAt = now;
+        _logger.LogInformation(
+            "Equibles market file of {Day}: {Rows} rows, {Mapped} of this install's listings, {Written} written, {Restated} restated",
+            day,
+            file.Data.Count,
+            mapped.Count,
+            writable.Count - restated.Count,
+            restated.Count
+        );
+    }
+
+    private async Task<EquiblesMarketSync> MarketSync(CancellationToken cancellationToken)
+    {
+        var sync = await _marketSyncRepository.GetAll().SingleOrDefaultAsync(cancellationToken);
+        if (sync == null)
+        {
+            sync = new EquiblesMarketSync();
+            _marketSyncRepository.Add(sync);
+        }
+        if (sync.BudgetDay != Today())
+        {
+            sync.BudgetDay = Today();
+            sync.RequestsSpent = 0;
+        }
+        _countedRequests = _apiClient.RequestsSpent;
+        return sync;
+    }
+
+    private bool Affordable(EquiblesMarketSync sync, int cost) =>
+        sync.RequestsSpent + _apiClient.RequestsSpent - _countedRequests + cost
+        <= _options.WholeMarketDailyRequests;
+
+    // One save carries the spend, the cursors and the series flags, so a crash never advances a cursor without them.
+    private async Task SaveSpent(EquiblesMarketSync sync)
+    {
+        sync.RequestsSpent += _apiClient.RequestsSpent - _countedRequests;
+        _countedRequests = _apiClient.RequestsSpent;
+        await _marketSyncRepository.SaveChanges();
+    }
+
+    private DateOnly LastCompleteSession()
+    {
+        var now = Now();
+        var day = DateOnly.FromDateTime(now).AddDays(-1);
+        if (now < Midnight(day.AddDays(1)) + MarketDayCompleteAfter)
+            day = day.AddDays(-1);
+        while (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            day = day.AddDays(-1);
+        return day;
+    }
+
+    private static DateOnly NextWeekday(DateOnly day)
+    {
+        do day = day.AddDays(1);
+        while (day.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday);
+        return day;
+    }
+
+    private static DateTime Midnight(DateOnly day) =>
+        day.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
 
     private async Task<string> Credential(CancellationToken cancellationToken) =>
         !string.IsNullOrEmpty(_options.ApiKey)
@@ -192,7 +569,7 @@ public class EquiblesPriceSyncService : IImporter
             .ToHashSet();
     }
 
-    private static bool MayStillBeConfirmed(PendingSplitSnapshot split) =>
+    private bool MayStillBeConfirmed(PendingSplitSnapshot split) =>
         CertifiedSplitBasis.HasMaterialRatio(split.Numerator, split.Denominator)
         && split.EffectiveDate >= Today().AddDays(-SplitConfirmationWindowDays);
 
@@ -216,8 +593,8 @@ public class EquiblesPriceSyncService : IImporter
             .Distinct()
             .ToList();
 
-    // One series row per watched ticker that names exactly one active US listing quoted in major units: the API
-    // answers prices in major units, so only such a listing can store them unconverted.
+    // One series row per watched ticker (every ticker when null) that names exactly one active US listing quoted in
+    // major units: the API answers prices in major units, so only such a listing can store them unconverted.
     private async Task<List<EquiblesPriceSeries>> EnsureSeries(
         IReadOnlyCollection<string> tickers,
         CancellationToken cancellationToken
@@ -226,7 +603,7 @@ public class EquiblesPriceSyncService : IImporter
         var listings = await _listingRepository
             .GetActiveUsListings()
             .Where(listing =>
-                tickers.Contains(listing.Ticker)
+                (tickers == null || tickers.Contains(listing.Ticker))
                 && (listing.QuoteUnitMultiplier == null || listing.QuoteUnitMultiplier == 1)
             )
             .Include(listing => listing.Security)
@@ -236,7 +613,7 @@ public class EquiblesPriceSyncService : IImporter
             .Where(group => group.Count() == 1)
             .Select(group => group.Single())
             .ToList();
-        foreach (var ticker in tickers.Except(unique.Select(listing => listing.Ticker)))
+        foreach (var ticker in (tickers ?? []).Except(unique.Select(listing => listing.Ticker)))
         {
             _logger.LogWarning(
                 "Equibles price sync skips {Ticker}: it names no single active US listing in this install",
@@ -281,18 +658,18 @@ public class EquiblesPriceSyncService : IImporter
         // A periodic whole fetch also takes corrections to sessions older than the recent overlap.
         var wholeDue =
             series.HistoryFetchedAt == null
-            || series.HistoryFetchedAt < DateTime.UtcNow - FullRefreshInterval;
+            || series.HistoryFetchedAt < Now() - FullRefreshInterval;
         if (wholeDue || !await MergeRecent(credential, series, cancellationToken))
             fetchedWhole = await FetchWholeSeries(credential, series, cancellationToken);
 
         var actionsDue =
             actionsPending
             || series.CorporateActionsCheckedAt == null
-            || series.CorporateActionsCheckedAt < DateTime.UtcNow - CorporateActionsInterval;
+            || series.CorporateActionsCheckedAt < Now() - CorporateActionsInterval;
         if (fetchedWhole || actionsDue)
             await SyncCorporateActions(credential, series, fetchedWhole, cancellationToken);
 
-        series.LastSyncedAt = DateTime.UtcNow;
+        series.LastSyncedAt = Now();
         await _seriesRepository.SaveChanges();
     }
 
@@ -371,7 +748,8 @@ public class EquiblesPriceSyncService : IImporter
             );
             return false;
         }
-        series.HistoryFetchedAt = DateTime.UtcNow;
+        series.HistoryFetchedAt = Now();
+        series.RestatedAt = null;
         _logger.LogInformation(
             "Equibles price sync stored {Count} daily bars of {Ticker}",
             stored,
@@ -424,7 +802,7 @@ public class EquiblesPriceSyncService : IImporter
                 .ToList(),
             cancellationToken
         );
-        series.CorporateActionsCheckedAt = DateTime.UtcNow;
+        series.CorporateActionsCheckedAt = Now();
 
         await StampReconciled(
             credential,
@@ -456,8 +834,14 @@ public class EquiblesPriceSyncService : IImporter
             .ToHashSet();
         // A row holding nothing the account confirms or serves can never be stamped, so it must not cost a whole
         // fetch every time.
-        var ready = (await PendingSeries(cancellationToken))
-            .Where(row => row.EquityListingId == series.EquityListingId)
+        var ready = (
+            await _reconciliation.SelectPendingSeries(
+                series.Listing,
+                Today(),
+                SyncDateResolver.Resolve(default, _workerOptions),
+                cancellationToken
+            )
+        )
             .Select(row =>
                 row with
                 {
@@ -478,15 +862,11 @@ public class EquiblesPriceSyncService : IImporter
             return;
         foreach (var row in ready)
         {
-            await _reconciliation.StampApplied(
-                row,
-                dividends,
-                Today(),
-                DateTime.UtcNow,
-                cancellationToken
-            );
+            await _reconciliation.StampApplied(row, dividends, Today(), Now(), cancellationToken);
         }
     }
 
-    private static DateOnly Today() => DateOnly.FromDateTime(DateTime.UtcNow);
+    private DateTime Now() => _clock.GetUtcNow().UtcDateTime;
+
+    private DateOnly Today() => DateOnly.FromDateTime(Now());
 }

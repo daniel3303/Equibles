@@ -17,6 +17,12 @@ public class EquiblesApiClient : IEquiblesApiClient
 
     // The API caps offsets, so past the cap a page repeats; no ticker has this many dividends or splits.
     private const int MaxPages = 20;
+
+    // A market call costs one request for each this many rows it answers.
+    internal const int BulkRowsPerRequest = 1_000;
+
+    // What a US session's file costs before this client has read one: about 13,000 rows.
+    private const int FirstBulkDayCost = 15;
     internal const string UserAgent =
         "Equibles-SelfHosted/1.0 (+https://github.com/daniel3303/Equibles)";
 
@@ -30,6 +36,10 @@ public class EquiblesApiClient : IEquiblesApiClient
     }
 
     public EquiblesApiQuota LastQuota { get; private set; }
+
+    public int RequestsSpent { get; private set; }
+
+    private int? _lastBulkDayRows;
 
     public async Task<IReadOnlyList<EquiblesDailyBar>> GetDailyBars(
         string credential,
@@ -69,6 +79,43 @@ public class EquiblesApiClient : IEquiblesApiClient
             cancellationToken
         );
 
+    public async Task<EquiblesBulkDay> GetBulkPrices(
+        string credential,
+        DateOnly date,
+        CancellationToken cancellationToken
+    )
+    {
+        var day = await Get<EquiblesBulkDay>(
+            credential,
+            $"/v1/prices/bulk?date={Day(date)}&market=US",
+            cancellationToken,
+            _lastBulkDayRows is { } rows ? BulkCost(rows) : FirstBulkDayCost
+        );
+        _lastBulkDayRows = day.Data.Count;
+        RequestsSpent += BulkCost(day.Data.Count) - 1;
+        foreach (var bar in day.Data)
+            bar.Date = day.Date;
+        return day;
+    }
+
+    public async Task<EquiblesPriceAdjustments> GetPriceAdjustments(
+        string credential,
+        DateOnly date,
+        CancellationToken cancellationToken
+    )
+    {
+        var day = await Get<EquiblesPriceAdjustments>(
+            credential,
+            $"/v1/prices/adjustments?date={Day(date)}",
+            cancellationToken
+        );
+        RequestsSpent += BulkCost(day.Data.Count) - 1;
+        return day;
+    }
+
+    internal static int BulkCost(int rows) =>
+        Math.Max(1, (rows + BulkRowsPerRequest - 1) / BulkRowsPerRequest);
+
     private async Task<IReadOnlyList<T>> GetAllPages<T>(
         string credential,
         string path,
@@ -94,12 +141,13 @@ public class EquiblesApiClient : IEquiblesApiClient
     private async Task<T> Get<T>(
         string credential,
         string pathAndQuery,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        int cost = 1
     )
     {
         // Checked before every request, since one ticker's sync spends several: the account's own API and AI
-        // assistant use share the same daily limit.
-        if (LastQuota is { } quota && quota.Remaining <= Math.Max(0, _options.QuotaReserve))
+        // assistant use share the same daily limit. A market call is checked for all it is expected to cost.
+        if (LastQuota is { } quota && quota.Remaining - cost < Math.Max(0, _options.QuotaReserve))
             throw new EquiblesApiException(
                 429,
                 $"{quota.Remaining} requests of the daily limit are left, kept for the account's own use.",
@@ -111,6 +159,7 @@ public class EquiblesApiClient : IEquiblesApiClient
         );
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", credential);
         request.Headers.UserAgent.ParseAdd(UserAgent);
+        RequestsSpent++;
         using var response = await _httpClient.SendAsync(request, cancellationToken);
         LastQuota = ReadQuota(response) ?? LastQuota;
         var body = await response.Content.ReadAsStringAsync(cancellationToken);

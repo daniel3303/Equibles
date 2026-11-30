@@ -2076,6 +2076,29 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("EquiblesAccountConnection");
                 });
 
+            modelBuilder.Entity("Equibles.EquiblesApi.Data.Models.EquiblesMarketSync", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("AdjustmentsReadThrough")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("BarsReadThrough")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("BudgetDay")
+                        .HasColumnType("date");
+
+                    b.Property<int>("RequestsSpent")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.ToTable("EquiblesMarketSync");
+                });
+
             modelBuilder.Entity("Equibles.EquiblesApi.Data.Models.EquiblesPriceSeries", b =>
                 {
                     b.Property<Guid>("Id")
@@ -2092,6 +2115,9 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<DateTime?>("LastSyncedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("RestatedAt")
                         .HasColumnType("timestamp with time zone");
 
                     b.Property<string>("Ticker")

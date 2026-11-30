@@ -32,6 +32,19 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
     private readonly FakeEquiblesApi _api = new();
 
     private EquiblesPriceSyncService Service(params string[] tickers) =>
+        Service(
+            new EquiblesApiOptions
+            {
+                Enabled = true,
+                ApiKey = "eq_test",
+                Tickers = [.. tickers],
+            }
+        );
+
+    private EquiblesPriceSyncService Service(
+        EquiblesApiOptions options,
+        TimeProvider clock = null
+    ) =>
         new(
             _api,
             new EquiblesAccountConnectionManager(
@@ -40,6 +53,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
             ),
             new EquiblesPriceSeriesWriter(new EquityDailyStockPriceRepository(DbContext)),
             new EquiblesPriceSeriesRepository(DbContext),
+            new EquiblesMarketSyncRepository(DbContext),
             new EquityListingRepository(DbContext),
             new EquityDailyStockPriceRepository(DbContext),
             new CashDividendCaptureManager(
@@ -56,20 +70,14 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
                 new EquityIssuerRepository(DbContext),
                 new CorporateActionPriceReconciliationCursorRepository(DbContext)
             ),
-            Options.Create(
-                new EquiblesApiOptions
-                {
-                    Enabled = true,
-                    ApiKey = "eq_test",
-                    Tickers = [.. tickers],
-                }
-            ),
+            Options.Create(options),
             Options.Create(new WorkerOptions { MinSyncDate = new DateTime(2022, 1, 1) }),
             new ErrorReporter(
                 ServiceScopeSubstitute.Create((typeof(ErrorManager), ErrorManager)),
                 Substitute.For<ILogger<ErrorReporter>>()
             ),
-            NullLogger<EquiblesPriceSyncService>()
+            NullLogger<EquiblesPriceSyncService>(),
+            clock
         );
 
     private async Task<EquityListing> SeedListing(string ticker)
@@ -401,5 +409,200 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Series(listing))
             .HistoryFetchedAt.Should()
             .BeNull("the next cycle asks for the history again");
+    }
+
+    // A Wednesday noon weeks back, so each session the whole-market tests serve is settled however their clock moves.
+    private static readonly DateTimeOffset WednesdayNoon = WeeksBackWednesday();
+
+    private static DateTimeOffset WeeksBackWednesday()
+    {
+        var day = Today.AddDays(-21);
+        while (day.DayOfWeek != DayOfWeek.Wednesday)
+            day = day.AddDays(-1);
+        return new DateTimeOffset(day.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);
+    }
+
+    private static readonly DateOnly Wednesday = DateOnly.FromDateTime(WednesdayNoon.UtcDateTime);
+    private static readonly DateOnly Tuesday = Wednesday.AddDays(-1);
+
+    private sealed class Clock(DateTimeOffset now) : TimeProvider
+    {
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
+    }
+
+    private async Task ImportWholeMarket(Clock clock, int budget = 20_000, params string[] tickers)
+    {
+        DbContext.ChangeTracker.Clear();
+        await Service(
+                new EquiblesApiOptions
+                {
+                    Enabled = true,
+                    ApiKey = "eq_test",
+                    WholeMarket = true,
+                    WholeMarketDailyRequests = budget,
+                    Tickers = [.. tickers],
+                },
+                clock
+            )
+            .Import(CancellationToken.None);
+    }
+
+    private List<string> RequestedSince(int before) => _api.Requested.Skip(before).ToList();
+
+    [Fact]
+    public async Task Whole_market_fetches_each_listing_once_then_reads_new_sessions_from_the_market_file()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var aaa = await SeedListing("AAA");
+        var bbb = await SeedListing("BBB");
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        _api.Bars["BBB"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+
+        await ImportWholeMarket(clock);
+
+        (await Stored(aaa)).Last().Date.Should().Be(Tuesday);
+        (await Stored(bbb)).Last().Date.Should().Be(Tuesday);
+        _api.Requested.Should()
+            .NotContain(request => request.StartsWith("adjustments:"), "the day is not over");
+
+        _api.Bars["AAA"].Add(FakeEquiblesApi.Bar(Wednesday, 150m));
+        _api.Bars["BBB"].Add(FakeEquiblesApi.Bar(Wednesday, 160m));
+        clock.Now = WednesdayNoon.AddDays(1);
+        var before = _api.Requested.Count;
+
+        await ImportWholeMarket(clock);
+
+        RequestedSince(before)
+            .Should()
+            .Equal(
+                $"adjustments:{Wednesday:yyyy-MM-dd}",
+                $"bulk:{Tuesday:yyyy-MM-dd}",
+                $"bulk:{Wednesday:yyyy-MM-dd}"
+            );
+        (await Stored(aaa)).Last().Close.Should().Be(150m);
+        (await Stored(bbb)).Last().Close.Should().Be(160m);
+    }
+
+    // A dividend captured late adjusts only the sessions before its weeks-old ex-date, which no re-read of the last
+    // session shows: the account's list of adjustments flags the series, and it is fetched whole before any listing
+    // never fetched.
+    [Fact]
+    public async Task A_series_the_account_lists_as_adjusted_is_fetched_whole_first()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var aaa = await SeedListing("AAA");
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportWholeMarket(clock);
+
+        await SeedListing("CCC");
+        _api.Bars["CCC"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Wednesday);
+        var exDate = Wednesday.AddDays(-30);
+        while (exDate.DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday)
+            exDate = exDate.AddDays(1);
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Wednesday);
+        foreach (var bar in _api.Bars["AAA"].Where(bar => bar.Date < exDate))
+            bar.AdjustedClose = bar.Close - 0.5m;
+        var dividend = new EquiblesDividend
+        {
+            ExDate = exDate,
+            AmountPerShare = 0.5m,
+            Currency = "USD",
+        };
+        _api.Dividends["AAA"] = [dividend];
+        _api.Adjustments[Wednesday] =
+        [
+            new EquiblesPriceAdjustment { Ticker = "AAA", Dividends = [dividend] },
+        ];
+        clock.Now = WednesdayNoon.AddDays(1);
+        var before = _api.Requested.Count;
+
+        await ImportWholeMarket(clock);
+
+        var tickers = RequestedSince(before).Where(request => !request.Contains(':')).ToList();
+        tickers.IndexOf("AAA").Should().BeLessThan(tickers.IndexOf("CCC"));
+        (await Stored(aaa))
+            .Select(price => price.AdjustedClose)
+            .Should()
+            .Equal(_api.Bars["AAA"].Select(bar => bar.AdjustedClose));
+        (await Series(aaa)).RestatedAt.Should().BeNull();
+    }
+
+    // A split the account holds for review restates its series before it is listed as an adjustment: the re-read last
+    // session disagrees with the stored bar, so the series is fetched whole rather than extended on the new basis.
+    [Fact]
+    public async Task A_stored_session_the_account_restated_flags_its_series_before_a_new_session_extends_it()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var aaa = await SeedListing("AAA");
+        var bbb = await SeedListing("BBB");
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        _api.Bars["BBB"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportWholeMarket(clock);
+
+        _api.Bars["AAA"] = FakeEquiblesApi
+            .Weekdays(Wednesday.AddDays(-60), Wednesday)
+            .Select(bar => FakeEquiblesApi.Bar(bar.Date, bar.Close / 2))
+            .ToList();
+        _api.Bars["BBB"].Add(FakeEquiblesApi.Bar(Wednesday, 160m));
+        clock.Now = WednesdayNoon.AddDays(1);
+
+        await ImportWholeMarket(clock);
+
+        (await Stored(aaa))
+            .Select(price => price.Close)
+            .Should()
+            .Equal(_api.Bars["AAA"].Select(bar => bar.Close));
+        (await Series(aaa)).RestatedAt.Should().BeNull();
+        (await Stored(bbb)).Last().Close.Should().Be(160m);
+    }
+
+    // The account's own API and AI assistant use share its daily limit, so a first sync of every listing spreads over
+    // days, and a restarted worker keeps the day's count.
+    [Fact]
+    public async Task Whole_market_stops_at_its_daily_budget_and_resumes_the_next_day()
+    {
+        var clock = new Clock(WednesdayNoon);
+        foreach (var ticker in new[] { "AAA", "BBB", "CCC" })
+        {
+            await SeedListing(ticker);
+            _api.Bars[ticker] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        }
+        DbContext.Add(
+            new EquiblesMarketSync { BarsReadThrough = Tuesday, AdjustmentsReadThrough = Wednesday }
+        );
+        await DbContext.SaveChangesAsync();
+        var fetched = () =>
+            DbContext
+                .Set<EquiblesPriceSeries>()
+                .AsNoTracking()
+                .CountAsync(series => series.HistoryFetchedAt != null);
+
+        await ImportWholeMarket(clock, budget: 8);
+        await ImportWholeMarket(clock, budget: 8);
+
+        (await fetched()).Should().Be(1);
+
+        clock.Now = WednesdayNoon.AddDays(1);
+        await ImportWholeMarket(clock, budget: 8);
+
+        (await fetched()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Whole_market_syncs_the_tickers_when_the_plan_has_no_market_file()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var aaa = await SeedListing("AAA");
+        var bbb = await SeedListing("BBB");
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        _api.Bars["BBB"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        _api.MarketRefused = true;
+
+        await ImportWholeMarket(clock, tickers: "AAA");
+
+        (await Stored(aaa)).Should().NotBeEmpty();
+        (await Stored(bbb)).Should().BeEmpty();
     }
 }

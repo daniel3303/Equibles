@@ -16,7 +16,77 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
     public int Remaining { get; set; } = 1_000;
     public int Calls { get; private set; }
 
+    // The price adjustments the account lists per day; the market file is built from Bars.
+    public Dictionary<DateOnly, List<EquiblesPriceAdjustment>> Adjustments { get; } = [];
+
+    // Refuses the market file and the price adjustments, as the account does below the Pro plan.
+    public bool MarketRefused { get; set; }
+
+    // What one market file costs; a US session costs about 14.
+    public int MarketFileCost { get; set; } = 1;
+
     public EquiblesApiQuota LastQuota { get; private set; }
+
+    public int RequestsSpent { get; private set; }
+
+    public Task<EquiblesBulkDay> GetBulkPrices(
+        string credential,
+        DateOnly date,
+        CancellationToken cancellationToken
+    )
+    {
+        Spend($"bulk:{date:yyyy-MM-dd}");
+        if (MarketRefused)
+            throw new EquiblesApiException(403, "Bulk data needs the Pro plan.");
+        RequestsSpent += MarketFileCost - 1;
+        var rows = Bars.Where(series => series.Value.Any(bar => bar.Date == date))
+            .OrderBy(series => series.Key, StringComparer.Ordinal)
+            .Select(series =>
+            {
+                var bar = series.Value.First(candidate => candidate.Date == date);
+                return new EquiblesBulkBar
+                {
+                    Ticker = series.Key,
+                    Currency = "USD",
+                    Date = date,
+                    Open = bar.Open,
+                    High = bar.High,
+                    Low = bar.Low,
+                    Close = bar.Close,
+                    AdjustedClose = bar.AdjustedClose,
+                    Volume = bar.Volume,
+                };
+            })
+            .ToList();
+        return Task.FromResult(
+            new EquiblesBulkDay
+            {
+                Date = date,
+                Count = rows.Count,
+                Data = rows,
+            }
+        );
+    }
+
+    public Task<EquiblesPriceAdjustments> GetPriceAdjustments(
+        string credential,
+        DateOnly date,
+        CancellationToken cancellationToken
+    )
+    {
+        Spend($"adjustments:{date:yyyy-MM-dd}");
+        if (MarketRefused)
+            throw new EquiblesApiException(403, "Bulk data needs the Pro plan.");
+        var rows = Adjustments.GetValueOrDefault(date, []);
+        return Task.FromResult(
+            new EquiblesPriceAdjustments
+            {
+                Date = date,
+                Count = rows.Count,
+                Data = rows,
+            }
+        );
+    }
 
     public Task<IReadOnlyList<EquiblesDailyBar>> GetDailyBars(
         string credential,
@@ -60,6 +130,7 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
     private void Spend(string ticker)
     {
         Calls++;
+        RequestsSpent++;
         Requested.Add(ticker);
         if (Remaining <= 0)
             throw new EquiblesApiException(

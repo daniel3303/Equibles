@@ -9,6 +9,7 @@ public class EquiblesApiModuleConfiguration : IFinancialModule
     public void ConfigureEntities(ModelBuilder builder)
     {
         builder.Entity<EquiblesAccountConnection>();
+        builder.Entity<EquiblesMarketSync>();
         builder
             .Entity<EquiblesPriceSeries>()
             .HasOne(series => series.Listing)
