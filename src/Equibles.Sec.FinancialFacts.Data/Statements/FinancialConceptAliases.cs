@@ -266,6 +266,9 @@ public static class FinancialConceptAliases
             G("DebtCurrent"),
             G("LongTermDebtCurrent"),
             G("ShortTermBorrowings"),
+            // The IFRS total of short-term borrowings and the current portion of long-term ones, ahead of those
+            // two lines, which are parts of it.
+            I("CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings"),
             I("CurrentBorrowings"),
             I("CurrentPortionOfLongtermBorrowings"),
             I("ShorttermBorrowings"),
