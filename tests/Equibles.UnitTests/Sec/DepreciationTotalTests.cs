@@ -21,6 +21,8 @@ public class DepreciationTotalTests
     private static readonly Guid RespelledPlainTotal = Guid.NewGuid();
     private static readonly Guid Depreciation = Guid.NewGuid();
     private static readonly Guid Amortization = Guid.NewGuid();
+    private static readonly Guid ImpairmentLine = Guid.NewGuid();
+    private static readonly Guid ImpairmentAddBack = Guid.NewGuid();
 
     private static readonly DepreciationTotal.Concepts Concepts = new([
         (DepletionTotal, FactTaxonomy.UsGaap, "DepreciationDepletionAndAmortization"),
@@ -29,6 +31,16 @@ public class DepreciationTotalTests
         (RespelledPlainTotal, FactTaxonomy.UsGaap, "DepreciationAndAmortization"),
         (Depreciation, FactTaxonomy.UsGaap, "Depreciation"),
         (Amortization, FactTaxonomy.UsGaap, "AmortizationOfIntangibleAssets"),
+        (
+            ImpairmentLine,
+            FactTaxonomy.IfrsFull,
+            "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss"
+        ),
+        (
+            ImpairmentAddBack,
+            FactTaxonomy.IfrsFull,
+            "AdjustmentsForDepreciationAndAmortisationExpenseAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss"
+        ),
     ]);
 
     // The alias's own order: the depletion total, the accretion-net total, then the plain total.
@@ -46,6 +58,7 @@ public class DepreciationTotalTests
     private const string McDonaldsHalfYearReport = "0000063908-26-000073";
     private const string MicrosoftAnnual = "0001193125-26-323660";
     private const string MicrosoftFirstQuarterReport = "0001193125-26-436133";
+    private const string WoltersKluwerAnnual = "724500TEM53I0U077B74-20251231-NL";
 
     // The fiscal year is the year the period ends in unless the test states another.
     private static FinancialFact Fact(
@@ -385,5 +398,99 @@ public class DepreciationTotalTests
         var statement = DepreciationTotal.ForStatement([slice, segment], 2025, folded, Concepts);
 
         statement.Should().ContainSingle().Which.Should().BeSameAs(segment);
+    }
+
+    // Wolters Kluwer's FY2025 report tags its charge only as the cash-flow add-back that includes
+    // impairment: 477M.
+    private static FinancialFact WoltersKluwerYear(Guid concept, decimal millions) =>
+        Fact(concept, millions, "2025-01-01", "2025-12-31", WoltersKluwerAnnual, "2026-03-18");
+
+    [Fact]
+    public void Fold_OnlyALineWithImpairment_ReadsItAsIncludingImpairment()
+    {
+        var (facts, priority) = DepreciationTotal.Fold(
+            [],
+            [WoltersKluwerYear(ImpairmentAddBack, 477m)],
+            Concepts,
+            FamilyPriority
+        );
+
+        var picked = FinancialFactSeriesShaper.PickBestFact(facts, priority);
+        picked.Value.Should().Be(477_000_000m);
+        DepreciationTotal.IsImpairmentInclusive(picked).Should().BeTrue();
+        DepreciationTotal.MarkerFor(picked).Should().Be(DepreciationTotal.ImpairmentMarker);
+        DepreciationTotal.NoteFor(picked).Should().Be(DepreciationTotal.ImpairmentNote);
+    }
+
+    [Fact]
+    public void Fold_TotalBesideALineWithImpairment_KeepsTheTotal()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [WoltersKluwerYear(PlainTotal, 420m)],
+            [WoltersKluwerYear(ImpairmentAddBack, 477m)],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts.Should().ContainSingle().Which.FinancialConceptId.Should().Be(PlainTotal);
+    }
+
+    [Fact]
+    public void Fold_PartsBesideALineWithImpairment_ReadsTheSum()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                WoltersKluwerYear(Depreciation, 300m),
+                WoltersKluwerYear(Amortization, 150m),
+                WoltersKluwerYear(ImpairmentAddBack, 477m),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Match<FinancialFact>(f => DepreciationTotal.IsSum(f) && f.Value == 450_000_000m);
+    }
+
+    [Fact]
+    public void Fold_StatementLineBesideTheAddBack_ReadsTheStatementLine()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [WoltersKluwerYear(ImpairmentAddBack, 477m), WoltersKluwerYear(ImpairmentLine, 481m)],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts.Should().ContainSingle().Which.Value.Should().Be(481_000_000m);
+    }
+
+    [Fact]
+    public void ForStatement_LineWithImpairment_JoinsItsYearOnly()
+    {
+        var (folded, _) = DepreciationTotal.Fold(
+            [],
+            [
+                WoltersKluwerYear(ImpairmentAddBack, 477m),
+                Fact(
+                    ImpairmentAddBack,
+                    455m,
+                    "2024-01-01",
+                    "2024-12-31",
+                    WoltersKluwerAnnual,
+                    "2026-03-18"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        var statement = DepreciationTotal.ForStatement([], 2025, folded, Concepts);
+
+        statement.Should().ContainSingle().Which.Value.Should().Be(477_000_000m);
     }
 }

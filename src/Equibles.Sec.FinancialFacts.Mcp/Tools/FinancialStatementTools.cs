@@ -450,8 +450,8 @@ public class FinancialStatementTools
         if (statementType == FinancialStatementType.CashFlow)
         {
             var ownLines = statementLines.Where(line => line.Alias != NetIncomeAlias).ToList();
-            // A summed depreciation and amortization is built from income-statement parts, so
-            // it is no evidence of a cash flow statement either.
+            // A depreciation and amortization stand-in is no evidence of a cash flow statement
+            // either: a sum is built from income-statement parts.
             var statesOwnLine = ownLines.Any(line =>
                 StatementLineFacts
                     .PickConceptFact(
@@ -463,7 +463,7 @@ public class FinancialStatementTools
                     )
                     .Fact
                     is { } own
-                && !DepreciationTotal.IsSum(own)
+                && !DepreciationTotal.IsStandIn(own)
             );
             if (!statesOwnLine)
             {
@@ -616,6 +616,7 @@ public class FinancialStatementTools
         var unresolvedBasis = false;
         var grossProfitReplaced = false;
         var depreciationSummed = false;
+        var depreciationWithImpairment = false;
         var netIncomeNegated = false;
         var netIncomeWithheld = false;
         DateOnly? earliestFiled = null;
@@ -665,6 +666,8 @@ public class FinancialStatementTools
             grossProfitReplaced |= replaced;
             var summed = DepreciationTotal.IsSum(fact);
             depreciationSummed |= summed;
+            var withImpairment = DepreciationTotal.IsImpairmentInclusive(fact);
+            depreciationWithImpairment |= withImpairment;
             // A quarter derived from a negated cumulative figure carries the proven sign too.
             netIncomeNegated |=
                 line.Alias == NetIncomeAlias
@@ -679,6 +682,7 @@ public class FinancialStatementTools
             var basis =
                 replaced ? "Derived"
                 : summed ? "Sum of reported parts"
+                : withImpairment ? "Includes impairment"
                 : StatementQuarterDerivation.IsDerived(fact) ? "Derived quarter"
                 : "Reported";
             lines.Add(
@@ -696,7 +700,8 @@ public class FinancialStatementTools
                         unresolved,
                         summed,
                         fact.Form?.DisplayName,
-                        fact.FiledDate
+                        fact.FiledDate,
+                        WithImpairment: withImpairment
                     )
                 )
             );
@@ -747,6 +752,11 @@ public class FinancialStatementTools
             Note(
                 DepreciationTotal.SumNote,
                 "Depreciation & amortization adds the reported parts where no total is tagged."
+            );
+        if (depreciationWithImpairment)
+            Note(
+                DepreciationTotal.ImpairmentNote,
+                "Depreciation & amortization includes impairment where no charge without it is tagged."
             );
         if (netIncomeNegated)
             Note(

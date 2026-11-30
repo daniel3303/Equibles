@@ -944,6 +944,7 @@ public class StockTabService
                     row.FiledDate = fact.FiledDate;
                     row.Derived = StatementQuarterDerivation.IsDerived(fact);
                     row.Summed = DepreciationTotal.IsSum(fact);
+                    row.WithImpairment = DepreciationTotal.IsImpairmentInclusive(fact);
                 }
                 return row;
             })

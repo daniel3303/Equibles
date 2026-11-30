@@ -16,7 +16,8 @@ namespace Equibles.IntegrationTests.Mcp;
 /// Live repros, in millions: McDonald's FY2025 10-K tags 2,199 under DepreciationAndAmortization
 /// and a 457 slice under DepreciationDepletionAndAmortization, and the alias answered 457;
 /// Microsoft's FY2026 10-K tags no total, only 34,300 of depreciation and 4,700 of amortization
-/// of intangible assets, and the alias answered nothing.
+/// of intangible assets, and the alias answered nothing. Wolters Kluwer's FY2025 report tags its
+/// charge only as the IFRS add-back that includes impairment (477), and the alias answered nothing.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class FinancialFactsToolsDepreciationTotalTests : ParadeDbMcpTestBase
@@ -44,12 +45,12 @@ public class FinancialFactsToolsDepreciationTotalTests : ParadeDbMcpTestBase
             NullLogger<FinancialStatementTools>()
         );
 
-    private FinancialConcept Concept(string tag)
+    private FinancialConcept Concept(string tag, FactTaxonomy taxonomy = FactTaxonomy.UsGaap)
     {
         var concept = new FinancialConcept
         {
             Id = Guid.NewGuid(),
-            Taxonomy = FactTaxonomy.UsGaap,
+            Taxonomy = taxonomy,
             Tag = tag,
             Label = tag,
         };
@@ -64,7 +65,8 @@ public class FinancialFactsToolsDepreciationTotalTests : ParadeDbMcpTestBase
         DateOnly start,
         DateOnly end,
         decimal millions,
-        string accession
+        string accession,
+        string unit = "USD"
     ) =>
         DbContext
             .Set<FinancialFact>()
@@ -74,7 +76,7 @@ public class FinancialFactsToolsDepreciationTotalTests : ParadeDbMcpTestBase
                     Id = Guid.NewGuid(),
                     EquityIssuerId = stock.Id,
                     FinancialConceptId = concept.Id,
-                    Unit = "USD",
+                    Unit = unit,
                     PeriodType = FactPeriodType.Duration,
                     PeriodStart = start,
                     PeriodEnd = end,
@@ -130,6 +132,37 @@ public class FinancialFactsToolsDepreciationTotalTests : ParadeDbMcpTestBase
         AddYear(microsoft, depreciation, 2026, juneStart, juneEnd, 34_300m, microsoftAnnual);
         AddYear(microsoft, amortization, 2026, juneStart, juneEnd, 4_700m, microsoftAnnual);
         AddYear(microsoft, operatingCashFlow, 2026, juneStart, juneEnd, 182_935m, microsoftAnnual);
+
+        var woltersKluwer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "WKL",
+            Name: "Wolters Kluwer N V"
+        );
+        DbContext.Set<EquityIssuer>().Add(woltersKluwer);
+        const string woltersKluwerAnnual = "724500TEM53I0U077B74-20251231-NL";
+        AddYear(
+            woltersKluwer,
+            Concept(
+                "AdjustmentsForDepreciationAndAmortisationExpenseAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+                FactTaxonomy.IfrsFull
+            ),
+            2025,
+            calendarStart,
+            calendarEnd,
+            477m,
+            woltersKluwerAnnual,
+            "EUR"
+        );
+        AddYear(
+            woltersKluwer,
+            Concept("CashFlowsFromUsedInOperatingActivities", FactTaxonomy.IfrsFull),
+            2025,
+            calendarStart,
+            calendarEnd,
+            1_900m,
+            woltersKluwerAnnual,
+            "EUR"
+        );
         await DbContext.SaveChangesAsync();
     }
 
@@ -221,5 +254,30 @@ public class FinancialFactsToolsDepreciationTotalTests : ParadeDbMcpTestBase
                 "| Depreciation & Amortization | $39,000,000,000 | USD | Sum of reported parts |"
             );
         result.Should().Contain(DepreciationTotal.SumNote);
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_OnlyALineWithImpairment_ReturnsItAndSaysSo()
+    {
+        await Seed();
+
+        var result = await FactsSut().GetFinancialFact("WKL", "depreciation-and-amortization");
+
+        result.Should().Contain("477,000,000 (incl. impairment)");
+        result.Should().Contain("(incl. impairment): " + DepreciationTotal.ImpairmentNote);
+        result.Should().NotContain(DepreciationTotal.SumNote);
+    }
+
+    [Fact]
+    public async Task GetFinancialStatement_OnlyALineWithImpairment_CashFlowLineSaysItIncludesImpairment()
+    {
+        await Seed();
+
+        var result = await StatementSut()
+            .GetFinancialStatement("WKL", statement: "cashflow", year: 2025, period: "FY");
+
+        result.Should().Contain("| Depreciation & Amortization |");
+        result.Should().Contain("| Includes impairment |");
+        result.Should().Contain(DepreciationTotal.ImpairmentNote);
     }
 }
