@@ -11,6 +11,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Equibles.Core\Equibles.Core.csproj" />
+    <ProjectReference Include="..\Equibles.CommonStocks.BusinessLogic\Equibles.CommonStocks.BusinessLogic.csproj" />
     <ProjectReference Include="..\Equibles.EquiblesApi.BusinessLogic\Equibles.EquiblesApi.BusinessLogic.csproj" />
     <ProjectReference Include="..\Equibles.CorporateActions.BusinessLogic\Equibles.CorporateActions.BusinessLogic.csproj" />
     <ProjectReference Include="..\Equibles.Errors.BusinessLogic\Equibles.Errors.BusinessLogic.csproj" />
