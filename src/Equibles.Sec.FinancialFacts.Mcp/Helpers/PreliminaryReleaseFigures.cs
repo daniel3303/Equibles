@@ -31,11 +31,12 @@ internal static class PreliminaryReleaseFigures
         ReleaseStatementFigureRepository figures,
         FinancialFactRepository facts,
         StockSplitRepository splits,
-        Guid issuerId
+        Guid issuerId,
+        DateOnly? knownOn = null
     ) =>
         figures == null
             ? Task.FromResult(new List<ReleaseStatementFigure>())
-            : ReleaseFigureReader.Load(figures, facts, splits, issuerId);
+            : ReleaseFigureReader.Load(figures, facts, splits, issuerId, default, knownOn);
 
     /// <summary>The block, or an empty string when there is no row; a null line omits the line column.</summary>
     internal static string Render(

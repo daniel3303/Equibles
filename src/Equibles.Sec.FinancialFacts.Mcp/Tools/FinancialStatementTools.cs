@@ -97,7 +97,13 @@ public class FinancialStatementTools
                 + "(the fourth quarter is embedded in the full-year figure) — use 'FY' for "
                 + "annual figures."
         )]
-            string period = null
+            string period = null,
+        [Description(
+            "Read the statement as it stood on this day, yyyy-MM-dd (e.g. 2025-06-30), for backtests: only "
+                + "figures filed by then count, so a later restatement or period never shows, and per-share "
+                + "values use that day's share count. Defaults to today."
+        )]
+            string asOf = null
     )
     {
         return _runner.Execute(
@@ -105,6 +111,18 @@ public class FinancialStatementTools
             {
                 if (string.IsNullOrWhiteSpace(ticker))
                     return "A ticker symbol is required.";
+
+                DateOnly? knownOn = null;
+                if (!string.IsNullOrWhiteSpace(asOf))
+                {
+                    if (!McpOutput.TryParseDate(asOf, out var parsedAsOf))
+                        return McpOutput.InvalidArgument("asOf", asOf, "yyyy-MM-dd");
+                    knownOn = DateOnly.FromDateTime(parsedAsOf);
+                }
+                // Every read below takes the same limit, so the periods offered and the figures shown agree.
+                var knownFacts = knownOn is { } day
+                    ? (StatementFactRepository)_financialFactRepository.KnownOn(day)
+                    : _financialFactRepository;
 
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveIssuerIncludingDelisted(ticker);
@@ -143,7 +161,7 @@ public class FinancialStatementTools
                 // history proves, so it is decided once, not per period.
                 var operatingCostsClaimant =
                     statementType == FinancialStatementType.IncomeStatement
-                        ? await OperatingCostsClaimant(stock, conceptIdByKey)
+                        ? await OperatingCostsClaimant(knownFacts, stock, conceptIdByKey)
                         : null;
 
                 // Period availability is scoped to the requested statement's
@@ -160,6 +178,7 @@ public class FinancialStatementTools
                     ? FiscalYearLabel.Stored(typed, stock)
                     : (int?)null;
                 var (candidates, periodError) = await ResolveStatementPeriods(
+                    knownFacts,
                     stock,
                     statementType,
                     storedYear,
@@ -171,9 +190,10 @@ public class FinancialStatementTools
                 );
                 // A request for an earlier fiscal year is not asking for the period the release covers.
                 var newerRelease = await NewerEarningsRelease.Find(
-                    _financialFactRepository,
+                    knownFacts,
                     _documentRepository,
-                    stock.Id
+                    stock.Id,
+                    knownOn
                 );
                 // The release's own figures for this statement's lines where the lane placed
                 // them, in statement order, else the pointer to the release.
@@ -182,9 +202,10 @@ public class FinancialStatementTools
                         .ForStatement(
                             await PreliminaryReleaseFigures.Load(
                                 _releaseFigureRepository,
-                                _financialFactRepository,
+                                knownFacts,
                                 _stockSplitRepository,
-                                stock.Id
+                                stock.Id,
+                                knownOn
                             ),
                             statementType
                         )
@@ -219,6 +240,8 @@ public class FinancialStatementTools
                 foreach (var candidate in candidates.Take(pinned ? 1 : MaxDefaultPeriodAttempts))
                 {
                     var (table, empty, capture) = await RenderPeriod(
+                        knownFacts,
+                        knownOn,
                         stock,
                         statementType,
                         statementLines,
@@ -282,6 +305,8 @@ public class FinancialStatementTools
         string Empty,
         FinancialStatementCapture Capture
     )> RenderPeriod(
+        StatementFactRepository knownFacts,
+        DateOnly? knownOn,
         EquityIssuer stock,
         FinancialStatementType statementType,
         IReadOnlyList<StatementLine> statementLines,
@@ -300,7 +325,7 @@ public class FinancialStatementTools
         var balanceSheetDate =
             statementType == FinancialStatementType.BalanceSheet
                 ? await BalanceSheetDateResolver.Resolve(
-                    _financialFactRepository,
+                    knownFacts,
                     _financialConceptRepository,
                     stock,
                     selectedYear,
@@ -309,7 +334,7 @@ public class FinancialStatementTools
                 : null;
 
         var allEvidence = balanceSheetDate is { } statedAt
-            ? await _financialFactRepository
+            ? await knownFacts
                 .GetByIssuerId(stock.Id)
                 .Where(f =>
                     conceptIds.Contains(f.FinancialConceptId)
@@ -317,7 +342,7 @@ public class FinancialStatementTools
                     && f.PeriodStart == statedAt
                 )
                 .ToListAsync()
-            : await _financialFactRepository
+            : await knownFacts
                 .GetByIssuerId(stock.Id)
                 .Where(f =>
                     f.FiscalYear == selectedYear
@@ -336,7 +361,7 @@ public class FinancialStatementTools
         // The evidence keeps every dimension for the interim check below, so the consolidated
         // lines pass the repository's cost-of-sales gate here instead of at the query.
         var byNatureCostOfSales = (
-            await _financialFactRepository.GetByNatureCostOfSalesIds(stock.Id).ToListAsync()
+            await knownFacts.GetByNatureCostOfSalesIds(stock.Id).ToListAsync()
         ).ToHashSet();
         var facts = allEvidence
             .Where(f => f.DimensionsKey == "" && !byNatureCostOfSales.Contains(f.Id))
@@ -350,7 +375,7 @@ public class FinancialStatementTools
         // statement and the fact series show one figure for a period (DepreciationTotal).
         if (statementLines.Any(line => DepreciationTotal.IsFamily(line.Concepts)))
             facts = await DepreciationTotalFacts.ForStatement(
-                _financialFactRepository,
+                knownFacts,
                 _financialConceptRepository,
                 stock.Id,
                 facts,
@@ -360,7 +385,7 @@ public class FinancialStatementTools
         // figure the fact series shows for the period (ContinuingOperationsEps).
         if (statementLines.Any(line => ContinuingOperationsEps.IsFamily(line.Concepts)))
             facts = await ContinuingOperationsEpsFacts.ForStatement(
-                _financialFactRepository,
+                knownFacts,
                 _financialConceptRepository,
                 stock.Id,
                 facts,
@@ -376,7 +401,7 @@ public class FinancialStatementTools
         if (netIncomeLine != null)
         {
             ownersProfitSign = await OwnersProfitSignFacts.Read(
-                _financialFactRepository,
+                knownFacts,
                 _financialConceptRepository,
                 [stock.Id],
                 facts,
@@ -505,7 +530,7 @@ public class FinancialStatementTools
         });
         var splits = splitSensitive
             ? await _stockSplitRepository
-                .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
+                .GetEffectiveByStock(stock.Id, knownOn ?? DateOnly.FromDateTime(DateTime.UtcNow))
                 .ToListAsync()
             : [];
 
@@ -810,6 +835,7 @@ public class FinancialStatementTools
     // The line the issuer's operating costs continue (OperatingCostsContinuation), read off its
     // consolidated history of the three cost lines; null when it reports no operating costs.
     private async Task<string> OperatingCostsClaimant(
+        StatementFactRepository knownFacts,
         EquityIssuer stock,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey
     )
@@ -829,7 +855,7 @@ public class FinancialStatementTools
         }
             .SelectMany(alias => OperatingCostsContinuation.ConceptIds(alias, conceptIdByKey))
             .ToList();
-        var facts = await _financialFactRepository
+        var facts = await knownFacts
             .GetConsolidatedByIssuerId(stock.Id)
             .Where(f => costConceptIds.Contains(f.FinancialConceptId))
             .ToListAsync();
@@ -860,6 +886,7 @@ public class FinancialStatementTools
         List<(int FiscalYear, SecFiscalPeriod FiscalPeriod)> Candidates,
         string Error
     )> ResolveStatementPeriods(
+        StatementFactRepository knownFacts,
         EquityIssuer stock,
         FinancialStatementType statementType,
         int? year,
@@ -873,7 +900,7 @@ public class FinancialStatementTools
         // tagged years ahead), which the importer now rejects; rows stored before that rule
         // must not become the default "latest" period either.
         var noFiledDate = default(DateOnly);
-        var availablePeriods = await _financialFactRepository
+        var availablePeriods = await knownFacts
             .GetConsolidatedByIssuerId(stock.Id)
             .Where(f =>
                 availabilityConceptIds.Contains(f.FinancialConceptId)
@@ -893,7 +920,7 @@ public class FinancialStatementTools
             availablePeriods.Count > 0
             && (
                 statementConceptIds.SetEquals(availabilityConceptIds)
-                || await _financialFactRepository
+                || await knownFacts
                     .GetConsolidatedByIssuerId(stock.Id)
                     .AnyAsync(f => statementConceptIds.Contains(f.FinancialConceptId))
             );
@@ -901,9 +928,7 @@ public class FinancialStatementTools
         {
             // Distinguish "nothing ingested at all" from "nothing for THIS
             // statement" so the caller isn't told a covered company is absent.
-            var hasAnyFacts = await _financialFactRepository
-                .GetConsolidatedByIssuerId(stock.Id)
-                .AnyAsync();
+            var hasAnyFacts = await knownFacts.GetConsolidatedByIssuerId(stock.Id).AnyAsync();
             return (
                 null,
                 hasAnyFacts
