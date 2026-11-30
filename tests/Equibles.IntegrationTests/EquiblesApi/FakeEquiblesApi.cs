@@ -27,6 +27,18 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
     // Refuses the market file and the price adjustments, as the account does below the Pro plan.
     public bool MarketRefused { get; set; }
 
+    // Listings outside the US by MIC:TICKER symbol: the market whose file lists them, and the currency their row states.
+    public Dictionary<string, (string Market, string Currency)> Venues { get; } = [];
+
+    // Markets the account answers 400 for.
+    public HashSet<string> UnservedMarkets { get; } = [];
+
+    private string MarketOf(string symbol) =>
+        symbol.Contains(':') ? Venues.GetValueOrDefault(symbol).Market : "US";
+
+    private static string MarketRequest(string kind, string market, DateOnly date) =>
+        market == "US" ? $"{kind}:{date:yyyy-MM-dd}" : $"{kind}:{market}:{date:yyyy-MM-dd}";
+
     // What one market file costs; a US session costs about 14.
     public int MarketFileCost { get; set; } = 1;
 
@@ -61,14 +73,22 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
     public Task<EquiblesBulkDay> GetBulkPrices(
         string credential,
         DateOnly date,
+        string market,
         CancellationToken cancellationToken
     )
     {
-        Spend($"bulk:{date:yyyy-MM-dd}");
+        Spend(MarketRequest("bulk", market, date));
         if (MarketRefused)
             throw new EquiblesApiException(403, "Bulk data needs the Pro plan.");
+        if (UnservedMarkets.Contains(market))
+            throw new EquiblesApiException(
+                400,
+                "market is one ISO country code, such as US, DE or IN."
+            );
         RequestsSpent += MarketFileCost - 1;
-        var rows = Bars.Where(series => series.Value.Any(bar => bar.Date == date))
+        var rows = Bars.Where(series =>
+                MarketOf(series.Key) == market && series.Value.Any(bar => bar.Date == date)
+            )
             .OrderBy(series => series.Key, StringComparer.Ordinal)
             .Select(series =>
             {
@@ -76,7 +96,7 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
                 return new EquiblesBulkBar
                 {
                     Ticker = series.Key,
-                    Currency = "USD",
+                    Currency = market == "US" ? "USD" : Venues[series.Key].Currency,
                     Date = date,
                     Open = bar.Open,
                     High = bar.High,
@@ -100,13 +120,22 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
     public Task<EquiblesPriceAdjustments> GetPriceAdjustments(
         string credential,
         DateOnly date,
+        string market,
         CancellationToken cancellationToken
     )
     {
-        Spend($"adjustments:{date:yyyy-MM-dd}");
+        Spend(MarketRequest("adjustments", market, date));
         if (MarketRefused)
             throw new EquiblesApiException(403, "Bulk data needs the Pro plan.");
-        var rows = Adjustments.GetValueOrDefault(date, []);
+        if (UnservedMarkets.Contains(market))
+            throw new EquiblesApiException(
+                400,
+                "market is one ISO country code, such as US, DE or IN."
+            );
+        var rows = Adjustments
+            .GetValueOrDefault(date, [])
+            .Where(row => row.Ticker == null || MarketOf(row.Ticker) == market)
+            .ToList();
         return Task.FromResult(
             new EquiblesPriceAdjustments
             {

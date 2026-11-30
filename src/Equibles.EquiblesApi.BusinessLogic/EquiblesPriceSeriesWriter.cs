@@ -58,11 +58,9 @@ public class EquiblesPriceSeriesWriter
         return rows.Count;
     }
 
-    // Adds the fetched bars the store lacks and takes volume or intraday revisions of bars it holds. A stored close
-    // or adjusted close the fetch disagrees with means the account restated the series (a split, a dividend, a
-    // correction): nothing is written, and the caller fetches the whole series again. A session the exchange's own
-    // trade feed wrote stays the feed's: another source's rounding of it is no restatement, only a close on another
-    // split basis or an adjustment the feed's unadjusted row lacks is, and the whole fetch then restates every session.
+    // Adds the fetched bars the store lacks and takes volume or intraday revisions of bars it holds. A stored bar the
+    // fetch restates (Restates) means the account restated the series: nothing is written, and the caller fetches the
+    // whole series again.
     public async Task<RecentBarsMerge> MergeRecent(
         EquityListing listing,
         IReadOnlyCollection<EquiblesDailyBar> bars,
@@ -79,14 +77,7 @@ public class EquiblesPriceSeriesWriter
             .ToDictionaryAsync(price => price.Date, cancellationToken);
 
         var restated = rows.Any(row =>
-            stored.TryGetValue(row.Date, out var existing)
-            && (
-                VenuePriceSource.IsVenueOwned(existing)
-                    ? !DailyBarGuards.IsSameSplitBasis(existing.Close, row.Close)
-                        || (existing.AdjustedClose == existing.Close)
-                            != (row.AdjustedClose == row.Close)
-                    : existing.Close != row.Close || existing.AdjustedClose != row.AdjustedClose
-            )
+            stored.TryGetValue(row.Date, out var existing) && Restates(existing, row)
         );
         if (restated)
             return new RecentBarsMerge(0, true);
@@ -100,19 +91,14 @@ public class EquiblesPriceSeriesWriter
                 added++;
                 continue;
             }
-            if (VenuePriceSource.IsVenueOwned(existing))
-                continue;
-            existing.Open = row.Open;
-            existing.High = row.High;
-            existing.Low = row.Low;
-            existing.Volume = row.Volume;
+            Revise(existing, row);
         }
         await _priceRepository.SaveChanges();
         return new RecentBarsMerge(added, false);
     }
 
     // Writes one session of many listings from the market's daily file, as MergeRecent does for one listing's recent
-    // sessions: a listing whose stored close or adjusted close disagrees was restated by the account, so nothing is
+    // sessions: a listing whose stored bar the file restates (Restates) was restated by the account, so nothing is
     // written for it and it is returned for a whole fetch.
     public async Task<HashSet<Guid>> MergeDay(
         IReadOnlyCollection<(EquityListing Listing, EquiblesBulkBar Bar)> bars,
@@ -142,18 +128,37 @@ public class EquiblesPriceSeriesWriter
                 _priceRepository.Add(row);
                 continue;
             }
-            if (existing.Close != row.Close || existing.AdjustedClose != row.AdjustedClose)
+            if (Restates(existing, row))
             {
                 restated.Add(row.EquityListingId);
                 continue;
             }
-            existing.Open = row.Open;
-            existing.High = row.High;
-            existing.Low = row.Low;
-            existing.Volume = row.Volume;
+            Revise(existing, row);
         }
         await _priceRepository.SaveChanges();
         return restated;
+    }
+
+    // A stored close or adjusted close the fetch disagrees with means the account restated the series (a split, a
+    // dividend, a correction). A session the exchange's own trade feed wrote stays the feed's: another source's rounding
+    // of it is no restatement, only a close on another split basis or an adjustment the feed's unadjusted row lacks is,
+    // and the whole fetch then restates every session.
+    internal static bool Restates(EquityDailyStockPrice stored, EquityDailyStockPrice fetched) =>
+        VenuePriceSource.IsVenueOwned(stored)
+            ? !DailyBarGuards.IsSameSplitBasis(stored.Close, fetched.Close)
+                || (stored.AdjustedClose == stored.Close)
+                    != (fetched.AdjustedClose == fetched.Close)
+            : stored.Close != fetched.Close || stored.AdjustedClose != fetched.AdjustedClose;
+
+    // Takes the account's volume and intraday revisions of a session it agrees on, except one the feed wrote.
+    private static void Revise(EquityDailyStockPrice stored, EquityDailyStockPrice fetched)
+    {
+        if (VenuePriceSource.IsVenueOwned(stored))
+            return;
+        stored.Open = fetched.Open;
+        stored.High = fetched.High;
+        stored.Low = fetched.Low;
+        stored.Volume = fetched.Volume;
     }
 
     private static decimal Round(decimal price) =>
