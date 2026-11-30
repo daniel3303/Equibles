@@ -10,7 +10,9 @@ namespace Equibles.EquiblesApi.HostedService;
 public class EquiblesPriceSyncWorker : BaseScraperWorker
 {
     protected override string WorkerName => "Equibles price sync";
-    protected override TimeSpan SleepInterval { get; }
+    private readonly TimeSpan _sleepInterval;
+
+    protected override TimeSpan SleepInterval => _sleepInterval;
     protected override ErrorSource ErrorSource => ErrorSource.EquiblesPriceSync;
 
     public EquiblesPriceSyncWorker(
@@ -21,7 +23,7 @@ public class EquiblesPriceSyncWorker : BaseScraperWorker
     )
         : base(logger, scopeFactory, errorReporter)
     {
-        SleepInterval = TimeSpan.FromHours(Math.Max(1, options.Value.SleepIntervalHours));
+        _sleepInterval = TimeSpan.FromHours(Math.Max(1, options.Value.SleepIntervalHours));
     }
 
     protected override Task DoWork(CancellationToken stoppingToken) =>

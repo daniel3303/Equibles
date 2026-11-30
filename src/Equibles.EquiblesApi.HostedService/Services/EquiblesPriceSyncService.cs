@@ -242,22 +242,20 @@ public class EquiblesPriceSyncService : IImporter
             .ToListAsync(cancellationToken);
         // A listing renamed in place keeps its row; the account serves its series under the new symbol.
         foreach (var row in series.Where(row => row.Ticker != row.Listing.Ticker))
-            row.Ticker = row.Listing.Ticker;
-        foreach (
-            var listing in unique.Where(listing =>
-                series.All(row => row.EquityListingId != listing.Id)
-            )
-        )
         {
-            var row = new EquiblesPriceSeries
+            row.Ticker = row.Listing.Ticker;
+        }
+        var added = unique
+            .Where(listing => series.All(row => row.EquityListingId != listing.Id))
+            .Select(listing => new EquiblesPriceSeries
             {
                 EquityListingId = listing.Id,
                 Listing = listing,
                 Ticker = listing.Ticker,
-            };
-            _seriesRepository.Add(row);
-            series.Add(row);
-        }
+            })
+            .ToList();
+        _seriesRepository.AddRange(added);
+        series.AddRange(added);
         await _seriesRepository.SaveChanges();
         return series;
     }
