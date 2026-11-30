@@ -348,16 +348,21 @@ public class FilingDiscoveryService : IFilingDiscoveryService
             var sawKnownEntry = false;
             foreach (var entry in entries)
             {
-                // The newest entry of an earlier day dates the filing day whose evening was released. Entries the
-                // release day holds before 06:00 (the 00:15 ET effectiveness notices) are no filing day's evening.
+                // The newest evening entry of an earlier weekday dates the filing day whose evening was released.
+                // Entries the release day holds before 06:00 (the 00:15 ET effectiveness notices) are no filing day's
+                // evening, and nor is any other entry outside one: EDGAR accepts the odd filing while it is closed, and
+                // a floor dated by one (a Saturday morning's, 2026-11-28) ended Monday's sweep on its first page, above
+                // the 8-Ks held since Friday evening.
                 if (
                     releaseSweep
                     && entry.Updated is { } accepted
                     && TimeZoneInfo.ConvertTime(accepted, EasternTimeZone).Date < releaseDay
                 )
                 {
-                    holdFloor ??= HoldFloorOf(accepted);
-                    reachedHoldFloor |= accepted < holdFloor;
+                    if (holdFloor == null && IsHeldEvening(accepted))
+                        holdFloor = HoldFloorOf(accepted);
+                    if (holdFloor is { } floor)
+                        reachedHoldFloor |= accepted < floor;
                 }
 
                 // The same accession appears once per associated entity (filer,
@@ -629,6 +634,14 @@ public class FilingDiscoveryService : IFilingDiscoveryService
         var eastern = TimeZoneInfo.ConvertTimeFromUtc(utcNow, EasternTimeZone);
         var day = eastern.TimeOfDay >= ReleaseTime ? eastern.Date : eastern.Date.AddDays(-1);
         return TimeZoneInfo.ConvertTimeToUtc(day + ReleaseTime, EasternTimeZone);
+    }
+
+    // EDGAR holds what it accepts from 17:30 ET on a weekday; it is closed at weekends.
+    private static bool IsHeldEvening(DateTimeOffset accepted)
+    {
+        var eastern = TimeZoneInfo.ConvertTime(accepted, EasternTimeZone);
+        return eastern.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)
+            && eastern.TimeOfDay >= HoldCutoff;
     }
 
     // 17:30 ET on the Eastern day of the acceptance.

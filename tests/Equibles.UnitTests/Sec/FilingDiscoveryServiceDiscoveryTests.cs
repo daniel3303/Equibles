@@ -521,6 +521,107 @@ public class FilingDiscoveryServiceDiscoveryTests
         next.Should().ContainSingle().Which.Should().BeSameAs(AppliedDigital);
     }
 
+    private static readonly EquityIssuer AnnovisBio = Tracked("ANVS", "1477845");
+    private static readonly EquityIssuer Sunoco = Tracked("SUN", "1552275");
+
+    // The feed as recorded at the 06:00 ET release of Monday 2026-11-30. Over the weekend it held Friday's
+    // evening under one transfer agent form EDGAR accepted on Saturday (08:52 ET as recorded); at 06:06 ET the
+    // morning's first filings and the effectiveness notices stamped 00:15 ET headed page 0, and the 8-Ks held
+    // since Friday sat among the evening entries: Annovis Bio (18:58 ET) on the second page, Sunoco (18:11 ET)
+    // on the third.
+    private static ISecEdgarClient WeekendReleaseFeed(TimeSpan saturdayTime)
+    {
+        var saturday = FeedEntry(
+            "0000735286",
+            "TA-1/A",
+            1,
+            new DateTimeOffset(new DateTime(2026, 11, 28) + saturdayTime, Eastern)
+        );
+        List<EdgarRecentFilingEntry> evening =
+        [
+            .. Enumerable
+                .Range(0, 400)
+                .Select(i =>
+                    FeedEntry(
+                        "0000999999",
+                        "4",
+                        i,
+                        new DateTimeOffset(2026, 11, 27, 21, 58, 0, Eastern).AddMinutes(-i)
+                    )
+                ),
+        ];
+        List<EdgarRecentFilingEntry> weekend = [saturday, .. evening];
+        List<EdgarRecentFilingEntry> morning =
+        [
+            .. Enumerable
+                .Range(0, 5)
+                .Select(i =>
+                    FeedEntry(
+                        "0000888888",
+                        "6-K",
+                        i,
+                        new DateTimeOffset(2026, 11, 30, 6, 5, 0, Eastern).AddMinutes(-i)
+                    )
+                ),
+            .. Enumerable
+                .Range(0, 12)
+                .Select(i =>
+                    FeedEntry(
+                        "0000777777",
+                        "EFFECT",
+                        i,
+                        new DateTimeOffset(2026, 11, 30, 0, 15, 6, Eastern)
+                    )
+                ),
+            saturday,
+            .. evening.Take(180),
+            FeedEntry(
+                "0001477845",
+                "8-K",
+                132551,
+                new DateTimeOffset(2026, 11, 27, 18, 58, 2, Eastern)
+            ),
+            .. evening.Skip(180).Take(46),
+            FeedEntry(
+                "0001552275",
+                "8-K",
+                480465,
+                new DateTimeOffset(2026, 11, 27, 18, 11, 51, Eastern)
+            ),
+            .. evening.Skip(226),
+        ];
+        var client = ClientWithFeed();
+        foreach (var start in Enumerable.Range(0, 5).Select(page => page * 100))
+        {
+            client
+                .GetRecentFilings(start, 100, Arg.Any<CancellationToken>())
+                .Returns([.. weekend.Skip(start).Take(100)], [.. morning.Skip(start).Take(100)]);
+        }
+        return client;
+    }
+
+    // A floor dated by the Saturday filing ended this sweep on page 0, and both 8-Ks waited three hours and
+    // forty minutes for a worker restart's full walk. A Saturday evening's filing dates no floor either.
+    [Theory]
+    [InlineData("08:52:48")]
+    [InlineData("19:05:00")]
+    public async Task Feed_AfterAWeekend_SweepsToFridaysEveningPastAFilingAcceptedOnSaturday(
+        string saturdayTime
+    )
+    {
+        await using var context = CreateContext();
+        var client = WeekendReleaseFeed(TimeSpan.Parse(saturdayTime));
+        var clock = new Clock(new DateTimeOffset(2026, 11, 30, 10, 50, 0, TimeSpan.Zero));
+        var service = ServiceAt(client, context, clock);
+
+        var night = await service.DiscoverCompaniesFromRecentFeed([AnnovisBio, Sunoco]);
+        clock.Now = new DateTimeOffset(2026, 11, 30, 11, 6, 0, TimeSpan.Zero);
+        var released = await service.DiscoverCompaniesFromRecentFeed([AnnovisBio, Sunoco]);
+
+        night.Should().BeEmpty();
+        released.Should().HaveCount(2).And.Contain(AnnovisBio).And.Contain(Sunoco);
+    }
+
     // Away from the release a page holding a read entry ends the walk, so a poll costs one request.
     [Fact]
     public async Task Feed_LaterInTheDay_StopsOnThePageThatOverlapsTheLastPoll()
