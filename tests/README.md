@@ -117,7 +117,6 @@ tests/Equibles.Tests/
 |-----------|-------------|-------|
 | `FredImportService.ImportSeries` | Series creation, observation import, deduplication | Requires making method internal |
 | `ShortInterestImportService` | Date filtering, ticker mapping, duplicate detection | |
-| `YahooPriceImportService` | Date range calculation, price record mapping | |
 | Integration clients (`SecEdgarClient`, `FredClient`, `FinraClient`) | Response parsing with `HttpMessageHandler` mocking | |
 
 ### Lower Priority (simple pass-through or IO-bound)

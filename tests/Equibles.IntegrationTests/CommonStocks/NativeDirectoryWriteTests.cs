@@ -322,7 +322,7 @@ public class NativeDirectoryWriteTests(ParadeDbFixture fixture) : ParadeDbMcpTes
         )
             .Should()
             .Be(expectedSymbolRows);
-        var prices = await new Equibles.Yahoo.HostedService.Services.YahooStockPriceProvider(
+        var prices = await new Equibles.Yahoo.Repositories.YahooStockPriceProvider(
             DbContext
         ).GetClosingPrices([(issuer.Id, (string)null, date)]);
         prices[(issuer.Id, null, date)].Should().Be(10m);

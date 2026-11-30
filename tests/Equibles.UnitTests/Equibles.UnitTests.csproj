@@ -79,14 +79,12 @@
     <ProjectReference Include="..\..\src\Equibles.Integrations.Fred\Equibles.Integrations.Fred.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Sec\Equibles.Integrations.Sec.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Finra\Equibles.Integrations.Finra.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Integrations.Yahoo\Equibles.Integrations.Yahoo.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.EquiblesApi\Equibles.Integrations.EquiblesApi.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquiblesApi.BusinessLogic\Equibles.EquiblesApi.BusinessLogic.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Worker\Equibles.Worker.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Web\Equibles.Web.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Yahoo.Data\Equibles.Yahoo.Data.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Yahoo.HostedService\Equibles.Yahoo.HostedService.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.DelayedTrades\Equibles.Integrations.DelayedTrades.csproj" />
     <ProjectReference Include="..\..\src\Equibles.DelayedTrades.Data\Equibles.DelayedTrades.Data.csproj" />
     <ProjectReference Include="..\..\src\Equibles.DelayedTrades.Repositories\Equibles.DelayedTrades.Repositories.csproj" />
@@ -112,6 +110,7 @@
     <ProjectReference Include="..\..\src\Equibles.Cftc.Repositories\Equibles.Cftc.Repositories.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Cboe.Data\Equibles.Cboe.Data.csproj" />
     <ProjectReference Include="..\..\src\Equibles.CorporateActions.Data\Equibles.CorporateActions.Data.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.CorporateActions.BusinessLogic\Equibles.CorporateActions.BusinessLogic.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Cboe.Repositories\Equibles.Cboe.Repositories.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Cboe\Equibles.Integrations.Cboe.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.Cftc\Equibles.Integrations.Cftc.csproj" />

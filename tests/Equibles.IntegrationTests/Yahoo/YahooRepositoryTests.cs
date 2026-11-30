@@ -4,7 +4,6 @@ using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Yahoo.Data;
 using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.HostedService.Services;
 using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 

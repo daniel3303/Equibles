@@ -126,7 +126,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 - `SearchEconomicIndicators` — punctuation-independent all-token search across tracked series IDs, titles, and categories with a sparse any-token fallback, plus standard aliases such as fed funds rate, jobless claims, payrolls, yield curve, and core CPI. Each result includes seasonal adjustment, latest observation date, and exact UTC series-sync time; an empty result says only that the curated tracked set has no match.
 - `GetEconomicCalendar` — scheduled and recent US and Canadian macro release dates (CPI, Employment Situation, GDP, …), narrowed by `country` and the FRED series each updates; defaults to the next 30 days.
 
-### `mcp.AddStockPrices()` — Yahoo OHLCV + technical indicators
+### `mcp.AddStockPrices()` — daily OHLCV + technical indicators
 
 `StockPriceTools`:
 

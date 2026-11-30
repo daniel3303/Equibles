@@ -103,7 +103,10 @@ public class StatusControllerShowNotFoundTests : IDisposable
             dataCountService,
             new ActivityFeedBroadcaster(),
             Microsoft.Extensions.Options.Options.Create(
-                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions()
+                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions
+                {
+                    ApiKey = "eq_test",
+                }
             ),
             null,
             Substitute.For<ILogger<StatusController>>()

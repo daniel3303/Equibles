@@ -1,11 +1,11 @@
 # Ask your AI assistant about a stock's price history
 
-Equibles imports daily OHLCV (Open, High, Low, Close, Volume) price history from Yahoo Finance and exposes it through the MCP server, so you can ask your AI assistant for a stock's recent prices over a window you choose, or the latest close across a whole watchlist at once. The web portal charts the same prices on a stock profile — see [Explore a company's data on the web portal](tutorial-explore-stock.md) — while the assistant returns the values as a table.
+Equibles imports daily OHLCV (Open, High, Low, Close, Volume) price history from your [Equibles account](../../README.md#prices-from-your-equibles-account) and exposes it through the MCP server, so you can ask your AI assistant for a stock's recent prices over a window you choose, or the latest close across a whole watchlist at once. The web portal charts the same prices on a stock profile — see [Explore a company's data on the web portal](tutorial-explore-stock.md) — while the assistant returns the values as a table.
 
 ## Before you start
 
 - Connect an AI assistant to the MCP server first — see [Connect an AI assistant](tutorial-connect-ai-assistant.md).
-- Let the worker run after startup so the stock's daily prices have been imported from Yahoo.
+- Connect your [Equibles account](../../README.md#prices-from-your-equibles-account) and let the worker run, so the stock's daily prices have been imported.
 
 ## Ask about prices
 

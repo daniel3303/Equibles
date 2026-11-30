@@ -41,7 +41,7 @@ How the `*.HostedService` workers ingest data, how the `Equibles.Integrations.*`
 ## Two-layer shape
 
 - **HostedService** — orchestration. Inherits `BaseScraperWorker`, decides what to fetch and when, persists rows through repositories / managers.
-- **Integrations** — outbound HTTP. Plain client classes (`SecEdgarClient`, `FredClient`, `YahooFinanceClient`, …) that know nothing about EF, repositories, or workers — pure protocol code.
+- **Integrations** — outbound HTTP. Plain client classes (`SecEdgarClient`, `FredClient`, `EquiblesApiClient`, …) that know nothing about EF, repositories, or workers — pure protocol code.
 
 The split keeps the database concerns and the protocol concerns testable in isolation. An integration client returns DTOs; the HostedService maps DTOs onto entities.
 
@@ -79,7 +79,7 @@ Each upstream source has its own integration project:
 |---|---|
 | `Equibles.Integrations.Sec` | SEC EDGAR (filings, FTD, submissions JSON, XBRL companyfacts) |
 | `Equibles.Integrations.Fred` | Federal Reserve Bank of St. Louis FRED |
-| `Equibles.Integrations.Yahoo` | Yahoo Finance (`query1.finance.yahoo.com`) |
+| `Equibles.Integrations.EquiblesApi` | The install's Equibles account (`api.equibles.com`) |
 | `Equibles.Integrations.Finra` | FINRA API |
 | `Equibles.Integrations.Cftc` | CFTC Commitments of Traders |
 | `Equibles.Integrations.Cboe` | CBOE indicators |
@@ -92,7 +92,7 @@ Every client follows the same shape: one interface + one implementation register
 ### Rate limiting — [`RateLimiter`](../../src/Equibles.Integrations.Common/RateLimiter)
 
 - `IRateLimiter` exposes `WaitAsync()` + `PauseFor(TimeSpan)`.
-- Each client owns a `static readonly IRateLimiter` configured for its upstream's published (or reverse-engineered) limit — e.g. Yahoo uses `40 requests / minute`.
+- Each client owns a `static readonly IRateLimiter` configured for its upstream's published (or reverse-engineered) limit.
 - `WaitAsync()` blocks until the sliding-window counter allows another request; calls itself recursively after the delay so a long pause never silently lets a request through.
 - `PauseFor(TimeSpan)` extends the no-go window — used when the upstream returns `429` to widen the cooldown beyond what the steady-state counter would impose.
 - The pause is monotonic: a later, shorter pause never shortens an already-set later deadline.
@@ -101,9 +101,9 @@ Every client follows the same shape: one interface + one implementation register
 
 Two retry shapes appear across the clients; pick by upstream behaviour:
 
-- **Bounded exponential backoff** (FRED, Yahoo, CBOE) — `for attempt in 0..MaxRetries`, sleep `2^attempt` seconds on `429` / `5xx` / network failure.
+- **Bounded exponential backoff** (FRED, CBOE) — `for attempt in 0..MaxRetries`, sleep `2^attempt` seconds on `429` / `5xx` / network failure.
 - After the last attempt, give up with `HttpRequestException("Max retries exceeded …")`.
-- **Auth-refresh + retry** (FINRA, Yahoo session cookies) — on `401` / `403`, invalidate the cached token / cookie, refresh, retry once.
+- **Auth-refresh + retry** (FINRA) — on `401` / `403`, invalidate the cached token / cookie, refresh, retry once.
 - Distinct from the rate-limit retry because the failure mode is "session expired" rather than "too fast".
 
 Anything mid-cycle that the upstream guarantees is transient (e.g. a partial JSON response) is converted into a structured error and reported via `ErrorReporter`, not retried into oblivion.
@@ -157,7 +157,7 @@ The two SEC Financial Facts workers each keep their own ledger.
   - Version 9 is a targeted replay: documents at version 8 rerun only when they are 10-Q/10-K filings filed since 2026-01-01 or newer than their issuer's `LastFiledDateSeen`, which includes every 10-Q/10-K of an issuer Company Facts never covered (`XbrlFactExtractionService.TargetedReplayFloor`). Foreign documents are not replayed, so the secondary-CIK fill reaches them only when they rerun for another reason. The next full-corpus bump raises the floor to the new version and retires the replay.
   - `Source` is reliable only for rows written after the column was added: older rows default to `CompanyFacts`, which the gate and the cleanup never misread because both consider only consolidated, non-extension rows on a 10-Q/10-K accession.
 
-### FTD / FINRA / FRED / Yahoo / CFTC / CBOE — "latest date" cursor
+### FTD / FINRA / FRED / CFTC / CBOE — "latest date" cursor
 
 These sources publish a continuous time series rather than discrete filings. Each scraper resolves the start date via `SyncDateResolver.Resolve(latestInDb, workerOptions)`:
 
@@ -166,8 +166,6 @@ These sources publish a continuous time series rather than discrete filings. Eac
 
 The cursor pattern means re-running is cheap (a single query for `max(date)` per cycle); duplicate ingestion is prevented by the per-source unique index (`[Index(nameof(CommonStockId), nameof(Date), IsUnique = true)]` etc.).
 
-- Recent catalog prices run in three tiers: a settled session not yet asked for since it closed (or a venue-covered listing due its interval fetch), then retries of a session already asked for, then current series. Each tier rotates across venue identities, and so does the historical queue, so a larger market cannot fill a tier ahead of smaller markets, and a retry never outranks another market's unasked session.
-- A catalog listing whose missing days are only a weekend fetches nothing; every catalog venue trades Monday to Friday.
 - Each venue retains oldest-attempt ordering across restarts, with four recent-price candidates per historical candidate and unchanged retry intervals.
 
 ### FDA catalysts — watermark-less re-read + upsert

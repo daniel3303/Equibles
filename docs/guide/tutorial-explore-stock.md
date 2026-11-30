@@ -16,7 +16,7 @@ At the top of the profile you'll see the company name, ticker, exchange, and ind
 
 ## Price History
 
-This is the default tab. It shows a chart of the stock's daily closing price over time, plus a table of historical OHLCV data (open, high, low, close, volume, adjusted close). The data comes from Yahoo Finance and updates daily.
+This is the default tab. It shows a chart of the stock's daily closing price over time, plus a table of historical OHLCV data (open, high, low, close, volume, adjusted close). The data comes from your [Equibles account](../../README.md#prices-from-your-equibles-account) and updates daily.
 
 ## Institutional Holders
 
