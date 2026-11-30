@@ -73,6 +73,64 @@ internal static class SeriesMath
         return result;
     }
 
+    // The exponential average from the first value present, seeded with the simple average of its first `length`
+    // values; every value after the first must be present, as a chain of averages produces.
+    public static decimal?[] Ema(IReadOnlyList<decimal?> values, int length)
+    {
+        var result = Nulls(values.Count);
+        var start = 0;
+        while (start < values.Count && values[start] == null)
+            start++;
+        if (values.Count - start < length)
+            return result;
+        var average = 0m;
+        for (var i = start; i < start + length; i++)
+            average += values[i].Value;
+        average /= length;
+        result[start + length - 1] = average;
+        var weight = 2m / (length + 1);
+        for (var i = start + length; i < values.Count; i++)
+        {
+            average += (values[i].Value - average) * weight;
+            result[i] = average;
+        }
+        return result;
+    }
+
+    public static decimal?[] Ema(IReadOnlyList<decimal> values, int length) =>
+        Ema(values.Select(value => (decimal?)value).ToList(), length);
+
+    // Linear weights 1 to `length`, the newest value weighted most; null until that many values exist in a row.
+    public static decimal?[] Weighted(IReadOnlyList<decimal?> values, int length)
+    {
+        var result = Nulls(values.Count);
+        var divisor = length * (length + 1m) / 2;
+        var run = 0;
+        for (var i = 0; i < values.Count; i++)
+        {
+            run = values[i] == null ? 0 : run + 1;
+            if (run < length)
+                continue;
+            var sum = 0m;
+            for (var weight = 1; weight <= length; weight++)
+                sum += weight * values[i - length + weight].Value;
+            result[i] = sum / divisor;
+        }
+        return result;
+    }
+
+    // The change from the value `length` bars earlier, in percent; null when that value was 0.
+    public static decimal?[] PercentChange(IReadOnlyList<decimal> values, int length)
+    {
+        var result = Nulls(values.Count);
+        for (var i = length; i < values.Count; i++)
+        {
+            if (values[i - length] != 0)
+                result[i] = 100m * (values[i] - values[i - length]) / values[i - length];
+        }
+        return result;
+    }
+
     // The true range: the day's high-low range widened to the previous close; the first bar has only its own range.
     public static decimal TrueRange(TechnicalIndicatorInput bars, int i) =>
         i == 0

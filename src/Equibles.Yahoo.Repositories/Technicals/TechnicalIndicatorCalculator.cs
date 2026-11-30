@@ -95,6 +95,7 @@ public static class TechnicalIndicatorCalculator
     {
         var slice = records.Skip(start).ToList();
         var input = new TechnicalIndicatorInput(
+            slice.Select(bar => bar.Open).ToList(),
             slice.Select(bar => bar.High).ToList(),
             slice.Select(bar => bar.Low).ToList(),
             slice.Select(bar => bar.Close).ToList(),

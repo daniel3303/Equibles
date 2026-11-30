@@ -122,7 +122,7 @@ internal static class VolatilityIndicators
                     Plot: TechnicalIndicatorPlot.BandUpper
                 ),
             ],
-            // Recursive: the EMA's five periods, and ten for the ATR so its seed fades as RSI's does.
+            // Recursive: the EMA's five periods, and ten for the ATR so its seed fades.
             WarmupBars = args => Math.Max(Whole(args[0]) * 5, Whole(args[2]) * 10),
             ReadsBack = _ => null,
             Compute = (bars, args) =>
@@ -185,6 +185,52 @@ internal static class VolatilityIndicators
                         Whole(args[0])
                     ),
                 ],
+        },
+        new()
+        {
+            Id = "natr",
+            Name = "Normalized average true range (NATR)",
+            ShortName = "NATR",
+            Family = TechnicalIndicatorFamily.Volatility,
+            Reading =
+                "ATR as a percent of the close, so volatility compares across stocks at any price.",
+            Aliases = ["atrp", "atrpercent", "normalizedatr", "normalizedaveragetruerange"],
+            Parameters = [Period(14, 200)],
+            Outputs = [new("value", "NATR", TechnicalIndicatorUnit.Ratio, 2)],
+            // ATR's own warm-up, so the two agree in one table.
+            WarmupBars = args => Whole(args[0]) * 2,
+            ReadsBack = _ => null,
+            Compute = (bars, args) => [VolatilityFormulas.NormalizedAtr(bars, Whole(args[0]))],
+        },
+        new()
+        {
+            Id = "tr",
+            Name = "True range",
+            ShortName = "TR",
+            Family = TechnicalIndicatorFamily.Volatility,
+            Reading =
+                "The day's high-low range widened to any gap from the previous close, in price units; ATR averages it.",
+            Aliases = ["trange", "truerange"],
+            Outputs = [new("value", "TR", TechnicalIndicatorUnit.Price, 4)],
+            WarmupBars = _ => 1,
+            ReadsBack = _ => 2,
+            Compute = (bars, _) => [VolatilityFormulas.TrueRange(bars)],
+        },
+        new()
+        {
+            Id = "stddev",
+            Name = "Standard deviation",
+            ShortName = "StdDev",
+            Family = TechnicalIndicatorFamily.Volatility,
+            Reading =
+                "How far the close strays from its average over the period, in price units; Bollinger Bands sit a set number of these from the SMA.",
+            Aliases = ["sd", "stdev", "standarddeviation"],
+            Parameters = [Period(20, 400)],
+            Outputs = [new("value", "StdDev", TechnicalIndicatorUnit.Price, 4)],
+            WarmupBars = args => Whole(args[0]) - 1,
+            ReadsBack = args => Whole(args[0]),
+            Compute = (bars, args) =>
+                [VolatilityFormulas.StandardDeviation(bars.Closes, Whole(args[0]))],
         },
     ];
 

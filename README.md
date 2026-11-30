@@ -469,7 +469,7 @@ This self-hosted build exposes 70 tools over MCP. The hosted server at `https://
 - GetStockPrices — daily OHLCV plus the stored auxiliary adjusted close when it differs
 - GetLatestClosingPrices — latest close/change/volume
 - GetDividendHistory — stored cash dividends for an exact stock or ETF listing
-- GetTechnicalIndicators — several of 28 technical indicators in one call (moving averages, MACD, ADX, Aroon, Ichimoku, Parabolic SAR, Supertrend, RSI, stochastics, Williams %R, CCI, momentum, oscillators, Bollinger, Keltner and Donchian channels, ATR, OBV, MFI, CMF)
+- GetTechnicalIndicators — several of 48 technical indicators in one call (simple, exponential, weighted, Hull, volume-weighted, double, triple, triangular, Kaufman and T3 moving averages, MACD, PPO, APO, ADX, Aroon, Ichimoku, Parabolic SAR, Supertrend, RSI, Connors RSI, stochastics, Williams %R, CCI, CMO, momentum, rate of change, TRIX, KST, Coppock, DPO, other oscillators, balance of power, Bollinger, Keltner and Donchian channels, ATR, normalized ATR, true range, standard deviation, OBV, the A/D line, the Chaikin oscillator, MFI, CMF, relative volume)
 - ListTechnicalIndicators — every indicator with its parameters and columns
 
 **Government contracts (USAspending, open.canada.ca)**

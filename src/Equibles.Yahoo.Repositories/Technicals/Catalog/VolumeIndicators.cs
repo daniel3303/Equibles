@@ -30,6 +30,48 @@ internal static class VolumeIndicators
         },
         new()
         {
+            Id = "adl",
+            Name = "Accumulation/distribution line (A/D)",
+            ShortName = "ADL",
+            Family = TechnicalIndicatorFamily.Volume,
+            Reading =
+                "A running total of each day's volume weighted by where the close sits in its range; read its slope, not its level.",
+            Aliases = ["ad", "accumulationdistribution", "accumulationdistributionline", "adline"],
+            Outputs = [new("value", "ADL", TechnicalIndicatorUnit.Shares, 0)],
+            Anchored = true,
+            WarmupBars = _ => 0,
+            ReadsBack = _ => null,
+            Compute = (bars, _) => [MoneyFlowFormulas.Adl(bars)],
+        },
+        new()
+        {
+            Id = "cho",
+            Name = "Chaikin oscillator",
+            ShortName = "CHO",
+            Family = TechnicalIndicatorFamily.Volume,
+            Reading =
+                "The fast EMA of the accumulation/distribution line minus the slow one; above 0 reads as buying pressure building.",
+            Aliases = ["chaikinosc", "chaikinoscillator"],
+            Parameters =
+            [
+                new("fastPeriod", "Days in the fast EMA.", 3, 2, 100),
+                new("slowPeriod", "Days in the slow EMA.", 10, 3, 100),
+            ],
+            Outputs =
+            [
+                new("value", "CHO", TechnicalIndicatorUnit.Shares, 0, ReferenceLevels: ZeroLine),
+            ],
+            // Recursive: twenty slow periods, since the line it averages runs to billions of shares on a heavily traded
+            // stock and its seed starts that far off.
+            WarmupBars = args => Whole(args[1]) * 20,
+            ReadsBack = _ => null,
+            Validate = args =>
+                args[0] < args[1] ? null : "cho fastPeriod must be below slowPeriod.",
+            Compute = (bars, args) =>
+                [MoneyFlowFormulas.ChaikinOscillator(bars, Whole(args[0]), Whole(args[1]))],
+        },
+        new()
+        {
             Id = "mfi",
             Name = "Money flow index (MFI)",
             ShortName = "MFI",
@@ -69,6 +111,24 @@ internal static class VolumeIndicators
             WarmupBars = args => Whole(args[0]) - 1,
             ReadsBack = args => Whole(args[0]),
             Compute = (bars, args) => [MoneyFlowFormulas.Cmf(bars, Whole(args[0]))],
+        },
+        new()
+        {
+            Id = "rvol",
+            Name = "Relative volume",
+            ShortName = "RVOL",
+            Family = TechnicalIndicatorFamily.Volume,
+            Reading =
+                "The day's volume over the average of the sessions before it; above 1 reads as heavier trading than usual, above 2 as a spike.",
+            Aliases = ["relativevolume", "relvol"],
+            Parameters = [Period(20, 400)],
+            Outputs =
+            [
+                new("value", "RVOL", TechnicalIndicatorUnit.Ratio, 2, ReferenceLevels: [1m]),
+            ],
+            WarmupBars = args => Whole(args[0]),
+            ReadsBack = args => Whole(args[0]) + 1,
+            Compute = (bars, args) => [MoneyFlowFormulas.RelativeVolume(bars, Whole(args[0]))],
         },
     ];
 }
