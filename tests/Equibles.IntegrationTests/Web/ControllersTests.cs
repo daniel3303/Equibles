@@ -929,7 +929,10 @@ public class StatusControllerTests : IDisposable
             _dataCountService,
             new ActivityFeedBroadcaster(),
             Microsoft.Extensions.Options.Options.Create(
-                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions { ApiKey = "eq_test" }
+                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions
+                {
+                    ApiKey = "eq_test",
+                }
             ),
             null,
             _logger

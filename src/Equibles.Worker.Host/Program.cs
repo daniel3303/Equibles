@@ -195,6 +195,7 @@ var equiblesApiOptions =
     ?? new EquiblesApiOptions();
 if (equiblesApiOptions.Enabled)
     builder.Services.AddEquiblesApiPriceWorker();
+
 // Holdings valuation reads the stored closes.
 builder.Services.AddScoped<
     Equibles.Core.Contracts.IStockPriceProvider,
