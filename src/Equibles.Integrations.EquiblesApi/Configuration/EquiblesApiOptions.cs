@@ -35,6 +35,11 @@ public class EquiblesApiOptions
     // Pro plan; on another plan the install keeps syncing its tickers.
     public bool WholeMarket { get; set; }
 
+    // Other markets the whole-market sync mirrors as well, as ISO country codes such as GB or JP: every verified
+    // listing of the install's catalog in each, from that market's daily file. Each country's first sync reads every
+    // listing's history, so name only the markets wanted.
+    public List<string> WholeMarketCountries { get; set; } = [];
+
     // The most requests the whole-market sync spends in one UTC day. Its first sync reads each listing's history,
     // about 8 requests a listing, so it takes a few days at this pace; later days cost a few thousand.
     public int WholeMarketDailyRequests { get; set; } = 20_000;

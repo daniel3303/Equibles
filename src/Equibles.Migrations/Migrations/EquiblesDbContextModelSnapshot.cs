@@ -2076,17 +2076,28 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("EquiblesAccountConnection");
                 });
 
-            modelBuilder.Entity("Equibles.EquiblesApi.Data.Models.EquiblesMarketSync", b =>
+            modelBuilder.Entity("Equibles.EquiblesApi.Data.Models.EquiblesMarketCursor", b =>
                 {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
+                    b.Property<string>("Market")
+                        .HasMaxLength(2)
+                        .HasColumnType("character varying(2)");
 
                     b.Property<DateOnly?>("AdjustmentsReadThrough")
                         .HasColumnType("date");
 
                     b.Property<DateOnly?>("BarsReadThrough")
                         .HasColumnType("date");
+
+                    b.HasKey("Market");
+
+                    b.ToTable("EquiblesMarketCursor");
+                });
+
+            modelBuilder.Entity("Equibles.EquiblesApi.Data.Models.EquiblesMarketSync", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
 
                     b.Property<DateOnly?>("BudgetDay")
                         .HasColumnType("date");
