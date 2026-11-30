@@ -39,4 +39,7 @@ public class EquiblesPriceSeries
     [MaxLength(256)]
     public string Website { get; set; }
     public DateTime? LastSyncedAt { get; set; }
+
+    // When the series was read the last time after its listing left the install's directory; cleared when it returns.
+    public DateTime? RetiredReadAt { get; set; }
 }

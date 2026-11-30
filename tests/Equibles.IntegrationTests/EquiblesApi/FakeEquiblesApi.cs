@@ -33,6 +33,12 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
     // Markets the account answers 400 for.
     public HashSet<string> UnservedMarkets { get; } = [];
 
+    // What became of a ticker that no longer trades, sent with its price history.
+    public Dictionary<string, EquiblesListingNotice> Notices { get; } = [];
+
+    // Runs after each price history answer, to change the account between two pages of one read.
+    public Action<string> AfterPriceHistory { get; set; }
+
     private string MarketOf(string symbol) =>
         symbol.Contains(':') ? Venues.GetValueOrDefault(symbol).Market : "US";
 
@@ -161,6 +167,23 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
             .Take(EquiblesApiClient.PageSize)
             .ToList();
         return Task.FromResult(page);
+    }
+
+    public async Task<EquiblesPriceHistory> GetPriceHistory(
+        string credential,
+        string ticker,
+        DateOnly startDate,
+        DateOnly endDate,
+        CancellationToken cancellationToken
+    )
+    {
+        var history = new EquiblesPriceHistory
+        {
+            Data = [.. await GetDailyBars(credential, ticker, startDate, endDate, cancellationToken)],
+            ListingNotice = Notices.GetValueOrDefault(ticker),
+        };
+        AfterPriceHistory?.Invoke(ticker);
+        return history;
     }
 
     public Task<IReadOnlyList<EquiblesDividend>> GetDividends(

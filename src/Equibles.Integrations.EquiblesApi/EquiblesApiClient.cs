@@ -50,13 +50,28 @@ public class EquiblesApiClient : IEquiblesApiClient
         CancellationToken cancellationToken
     )
     {
-        var page = await Get<EquiblesPage<EquiblesDailyBar>>(
+        var page = await GetPriceHistory(
             credential,
-            $"/v1/stocks/{Uri.EscapeDataString(ticker)}/prices?startDate={Day(startDate)}&endDate={Day(endDate)}&limit={PageSize}",
+            ticker,
+            startDate,
+            endDate,
             cancellationToken
         );
         return page.Data;
     }
+
+    public Task<EquiblesPriceHistory> GetPriceHistory(
+        string credential,
+        string ticker,
+        DateOnly startDate,
+        DateOnly endDate,
+        CancellationToken cancellationToken
+    ) =>
+        Get<EquiblesPriceHistory>(
+            credential,
+            $"/v1/stocks/{Uri.EscapeDataString(ticker)}/prices?startDate={Day(startDate)}&endDate={Day(endDate)}&limit={PageSize}",
+            cancellationToken
+        );
 
     public Task<IReadOnlyList<EquiblesDividend>> GetDividends(
         string credential,
