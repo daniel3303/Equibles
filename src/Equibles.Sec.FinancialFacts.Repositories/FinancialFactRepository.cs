@@ -38,7 +38,9 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     {
         return Known(
             base.GetAll()
-                .Where(f => f.Form != StatementTableForms.SixK && f.Form != StatementTableForms.SixKa)
+                .Where(f =>
+                    f.Form != StatementTableForms.SixK && f.Form != StatementTableForms.SixKa
+                )
         );
     }
 

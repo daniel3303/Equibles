@@ -23,8 +23,7 @@ public class FinancialFactRepositoryKnownOnTests
         await using var db = await Seeded();
         var asOf = new FinancialFactRepository(db).KnownOn(new DateOnly(2025, 6, 30));
 
-        var facts = await asOf.GetConsolidatedByIssuerId(Issuer)
-            .ToListAsync();
+        var facts = await asOf.GetConsolidatedByIssuerId(Issuer).ToListAsync();
 
         Assert.Equal([100m], facts.Select(f => f.Value));
     }
@@ -34,7 +33,8 @@ public class FinancialFactRepositoryKnownOnTests
     {
         await using var db = await Seeded();
 
-        var facts = await new FinancialFactRepository(db).GetConsolidatedByIssuerId(Issuer)
+        var facts = await new FinancialFactRepository(db)
+            .GetConsolidatedByIssuerId(Issuer)
             .ToListAsync();
 
         Assert.Equal(3, facts.Count);
@@ -49,7 +49,10 @@ public class FinancialFactRepositoryKnownOnTests
 
         Assert.IsType<StatementFactRepository>(asOf);
         Assert.Equal(3, await asOf.GetByIssuerId(Issuer).CountAsync());
-        Assert.Equal(1, await asOf.KnownOn(new DateOnly(2025, 2, 20)).GetByIssuerId(Issuer).CountAsync());
+        Assert.Equal(
+            1,
+            await asOf.KnownOn(new DateOnly(2025, 2, 20)).GetByIssuerId(Issuer).CountAsync()
+        );
     }
 
     // The copy leaves the repository it came from reading every filing.
