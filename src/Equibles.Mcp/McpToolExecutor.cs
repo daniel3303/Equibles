@@ -1,5 +1,6 @@
 using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
+using Equibles.Core.Contracts;
 using Microsoft.Extensions.Logging;
 
 namespace Equibles.Mcp;
@@ -34,7 +35,20 @@ public static class McpToolExecutor
         );
 
     // A venue symbol that reached a US-only reader is not missing; the reader covers US listings only.
-    public static string StockNotFound(string ticker) =>
+    // This is the tool's final answer and marks the call's outcome; StockNotFoundText builds the
+    // same reply for a lookup that still has a fallback to try.
+    public static string StockNotFound(string ticker)
+    {
+        AnswerOutcome.Mark(
+            EquityListingSymbol.TryParse(ticker, out _, out _)
+                ? AnswerOutcome.OutsideCoverage
+                : AnswerOutcome.UnknownIdentifier,
+            ticker
+        );
+        return StockNotFoundText(ticker);
+    }
+
+    public static string StockNotFoundText(string ticker) =>
         EquityListingSymbol.TryParse(ticker, out _, out _)
             ? EquityListingSymbol.UsOnlyNotice(ticker)
             : $"Stock '{ticker}' not found.";

@@ -116,7 +116,10 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         var stock = await SeedStock("BRK-B", "Berkshire Hathaway Inc.", "BRK-A");
         await SeedDividend(stock, new DateOnly(2025, 2, 10), 0.25m);
 
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
         var withoutOwnPayments = await Sut().GetDividendHistory("BRK.A");
+        // A listed line with no dividend rows is the host's gap, named by the listing asked for.
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "BRK-A"));
         await SeedDividend(stock, new DateOnly(2025, 3, 10), 375m, listedTicker: "BRK-A");
         var ownPayments = await Sut().GetDividendHistory("BRK.A");
         var primary = await Sut().GetDividendHistory("BRK-B");
