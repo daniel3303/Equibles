@@ -417,11 +417,11 @@ public class FinancialFactsTools
                     table += ImpairmentFootnote;
                     notes.Add(ImpairmentFootnoteCardText);
                 }
-                foreach (var standIn in AnchoredStandIns.All.Where(s => shown.Any(s.IsStandIn)))
-                {
-                    table += StandInFootnote(standIn);
-                    notes.Add(StandInFootnoteCardText(standIn));
-                }
+                var shownStandIns = AnchoredStandIns
+                    .All.Where(s => shown.Any(s.IsStandIn))
+                    .ToList();
+                table += string.Concat(shownStandIns.Select(StandInFootnote));
+                notes.AddRange(shownStandIns.Select(StandInFootnoteCardText));
                 // A quarter derived from a negated cumulative figure carries the proven sign too.
                 if (
                     shown.Any(f =>
@@ -706,15 +706,11 @@ public class FinancialFactsTools
                     table += ImpairmentFootnote;
                     notes.Add(ImpairmentFootnoteCardText);
                 }
-                foreach (
-                    var standIn in AnchoredStandIns.All.Where(s =>
-                        rows.Any(row => s.IsStandIn(row.Fact))
-                    )
-                )
-                {
-                    table += StandInFootnote(standIn);
-                    notes.Add(StandInFootnoteCardText(standIn));
-                }
+                var rowStandIns = AnchoredStandIns
+                    .All.Where(s => rows.Any(row => s.IsStandIn(row.Fact)))
+                    .ToList();
+                table += string.Concat(rowStandIns.Select(StandInFootnote));
+                notes.AddRange(rowStandIns.Select(StandInFootnoteCardText));
                 // A calendar table prints each company's own year label in its Fiscal Year column.
                 var ownNaming = calendar ? "" : OwnNamingFootnote(rows, stocks);
                 table += ownNaming;

@@ -77,28 +77,43 @@ public static class AnchoredStandInFacts
                         .Select(c => c.Id)
                         .ToListAsync(cancellationToken)
                 ).ToHashSet();
+        var ifrsTags = new[] { standIn.WiderIfrsTag, standIn.NarrowerIfrsTag };
+        var ifrsConcepts = await financialConceptRepository
+            .GetAll()
+            .Where(c => c.Taxonomy == FactTaxonomy.IfrsFull && ifrsTags.Contains(c.Tag))
+            .Select(c => new { c.Id, c.Tag })
+            .ToListAsync(cancellationToken);
+        var widerIds = ifrsConcepts
+            .Where(c => c.Tag == standIn.WiderIfrsTag)
+            .Select(c => c.Id)
+            .ToHashSet();
+        var narrowerIds = ifrsConcepts
+            .Where(c => c.Tag == standIn.NarrowerIfrsTag)
+            .Select(c => c.Id)
+            .ToHashSet();
+        var anchorIfrsIds = ifrsConcepts.Select(c => c.Id).ToList();
         // A line qualifies in the report that anchors it, never by its name alone: company concepts are shared by
         // prefix and name across filers, and a company may anchor a line differently from one year to the next.
         var anchors = await financialConceptAnchorRepository
             .GetAll()
             .Where(a =>
                 issuerIds.Contains(a.Document.EquityIssuerId)
-                && a.IfrsConcept.Taxonomy == FactTaxonomy.IfrsFull
-                && (
-                    (a.IfrsIsWider && a.IfrsConcept.Tag == standIn.WiderIfrsTag)
-                    || (!a.IfrsIsWider && a.IfrsConcept.Tag == standIn.NarrowerIfrsTag)
-                )
+                && anchorIfrsIds.Contains(a.IfrsConceptId)
             )
             .Select(a => new
             {
                 a.DocumentId,
                 a.FinancialConceptId,
+                a.IfrsConceptId,
                 a.IfrsIsWider,
             })
             .ToListAsync(cancellationToken);
         var lines = anchors
             .GroupBy(a => (a.DocumentId, a.FinancialConceptId))
-            .Where(g => g.Any(a => a.IfrsIsWider) && g.Any(a => !a.IfrsIsWider))
+            .Where(g =>
+                g.Any(a => a.IfrsIsWider && widerIds.Contains(a.IfrsConceptId))
+                && g.Any(a => !a.IfrsIsWider && narrowerIds.Contains(a.IfrsConceptId))
+            )
             .Select(g => g.Key)
             .ToHashSet();
         if (lines.Count == 0)
