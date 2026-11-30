@@ -173,6 +173,45 @@ public class EquiblesApiClientTests
             .Be("https://api.example.test/v1/prices/bulk?date=2026-11-27&market=US");
     }
 
+    [Fact]
+    public async Task A_stock_profile_names_the_company_sector_and_industry()
+    {
+        _handler.Answer(
+            HttpStatusCode.OK,
+            """{"ticker":"ETN","exchange":"XNYS","market":"US","companyName":"Eaton Corporation plc","sector":"Industrials","industry":"Specialty Industrial Machinery","cik":"0001551182","otherListings":[]}"""
+        );
+
+        var profile = await Client().GetStockProfile("eq_key", "ETN", CancellationToken.None);
+
+        profile.Sector.Should().Be("Industrials");
+        profile.Industry.Should().Be("Specialty Industrial Machinery");
+        _handler
+            .Requests.Single()
+            .RequestUri!.ToString()
+            .Should()
+            .Be("https://api.example.test/v1/stocks/ETN");
+    }
+
+    [Fact]
+    public async Task A_valuation_gives_the_market_value_and_the_close_it_was_taken_at()
+    {
+        _handler.Answer(
+            HttpStatusCode.OK,
+            """{"ticker":"NVDA","companyName":"Nvidia Corp","marketCap":3924685000000.0,"marketCapCloseDate":"2026-11-13","peRatio":20.59}"""
+        );
+
+        var valuation = await Client().GetValuation("eq_key", "NVDA", CancellationToken.None);
+
+        valuation.MarketCap.Should().Be(3924685000000.0);
+        valuation.MarketCapCloseDate.Should().Be(new DateOnly(2026, 11, 13));
+        valuation.MarketCapWithheldReason.Should().BeNull();
+        _handler
+            .Requests.Single()
+            .RequestUri!.ToString()
+            .Should()
+            .Be("https://api.example.test/v1/stocks/NVDA/valuation-multiples");
+    }
+
     // A proxy or challenge page in front of the API is a failed call the worker retries, never a crash.
     [Fact]
     public async Task An_html_answer_is_a_failed_call()
