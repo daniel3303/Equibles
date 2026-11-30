@@ -402,7 +402,8 @@ public class EquiblesPriceSyncService : IImporter
     }
 
     // A series fetched before the end of a day the account lists it as adjusted holds the old basis, so it is flagged
-    // for a whole fetch. Days are read from that of the oldest stored fetch on, so no adjustment after one is missed.
+    // for a whole fetch; so is one fetched in the hour after, since an adjustment is dated before its restated prices
+    // commit. Days are read from that of the oldest stored fetch on, so no adjustment after one is missed.
     private async Task ReadAdjustments(
         string credential,
         EquiblesMarketSync sync,
@@ -415,7 +416,7 @@ public class EquiblesPriceSyncService : IImporter
             sync.AdjustmentsReadThrough?.AddDays(1)
             ?? (
                 bySymbol.Values.Min(series => series.HistoryFetchedAt) is { } oldest
-                    ? DateOnly.FromDateTime(oldest)
+                    ? DateOnly.FromDateTime(oldest - AdjustmentsCompleteAfter)
                     : Today()
             );
         while (now >= Midnight(day.AddDays(1)) + AdjustmentsCompleteAfter && Affordable(sync, 1))
@@ -425,12 +426,14 @@ public class EquiblesPriceSyncService : IImporter
                 day,
                 cancellationToken
             );
-            var dayEnd = Midnight(day.AddDays(1));
+            var restatedBy = Midnight(day.AddDays(1)) + AdjustmentsCompleteAfter;
             var flagged = adjustments
                 .Data.Where(adjustment => adjustment.Ticker != null)
                 .Select(adjustment => bySymbol.GetValueOrDefault(adjustment.Ticker))
                 .Where(series =>
-                    series != null && series.HistoryFetchedAt < dayEnd && series.RestatedAt == null
+                    series != null
+                    && series.HistoryFetchedAt < restatedBy
+                    && series.RestatedAt == null
                 )
                 .ToList();
             await FlagRestated(flagged, cancellationToken);

@@ -529,6 +529,31 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (await Series(aaa)).RestatedAt.Should().BeNull();
     }
 
+    // An adjustment is dated before its restated prices commit, so a series fetched just after the day ended may still
+    // hold the old basis.
+    [Fact]
+    public async Task A_series_fetched_in_the_hour_after_an_adjusted_day_is_fetched_again()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var aaa = await SeedListing("AAA");
+        _api.Bars["AAA"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportWholeMarket(clock);
+        var series = await DbContext.Set<EquiblesPriceSeries>().SingleAsync();
+        series.HistoryFetchedAt = Wednesday
+            .AddDays(1)
+            .ToDateTime(new TimeOnly(0, 30), DateTimeKind.Utc);
+        await DbContext.SaveChangesAsync();
+
+        _api.Adjustments[Wednesday] = [new EquiblesPriceAdjustment { Ticker = "AAA" }];
+        clock.Now = WednesdayNoon.AddDays(1);
+        var before = _api.Requested.Count;
+
+        await ImportWholeMarket(clock);
+
+        RequestedSince(before).Should().Contain("AAA");
+        (await Series(aaa)).RestatedAt.Should().BeNull();
+    }
+
     // A split the account holds for review restates its series before it is listed as an adjustment: the re-read last
     // session disagrees with the stored bar, so the series is fetched whole rather than extended on the new basis.
     [Fact]

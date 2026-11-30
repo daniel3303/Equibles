@@ -143,7 +143,7 @@ Then sign the install in, one of two ways:
 
 The first sync of a ticker reads its history back to `Worker__MinSyncDate`; each later sync reads only the last few sessions. Without `EquiblesApi__Tickers`, the sync uses `Worker__TickersToSync`. `EquiblesApi__QuotaReserve` (default 10) keeps that many requests of the daily limit unspent for your own API and AI assistant use. In this mode no Yahoo worker runs, so the sector, industry and share counts Yahoo adds are not filled in.
 
-On the Pro plan, `EquiblesApi__WholeMarket=true` mirrors every US listing of the install instead of the named tickers. Each new session comes from the market's daily file, about 14 requests a day, and a stock whose prices your account adjusted for a split or dividend is fetched again whole. The first sync reads each listing's history, about 6 requests a listing, so it spreads over a few days: `EquiblesApi__WholeMarketDailyRequests` (default 20,000) caps what the sync spends in a day. On another plan the install keeps syncing its named tickers.
+On the Pro plan, `EquiblesApi__WholeMarket=true` mirrors every US listing of the install instead of the named tickers. Each new session comes from the market's daily file; with a re-read of the last stored session that is about 28 requests a day. A stock whose prices your account adjusted for a split or dividend, about 120 on a typical day, is fetched again whole. The first sync reads each listing's history, about 6 requests a listing, so it spreads over a few days: `EquiblesApi__WholeMarketDailyRequests` (default 20,000) caps what the sync spends in a day. On another plan the install keeps syncing its named tickers.
 
 **Ticker Filtering (optional):**
 
