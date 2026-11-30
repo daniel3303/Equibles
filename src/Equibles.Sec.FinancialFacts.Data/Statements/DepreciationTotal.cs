@@ -14,7 +14,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// while an accretion-net figure below a total is a slice too. A slice is left out of every period
 /// inside its fiscal year, so a year never reads one concept and its quarters another. A filer that
 /// tags no total gets the sum of its reported depreciation and amortization of intangible assets
-/// (Microsoft FY2026: 34,300M plus 4,700M).
+/// (Microsoft FY2026: 34,300M plus 4,700M). An IFRS filer that tags neither a total nor both parts
+/// gets its depreciation, amortisation and impairment line, labelled as including impairment
+/// (Wolters Kluwer FY2025: 477M, its only such charge).
 /// </summary>
 public static class DepreciationTotal
 {
@@ -28,11 +30,28 @@ public static class DepreciationTotal
     /// <summary>The mark a table puts on a row that <see cref="IsSum"/>, explained by the note.</summary>
     public const string SumMarker = "(sum)";
 
+    /// <summary>What a reader says beside a figure that <see cref="IsImpairmentInclusive"/>.</summary>
+    public const string ImpairmentNote =
+        "Depreciation & amortization includes impairment losses, net of reversals, where the filer "
+        + "tags no charge without them.";
+
+    /// <summary>The mark a table puts on a row that <see cref="IsImpairmentInclusive"/>.</summary>
+    public const string ImpairmentMarker = "(incl. impairment)";
+
     /// <summary>
     /// The concept id every summed fact carries. No stored concept has it, so a sum never collides
     /// with a part's own facts and its derived quarters subtract like any one concept.
     /// </summary>
     public static readonly Guid ConceptId = new("7d3c9a52-1e4b-4f68-b0a7-5c8e2d6f9b14");
+
+    /// <summary>The concept id every impairment-inclusive stand-in carries, for the same reason.</summary>
+    public static readonly Guid ImpairmentInclusiveConceptId = new(
+        "3f6b1d84-9a2c-4e57-8d10-b4c7e9a5f263"
+    );
+
+    /// <summary>Both stand-in concept ids, the sum's first, as a line looks them up.</summary>
+    public static IReadOnlyList<Guid> StandInConceptIds { get; } =
+    [ConceptId, ImpairmentInclusiveConceptId];
 
     private enum Kind
     {
@@ -41,6 +60,7 @@ public static class DepreciationTotal
         AccretionTotal,
         Depreciation,
         Amortization,
+        WithImpairment,
     }
 
     private static readonly Dictionary<string, Kind> KindByTag = new(StringComparer.Ordinal)
@@ -52,15 +72,27 @@ public static class DepreciationTotal
         ["AmortizationOfIntangibleAssets"] = Kind.Amortization,
     };
 
+    // The statement line before the cash-flow add-back, as the alias ranks its own IFRS members.
+    private static readonly string[] ImpairmentTags =
+    [
+        "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+        "AdjustmentsForDepreciationAndAmortisationExpenseAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss",
+    ];
+
     /// <summary>
-    /// The two parts summed for a filer without a total. They are not members of the alias, so a
-    /// reader that folds nothing never shows depreciation alone as the whole charge; a caller loads
-    /// them beside the alias's own concepts.
+    /// What a stand-in is built from: the two parts summed for a filer without a total, then the
+    /// IFRS lines that include impairment. They are not members of the alias, so a reader that
+    /// folds nothing never shows depreciation alone, or a charge with impairment, as the whole
+    /// charge; a caller loads them beside the alias's own concepts.
     /// </summary>
     public static IReadOnlyList<FinancialConceptAliases.ConceptRef> PartRefs { get; } =
     [
         new(FactTaxonomy.UsGaap, "Depreciation"),
         new(FactTaxonomy.UsGaap, "AmortizationOfIntangibleAssets"),
+        .. ImpairmentTags.Select(tag => new FinancialConceptAliases.ConceptRef(
+            FactTaxonomy.IfrsFull,
+            tag
+        )),
     ];
 
     /// <summary>
@@ -70,12 +102,22 @@ public static class DepreciationTotal
     public sealed class Concepts
     {
         private readonly Dictionary<Guid, Kind> _kinds = [];
+        private readonly Dictionary<Guid, int> _impairmentRank = [];
 
         public Concepts(IEnumerable<(Guid Id, FactTaxonomy Taxonomy, string Tag)> concepts)
         {
             foreach (var (id, taxonomy, tag) in concepts)
+            {
                 if (taxonomy == FactTaxonomy.UsGaap && KindByTag.TryGetValue(tag, out var kind))
                     _kinds.TryAdd(id, kind);
+                var rank = Array.IndexOf(ImpairmentTags, tag);
+                if (
+                    taxonomy == FactTaxonomy.IfrsFull
+                    && rank >= 0
+                    && _kinds.TryAdd(id, Kind.WithImpairment)
+                )
+                    _impairmentRank[id] = rank;
+            }
         }
 
         public Concepts(
@@ -86,7 +128,10 @@ public static class DepreciationTotal
         /// <summary>True for a concept of <see cref="PartRefs"/>.</summary>
         public bool IsPart(Guid conceptId) =>
             _kinds.TryGetValue(conceptId, out var kind)
-            && kind is Kind.Depreciation or Kind.Amortization;
+            && kind is Kind.Depreciation or Kind.Amortization or Kind.WithImpairment;
+
+        internal int? ImpairmentRankOf(Guid conceptId) =>
+            _impairmentRank.TryGetValue(conceptId, out var rank) ? rank : null;
 
         internal bool IsDepreciation(Guid conceptId) =>
             _kinds.TryGetValue(conceptId, out var kind) && kind == Kind.Depreciation;
@@ -113,11 +158,31 @@ public static class DepreciationTotal
     /// <summary>True for a figure this class summed from the two parts.</summary>
     public static bool IsSum(FinancialFact fact) => fact.FinancialConceptId == ConceptId;
 
+    /// <summary>True for a figure this class took from a line that includes impairment.</summary>
+    public static bool IsImpairmentInclusive(FinancialFact fact) =>
+        fact.FinancialConceptId == ImpairmentInclusiveConceptId;
+
+    /// <summary>True for either stand-in: a figure no concept of the alias states.</summary>
+    public static bool IsStandIn(FinancialFact fact) => IsSum(fact) || IsImpairmentInclusive(fact);
+
+    /// <summary>The note a reader says beside a stand-in, or null for a stated figure.</summary>
+    public static string NoteFor(FinancialFact fact) =>
+        IsSum(fact) ? SumNote
+        : IsImpairmentInclusive(fact) ? ImpairmentNote
+        : null;
+
+    /// <summary>The mark a table puts on a stand-in's row, or null for a stated figure.</summary>
+    public static string MarkerFor(FinancialFact fact) =>
+        IsSum(fact) ? SumMarker
+        : IsImpairmentInclusive(fact) ? ImpairmentMarker
+        : null;
+
     /// <summary>
     /// The alias's facts without the slices, plus the sum of the two parts in every fiscal year the
     /// alias states nothing, and the pick priority that goes with them. A sum pairs the parts one
-    /// filing states for one exact period and ranks after every concept of the alias. Each fiscal
-    /// year keeps one measure, and a summed period never gives way to a total filed later.
+    /// filing states for one exact period and ranks after every concept of the alias. A fiscal year
+    /// with neither a stated figure nor a sum reads the line that includes impairment. Each fiscal
+    /// year keeps one measure, and a stand-in period never gives way to a total filed later.
     /// <paramref name="parts"/> holds the facts of <see cref="PartRefs"/>.
     /// </summary>
     public static (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
@@ -131,24 +196,29 @@ public static class DepreciationTotal
         var kept = WithoutSlices(family, concepts);
         var statedYears = kept.Where(IsConsolidatedDuration).Select(f => f.FiscalYear).ToHashSet();
         var allSums = Sums(parts, concepts);
+        var summedYears = allSums.Select(f => f.FiscalYear).ToHashSet();
+        var allStandIns = allSums
+            .Concat(WithImpairment(parts, concepts).Where(f => !summedYears.Contains(f.FiscalYear)))
+            .ToList();
         // After a year the alias states, the next year's quarters wait for its annual report: a
-        // filer that tags its total only there would show summed quarters that vanish when the
+        // filer that tags its total only there would show stand-in quarters that vanish when the
         // total arrives.
-        var closedYears = allSums
+        var closedYears = allStandIns
             .Where(f => Span(f) >= FiscalPeriodSpanDays.MinAnnual)
             .Select(f => f.FiscalYear)
             .ToHashSet();
-        var sums = allSums
+        var standIns = allStandIns
             .Where(f =>
                 !statedYears.Contains(f.FiscalYear)
                 && (!statedYears.Contains(f.FiscalYear - 1) || closedYears.Contains(f.FiscalYear))
             )
             .ToList();
-        if (sums.Count == 0)
+        if (standIns.Count == 0)
             return (kept, priority);
 
-        priority[ConceptId] = int.MaxValue;
-        return ([.. kept, .. sums], priority);
+        foreach (var id in standIns.Select(f => f.FinancialConceptId).Distinct())
+            priority[id] = int.MaxValue;
+        return ([.. kept, .. standIns], priority);
     }
 
     /// <summary>
@@ -164,7 +234,7 @@ public static class DepreciationTotal
         Concepts concepts
     )
     {
-        var keptIds = folded.Where(f => !IsSum(f)).Select(f => f.Id).ToHashSet();
+        var keptIds = folded.Where(f => !IsStandIn(f)).Select(f => f.Id).ToHashSet();
         return
         [
             .. statementFacts.Where(f =>
@@ -172,7 +242,7 @@ public static class DepreciationTotal
                 || f.DimensionsKey != ""
                 || keptIds.Contains(f.Id)
             ),
-            .. folded.Where(f => IsSum(f) && f.FiscalYear == fiscalYear),
+            .. folded.Where(f => IsStandIn(f) && f.FiscalYear == fiscalYear),
         ];
     }
 
@@ -285,6 +355,30 @@ public static class DepreciationTotal
             .OfType<FinancialFact>()
             .ToList();
     }
+
+    // One figure per filing and exact period, the statement line's before the add-back's. A charge
+    // states a positive figure, and a copy keeps EF-tracked facts untouched.
+    private static List<FinancialFact> WithImpairment(
+        IReadOnlyCollection<FinancialFact> parts,
+        Concepts concepts
+    ) =>
+        parts
+            .Where(f =>
+                concepts.ImpairmentRankOf(f.FinancialConceptId) != null
+                && IsConsolidatedDuration(f)
+                && f.Value > 0m
+            )
+            .GroupBy(f => (f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit))
+            .Select(g =>
+            {
+                var stating = g.OrderBy(f => concepts.ImpairmentRankOf(f.FinancialConceptId))
+                    .ThenByDescending(f => f.FiledDate)
+                    .First();
+                var copy = stating.Restamped(stating.FiscalYear, stating.FiscalPeriod);
+                copy.FinancialConceptId = ImpairmentInclusiveConceptId;
+                return copy;
+            })
+            .ToList();
 
     // Each part is a charge, so a zero or negative one states none; a copy keeps EF-tracked parts
     // untouched.

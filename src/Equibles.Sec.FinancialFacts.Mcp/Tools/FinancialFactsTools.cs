@@ -392,6 +392,11 @@ public class FinancialFactsTools
                     table += SumFootnote;
                     notes.Add(SumFootnoteCardText);
                 }
+                if (shown.Any(DepreciationTotal.IsImpairmentInclusive))
+                {
+                    table += ImpairmentFootnote;
+                    notes.Add(ImpairmentFootnoteCardText);
+                }
                 // A quarter derived from a negated cumulative figure carries the proven sign too.
                 if (
                     shown.Any(f =>
@@ -671,6 +676,11 @@ public class FinancialFactsTools
                     table += SumFootnote;
                     notes.Add(SumFootnoteCardText);
                 }
+                if (rows.Any(row => DepreciationTotal.IsImpairmentInclusive(row.Fact)))
+                {
+                    table += ImpairmentFootnote;
+                    notes.Add(ImpairmentFootnoteCardText);
+                }
                 // A calendar table prints each company's own year label in its Fiscal Year column.
                 var ownNaming = calendar ? "" : OwnNamingFootnote(rows, stocks);
                 table += ownNaming;
@@ -734,10 +744,10 @@ public class FinancialFactsTools
         return named.Count == 0 ? "" : $"\n_Own naming: {string.Join("; ", named)}._\n";
     }
 
-    // A summed depreciation and amortization is marked on its own row, so a table that mixes
-    // reported totals and sums says which is which; the footnote explains the mark.
+    // A depreciation and amortization stand-in is marked on its own row, so a table that mixes
+    // reported totals and stand-ins says which is which; the footnote explains the mark.
     private static string SumMark(FinancialFact fact) =>
-        DepreciationTotal.IsSum(fact) ? " " + DepreciationTotal.SumMarker : "";
+        DepreciationTotal.MarkerFor(fact) is { } marker ? " " + marker : "";
 
     private const string SumFootnoteText =
         DepreciationTotal.SumMarker + ": " + DepreciationTotal.SumNote;
@@ -747,6 +757,17 @@ public class FinancialFactsTools
     private const string SumFootnoteCardText =
         DepreciationTotal.SumMarker
         + " marks depreciation & amortization added up from its reported parts.";
+
+    private const string ImpairmentFootnote =
+        "\n_"
+        + DepreciationTotal.ImpairmentMarker
+        + ": "
+        + DepreciationTotal.ImpairmentNote
+        + "_\n";
+
+    private const string ImpairmentFootnoteCardText =
+        DepreciationTotal.ImpairmentMarker
+        + " marks depreciation & amortization that includes impairment.";
 
     private const string DerivedMarker = "(derived)";
 
@@ -912,7 +933,8 @@ public class FinancialFactsTools
             DepreciationTotal.IsSum(fact),
             fact.Form?.DisplayName,
             fact.FiledDate,
-            derived
+            derived,
+            DepreciationTotal.IsImpairmentInclusive(fact)
         );
 
     internal static string BuildCoverageNote(
