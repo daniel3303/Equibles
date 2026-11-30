@@ -172,7 +172,10 @@ public class RagSearchTools
                 }
 
                 if (outcome.Chunks.Count == 0)
+                {
                     AnswerOutcome.Mark(AnswerOutcome.NoData, ticker);
+                    AnswerOutcome.MarkQuery(query);
+                }
 
                 var context = await _ragManager.BuildContext(
                     outcome.Chunks,
@@ -258,6 +261,7 @@ public class RagSearchTools
                     }
 
                     AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
+                    AnswerOutcome.MarkQuery(query);
 
                     return $"No matching excerpts found in this document ({document.DocumentType} filed {McpFormat.Invariant(document.ReportingDate, "yyyy-MM-dd")}). Try searchMode 'exact' for literal-term matches.";
                 }
