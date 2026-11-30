@@ -213,6 +213,34 @@ public class EquiblesApiClientTests
             );
     }
 
+    // A retired ticker's history comes with the notice of what became of it, beside the page's bars.
+    [Fact]
+    public async Task A_retired_tickers_history_carries_its_listing_notice()
+    {
+        _handler.Answer(
+            HttpStatusCode.OK,
+            """{"ticker":"KOYN","currency":"USD","listingNotice":{"status":"renamed","ticker":"KOYN","delistedOn":"2026-11-19","successorTicker":"FDGX"},"data":[{"date":"2026-11-19","open":10.38,"high":10.38,"low":10.37,"close":10.38,"adjustedClose":10.38,"volume":35036}],"meta":{"limit":500,"offset":0,"count":1,"hasMore":false}}"""
+        );
+
+        var history = await Client()
+            .GetPriceHistory(
+                "eq_key",
+                "KOYN",
+                new DateOnly(2026, 11, 9),
+                new DateOnly(2026, 11, 30),
+                CancellationToken.None
+            );
+
+        (
+            history.ListingNotice.Status,
+            history.ListingNotice.DelistedOn,
+            history.ListingNotice.SuccessorTicker
+        )
+            .Should()
+            .Be(("renamed", new DateOnly(2026, 11, 19), "FDGX"));
+        history.Data.Single().Close.Should().Be(10.38m);
+    }
+
     [Fact]
     public async Task A_stock_profile_names_the_company_sector_and_industry()
     {

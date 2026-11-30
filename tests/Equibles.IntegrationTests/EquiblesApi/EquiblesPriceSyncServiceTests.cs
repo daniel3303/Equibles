@@ -165,6 +165,14 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         await DbContext.SaveChangesAsync();
     }
 
+    private async Task Return(EquityListing listing)
+    {
+        DbContext.ChangeTracker.Clear();
+        var row = await DbContext.Set<EquityListing>().SingleAsync(row => row.Id == listing.Id);
+        (row.Active, row.IsDirectoryListed, row.DelistedOn) = (true, true, null);
+        await DbContext.SaveChangesAsync();
+    }
+
     private static EquiblesListingNotice Delisted(string ticker, DateOnly delistedOn) =>
         new()
         {
@@ -1118,6 +1126,8 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
 
         RequestedSince(before).Should().Contain("AAA");
         (await Series(aaa)).HistoryFetchedAt.Should().Be(now);
+    }
+
     // A listing trades on after its last sync and then leaves the install's directory: one read takes its last sessions
     // from the account's answer for the retired listing, and the listing is not read again.
     [Fact]
@@ -1145,10 +1155,23 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         var before = _api.Requested.Count;
         await ImportAt(clock, "AAA");
         RequestedSince(before).Should().NotContain("AAA");
+
+        // Back in the directory and gone again, the listing gets another last read.
+        await Return(listing);
+        _api.Notices.Remove("AAA");
+        clock.Now = WednesdayNoon.AddDays(6);
+        await ImportAt(clock, "AAA");
+        _api.Bars["AAA"].Add(FakeEquiblesApi.Bar(Wednesday.AddDays(7), 152m));
+        await Retire(listing, Wednesday.AddDays(7));
+        _api.Notices["AAA"] = Delisted("AAA", Wednesday.AddDays(7));
+        clock.Now = WednesdayNoon.AddDays(8);
+        await ImportAt(clock, "AAA");
+        (await Stored(listing)).Last().Close.Should().Be(152m);
     }
 
-    // The account still prices the ticker as trading, here another company's line by now: nothing is written, the
-    // ticker is asked again the next day, and no more once the listing's newest session is a month old.
+    // The account still prices the ticker as trading, here another company that listed under it after the listing's
+    // last session: nothing is written, the ticker is asked again the next day, and no more once the listing's newest
+    // session is a month old.
     [Fact]
     public async Task A_retired_ticker_the_account_still_trades_is_not_written()
     {
@@ -1158,24 +1181,40 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         await ImportAt(clock, "AAA");
         var stored = (await Stored(listing)).Select(price => (price.Date, price.Close)).ToList();
         await Retire(listing, Wednesday);
-        _api.Bars["AAA"] = FakeEquiblesApi
-            .Weekdays(Wednesday.AddDays(-60), Wednesday.AddDays(1))
-            .Select(bar => FakeEquiblesApi.Bar(bar.Date, 5m))
-            .ToList();
+        _api.Bars["AAA"] = [FakeEquiblesApi.Bar(Wednesday.AddDays(1), 5m)];
         clock.Now = WednesdayNoon.AddDays(2);
 
         var before = _api.Requested.Count;
         await ImportAt(clock, "AAA");
+        clock.Now = WednesdayNoon.AddDays(2).AddHours(6);
+        await ImportAt(clock, "AAA");
         clock.Now = WednesdayNoon.AddDays(3);
         await ImportAt(clock, "AAA");
 
-        RequestedSince(before).Count(request => request == "AAA").Should().Be(2);
+        RequestedSince(before).Count(request => request == "AAA").Should().Be(2, "once a day");
         (await Stored(listing)).Select(price => (price.Date, price.Close)).Should().Equal(stored);
         (await Series(listing)).RetiredReadAt.Should().BeNull();
         clock.Now = WednesdayNoon.AddDays(32);
         before = _api.Requested.Count;
         await ImportAt(clock, "AAA");
         RequestedSince(before).Should().NotContain("AAA");
+    }
+
+    // The account names what became of a retired US ticker only, so a listing elsewhere is not read after it leaves.
+    [Fact]
+    public async Task A_listing_elsewhere_is_not_read_after_it_leaves_the_directory()
+    {
+        var clock = new Clock(WednesdayNoon);
+        var listing = await SeedVenueListing("SIE", "XETR", "DE", "EUR", 1m);
+        _api.Bars["XETR:SIE"] = FakeEquiblesApi.Weekdays(Wednesday.AddDays(-60), Tuesday);
+        await ImportAt(clock, "XETR:SIE");
+        await Retire(listing, Wednesday);
+        clock.Now = WednesdayNoon.AddDays(2);
+
+        var before = _api.Requested.Count;
+        await ImportAt(clock, "XETR:SIE");
+
+        RequestedSince(before).Should().BeEmpty();
     }
 
     // The account restated the retired listing's history (a last dividend), so it is read whole, and replaces the

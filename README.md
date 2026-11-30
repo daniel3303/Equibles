@@ -148,6 +148,8 @@ On the Pro plan, `EquiblesApi__WholeMarket=true` mirrors every US listing of the
 
 To mirror other markets as well, name their countries: `EquiblesApi__WholeMarketCountries__0=GB`, `EquiblesApi__WholeMarketCountries__1=JP`, and so on. Every verified listing of each country in the install's catalog is then mirrored the same way, in the unit it is quoted in, from that market's daily file (one request for each 1,000 listings); its last three sessions are read again each day, since some exchanges' closes land a day or two late. A country's first sync costs about 8 requests a listing (Germany has about 3,600 listings, India about 6,800), and it waits each day until the US listings' upkeep is done; once synced, Germany costs about 2,000 requests a day, nearly all of it its listings' upkeep.
 
+A US listing that leaves the install's directory (a delisting, a merger, a ticker change) is read once more for the sessions it traded since the last sync, from the account's history of that retired listing. While the account still prices the ticker as trading, nothing is written and it is asked again the next day, for up to a month after the listing's last stored session. A listing on another exchange is not read after it leaves.
+
 **Ticker Filtering (optional):**
 
 By default, all tickers are synced. To limit data syncing to specific stocks, set a single ticker list that applies to all scrapers:

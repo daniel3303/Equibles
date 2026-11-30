@@ -179,7 +179,10 @@ internal sealed class FakeEquiblesApi : IEquiblesApiClient
     {
         var history = new EquiblesPriceHistory
         {
-            Data = [.. await GetDailyBars(credential, ticker, startDate, endDate, cancellationToken)],
+            Data =
+            [
+                .. await GetDailyBars(credential, ticker, startDate, endDate, cancellationToken),
+            ],
             ListingNotice = Notices.GetValueOrDefault(ticker),
         };
         AfterPriceHistory?.Invoke(ticker);

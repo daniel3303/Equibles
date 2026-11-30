@@ -50,13 +50,7 @@ public class EquiblesApiClient : IEquiblesApiClient
         CancellationToken cancellationToken
     )
     {
-        var page = await GetPriceHistory(
-            credential,
-            ticker,
-            startDate,
-            endDate,
-            cancellationToken
-        );
+        var page = await GetPriceHistory(credential, ticker, startDate, endDate, cancellationToken);
         return page.Data;
     }
 
