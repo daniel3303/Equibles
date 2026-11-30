@@ -88,6 +88,12 @@ public static class StatementQuarterDerivation
         // The line's stand-ins are charges like the concepts they stand in for.
         if (nonNegative.Any(line => DepreciationTotal.IsFamily(line.Concepts)))
             ids.UnionWith(DepreciationTotal.StandInConceptIds);
+        ids.UnionWith(
+            nonNegative
+                .Select(line => AnchoredStandIns.For(line.Concepts))
+                .OfType<AnchoredStandIn>()
+                .Select(standIn => standIn.ConceptId)
+        );
         return ids;
     }
 
