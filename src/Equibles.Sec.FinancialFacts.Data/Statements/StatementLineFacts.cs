@@ -379,6 +379,14 @@ public static class StatementLineFacts
             foreach (var standInId in DepreciationTotal.StandInConceptIds)
                 if (factByConceptId.TryGetValue(standInId, out var standIn))
                     return (null, standIn);
+        // A line with an anchored stand-in reads the one the caller folded in where none of its concepts states the
+        // period (AnchoredStandIn.ForStatement).
+        if (
+            picked.Fact == null
+            && AnchoredStandIns.For(line.Concepts) is { } anchoredStandIn
+            && factByConceptId.TryGetValue(anchoredStandIn.ConceptId, out var anchored)
+        )
+            return (null, anchored);
         // A statement holds a continuing operations' figure only where its filing proves it the
         // whole (ContinuingOperationsEps.ForStatement), and the diluted EPS line reads it there.
         if (picked.Fact == null && ContinuingOperationsEps.IsFamily(line.Concepts))
