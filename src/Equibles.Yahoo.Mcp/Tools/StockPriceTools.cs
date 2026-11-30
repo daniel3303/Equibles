@@ -6,6 +6,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Core.Calendars;
+using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
@@ -144,6 +145,8 @@ public class StockPriceTools
                     .Take(maxResults)
                     .ToListAsync();
 
+                if (records.Count == 0)
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
                 if (records.Count == 0)
                     return WithHoldNote(
                         $"No price data found for {listing.Symbol} in the specified date range.",
@@ -310,6 +313,7 @@ public class StockPriceTools
                     );
                     if (listing == null)
                     {
+                        AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
                         placeholderByTicker[ticker] = "Not found";
                         continue;
                     }
@@ -1054,6 +1058,8 @@ public class StockPriceTools
             DateOnly.FromDateTime(DateTime.UtcNow)
         );
         if (bars.Count == 0)
+            AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
+        if (bars.Count == 0)
             return $"No price data found for {listing.Symbol} in the specified date range.";
 
         var shown = bars.Skip(Math.Max(0, bars.Count - maxResults)).ToList();
@@ -1151,6 +1157,8 @@ public class StockPriceTools
         var holdNote = ClampToRelease(await GetHold(), ref end);
         var records = await Traded(listing, start, end).OrderBy(p => p.Date).ToListAsync();
 
+        if (records.Count == 0)
+            AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
         if (records.Count == 0)
             return (
                 listing,
