@@ -21,7 +21,8 @@ public class EquiblesApiClient : IEquiblesApiClient
     // A market call costs one request for each this many rows it answers.
     internal const int BulkRowsPerRequest = 1_000;
 
-    // What a US session's file costs before this client has read one: about 13,000 rows.
+    // What a market's session file costs before this client has read one: a US file holds about 13,000 rows, and no
+    // other market's holds more.
     private const int FirstBulkDayCost = 15;
     internal const string UserAgent =
         "Equibles-SelfHosted/1.0 (+https://github.com/daniel3303/Equibles)";
@@ -39,7 +40,7 @@ public class EquiblesApiClient : IEquiblesApiClient
 
     public int RequestsSpent { get; private set; }
 
-    private int? _lastBulkDayRows;
+    private readonly Dictionary<string, int> _lastBulkDayRows = new(StringComparer.Ordinal);
 
     public async Task<IReadOnlyList<EquiblesDailyBar>> GetDailyBars(
         string credential,
@@ -104,18 +105,19 @@ public class EquiblesApiClient : IEquiblesApiClient
     public async Task<EquiblesBulkDay> GetBulkPrices(
         string credential,
         DateOnly date,
+        string market,
         CancellationToken cancellationToken
     )
     {
         var day = await Get<EquiblesBulkDay>(
             credential,
-            $"/v1/prices/bulk?date={Day(date)}&market=US",
+            $"/v1/prices/bulk?date={Day(date)}&market={Uri.EscapeDataString(market)}",
             cancellationToken,
-            _lastBulkDayRows is { } rows ? BulkCost(rows) : FirstBulkDayCost
+            _lastBulkDayRows.TryGetValue(market, out var rows) ? BulkCost(rows) : FirstBulkDayCost
         );
         // A holiday's empty file says nothing of what the next session's will cost.
         if (day.Data.Count > 0)
-            _lastBulkDayRows = day.Data.Count;
+            _lastBulkDayRows[market] = day.Data.Count;
         RequestsSpent += BulkCost(day.Data.Count) - 1;
         foreach (var bar in day.Data)
             bar.Date = day.Date;
@@ -125,19 +127,20 @@ public class EquiblesApiClient : IEquiblesApiClient
     public async Task<EquiblesPriceAdjustments> GetPriceAdjustments(
         string credential,
         DateOnly date,
+        string market,
         CancellationToken cancellationToken
     )
     {
         var day = await Get<EquiblesPriceAdjustments>(
             credential,
-            $"/v1/prices/adjustments?date={Day(date)}",
+            $"/v1/prices/adjustments?date={Day(date)}&market={Uri.EscapeDataString(market)}",
             cancellationToken
         );
         RequestsSpent += BulkCost(day.Data.Count) - 1;
         return day;
     }
 
-    internal static int BulkCost(int rows) =>
+    public static int BulkCost(int rows) =>
         Math.Max(1, (rows + BulkRowsPerRequest - 1) / BulkRowsPerRequest);
 
     private async Task<IReadOnlyList<T>> GetAllPages<T>(

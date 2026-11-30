@@ -131,7 +131,12 @@ public class EquiblesApiClientTests
         );
 
         var file = () =>
-            client.GetBulkPrices("eq_key", new DateOnly(2026, 11, 27), CancellationToken.None);
+            client.GetBulkPrices(
+                "eq_key",
+                new DateOnly(2026, 11, 27),
+                "US",
+                CancellationToken.None
+            );
 
         (await file.Should().ThrowAsync<EquiblesApiException>())
             .Which.IsQuotaExhausted.Should()
@@ -159,6 +164,7 @@ public class EquiblesApiClientTests
         var file = await client.GetBulkPrices(
             "eq_key",
             new DateOnly(2026, 11, 27),
+            "US",
             CancellationToken.None
         );
 
@@ -171,6 +177,40 @@ public class EquiblesApiClientTests
             .RequestUri!.ToString()
             .Should()
             .Be("https://api.example.test/v1/prices/bulk?date=2026-11-27&market=US");
+    }
+
+    // Another market's file and adjustments are asked by its country code, and its rows name each listing MIC:TICKER.
+    [Fact]
+    public async Task Another_markets_file_and_adjustments_are_asked_by_its_country_code()
+    {
+        _handler.Answer(
+            HttpStatusCode.OK,
+            """{"date":"2026-11-27","market":"GB","count":1,"data":[{"ticker":"XLON:VOD","exchange":"XLON","currency":"GBP","open":1.0215,"high":1.0435,"low":1.0215,"close":1.0395,"adjustedClose":1.0395,"volume":43722508}]}"""
+        );
+        _handler.Answer(HttpStatusCode.OK, """{"date":"2026-11-27","count":0,"data":[]}""");
+        var client = Client();
+
+        var file = await client.GetBulkPrices(
+            "eq_key",
+            new DateOnly(2026, 11, 27),
+            "GB",
+            CancellationToken.None
+        );
+        await client.GetPriceAdjustments(
+            "eq_key",
+            new DateOnly(2026, 11, 27),
+            "GB",
+            CancellationToken.None
+        );
+
+        (file.Data.Single().Ticker, file.Data.Single().Currency).Should().Be(("XLON:VOD", "GBP"));
+        _handler
+            .Requests.Select(request => request.RequestUri!.PathAndQuery)
+            .Should()
+            .Equal(
+                "/v1/prices/bulk?date=2026-11-27&market=GB",
+                "/v1/prices/adjustments?date=2026-11-27&market=GB"
+            );
     }
 
     [Fact]
