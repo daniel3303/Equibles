@@ -24,5 +24,14 @@ public class EquiblesPriceSeries
     public DateTime? RestatedAt { get; set; }
 
     public DateTime? CorporateActionsCheckedAt { get; set; }
+
+    // When the company's industry, sector and market value were last read from the account.
+    public DateTime? ProfileCheckedAt { get; set; }
+
+    // The account's market value, in USD, and the session whose close it was taken at. Each cycle the company gets it
+    // scaled by the latest stored close over that session's stored close: both read from the same stored series, so a
+    // split restating the series between reads leaves the value right.
+    public double? MarketCap { get; set; }
+    public DateOnly? MarketCapCloseDate { get; set; }
     public DateTime? LastSyncedAt { get; set; }
 }

@@ -36,7 +36,7 @@ public class EquiblesApiOptions
     public bool WholeMarket { get; set; }
 
     // The most requests the whole-market sync spends in one UTC day. Its first sync reads each listing's history,
-    // about 6 requests a listing, so it takes a few days at this pace; later days cost a few thousand.
+    // about 8 requests a listing, so it takes a few days at this pace; later days cost a few thousand.
     public int WholeMarketDailyRequests { get; set; } = 20_000;
 
     // Requests left unspent each day, so the install never uses up the daily limit the account's own API and AI

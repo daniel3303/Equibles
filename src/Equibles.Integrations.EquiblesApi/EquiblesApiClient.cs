@@ -79,6 +79,28 @@ public class EquiblesApiClient : IEquiblesApiClient
             cancellationToken
         );
 
+    public Task<EquiblesStockProfile> GetStockProfile(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    ) =>
+        Get<EquiblesStockProfile>(
+            credential,
+            $"/v1/stocks/{Uri.EscapeDataString(ticker)}",
+            cancellationToken
+        );
+
+    public Task<EquiblesValuation> GetValuation(
+        string credential,
+        string ticker,
+        CancellationToken cancellationToken
+    ) =>
+        Get<EquiblesValuation>(
+            credential,
+            $"/v1/stocks/{Uri.EscapeDataString(ticker)}/valuation-multiples",
+            cancellationToken
+        );
+
     public async Task<EquiblesBulkDay> GetBulkPrices(
         string credential,
         DateOnly date,
