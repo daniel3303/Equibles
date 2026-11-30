@@ -27,12 +27,11 @@ public class EquiblesPriceSeriesWriter
 
     public async Task<int> ReplaceSeries(
         EquityListing listing,
-        string ticker,
         IReadOnlyCollection<EquiblesDailyBar> bars,
         CancellationToken cancellationToken
     )
     {
-        var rows = Storable(listing, ticker, bars);
+        var rows = Storable(listing, bars);
         // An empty answer never stands in for a history: replacing with it would delete every stored bar.
         if (rows.Count == 0)
             return 0;
@@ -64,12 +63,11 @@ public class EquiblesPriceSeriesWriter
     // correction): nothing is written, and the caller fetches the whole series again.
     public async Task<RecentBarsMerge> MergeRecent(
         EquityListing listing,
-        string ticker,
         IReadOnlyCollection<EquiblesDailyBar> bars,
         CancellationToken cancellationToken
     )
     {
-        var rows = Storable(listing, ticker, bars);
+        var rows = Storable(listing, bars);
         if (rows.Count == 0)
             return new RecentBarsMerge(0, false);
         var from = rows.Min(row => row.Date);
@@ -111,7 +109,7 @@ public class EquiblesPriceSeriesWriter
         CancellationToken cancellationToken
     )
     {
-        var rows = bars.SelectMany(item => Storable(item.Listing, item.Bar.Ticker, [item.Bar]))
+        var rows = bars.SelectMany(item => Storable(item.Listing, [item.Bar]))
             .GroupBy(row => row.EquityListingId)
             .Select(group => group.First())
             .ToList();
@@ -151,21 +149,27 @@ public class EquiblesPriceSeriesWriter
     private static decimal Round(decimal price) =>
         Math.Round(price, StoredDecimals, MidpointRounding.AwayFromZero);
 
+    // The account answers a listing outside the US in major units (pounds for a London line quoted in pence), and the
+    // store keeps each listing's quotation unit, so those prices are divided by its multiplier; a US listing's are
+    // served as stored. The source key is the listing's own ticker: a key holding the MIC:TICKER separator would read
+    // as a bar its exchange's trade feed wrote (VenuePriceSource).
     private static List<EquityDailyStockPrice> Storable(
         EquityListing listing,
-        string ticker,
         IEnumerable<EquiblesDailyBar> bars
-    ) =>
-        bars.Select(bar => new EquityDailyStockPrice
+    )
+    {
+        var unit = listing.MarketCountryCode == "US" ? 1m : listing.QuoteUnitMultiplier ?? 1m;
+        decimal Quoted(decimal price) => Round(unit == 1m ? price : price / unit);
+        return bars.Select(bar => new EquityDailyStockPrice
             {
                 EquityListingId = listing.Id,
-                SourceTicker = ticker,
+                SourceTicker = listing.Ticker,
                 Date = bar.Date,
-                Open = Round(bar.Open),
-                High = Round(bar.High),
-                Low = Round(bar.Low),
-                Close = Round(bar.Close),
-                AdjustedClose = Round(bar.AdjustedClose),
+                Open = Quoted(bar.Open),
+                High = Quoted(bar.High),
+                Low = Quoted(bar.Low),
+                Close = Quoted(bar.Close),
+                AdjustedClose = Quoted(bar.AdjustedClose),
                 Volume = bar.Volume,
             })
             .Where(row =>
@@ -178,4 +182,5 @@ public class EquiblesPriceSeriesWriter
             .GroupBy(row => row.Date)
             .Select(group => group.First())
             .ToList();
+    }
 }
