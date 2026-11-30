@@ -80,7 +80,7 @@ public class TechnicalIndicatorParserTests
     [Theory]
     [InlineData(
         "vwap",
-        "Unknown indicator 'vwap'. The valid ids are sma, ema, macd, rsi, stoch, bbands, atr, obv."
+        "Unknown indicator 'vwap'. The valid ids are sma, ema, wma, hma, vwma, macd, adx, aroon, ichimoku, psar, supertrend, rsi, stoch, stochrsi, willr, cci, mom, roc, ao, uo, bbp, bbands, keltner, donchian, atr, obv, mfi, cmf."
     )]
     [InlineData("sma(1)", "sma period must be between 2 and 400.")]
     [InlineData("sma(20.5)", "sma period must be a whole number.")]
@@ -92,11 +92,17 @@ public class TechnicalIndicatorParserTests
     )]
     [InlineData("obv(5)", "obv takes no parameters.")]
     [InlineData("macd(26,12)", "macd fastPeriod must be below slowPeriod.")]
+    [InlineData("ao(34,5)", "ao fastPeriod must be below slowPeriod.")]
+    [InlineData(
+        "uo(7,28,14)",
+        "uo fastPeriod must be below middlePeriod, and middlePeriod below slowPeriod."
+    )]
+    [InlineData("psar(0.3,0.02,0.2)", "psar start and increment must not exceed maximum.")]
     [InlineData("sma(20", "An indicator list is missing a closing parenthesis.")]
     [InlineData("sma((20))", "Parentheses cannot nest in an indicator list.")]
     [InlineData(
         " , ",
-        "No indicators given. Pass ids such as rsi, sma(50) or macd; the valid ids are sma, ema, macd, rsi, stoch, bbands, atr, obv."
+        "No indicators given. Pass ids such as rsi, sma(50) or macd; the valid ids are sma, ema, wma, hma, vwma, macd, adx, aroon, ichimoku, psar, supertrend, rsi, stoch, stochrsi, willr, cci, mom, roc, ao, uo, bbp, bbands, keltner, donchian, atr, obv, mfi, cmf."
     )]
     public void Parse_AnInvalidList_ExplainsWhatToFix(string text, string expected)
     {
