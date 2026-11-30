@@ -243,7 +243,7 @@ The MCP server exposes financial data tools for AI assistants (Claude, ChatGPT, 
 - **Fund & Adviser Filings** — Fund portfolio holdings (NPORT), registered-fund operations (N-CEN), exempt offerings (Form D), and SEC-registered and exempt reporting investment-adviser lookup and search (Form ADV)
 - **Short Data** — Daily short volume, market-wide largest daily short volume, bi-monthly short interest, and the latest short-interest snapshot across tickers
 - **Economic Indicators** — FRED, Bank of Canada and Statistics Canada lookup, a latest macro snapshot per country (US or CA), indicator search across categories
-- **Stock Prices** — Daily OHLCV history with adjusted close, latest close across one or more tickers, and on-demand technical indicators (EMA, Stochastic Oscillator, Average True Range, On-Balance Volume, Bollinger Bands)
+- **Stock Prices** — Daily OHLCV history with adjusted close, latest close across one or more tickers, and on-demand technical indicators (28, from moving averages, MACD, ADX and the Ichimoku Cloud to RSI, Williams %R, Bollinger Bands, Keltner Channels, ATR and Money Flow Index)
 - **Futures Positioning** — COT positioning data, latest snapshot across all contracts, contract search
 - **Market Indicators** — VIX historical data, put/call ratios by type (equity, index, total, VIX, ETP)
 - **Government Contracts** — Federal contract awards won by a ticker (awarding agency, amount, period dates) and a ranking of the top public-company contractors by total federal dollars over a date range, for the US (USAspending.gov) or Canada (open.canada.ca proactive publication of contracts since fiscal 2017-2018, in Canadian dollars)
@@ -467,7 +467,7 @@ This self-hosted build exposes 70 tools over MCP. The hosted server at `https://
 - GetStockPrices — daily OHLCV plus the stored auxiliary adjusted close when it differs
 - GetLatestClosingPrices — latest close/change/volume
 - GetDividendHistory — stored cash dividends for an exact stock or ETF listing
-- GetTechnicalIndicators — several technical indicators in one call (SMA, EMA, MACD, RSI, stochastic, Bollinger Bands, ATR, OBV)
+- GetTechnicalIndicators — several of 28 technical indicators in one call (moving averages, MACD, ADX, Aroon, Ichimoku, Parabolic SAR, Supertrend, RSI, stochastics, Williams %R, CCI, momentum, oscillators, Bollinger, Keltner and Donchian channels, ATR, OBV, MFI, CMF)
 - ListTechnicalIndicators — every indicator with its parameters and columns
 
 **Government contracts (USAspending, open.canada.ca)**
