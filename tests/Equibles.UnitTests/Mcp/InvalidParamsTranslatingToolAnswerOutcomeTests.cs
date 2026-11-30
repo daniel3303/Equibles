@@ -107,6 +107,33 @@ public class InvalidParamsTranslatingToolAnswerOutcomeTests
         _httpContext.Items[McpAnswerOutcome.SubjectItem].Should().Be("XLON:BP");
     }
 
+    // A search that found nothing hands over what was searched; a query stated by a call that
+    // found something is not the host's to keep.
+    [Fact]
+    public async Task InvokeAsync_EmptySearch_RecordsItsQueryAndAFoundSearchRecordsNone()
+    {
+        await Wrap(() =>
+            {
+                AnswerOutcome.Mark(AnswerOutcome.NoData, "AAPL");
+                AnswerOutcome.MarkQuery("  supply agreement  ");
+                return Task.FromResult(Text("No relevant financial documents found."));
+            })
+            .InvokeAsync(null!);
+        var found = new DefaultHttpContext();
+        await new InvalidParamsTranslatingTool(
+            new StubTool(() =>
+            {
+                AnswerOutcome.MarkQuery("supply agreement");
+                return Task.FromResult(Text("excerpts"));
+            }),
+            Substitute.For<ILogger<InvalidParamsTranslatingTool>>(),
+            new HttpContextAccessor { HttpContext = found }
+        ).InvokeAsync(null!);
+
+        _httpContext.Items[McpAnswerOutcome.QueryItem].Should().Be("supply agreement");
+        found.Items.ContainsKey(McpAnswerOutcome.QueryItem).Should().BeFalse();
+    }
+
     [Fact]
     public async Task InvokeAsync_LookupTextBuiltBeforeAFallbackSucceeds_RecordsNoOutcome()
     {
