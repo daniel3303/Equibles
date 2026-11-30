@@ -14,7 +14,8 @@ namespace Equibles.EquiblesApi.BusinessLogic;
 [Service]
 public class EquiblesPriceSeriesWriter
 {
-    // The store keeps four decimals; comparing unrounded fetches would see every bar as changed.
+    // The store keeps four decimals and Postgres rounds half away from zero; comparing differently rounded fetches
+    // would see every bar as changed.
     private const int StoredDecimals = 4;
 
     private readonly EquityDailyStockPriceRepository _priceRepository;
@@ -32,6 +33,9 @@ public class EquiblesPriceSeriesWriter
     )
     {
         var rows = Storable(listing, ticker, bars);
+        // An empty answer never stands in for a history: replacing with it would delete every stored bar.
+        if (rows.Count == 0)
+            return 0;
         await using var transaction = await _priceRepository.CreateTransaction(
             IsolationLevel.ReadCommitted,
             cancellationToken
@@ -88,6 +92,9 @@ public class EquiblesPriceSeriesWriter
         return new RecentBarsMerge(added, false);
     }
 
+    private static decimal Round(decimal price) =>
+        Math.Round(price, StoredDecimals, MidpointRounding.AwayFromZero);
+
     private static List<EquityDailyStockPrice> Storable(
         EquityListing listing,
         string ticker,
@@ -98,11 +105,11 @@ public class EquiblesPriceSeriesWriter
                 EquityListingId = listing.Id,
                 SourceTicker = ticker,
                 Date = bar.Date,
-                Open = Math.Round(bar.Open, StoredDecimals),
-                High = Math.Round(bar.High, StoredDecimals),
-                Low = Math.Round(bar.Low, StoredDecimals),
-                Close = Math.Round(bar.Close, StoredDecimals),
-                AdjustedClose = Math.Round(bar.AdjustedClose, StoredDecimals),
+                Open = Round(bar.Open),
+                High = Round(bar.High),
+                Low = Round(bar.Low),
+                Close = Round(bar.Close),
+                AdjustedClose = Round(bar.AdjustedClose),
                 Volume = bar.Volume,
             })
             .Where(row =>

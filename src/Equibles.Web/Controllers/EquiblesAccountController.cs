@@ -59,7 +59,8 @@ public class EquiblesAccountController : BaseController
         {
             await _connectionManager.StartSignIn(cancellationToken);
         }
-        catch (Exception exception) when (exception is EquiblesApiException or HttpRequestException)
+        catch (Exception exception)
+            when (exception is EquiblesApiException or HttpRequestException or TaskCanceledException)
         {
             Logger.LogWarning(exception, "Equibles account sign-in could not start");
             _flashMessage.Error($"Could not reach {_options.AccountBaseUrl} to start the sign-in. Try again later.");
@@ -77,7 +78,7 @@ public class EquiblesAccountController : BaseController
         {
             status = await _connectionManager.CompleteSignIn(cancellationToken);
         }
-        catch (HttpRequestException exception)
+        catch (Exception exception) when (exception is HttpRequestException or TaskCanceledException)
         {
             Logger.LogWarning(exception, "Equibles account sign-in poll failed");
             status = DeviceSignInStatus.Pending;

@@ -16,9 +16,9 @@ namespace Equibles.Migrations.Migrations
                 columns: table => new
                 {
                     Id = table.Column<Guid>(type: "uuid", nullable: false),
-                    PendingDeviceCode = table.Column<string>(type: "character varying(512)", maxLength: 512, nullable: true),
-                    PendingUserCode = table.Column<string>(type: "character varying(64)", maxLength: 64, nullable: true),
-                    PendingVerificationUri = table.Column<string>(type: "character varying(512)", maxLength: 512, nullable: true),
+                    PendingDeviceCode = table.Column<string>(type: "text", nullable: true),
+                    PendingUserCode = table.Column<string>(type: "text", nullable: true),
+                    PendingVerificationUri = table.Column<string>(type: "text", nullable: true),
                     PendingExpiresAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     PendingIntervalSeconds = table.Column<int>(type: "integer", nullable: false),
                     AccessToken = table.Column<string>(type: "text", nullable: true),

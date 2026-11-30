@@ -116,6 +116,18 @@ public class EquiblesAccountConnectionManager
         return connection.AccessToken;
     }
 
+    // Drops a rejected access token so the next call refreshes it.
+    public async Task ForgetAccessToken(CancellationToken cancellationToken)
+    {
+        var connection = await Get(cancellationToken);
+        if (connection == null)
+            return;
+        connection.AccessToken = null;
+        connection.AccessTokenExpiresAt = null;
+        connection.UpdatedAt = DateTime.UtcNow;
+        await _repository.SaveChanges();
+    }
+
     private static void Store(EquiblesAccountConnection connection, AccountTokens tokens)
     {
         connection.AccessToken = tokens.AccessToken;

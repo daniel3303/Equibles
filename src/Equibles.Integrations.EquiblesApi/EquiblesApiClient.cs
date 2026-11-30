@@ -14,6 +14,9 @@ namespace Equibles.Integrations.EquiblesApi;
 public class EquiblesApiClient : IEquiblesApiClient
 {
     public const int PageSize = 500;
+
+    // The API caps offsets, so past the cap a page repeats; no ticker has this many dividends or splits.
+    private const int MaxPages = 20;
     internal const string UserAgent = "Equibles-SelfHosted/1.0 (+https://github.com/daniel3303/Equibles)";
 
     private readonly HttpClient _httpClient;
@@ -62,8 +65,9 @@ public class EquiblesApiClient : IEquiblesApiClient
     )
     {
         var rows = new List<T>();
-        for (var offset = 0; ; offset += PageSize)
+        for (var pageNumber = 0; pageNumber < MaxPages; pageNumber++)
         {
+            var offset = pageNumber * PageSize;
             var page = await Get<EquiblesPage<T>>(
                 credential,
                 $"{path}?limit={PageSize}&offset={offset}",
@@ -71,8 +75,9 @@ public class EquiblesApiClient : IEquiblesApiClient
             );
             rows.AddRange(page.Data);
             if (page.Meta?.HasMore != true || page.Data.Count == 0)
-                return rows;
+                break;
         }
+        return rows;
     }
 
     private async Task<T> Get<T>(string credential, string pathAndQuery, CancellationToken cancellationToken)
@@ -98,7 +103,21 @@ public class EquiblesApiClient : IEquiblesApiClient
                 status == 429 ? ResetsAt(response) ?? LastQuota?.ResetsAt : null
             );
         }
-        return JsonConvert.DeserializeObject<T>(body);
+        return Parse<T>(body);
+    }
+
+    // A proxy or challenge page answers in HTML; that is a failed call to retry, not a crash.
+    internal static T Parse<T>(string body)
+    {
+        try
+        {
+            return JsonConvert.DeserializeObject<T>(body)
+                ?? throw new HttpRequestException("Equibles answered an empty body.");
+        }
+        catch (JsonException exception)
+        {
+            throw new HttpRequestException("Equibles answered something other than JSON.", exception);
+        }
     }
 
     internal static EquiblesApiQuota ReadQuota(HttpResponseMessage response)

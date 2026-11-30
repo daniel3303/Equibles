@@ -34,7 +34,7 @@ public class EquiblesAccountClient : IEquiblesAccountClient
             },
             cancellationToken
         );
-        var response = JsonConvert.DeserializeObject<TokenEndpointResponse>(body);
+        var response = EquiblesApiClient.Parse<TokenEndpointResponse>(body);
         if (!ok || string.IsNullOrEmpty(response?.DeviceCode))
             throw new EquiblesApiException(400, response?.ErrorDescription ?? "The account server refused to start the sign-in.");
         return new DeviceCodeGrant
@@ -60,7 +60,7 @@ public class EquiblesAccountClient : IEquiblesAccountClient
             },
             cancellationToken
         );
-        var response = JsonConvert.DeserializeObject<TokenEndpointResponse>(body);
+        var response = EquiblesApiClient.Parse<TokenEndpointResponse>(body);
         if (ok && !string.IsNullOrEmpty(response?.AccessToken))
             return new DeviceSignInPoll(DeviceSignInStatus.Approved, Tokens(response));
         return new DeviceSignInPoll(
@@ -87,7 +87,7 @@ public class EquiblesAccountClient : IEquiblesAccountClient
             },
             cancellationToken
         );
-        var response = JsonConvert.DeserializeObject<TokenEndpointResponse>(body);
+        var response = EquiblesApiClient.Parse<TokenEndpointResponse>(body);
         if (ok && !string.IsNullOrEmpty(response?.AccessToken))
             return Tokens(response);
         // invalid_grant is final; anything else (a 5xx) is worth retrying later.

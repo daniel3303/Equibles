@@ -27,6 +27,7 @@ public class EquiblesPriceSyncService : IImporter
     private const int RecentOverlapDays = 10;
 
     private static readonly TimeSpan CorporateActionsInterval = TimeSpan.FromDays(7);
+    private static readonly TimeSpan FullRefreshInterval = TimeSpan.FromDays(30);
 
     private readonly IEquiblesApiClient _apiClient;
     private readonly EquiblesAccountConnectionManager _connectionManager;
@@ -72,10 +73,7 @@ public class EquiblesPriceSyncService : IImporter
 
     public async Task Import(CancellationToken cancellationToken)
     {
-        var credential = !string.IsNullOrEmpty(_options.ApiKey)
-            ? _options.ApiKey
-            : await _connectionManager.GetAccessToken(cancellationToken);
-        if (credential == null)
+        if (await Credential(cancellationToken) == null)
         {
             _logger.LogInformation(
                 "Equibles price sync is idle: set EquiblesApi:ApiKey or connect an Equibles account on the Status page"
@@ -93,6 +91,7 @@ public class EquiblesPriceSyncService : IImporter
         }
 
         var watched = await EnsureSeries(tickers, cancellationToken);
+        var pendingListings = await PendingListings(watched, cancellationToken);
         foreach (var series in watched.OrderBy(series => series.LastSyncedAt ?? DateTime.MinValue))
         {
             if (!HasQuotaLeft())
@@ -104,9 +103,13 @@ public class EquiblesPriceSyncService : IImporter
                 );
                 return;
             }
+            // Read per ticker: a long first sync can outlive an access token, which this refreshes.
+            var credential = await Credential(cancellationToken);
+            if (credential == null)
+                return;
             try
             {
-                await Sync(credential, series, cancellationToken);
+                await Sync(credential, series, pendingListings.Contains(series.EquityListingId), cancellationToken);
             }
             catch (EquiblesApiException exception) when (exception.IsQuotaExhausted)
             {
@@ -126,7 +129,36 @@ public class EquiblesPriceSyncService : IImporter
                 series.LastSyncedAt = DateTime.UtcNow;
                 await _seriesRepository.SaveChanges();
             }
+            catch (EquiblesApiException exception)
+                when (exception.IsCredentialRejected && string.IsNullOrEmpty(_options.ApiKey))
+            {
+                // An access token can be revoked before it expires; the next cycle refreshes, and a refused refresh
+                // shows the account page's "connect again" message.
+                await _connectionManager.ForgetAccessToken(cancellationToken);
+                _logger.LogWarning("Equibles rejected this install's access token: {Message}", exception.Message);
+                return;
+            }
         }
+    }
+
+    private async Task<string> Credential(CancellationToken cancellationToken) =>
+        !string.IsNullOrEmpty(_options.ApiKey)
+            ? _options.ApiKey
+            : await _connectionManager.GetAccessToken(cancellationToken);
+
+    // Watched listings with a captured split or dividend not yet applied to their stored prices: their corporate
+    // actions are read every cycle until the account reports its history restated.
+    private async Task<HashSet<Guid>> PendingListings(
+        IReadOnlyCollection<EquiblesPriceSeries> watched,
+        CancellationToken cancellationToken
+    )
+    {
+        var watchedIds = watched.Select(series => series.EquityListingId).ToHashSet();
+        var selection = await _reconciliation.SelectPendingSeries(0, Today(), cancellationToken);
+        return selection
+            .Series.Where(row => row.EquityListingId is { } id && watchedIds.Contains(id))
+            .Select(row => row.EquityListingId.Value)
+            .ToHashSet();
     }
 
     internal List<string> Watchlist() =>
@@ -188,17 +220,25 @@ public class EquiblesPriceSyncService : IImporter
         return series;
     }
 
-    private async Task Sync(string credential, EquiblesPriceSeries series, CancellationToken cancellationToken)
+    private async Task Sync(
+        string credential,
+        EquiblesPriceSeries series,
+        bool actionsPending,
+        CancellationToken cancellationToken
+    )
     {
         var fetchedWhole = false;
-        if (series.HistoryFetchedAt == null || !await MergeRecent(credential, series, cancellationToken))
+        // A periodic whole fetch also takes corrections to sessions older than the recent overlap.
+        var wholeDue = series.HistoryFetchedAt == null || series.HistoryFetchedAt < DateTime.UtcNow - FullRefreshInterval;
+        if (wholeDue || !await MergeRecent(credential, series, cancellationToken))
         {
             await FetchWholeSeries(credential, series, cancellationToken);
             fetchedWhole = true;
         }
 
         var actionsDue =
-            series.CorporateActionsCheckedAt == null
+            actionsPending
+            || series.CorporateActionsCheckedAt == null
             || series.CorporateActionsCheckedAt < DateTime.UtcNow - CorporateActionsInterval;
         if (fetchedWhole || actionsDue)
             await SyncCorporateActions(credential, series, fetchedWhole, cancellationToken);
@@ -252,6 +292,11 @@ public class EquiblesPriceSyncService : IImporter
             end = page.Min(bar => bar.Date).AddDays(-1);
         }
         var stored = await _seriesWriter.ReplaceSeries(series.Listing, series.Ticker, bars, cancellationToken);
+        if (stored == 0)
+        {
+            _logger.LogWarning("Equibles returned no storable daily bars of {Ticker}", series.Ticker);
+            return;
+        }
         series.HistoryFetchedAt = DateTime.UtcNow;
         _logger.LogInformation("Equibles price sync stored {Count} daily bars of {Ticker}", stored, series.Ticker);
     }

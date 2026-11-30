@@ -2051,8 +2051,7 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("character varying(512)");
 
                     b.Property<string>("PendingDeviceCode")
-                        .HasMaxLength(512)
-                        .HasColumnType("character varying(512)");
+                        .HasColumnType("text");
 
                     b.Property<DateTime?>("PendingExpiresAt")
                         .HasColumnType("timestamp with time zone");
@@ -2061,12 +2060,10 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("integer");
 
                     b.Property<string>("PendingUserCode")
-                        .HasMaxLength(64)
-                        .HasColumnType("character varying(64)");
+                        .HasColumnType("text");
 
                     b.Property<string>("PendingVerificationUri")
-                        .HasMaxLength(512)
-                        .HasColumnType("character varying(512)");
+                        .HasColumnType("text");
 
                     b.Property<string>("RefreshToken")
                         .HasColumnType("text");

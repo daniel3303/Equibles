@@ -8,13 +8,11 @@ public class EquiblesAccountConnection
     public Guid Id { get; set; } = Guid.NewGuid();
 
     // A started sign-in waiting for the user to approve its code; cleared once it completes, is denied or expires.
-    [MaxLength(512)]
+    // The account server issues these values, so their length is its choice and the columns leave it open.
     public string PendingDeviceCode { get; set; }
 
-    [MaxLength(64)]
     public string PendingUserCode { get; set; }
 
-    [MaxLength(512)]
     public string PendingVerificationUri { get; set; }
 
     public DateTime? PendingExpiresAt { get; set; }
