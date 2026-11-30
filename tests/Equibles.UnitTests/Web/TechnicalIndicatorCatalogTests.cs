@@ -81,7 +81,14 @@ public class TechnicalIndicatorCatalogTests
         foreach (
             var spec in TechnicalIndicatorCatalog
                 .All.Select(entry => entry.Id)
-                .Concat(["kama(10,3,30)", "kama(10,2,100)", "crsi(14,14,2)", "macd(26,100,9)"])
+                .Concat([
+                    "kama(10,3,30)",
+                    "kama(30,3,30)",
+                    "kama(50,3,50)",
+                    "kama(10,2,100)",
+                    "crsi(14,14,2)",
+                    "macd(26,100,9)",
+                ])
         )
         {
             data.Add(spec, false);

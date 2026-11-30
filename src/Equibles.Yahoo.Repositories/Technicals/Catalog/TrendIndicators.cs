@@ -143,17 +143,17 @@ internal static class TrendIndicators
             Aliases = ["kaufman", "kaufmanadaptivemovingaverage"],
             Parameters =
             [
-                new("period", "Days in the efficiency ratio.", 10, 2, 100),
+                new("period", "Days in the efficiency ratio.", 10, 2, 50),
                 // The constant is squared, so a slow fast speed leaves it near the slow one even in a clean trend and its
                 // start never fades within any warm-up; past 3 the first rows moved with the start date.
                 new("fastPeriod", "The EMA period it moves at in a clean trend.", 2, 1, 3),
                 new("slowPeriod", "The EMA period it moves at in noise.", 30, 2, 100),
             ],
             Outputs = [new("value", "KAMA", TechnicalIndicatorUnit.Price, null, Overlay: true)],
-            // Recursive at a speed the market sets: in noise it moves at the slow EMA's speed squared, so it gets
-            // ten slow periods and never less than the path warm-up.
+            // Recursive at a speed the market sets: in noise it moves near the slow EMA's speed squared, and a longer
+            // efficiency window reads noisy prices as less efficient, so it gets ten slow periods and forty windows.
             WarmupBars = args =>
-                Math.Max(PathWarmupBars, Math.Max(Whole(args[0]), Whole(args[2])) * 10),
+                Math.Max(PathWarmupBars, Math.Max(Whole(args[2]) * 10, Whole(args[0]) * 40)),
             ReadsBack = _ => null,
             Validate = args =>
                 args[1] < args[2] ? null : "kama fastPeriod must be below slowPeriod.",
