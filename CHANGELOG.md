@@ -304,6 +304,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Removed
 
+- The narrower `IX_InstitutionalHolding_EquityIssuerId_FilingDate` index. `IX_InstitutionalHolding_FilingActivity` has the same key and carries every column it did, so no read needs it, and every holdings write still maintained it. Migration `DropNarrowFilingActivityIndex` drops it concurrently, so readers and writers of the table are not queued behind the drop.
 - `FundReportPeriodBackfillWorker` and `FundReportPeriodBackfillService`, the daily repair that dated stored fund reports from their cover. Its cohort is drained: every stored report whose cover states a period now carries it, and ingestion dates new ones with the same `FundReportCoverPeriod` reading.
 - The `InstitutionalHolder.Classification` column, now that no running release maps it. Migration `DropInstitutionalHolderClassification` drops it with raw SQL, since the model snapshot stopped knowing it at `UnmapInstitutionalHolderClassification`.
 - `InstitutionalHolder.Classification` and the `FundClassification` enum, the name matcher's last trace. Migration `UnmapInstitutionalHolderClassification` drops only `IX_InstitutionalHolder_Classification`: the previous release still maps the column while the rollout replaces its containers, and the column's `NOT NULL DEFAULT 0` fills rows the new model inserts. The release after this one drops the column itself with raw SQL. `HolderNameClassificationRetirementTests` keeps failing on any new reader, writer or name classifier.
