@@ -230,6 +230,36 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         result.Should().Contain("Listing 'XPAR:ZZZZ' not found").And.Contain("MIC:TICKER");
     }
 
+    // A bare ticker only a listing abroad uses (Xetra's SXR8) names that MIC:TICKER spelling to retry with.
+    [Fact]
+    public async Task BareTickerListedOnlyAbroad_NamesItsMicTickerSpelling()
+    {
+        EquityIssuer xetra = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SXR8",
+            Name: "iShares Core S&P 500",
+            MarketCountryCode: "DE",
+            MarketIdentifierCode: "XETR",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m
+        );
+        xetra.Presentation.Listing.IdentitySourceUrl = "https://example.test/xetra-directory";
+        DbContext.Add(xetra);
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("SXR8"))
+            .Should()
+            .StartWith("Stock 'SXR8' not found.")
+            .And.Contain("listed as XETR:SXR8");
+
+        var latest = await Sut().GetLatestClosingPrices(["SXR8", "ZZZZ"]);
+        latest.Should().Contain("| SXR8 | — | Not found |").And.Contain("| ZZZZ | — | Not found |");
+        latest
+            .Should()
+            .Contain("SXR8 → XETR:SXR8 (iShares Core S&P 500).")
+            .And.NotContain("ZZZZ →");
+    }
+
     [Fact]
     public async Task GetStockPrices_UnknownTicker_ReturnsNotFoundMessage()
     {
