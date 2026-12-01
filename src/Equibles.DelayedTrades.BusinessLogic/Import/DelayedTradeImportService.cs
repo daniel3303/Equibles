@@ -589,7 +589,7 @@ public class DelayedTradeImportService(
             case DelayedTradeBarOutcome.Inserted:
                 partition.BarsInserted++;
                 break;
-            case DelayedTradeBarOutcome.OverwroteYahoo:
+            case DelayedTradeBarOutcome.OverwroteFeedBar:
                 partition.BarsOverwroteYahoo++;
                 break;
             case DelayedTradeBarOutcome.Rederived:
