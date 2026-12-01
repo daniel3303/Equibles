@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.IO.Compression;
 using System.Net.Sockets;
 using Equibles.Core.AutoWiring;
@@ -190,11 +191,70 @@ public partial class Program
         // a few seconds before Postgres is reachable. Retry transient
         // connection failures; non-connection errors fail fast.
         await RetryOnTransientConnectionFailure(
-            () => dbContext.Database.MigrateAsync(),
+            async () =>
+            {
+                await dbContext.Database.OpenConnectionAsync();
+                string problem;
+                try
+                {
+                    problem = await FindSearchExtensionAheadOfImage(
+                        dbContext.Database.GetDbConnection()
+                    );
+                }
+                finally
+                {
+                    await dbContext.Database.CloseConnectionAsync();
+                }
+                if (problem != null)
+                {
+                    logger.LogCritical("{Problem}", problem);
+                    throw new InvalidOperationException(problem);
+                }
+                await dbContext.Database.MigrateAsync();
+            },
             logger,
             maxAttempts: 30,
             delay: TimeSpan.FromSeconds(2)
         );
+    }
+
+    // pg_search ships no downgrade scripts, so a database whose extension is newer than the
+    // image's fails ALTER EXTENSION ... UPDATE with an error that names no remedy.
+    public static async Task<string> FindSearchExtensionAheadOfImage(DbConnection openConnection)
+    {
+        await using var command = openConnection.CreateCommand();
+        command.CommandText = """
+            SELECT e.extversion, a.default_version, current_setting('server_version_num')::int / 10000
+            FROM pg_extension e
+            JOIN pg_available_extensions a ON a.name = e.extname
+            WHERE e.extname = 'pg_search'
+            """;
+        await using var reader = await command.ExecuteReaderAsync();
+        if (!await reader.ReadAsync())
+            return null;
+        return DescribeSearchExtensionAheadOfImage(
+            reader.GetString(0),
+            reader.IsDBNull(1) ? null : reader.GetString(1),
+            reader.GetInt32(2)
+        );
+    }
+
+    public static string DescribeSearchExtensionAheadOfImage(
+        string installed,
+        string imageDefault,
+        int postgresMajor
+    )
+    {
+        if (
+            !Version.TryParse(installed, out var installedVersion)
+            || !Version.TryParse(imageDefault, out var imageVersion)
+            || installedVersion <= imageVersion
+        )
+            return null;
+        return $"This database uses pg_search {installed}, newer than the {imageDefault} in the "
+            + "ParadeDB image now running, and pg_search cannot be downgraded. Set "
+            + $"PARADEDB_IMAGE=paradedb/paradedb:{installed}-pg{postgresMajor} in .env and run "
+            + "`docker compose up -d` again (see Updating in the README).";
     }
 
     public static async Task RetryOnTransientConnectionFailure(

@@ -18,7 +18,10 @@ services:
     # pg_search provides no downgrade scripts. Deploying a pin older than the
     # installed extension is a one-way downgrade against bm25 indexes the newer
     # version wrote. Keep this equal to the pg_search in the tag you deploy.
-    image: paradedb/paradedb:0.26.3-pg18
+    #
+    # A database created by a newer image keeps that image: set PARADEDB_IMAGE in .env to
+    # the tag the web service names when it stops at startup.
+    image: ${PARADEDB_IMAGE:-paradedb/paradedb:0.26.3-pg18}
     ports:
       - "5432:5432"
     environment:
