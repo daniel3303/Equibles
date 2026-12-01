@@ -48,10 +48,11 @@ internal static class VolatilityFormulas
     }
 
     // Historical volatility: the sample standard deviation of the `period` daily log returns ending on each day,
-    // annualised over 252 sessions, in percent; null when a close in the window is not positive.
+    // annualised over sessionsPerYear (252 for a stock market), in percent; null when a close in the window is not positive.
     public static IReadOnlyList<decimal?> HistoricalVolatility(
         IReadOnlyList<decimal> closes,
-        int period
+        int period,
+        int sessionsPerYear = TechnicalIndicatorSeriesTraits.StockSessionsPerYear
     )
     {
         var result = SeriesMath.Nulls(closes.Count);
@@ -74,7 +75,7 @@ internal static class VolatilityFormulas
                 continue;
             var mean = window.Average();
             var variance = window.Sum(value => (value - mean) * (value - mean)) / (period - 1);
-            result[i] = (decimal)(Math.Sqrt(variance * 252) * 100);
+            result[i] = (decimal)(Math.Sqrt(variance * sessionsPerYear) * 100);
         }
         return SeriesMath.Rounded(result);
     }

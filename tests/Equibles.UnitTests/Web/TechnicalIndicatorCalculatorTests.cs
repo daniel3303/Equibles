@@ -97,6 +97,119 @@ public class TechnicalIndicatorCalculatorTests
         TechnicalIndicatorCalculator.WarmupBars(Requests("sma(50), rsi(14), obv")).Should().Be(280);
     }
 
+    // A coin priced in millionths of a dollar, traded in hundred-millionths, is the stock series divided down; the
+    // calculator scales it back past the formulas' rounding, so each column is the stock's divided by the powers it
+    // moves with, and says how many more decimals it carries.
+    [Fact]
+    public void Compute_ASubCentSeriesWithFractionalVolume_IsTheWholeSeriesScaledDown()
+    {
+        var records = Bars(300);
+        var requests = TechnicalIndicatorCatalog
+            .All.Select(definition => new TechnicalIndicatorRequest(
+                definition,
+                definition.Parameters.Select(parameter => parameter.Default).ToList()
+            ))
+            .ToList();
+        var coin = records
+            .Select(record => new TechnicalIndicatorBar(
+                record.Date,
+                record.Open / 1_000_000m,
+                record.High / 1_000_000m,
+                record.Low / 1_000_000m,
+                record.Close / 1_000_000m,
+                record.Volume / 100_000_000m
+            ))
+            .ToList();
+
+        var stock = TechnicalIndicatorCalculator.Compute(requests, records, 280, null);
+        var scaled = TechnicalIndicatorCalculator.Compute(
+            requests,
+            coin,
+            280,
+            null,
+            new TechnicalIndicatorSeriesTraits(PriceDecimals: 8, VolumeDecimals: 8)
+        );
+
+        for (var r = 0; r < requests.Count; r++)
+        {
+            var outputs = requests[r].Definition.Outputs;
+            for (var line = 0; line < outputs.Count; line++)
+            {
+                var exponent = 6 * outputs[line].PriceScaling + 8 * outputs[line].VolumeScaling;
+                scaled[r].ExtraDecimals[line].Should().Be(exponent, requests[r].Key);
+                var factor = exponent >= 0 ? Ten(exponent) : 1m / Ten(-exponent);
+                scaled[r]
+                    .Values[line]
+                    .Select(value => value * factor)
+                    .Should()
+                    .Equal(stock[r].Values[line], $"{requests[r].Key} {outputs[line].Key}");
+            }
+        }
+    }
+
+    // A volume too large to carry all its decimals keeps fewer, so a running total still fits a long.
+    [Fact]
+    public void Compute_AVolumeTooLargeForItsDecimals_KeepsFewerAndStaysExact()
+    {
+        var records = Bars(60);
+        foreach (var record in records)
+            record.Volume *= 1_000_000_000L;
+        var bars = records
+            .Select(record => new TechnicalIndicatorBar(
+                record.Date,
+                record.Open,
+                record.High,
+                record.Low,
+                record.Close,
+                record.Volume
+            ))
+            .ToList();
+
+        var stock = TechnicalIndicatorCalculator.Compute(Requests("obv"), records, 0, null);
+        var coin = TechnicalIndicatorCalculator.Compute(
+            Requests("obv"),
+            bars,
+            0,
+            null,
+            new TechnicalIndicatorSeriesTraits(VolumeDecimals: 8)
+        );
+
+        coin[0].Values[0].Should().Equal(stock[0].Values[0]);
+        coin[0].ExtraDecimals[0].Should().BeLessThan(8);
+    }
+
+    // A market that trades every day annualises over 365 days, not a stock market's 252 sessions.
+    [Fact]
+    public void Compute_HistoricalVolatility_AnnualisesOverTheSeriesSessions()
+    {
+        var records = Bars(80);
+        var bars = records
+            .Select(record => new TechnicalIndicatorBar(
+                record.Date,
+                record.Open,
+                record.High,
+                record.Low,
+                record.Close,
+                record.Volume
+            ))
+            .ToList();
+
+        var stock = TechnicalIndicatorCalculator.Compute(Requests("hv"), records, 40, null);
+        var daily = TechnicalIndicatorCalculator.Compute(
+            Requests("hv"),
+            bars,
+            40,
+            null,
+            new TechnicalIndicatorSeriesTraits(SessionsPerYear: 365)
+        );
+
+        var ratio = daily[0].Values[0][^1]!.Value / stock[0].Values[0][^1]!.Value;
+        ratio.Should().BeApproximately((decimal)Math.Sqrt(365.0 / 252), 0.0002m);
+    }
+
+    private static decimal Ten(int power) =>
+        Enumerable.Repeat(10m, power).Aggregate(1m, (x, y) => x * y);
+
     private static List<TechnicalIndicatorRequest> Requests(string text) =>
         TechnicalIndicatorParser.Parse(text).Requests;
 

@@ -12,4 +12,8 @@ public sealed record StockIndicatorCaptureSeries(
     IReadOnlyList<IReadOnlyList<decimal?>> Values,
     int ReadsBack,
     IReadOnlyList<DateOnly> WarmupDates
-);
+)
+{
+    // Per line, the decimals the values carry past the catalogue's (TechnicalIndicatorResult.ExtraDecimals).
+    public IReadOnlyList<int> ExtraDecimals { get; init; } = [];
+}

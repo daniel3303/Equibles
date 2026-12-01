@@ -442,6 +442,89 @@ public class TechnicalIndicatorCatalogTests
         values[1][4].Should().Be(100m);
     }
 
+    // A series priced below the formulas' rounding is computed scaled up and divided back by the powers each column
+    // declares, so every column must move with prices and volumes exactly as declared: here prices, then volumes, are
+    // multiplied by ten and each column must follow by ten to its declared power.
+    [Theory]
+    [MemberData(nameof(Specs))]
+    public void EveryColumn_MovesWithPricesAndVolumes_AsItDeclares(string spec)
+    {
+        var request = Request(spec);
+        var bars = Walk(700);
+        var pricier = bars with
+        {
+            Opens = bars.Opens.Select(value => value * 10).ToList(),
+            Highs = bars.Highs.Select(value => value * 10).ToList(),
+            Lows = bars.Lows.Select(value => value * 10).ToList(),
+            Closes = bars.Closes.Select(value => value * 10).ToList(),
+        };
+        var busier = bars with { Volumes = bars.Volumes.Select(value => value * 10).ToList() };
+
+        var values = request.Definition.Compute(bars, request.Arguments);
+        var priced = request.Definition.Compute(pricier, request.Arguments);
+        var traded = request.Definition.Compute(busier, request.Arguments);
+
+        for (var line = 0; line < values.Count; line++)
+        {
+            var output = request.Definition.Outputs[line];
+            Follows(values[line], priced[line], output.PriceScaling)
+                .Should()
+                .BeTrue(
+                    $"{spec} {output.Key} should move with prices to the power {output.PriceScaling}"
+                );
+            Follows(values[line], traded[line], output.VolumeScaling)
+                .Should()
+                .BeTrue(
+                    $"{spec} {output.Key} should move with volumes to the power {output.VolumeScaling}"
+                );
+        }
+    }
+
+    // A market without a market volume refuses the entries that read it, so the flag must say exactly which do.
+    [Theory]
+    [MemberData(nameof(Ids))]
+    public void UsesVolume_IsSetExactlyWhereTheValuesReadVolume(string id)
+    {
+        var definition = TechnicalIndicatorCatalog.Find(id);
+        var arguments = definition.Parameters.Select(parameter => parameter.Default).ToList();
+        var bars = Walk(700);
+        var random = new Random(7);
+        var reshuffled = bars with
+        {
+            Volumes = bars
+                .Volumes.Select(_ => 1_000_000_000L + random.Next(0, 500_000_000))
+                .ToList(),
+        };
+
+        var changed = definition
+            .Compute(bars, arguments)
+            .Zip(definition.Compute(reshuffled, arguments))
+            .Any(pair => !pair.First.SequenceEqual(pair.Second));
+
+        changed.Should().Be(definition.UsesVolume);
+    }
+
+    // Whether `after` is `before` times ten to `power`, over every row both print, within the rounding of the
+    // formulas' four decimals: a wrong power is off by a factor of ten on every row.
+    private static bool Follows(
+        IReadOnlyList<decimal?> before,
+        IReadOnlyList<decimal?> after,
+        int power
+    )
+    {
+        var factor = power >= 0 ? Ten(power) : 1m / Ten(-power);
+        var rows = before
+            .Zip(after)
+            .Where(pair => pair.First is not null && pair.Second is not null)
+            .Select(pair => (Expected: pair.First!.Value * factor, Actual: pair.Second!.Value))
+            .ToList();
+        if (rows.Count == 0)
+            return before.SequenceEqual(after);
+        var off = rows.Sum(row => Math.Abs(row.Actual - row.Expected));
+        var size = rows.Sum(row => Math.Abs(row.Actual));
+        return off <= 0.001m * size + 0.001m * rows.Count;
+    }
+
     private static TechnicalIndicatorRequest Request(string spec)
     {
         var (requests, error) = TechnicalIndicatorParser.Parse(spec);

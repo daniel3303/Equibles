@@ -21,6 +21,9 @@ public sealed class TechnicalIndicatorDefinition
 
     public IReadOnlyList<TechnicalIndicatorOutput> Outputs { get; init; } = [];
 
+    // Reads traded volume, so a market without a meaningful volume does not serve it.
+    public bool UsesVolume { get; init; }
+
     // Starts on the first bar of the requested range instead of warming up on earlier bars (a running total).
     public bool Anchored { get; init; }
 
