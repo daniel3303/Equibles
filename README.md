@@ -220,6 +220,8 @@ dotnet build Equibles.sln
 
 Database migrations are applied automatically on startup. Review the [changelog](CHANGELOG.md) for notable changes before upgrading.
 
+The `db` service runs a pinned ParadeDB image. A database created by a newer image cannot run on an older one (releases up to 1.6.1 ran `paradedb/paradedb:latest`), so the web service stops at startup and names the image to set as `PARADEDB_IMAGE` in `.env`. Set it and run the update command again; your data is untouched.
+
 ## Web Portal
 
 The web portal at `http://localhost:8080` provides a browser-based interface for exploring data:
