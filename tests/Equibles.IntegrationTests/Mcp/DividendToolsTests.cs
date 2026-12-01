@@ -46,7 +46,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         EquityIssuer stock,
         DateOnly exDate,
         decimal amount,
-        CashDividendSource source = CashDividendSource.Yahoo,
+        CashDividendSource source = CashDividendSource.ChartFeed,
         string listedTicker = null
     )
     {
@@ -217,7 +217,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
                 Currency = "EUR",
                 ExDate = new DateOnly(2025, 4, 24),
                 AmountPerShare = 7.5m,
-                Source = CashDividendSource.Yahoo,
+                Source = CashDividendSource.ChartFeed,
             }
         );
         await DbContext.SaveChangesAsync();

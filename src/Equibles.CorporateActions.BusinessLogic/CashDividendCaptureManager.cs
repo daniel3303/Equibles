@@ -261,7 +261,7 @@ public class CashDividendCaptureManager
         IReadOnlyCollection<CashDividend> existing,
         CapturedDividend dividend
     ) =>
-        dividend.Source == CashDividendSource.Yahoo
+        dividend.Source == CashDividendSource.ChartFeed
         && dividend.RecordDate == null
         && dividend.PaymentDate == null
         && existing.Any(row =>
@@ -313,7 +313,7 @@ public class CashDividendCaptureManager
         && listing.QuoteUnitMultiplier is null or 1m
         && dividends.All(dividend => dividend.Currency == "USD");
 
-    // Manual values are operator-owned. Yahoo supplies the adjusted price history, so its
+    // Manual values are operator-owned. The chart feed supplies the adjusted price history, so its
     // dividend amount must remain stable against a later generic external-reference refresh.
     private static bool CanSupersede(
         CashDividendSource currentSource,
@@ -326,8 +326,8 @@ public class CashDividendCaptureManager
         source switch
         {
             CashDividendSource.External => 0,
-            CashDividendSource.Yahoo => 1,
-            // Above Yahoo, so an install that switched to its Equibles account takes the account's corrections.
+            CashDividendSource.ChartFeed => 1,
+            // Above the chart feed, so an install that switched to its Equibles account takes the account's corrections.
             CashDividendSource.EquiblesApi => 2,
             CashDividendSource.Manual => 3,
             _ => int.MinValue,

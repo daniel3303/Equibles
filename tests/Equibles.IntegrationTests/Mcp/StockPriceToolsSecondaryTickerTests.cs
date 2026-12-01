@@ -147,7 +147,7 @@ public class StockPriceToolsSecondaryTickerTests : ParadeDbMcpTestBase
                     EffectiveDate = new DateOnly(2026, 1, 2),
                     Numerator = 2m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();
@@ -193,7 +193,7 @@ public class StockPriceToolsSecondaryTickerTests : ParadeDbMcpTestBase
                     EffectiveDate = new DateOnly(2026, 1, 2),
                     Numerator = 2m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();
@@ -239,7 +239,7 @@ public class StockPriceToolsSecondaryTickerTests : ParadeDbMcpTestBase
                     EffectiveDate = new DateOnly(2026, 1, 2),
                     Numerator = 2m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();

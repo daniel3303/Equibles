@@ -11,7 +11,7 @@ public class FundRowSplitRestatementTests
         Numerator = 10,
         Denominator = 1,
         PriceSeriesTicker = "NVDA",
-        Source = StockSplitSource.Yahoo,
+        Source = StockSplitSource.ChartFeed,
     };
 
     [Fact]
