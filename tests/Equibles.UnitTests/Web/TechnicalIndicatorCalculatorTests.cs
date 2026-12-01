@@ -147,6 +147,62 @@ public class TechnicalIndicatorCalculatorTests
         }
     }
 
+    // A series quoted to two price decimals with volumes to eight computes every column as the stock series does, to the
+    // stock's four decimals or more: ease of movement divides by volume, so scaling volumes up alone would round it to
+    // nothing, and a running volume total carries the volume decimals besides.
+    [Theory]
+    [InlineData(null)]
+    [InlineData(2)]
+    public void Compute_VolumesWithDecimals_LeaveEveryColumnAsTheStockComputesIt(int? priceDecimals)
+    {
+        var records = Bars(300);
+        foreach (var record in records)
+            record.Volume *= 300;
+        var requests = TechnicalIndicatorCatalog
+            .All.Select(definition => new TechnicalIndicatorRequest(
+                definition,
+                definition.Parameters.Select(parameter => parameter.Default).ToList()
+            ))
+            .ToList();
+        var bars = records
+            .Select(record => new TechnicalIndicatorBar(
+                record.Date,
+                record.Open,
+                record.High,
+                record.Low,
+                record.Close,
+                record.Volume
+            ))
+            .ToList();
+
+        var stock = TechnicalIndicatorCalculator.Compute(requests, records, 280, null);
+        var coin = TechnicalIndicatorCalculator.Compute(
+            requests,
+            bars,
+            280,
+            null,
+            new TechnicalIndicatorSeriesTraits(PriceDecimals: priceDecimals, VolumeDecimals: 8)
+        );
+
+        for (var r = 0; r < requests.Count; r++)
+        {
+            coin[r].ExtraDecimals.Should().OnlyContain(extra => extra >= 0, requests[r].Key);
+            for (var line = 0; line < coin[r].Values.Count; line++)
+                coin[r]
+                    .Values[line]
+                    .Zip(stock[r].Values[line])
+                    .Should()
+                    .OnlyContain(
+                        pair =>
+                            pair.First == null
+                                ? pair.Second == null
+                                : pair.Second != null
+                                    && Math.Abs(pair.First.Value - pair.Second.Value) <= 0.00005m,
+                        $"{requests[r].Key} line {line}"
+                    );
+        }
+    }
+
     // A volume too large to carry all its decimals keeps fewer, so a running total still fits a long.
     [Fact]
     public void Compute_AVolumeTooLargeForItsDecimals_KeepsFewerAndStaysExact()

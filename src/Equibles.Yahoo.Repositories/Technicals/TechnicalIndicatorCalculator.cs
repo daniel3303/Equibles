@@ -64,7 +64,7 @@ public static class TechnicalIndicatorCalculator
     )
     {
         var sliceStart = Math.Max(0, renderFrom - request.WarmupBars);
-        var (raw, volumeExponent) = Run(request, records, sliceStart, traits);
+        var (raw, priceExponent, volumeExponent) = Run(request, records, sliceStart, traits);
         var readsBack = request.ReadsBack;
         // A recursive value carries every bar from where its run starts, so a split inside the slice would leave it
         // out on every later row; past the split it runs again from the split day and counts once its own warm-up
@@ -118,18 +118,23 @@ public static class TechnicalIndicatorCalculator
         {
             ExtraDecimals = request
                 .Definition.Outputs.Select(output =>
-                    output.PriceScaling * traits.PriceExponent
-                    + output.VolumeScaling * volumeExponent
+                    output.PriceScaling * priceExponent + output.VolumeScaling * volumeExponent
                 )
                 .ToList(),
         };
     }
 
-    // Prices are multiplied by 10^PriceExponent and volumes by 10^volumeExponent before the formulas run, and each
+    // Prices are multiplied by 10^priceExponent and volumes by 10^volumeExponent before the formulas run, and each
     // output is divided back by the powers it moves with, so a sub-cent coin keeps its digits past the formulas'
     // rounding. The volume exponent is the series' own volume decimals, lowered while the slice's largest volume would
-    // pass MaxScaledVolume; it depends on this indicator's slice only, never on the other indicators asked.
-    private static (IReadOnlyList<IReadOnlyList<decimal?>> Values, int VolumeExponent) Run(
+    // pass MaxScaledVolume. A column that divides by volume (ease of movement) shrinks as volumes are scaled up and would
+    // lose its decimals to the formulas' rounding, so its prices are scaled up enough to keep them. Both depend on this
+    // indicator's slice and outputs only, never on the other indicators asked.
+    private static (
+        IReadOnlyList<IReadOnlyList<decimal?>> Values,
+        int PriceExponent,
+        int VolumeExponent
+    ) Run(
         TechnicalIndicatorRequest request,
         IReadOnlyList<TechnicalIndicatorBar> records,
         int start,
@@ -137,11 +142,20 @@ public static class TechnicalIndicatorCalculator
     )
     {
         var slice = records.Skip(start).ToList();
-        var priceScale = PowerOfTen(traits.PriceExponent);
         var volumeExponent = traits.VolumeDecimals;
         var largestVolume = slice.Count == 0 ? 0m : slice.Max(bar => Math.Abs(bar.Volume));
         while (largestVolume * PowerOfTen(volumeExponent) > MaxScaledVolume)
             volumeExponent--;
+        var priceExponent = traits.PriceExponent;
+        foreach (var output in request.Definition.Outputs)
+        {
+            var lost = -(
+                output.PriceScaling * priceExponent + output.VolumeScaling * volumeExponent
+            );
+            if (lost > 0 && output.PriceScaling > 0)
+                priceExponent += (lost + output.PriceScaling - 1) / output.PriceScaling;
+        }
+        var priceScale = PowerOfTen(priceExponent);
         var volumeScale = PowerOfTen(volumeExponent);
         var input = new TechnicalIndicatorInput(
             slice.Select(bar => Scaled(bar.Open, priceScale)).ToList(),
@@ -155,7 +169,7 @@ public static class TechnicalIndicatorCalculator
         };
         var values = request.Definition.Compute(input, request.Arguments);
         if (priceScale == 1m && volumeScale == 1m)
-            return (values, volumeExponent);
+            return (values, priceExponent, volumeExponent);
         var outputs = request.Definition.Outputs;
         var unscaled = values
             .Select(
@@ -170,7 +184,7 @@ public static class TechnicalIndicatorCalculator
                 }
             )
             .ToList();
-        return (unscaled, volumeExponent);
+        return (unscaled, priceExponent, volumeExponent);
     }
 
     // A factor of 1 leaves the value as stored, so a stock series computes exactly as it always has.

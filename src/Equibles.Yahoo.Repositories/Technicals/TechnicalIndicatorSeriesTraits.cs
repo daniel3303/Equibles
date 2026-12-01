@@ -17,7 +17,11 @@ public sealed record TechnicalIndicatorSeriesTraits(
 
     public static TechnicalIndicatorSeriesTraits Stock { get; } = new();
 
-    // The power of ten prices are multiplied by before the formulas run.
-    internal int PriceExponent =>
+    // The power of ten prices are multiplied by before the formulas run (a column that divides by volume may need more),
+    // and that multiplier: 1 for a series quoted to two decimals or fewer.
+    public int PriceExponent =>
         PriceDecimals is { } decimals ? Math.Max(0, decimals + 2 - FormulaDecimals) : 0;
+
+    public decimal PriceScale =>
+        Enumerable.Repeat(10m, PriceExponent).Aggregate(1m, (x, y) => x * y);
 }
