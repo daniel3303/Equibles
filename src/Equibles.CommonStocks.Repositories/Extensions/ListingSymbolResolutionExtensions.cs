@@ -294,8 +294,7 @@ public static class ListingSymbolResolutionExtensions
         var suffix = trimmed[dot..];
         codes = EquityMarketCatalog
             .All.Where(market =>
-                string.Equals(market.YahooSuffix, suffix, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(market.CallerSuffix, suffix, StringComparison.OrdinalIgnoreCase)
+                string.Equals(market.SymbolSuffix, suffix, StringComparison.OrdinalIgnoreCase)
             )
             .SelectMany(market => market.MarketIdentifierCodes)
             .Distinct(StringComparer.Ordinal)
