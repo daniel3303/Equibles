@@ -113,4 +113,34 @@ internal static class PriceOscillatorFormulas
         var signal = SeriesMath.Average(line, signalPeriod);
         return [SeriesMath.Rounded(line), SeriesMath.Rounded(signal)];
     }
+
+    // The true strength index: the double EMA of the daily change in the close over the double EMA of its size,
+    // times 100, with an EMA signal line, as TradingView draws it; null until the close first moves. Both chains
+    // decay alike over unchanged closes, so the line settles; they run in double, because in decimal they would
+    // stall a few steps above zero after a long flat run and read 100.
+    public static IReadOnlyList<IReadOnlyList<decimal?>> Tsi(
+        IReadOnlyList<decimal> closes,
+        int longPeriod,
+        int shortPeriod,
+        int signalPeriod
+    )
+    {
+        var change = new double?[closes.Count];
+        var size = new double?[closes.Count];
+        for (var i = 1; i < closes.Count; i++)
+        {
+            change[i] = (double)(closes[i] - closes[i - 1]);
+            size[i] = Math.Abs(change[i].Value);
+        }
+        var top = SeriesMath.Ema(SeriesMath.Ema(change, longPeriod), shortPeriod);
+        var bottom = SeriesMath.Ema(SeriesMath.Ema(size, longPeriod), shortPeriod);
+        var line = SeriesMath.Nulls(closes.Count);
+        for (var i = 0; i < line.Length; i++)
+        {
+            if (top[i] is { } t && bottom[i] is { } b && b > 0)
+                line[i] = (decimal)(100 * t / b);
+        }
+        var signal = SeriesMath.Ema(line, signalPeriod);
+        return [SeriesMath.Rounded(line), SeriesMath.Rounded(signal)];
+    }
 }

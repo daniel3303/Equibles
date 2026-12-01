@@ -26,10 +26,10 @@ public class TechnicalIndicatorCalculatorTests
     }
 
     [Fact]
-    public void Compute_Atr_ReadsTwoPeriodsBeforeTheRangeAsTheOldToolDid()
+    public void Compute_Atr_ReadsTwentyPeriodsBeforeTheRange()
     {
-        var bars = Bars(60);
-        var result = TechnicalIndicatorCalculator.Compute(Requests("atr(10)"), bars, 40, null)[0];
+        var bars = Bars(260);
+        var result = TechnicalIndicatorCalculator.Compute(Requests("atr(10)"), bars, 220, null)[0];
 
         var expected = TechnicalIndicatorService.ComputeAtr(
             bars.Skip(20).Select(bar => bar.High).ToList(),
@@ -38,7 +38,7 @@ public class TechnicalIndicatorCalculatorTests
             10
         );
         result.SliceStart.Should().Be(20);
-        result.Values[0].Skip(40).Should().Equal(expected.Skip(20));
+        result.Values[0].Skip(220).Should().Equal(expected.Skip(200));
     }
 
     [Fact]

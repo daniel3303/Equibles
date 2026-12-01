@@ -73,25 +73,59 @@ internal static class SeriesMath
         return result;
     }
 
-    // The exponential average from the first value present, seeded with the simple average of its first `length`
-    // values; every value after the first must be present, as a chain of averages produces.
+    // The exponential average of each unbroken run of values, seeded with the simple average of the run's first
+    // `length` values; a missing value ends the run, and the average starts again after it.
     public static decimal?[] Ema(IReadOnlyList<decimal?> values, int length)
     {
         var result = Nulls(values.Count);
-        var start = 0;
-        while (start < values.Count && values[start] == null)
-            start++;
-        if (values.Count - start < length)
-            return result;
-        var average = 0m;
-        for (var i = start; i < start + length; i++)
-            average += values[i].Value;
-        average /= length;
-        result[start + length - 1] = average;
         var weight = 2m / (length + 1);
-        for (var i = start + length; i < values.Count; i++)
+        decimal average = 0;
+        var run = 0;
+        for (var i = 0; i < values.Count; i++)
         {
-            average += (values[i].Value - average) * weight;
+            if (values[i] is not { } value)
+            {
+                run = 0;
+                average = 0;
+                continue;
+            }
+            run++;
+            if (run < length)
+            {
+                average += value;
+                continue;
+            }
+            average =
+                run == length ? (average + value) / length : average + (value - average) * weight;
+            result[i] = average;
+        }
+        return result;
+    }
+
+    // The same average in double, for ratios of two averages that decay toward zero together: decimal stalls a few
+    // steps above zero within a thousand quiet days, double only after several thousand.
+    public static double?[] Ema(IReadOnlyList<double?> values, int length)
+    {
+        var result = new double?[values.Count];
+        var weight = 2.0 / (length + 1);
+        double average = 0;
+        var run = 0;
+        for (var i = 0; i < values.Count; i++)
+        {
+            if (values[i] is not { } value)
+            {
+                run = 0;
+                average = 0;
+                continue;
+            }
+            run++;
+            if (run < length)
+            {
+                average += value;
+                continue;
+            }
+            average =
+                run == length ? (average + value) / length : average + (value - average) * weight;
             result[i] = average;
         }
         return result;
@@ -130,6 +164,15 @@ internal static class SeriesMath
         }
         return result;
     }
+
+    // Wilder's ATR unrounded, as the atr indicator computes it: seeded with the first `length` true ranges, bar 0's
+    // own range included.
+    public static decimal?[] Atr(TechnicalIndicatorInput bars, int length) =>
+        Wilder(
+            Enumerable.Range(0, bars.Closes.Count).Select(i => TrueRange(bars, i)).ToList(),
+            0,
+            length
+        );
 
     // The true range: the day's high-low range widened to the previous close; the first bar has only its own range.
     public static decimal TrueRange(TechnicalIndicatorInput bars, int i) =>

@@ -116,4 +116,67 @@ internal static class MoneyFlowFormulas
             total[i] = (i == 0 ? 0 : total[i - 1]) + values[i];
         return total;
     }
+
+    // Elder's force index: the EMA of each day's change in the close times its volume, in the listing's price unit.
+    public static IReadOnlyList<decimal?> ForceIndex(TechnicalIndicatorInput bars, int period)
+    {
+        var force = SeriesMath.Nulls(bars.Closes.Count);
+        for (var i = 1; i < force.Length; i++)
+            force[i] = (bars.Closes[i] - bars.Closes[i - 1]) * bars.Volumes[i];
+        return SeriesMath.Rounded(SeriesMath.Ema(force, period));
+    }
+
+    // Arms' ease of movement as StockCharts scales it: the move in the day's midpoint over the box ratio (volume in
+    // hundreds of millions over the day's range), averaged over the period; null on a day without volume, 0 on a day
+    // without a range.
+    public static IReadOnlyList<decimal?> EaseOfMovement(TechnicalIndicatorInput bars, int period)
+    {
+        var ease = SeriesMath.Nulls(bars.Closes.Count);
+        for (var i = 1; i < ease.Length; i++)
+        {
+            if (bars.Volumes[i] == 0)
+                continue;
+            var distance =
+                (bars.Highs[i] + bars.Lows[i] - bars.Highs[i - 1] - bars.Lows[i - 1]) / 2;
+            ease[i] = distance * (bars.Highs[i] - bars.Lows[i]) * 100_000_000m / bars.Volumes[i];
+        }
+        return SeriesMath.Rounded(SeriesMath.Average(ease, period));
+    }
+
+    // The price volume trend: a running total of each day's volume times its percent change in the close, as a
+    // fraction, counted from the first bar.
+    public static IReadOnlyList<decimal?> Pvt(TechnicalIndicatorInput bars)
+    {
+        var total = SeriesMath.Nulls(bars.Closes.Count);
+        var running = 0m;
+        for (var i = 0; i < total.Length; i++)
+        {
+            if (i > 0 && bars.Closes[i - 1] != 0)
+                running +=
+                    bars.Volumes[i] * (bars.Closes[i] - bars.Closes[i - 1]) / bars.Closes[i - 1];
+            total[i] = running;
+        }
+        return SeriesMath.Rounded(total);
+    }
+
+    // The volume oscillator as TradingView draws it: the fast EMA of volume minus the slow one, as a percent of the
+    // slow one; null when the slow one is 0. The averages run in double, so a long run of days without volume reads
+    // -100 rather than a ratio of two averages stalled near zero.
+    public static IReadOnlyList<decimal?> VolumeOscillator(
+        TechnicalIndicatorInput bars,
+        int fastPeriod,
+        int slowPeriod
+    )
+    {
+        var volumes = bars.Volumes.Select(volume => (double?)volume).ToList();
+        var fast = SeriesMath.Ema(volumes, fastPeriod);
+        var slow = SeriesMath.Ema(volumes, slowPeriod);
+        var result = SeriesMath.Nulls(bars.Volumes.Count);
+        for (var i = 0; i < result.Length; i++)
+        {
+            if (fast[i] is { } f && slow[i] is { } s && s > 0)
+                result[i] = (decimal)(100 * (f - s) / s);
+        }
+        return SeriesMath.Rounded(result);
+    }
 }

@@ -196,6 +196,65 @@ internal static class TrendIndicators
         },
         new()
         {
+            Id = "smma",
+            Name = "Smoothed moving average (SMMA)",
+            ShortName = "SMMA",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "Wilder's smoothed average of the close, which RSI and ATR use; slower than the EMA of the same period.",
+            Aliases =
+            [
+                "rma",
+                "wilder",
+                "wildersmoothing",
+                "smoothedmovingaverage",
+                "wildersmovingaverage",
+            ],
+            Parameters = [Period(14, 100)],
+            Outputs = [new("value", "SMMA", TechnicalIndicatorUnit.Price, null, Overlay: true)],
+            // Recursive (Wilder): twenty periods, as RSI.
+            WarmupBars = args => Whole(args[0]) * 20,
+            ReadsBack = _ => null,
+            Compute = (bars, args) => [MovingAverageFormulas.Smma(bars.Closes, Whole(args[0]))],
+        },
+        new()
+        {
+            Id = "mcginley",
+            Name = "McGinley dynamic",
+            ShortName = "MD",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "An average that speeds up in falling markets and slows in rising ones to hug the close; price above it reads as an uptrend.",
+            Aliases = ["mcginleydynamic", "md"],
+            Parameters = [Period(14, 100)],
+            Outputs = [new("value", "MD", TechnicalIndicatorUnit.Price, null, Overlay: true)],
+            // Recursive at a speed the price sets, about one period's worth a day, so twenty periods.
+            WarmupBars = args => Math.Max(PathWarmupBars, Whole(args[0]) * 20),
+            ReadsBack = _ => null,
+            Compute = (bars, args) => [MovingAverageFormulas.McGinley(bars.Closes, Whole(args[0]))],
+        },
+        new()
+        {
+            Id = "linreg",
+            Name = "Linear regression",
+            ShortName = "LinReg",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "The least-squares line through the period's closes: its value on the day, and its slope in price per session; a rising slope reads as an uptrend.",
+            Aliases = ["linearregression", "lsma", "linearregressioncurve"],
+            Parameters = [Period(20, 400)],
+            Outputs =
+            [
+                new("value", "Value", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("slope", "Slope", TechnicalIndicatorUnit.Price, 4, ReferenceLevels: ZeroLine),
+            ],
+            WarmupBars = args => Whole(args[0]) - 1,
+            ReadsBack = args => Whole(args[0]),
+            Compute = (bars, args) =>
+                RegressionFormulas.LinearRegression(bars.Closes, Whole(args[0])),
+        },
+        new()
+        {
             Id = "macd",
             Name = "Moving average convergence divergence (MACD)",
             ShortName = "MACD",
@@ -375,6 +434,25 @@ internal static class TrendIndicators
         },
         new()
         {
+            Id = "vortex",
+            Name = "Vortex indicator",
+            ShortName = "VI",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "Upward against downward movement over the period's true range; VI+ crossing above VI- reads as a new uptrend.",
+            Aliases = ["vi", "vortexindicator"],
+            Parameters = [Period(14, 400)],
+            Outputs =
+            [
+                new("plus", "VI+", TechnicalIndicatorUnit.Ratio, 4, ReferenceLevels: [1m]),
+                new("minus", "VI-", TechnicalIndicatorUnit.Ratio, 4),
+            ],
+            WarmupBars = args => Whole(args[0]),
+            ReadsBack = args => Whole(args[0]) + 1,
+            Compute = (bars, args) => DirectionalFormulas.Vortex(bars, Whole(args[0])),
+        },
+        new()
+        {
             Id = "ichimoku",
             Name = "Ichimoku Cloud",
             ShortName = "Ichimoku",
@@ -487,6 +565,139 @@ internal static class TrendIndicators
             ReadsBack = _ => null,
             Compute = (bars, args) =>
                 [TrailingStopFormulas.Supertrend(bars, Whole(args[0]), args[1])],
+        },
+        new()
+        {
+            Id = "chandelier",
+            Name = "Chandelier exit",
+            ShortName = "CE",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "Trailing stops a set number of ATRs from the period's highest high (for a long position) and lowest low (for a short one); a close through one reads as the trend ending.",
+            Aliases = ["chandelierexit", "ce"],
+            Parameters =
+            [
+                Period(22, 100),
+                new(
+                    "multiplier",
+                    "ATRs between the extreme and the stop.",
+                    3,
+                    0.1m,
+                    10,
+                    WholeNumber: false
+                ),
+            ],
+            Outputs =
+            [
+                new("long", "Long", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("short", "Short", TechnicalIndicatorUnit.Price, null, Overlay: true),
+            ],
+            // Recursive through its ATR, warmed up as the atr indicator is.
+            WarmupBars = args => Whole(args[0]) * 20,
+            ReadsBack = _ => null,
+            Compute = (bars, args) =>
+                TrailingStopFormulas.Chandelier(bars, Whole(args[0]), args[1]),
+        },
+        new()
+        {
+            Id = "pivots",
+            Name = "Pivot points (traditional)",
+            ShortName = "Pivots",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "Support (S) and resistance (R) levels in force on each day from the previous sessions' high, low and close; a close above P reads as strength.",
+            Aliases = ["pivot", "pivotpoints", "floorpivots", "classicpivots", "standardpivots"],
+            Parameters =
+            [
+                new(
+                    "period",
+                    "Sessions whose high, low and close set the levels; 1 is the previous session, 5 about a week.",
+                    1,
+                    1,
+                    260
+                ),
+            ],
+            Outputs =
+            [
+                new("pivot", "P", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r1", "R1", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r2", "R2", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r3", "R3", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s1", "S1", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s2", "S2", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s3", "S3", TechnicalIndicatorUnit.Price, null, Overlay: true),
+            ],
+            WarmupBars = args => Whole(args[0]),
+            ReadsBack = args => Whole(args[0]) + 1,
+            Compute = (bars, args) => PivotFormulas.Classic(bars, Whole(args[0])),
+        },
+        new()
+        {
+            Id = "fibpivots",
+            Name = "Fibonacci pivot points",
+            ShortName = "FibPivots",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "Support and resistance at 0.382, 0.618 and 1 range from the pivot, in force on each day from the previous sessions.",
+            Aliases = ["fibonaccipivots", "fibonaccipivotpoints", "fibpivot"],
+            Parameters =
+            [
+                new(
+                    "period",
+                    "Sessions whose high, low and close set the levels; 1 is the previous session, 5 about a week.",
+                    1,
+                    1,
+                    260
+                ),
+            ],
+            Outputs =
+            [
+                new("pivot", "P", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r1", "R1", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r2", "R2", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r3", "R3", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s1", "S1", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s2", "S2", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s3", "S3", TechnicalIndicatorUnit.Price, null, Overlay: true),
+            ],
+            WarmupBars = args => Whole(args[0]),
+            ReadsBack = args => Whole(args[0]) + 1,
+            Compute = (bars, args) => PivotFormulas.Fibonacci(bars, Whole(args[0])),
+        },
+        new()
+        {
+            Id = "camarilla",
+            Name = "Camarilla pivot points",
+            ShortName = "Camarilla",
+            Family = TechnicalIndicatorFamily.Trend,
+            Reading =
+                "Tight support and resistance around the previous close, in force on each day; R3 and S3 read as reversal levels, R4 and S4 as breakouts.",
+            Aliases = ["camarillapivots", "camarillapivotpoints"],
+            Parameters =
+            [
+                new(
+                    "period",
+                    "Sessions whose high, low and close set the levels; 1 is the previous session, 5 about a week.",
+                    1,
+                    1,
+                    260
+                ),
+            ],
+            Outputs =
+            [
+                new("pivot", "P", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r1", "R1", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r2", "R2", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r3", "R3", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("r4", "R4", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s1", "S1", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s2", "S2", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s3", "S3", TechnicalIndicatorUnit.Price, null, Overlay: true),
+                new("s4", "S4", TechnicalIndicatorUnit.Price, null, Overlay: true),
+            ],
+            WarmupBars = args => Whole(args[0]),
+            ReadsBack = args => Whole(args[0]) + 1,
+            Compute = (bars, args) => PivotFormulas.Camarilla(bars, Whole(args[0])),
         },
     ];
 

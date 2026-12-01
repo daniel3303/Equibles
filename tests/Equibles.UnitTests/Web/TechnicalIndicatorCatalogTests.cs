@@ -22,6 +22,8 @@ public class TechnicalIndicatorCatalogTests
                     "coppock(10,11,14)",
                     "kst(40,15,20,30,10,10,10,15,9)",
                     "kst(10,15,20,30,10,10,40,15,9)",
+                    "pivots(5)",
+                    "camarilla(20)",
                 ])
         );
 
@@ -88,6 +90,9 @@ public class TechnicalIndicatorCatalogTests
                     "kama(10,2,100)",
                     "crsi(14,14,2)",
                     "macd(26,100,9)",
+                    "tsi(40,20,13)",
+                    "chandelier(50,3)",
+                    "mcginley(50)",
                 ])
         )
         {
@@ -106,12 +111,8 @@ public class TechnicalIndicatorCatalogTests
     {
         var request = Request(spec);
         // A windowed entry reads nothing older, as the test above shows; a running total starts on the range's first
-        // day by design; ATR keeps the two periods it always had, and NATR divides that same column.
-        if (
-            request.ReadsBack != null
-            || request.Definition.Anchored
-            || request.Definition.Id is "atr" or "natr"
-        )
+        // day by design.
+        if (request.ReadsBack != null || request.Definition.Anchored)
             return;
         var length = request.WarmupBars * 4 + 100;
         var longer = walk ? Walk(length) : Bars(length);
@@ -184,13 +185,90 @@ public class TechnicalIndicatorCatalogTests
     [InlineData("tr", 0)]
     [InlineData("stddev(20)", 0)]
     [InlineData("rvol(20)", 1)]
-    public void AnEntry_OverMovingThenFlatBars_ReadsItsFlatValueExactly(string spec, decimal flat)
+    [InlineData("linreg(20)", 0, 1)]
+    [InlineData("hv(20)", 0)]
+    [InlineData("eom(14)", 0)]
+    [InlineData("fisher(9)", 0)]
+    public void AnEntry_OverMovingThenFlatBars_ReadsItsFlatValueExactly(
+        string spec,
+        decimal flat,
+        int line = 0
+    )
     {
         var request = Request(spec);
 
         var values = request.Definition.Compute(ThenFlat(Bars(60), 60), request.Arguments);
 
-        values[0][^1].Should().Be(flat);
+        values[line][^1].Should().Be(flat);
+    }
+
+    [Theory]
+    [InlineData("pivots(1)")]
+    [InlineData("fibpivots(5)")]
+    [InlineData("camarilla(1)")]
+    public void PivotLevels_AfterAFlatWindow_AllSitAtThePrice(string spec)
+    {
+        var request = Request(spec);
+        var bars = ThenFlat(Bars(60), 10);
+
+        var values = request.Definition.Compute(bars, request.Arguments);
+
+        var price = bars.Closes[^1];
+        values.Should().OnlyContain(level => level[level.Count - 1] == price);
+    }
+
+    [Fact]
+    public void Pivots_TheDefaultLevels_ComeFromTheSessionBefore()
+    {
+        // The day before: high 12, low 9, close 11, so P = 32 / 3 and R1 = 2P - 9. The day itself does not count.
+        var bars = new TechnicalIndicatorInput(
+            [10, 10, 30],
+            [11, 12, 40],
+            [9, 9, 1],
+            [10, 11, 35],
+            [1, 1, 1]
+        );
+
+        var values = TechnicalIndicatorCatalog.Find("pivots").Compute(bars, [1]);
+
+        values[0][2].Should().Be(10.6667m);
+        values[1][2].Should().Be(12.3333m);
+        values[0][1].Should().Be(10m);
+    }
+
+    [Theory]
+    [InlineData("adx")]
+    [InlineData("tsi")]
+    public void ARatioOfTwoAverages_OverYearsOfUnchangedCloses_HoldsWhereItSettled(string spec)
+    {
+        // Both averages decay alike over a flat run, so the ratio settles; in decimal they stalled a few steps above
+        // zero after about a thousand quiet days and the ratio read 100.
+        var request = Request(spec);
+
+        var values = request.Definition.Compute(ThenFlat(Bars(60), 2_500), request.Arguments);
+
+        values.Should().OnlyContain(line => line[line.Count - 1] == line[360]);
+    }
+
+    [Fact]
+    public void VolumeOscillator_YearsWithoutVolume_ReadsMinus100()
+    {
+        var values = TechnicalIndicatorCatalog
+            .Find("vo")
+            .Compute(ThenFlat(Bars(60), 2_500, volume: 0), [5, 10]);
+
+        values[0][^1].Should().Be(-100m);
+    }
+
+    [Fact]
+    public void MassIndex_YearsWithoutARange_FallsTowardZero()
+    {
+        // The day's range EMA decays faster than its own EMA, so their ratio, and the sum of 25 of them, falls toward 0.
+        var values = TechnicalIndicatorCatalog
+            .Find("mass")
+            .Compute(ThenFlat(Bars(60), 2_500), [9, 25]);
+
+        values[0][^1].Should().BeLessThan(0.1m);
     }
 
     [Fact]
@@ -390,8 +468,12 @@ public class TechnicalIndicatorCatalogTests
         );
     }
 
-    // The bars, then `count` sessions that open, trade and close at the last close, on unchanged volume.
-    private static TechnicalIndicatorInput ThenFlat(TechnicalIndicatorInput bars, int count)
+    // The bars, then `count` sessions that open, trade and close at the last close, each on `volume` shares.
+    private static TechnicalIndicatorInput ThenFlat(
+        TechnicalIndicatorInput bars,
+        int count,
+        long volume = 1_000_000
+    )
     {
         var last = bars.Closes[^1];
         List<decimal> Extend(List<decimal> values) =>
@@ -401,7 +483,7 @@ public class TechnicalIndicatorCatalogTests
             Extend(bars.Highs),
             Extend(bars.Lows),
             Extend(bars.Closes),
-            [.. bars.Volumes, .. Enumerable.Repeat(1_000_000L, count)]
+            [.. bars.Volumes, .. Enumerable.Repeat(volume, count)]
         );
     }
 

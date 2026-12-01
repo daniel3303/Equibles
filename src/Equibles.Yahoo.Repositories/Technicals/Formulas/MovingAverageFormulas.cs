@@ -133,4 +133,32 @@ internal static class MovingAverageFormulas
             result[i] = value(i);
         return result;
     }
+
+    // Wilder's smoothed average (an RMA, TradingView's SMMA): seeded with the simple average, then
+    // (previous × (period − 1) + close) / period; RSI and ATR smooth this way.
+    public static IReadOnlyList<decimal?> Smma(IReadOnlyList<decimal> closes, int period) =>
+        SeriesMath.Rounded(SeriesMath.Wilder(closes, 0, period));
+
+    // The McGinley dynamic as TradingView draws it: seeded with the EMA, then each day moves toward the close by
+    // (close − previous) / (period × (close / previous)^4), so it slows when the price runs ahead of it.
+    public static IReadOnlyList<decimal?> McGinley(IReadOnlyList<decimal> closes, int period)
+    {
+        var result = SeriesMath.Nulls(closes.Count);
+        var seed = SeriesMath.Ema(closes, period);
+        if (closes.Count < period)
+            return result;
+        var dynamic = seed[period - 1].Value;
+        result[period - 1] = dynamic;
+        for (var i = period; i < closes.Count; i++)
+        {
+            if (closes[i] > 0 && dynamic > 0)
+            {
+                var ratio = closes[i] / dynamic;
+                var squared = ratio * ratio;
+                dynamic += (closes[i] - dynamic) / (period * squared * squared);
+            }
+            result[i] = dynamic;
+        }
+        return SeriesMath.Rounded(result);
+    }
 }
