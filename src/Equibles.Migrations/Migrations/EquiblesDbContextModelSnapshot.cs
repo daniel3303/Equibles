@@ -1665,6 +1665,9 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasColumnType("text");
 
+                    b.Property<DateOnly?>("SupersededPriceExDate")
+                        .HasColumnType("date");
+
                     b.HasKey("Id");
 
                     b.HasIndex("PriceAdjustmentAppliedTime");

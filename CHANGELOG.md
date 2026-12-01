@@ -122,6 +122,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Dividend capture preserves equal daily payments in either arrival order. Re-reading a price feed skips a stale ex-date once reconciliation has verified the duplicate.
 - `GetTechnicalIndicators` warms ATR and normalized ATR up on 20 periods instead of 2, the old ATR tool's rule, which left the first rows of a range moving with `startDate` (normalized ATR by up to a quarter of a point). After a split, ATR(14) is blank for its first 280 sessions instead of 28.
 - ADX holds +DI and -DI over a long run of unchanged prices. Wilder's smoothing shrank the moves and the range alike every flat day until they stalled a few steps above zero, after about a thousand quiet days, and +DI and -DI then both read 100.
 - `TechnicalIndicatorService.ComputeEma` and `ComputeMacd` round only the values they return. Rounding the running average every day left noise that never faded, so the same day's EMA, MACD, Keltner middle line or Bull Bear Power could differ in the fourth decimal depending on how much history was read; values move by at most a few ten-thousandths.

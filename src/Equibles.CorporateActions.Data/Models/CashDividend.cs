@@ -40,6 +40,10 @@ public class CashDividend
 
     public DateOnly? PaymentDate { get; set; }
 
+    /// <summary>The other ex-date that reconciliation verified was a copy of this payment.
+    /// Null until the dated declarations have been checked.</summary>
+    public DateOnly? SupersededPriceExDate { get; set; }
+
     public CashDividendSource Source { get; set; }
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
