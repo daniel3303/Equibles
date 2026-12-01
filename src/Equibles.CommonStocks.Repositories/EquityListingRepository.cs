@@ -1,4 +1,3 @@
-using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CommonStocks.Repositories.Models;
@@ -15,95 +14,6 @@ public class EquityListingRepository : BaseRepository<EquityListing>
     /// <summary>The recorded first dates each symbol names its listing, per <see cref="EquityListingSymbolStart"/>.</summary>
     public IQueryable<EquityListingSymbolStart> GetSymbolStarts() =>
         DbContext.Set<EquityListingSymbolStart>().AsQueryable();
-
-    // A cadence stamp, not identity: one row-scoped update that re-checks the listing still carries the
-    // ticker on the venue it was fetched for, so no identity lock is taken and a stale target stamps nothing.
-    public async Task<bool> StampPriceSyncAttempt(
-        Guid listingId,
-        string marketIdentifierCode,
-        string ticker,
-        DateTime attemptedAt,
-        CancellationToken cancellationToken = default
-    )
-    {
-        var current = GetAll()
-            .Where(listing =>
-                listing.Id == listingId
-                && listing.Active
-                && listing.IdentityState == EquityIdentityState.Verified
-                && listing.MarketIdentifierCode == marketIdentifierCode
-                && listing.Ticker == ticker
-            );
-        if (DbContext.Database.IsRelational())
-            return await current.ExecuteUpdateAsync(
-                    setters =>
-                        setters.SetProperty(
-                            listing => listing.YahooPriceSyncAttemptedAt,
-                            attemptedAt
-                        ),
-                    cancellationToken
-                ) == 1;
-        var listing = await current.SingleOrDefaultAsync(cancellationToken);
-        if (listing == null)
-            return false;
-        listing.YahooPriceSyncAttemptedAt = attemptedAt;
-        await DbContext.SaveChangesAsync(cancellationToken);
-        return true;
-    }
-
-    /// <summary>
-    /// Stamps a US listing whose symbol the price provider does not know, so the crawl can space
-    /// its next ask. US listings carry no venue identity state, so the symbol itself is revalidated.
-    /// A symbol SEC's directory first listed on or after <paramref name="newSymbolSince"/> is never
-    /// stamped: the provider picks a new listing or a changed ticker up within days. Neither is the
-    /// listing of an issuer admitted on a final prospectus filed since then, which the directory
-    /// still shows without an exchange.
-    /// </summary>
-    public async Task<bool> StampUsPriceSyncAttempt(
-        Guid listingId,
-        string ticker,
-        DateTime attemptedAt,
-        DateOnly newSymbolSince,
-        CancellationToken cancellationToken = default
-    )
-    {
-        var observations = DbContext.Set<SecTickerDirectoryObservation>();
-        var admissions = DbContext.Set<SecListingEvidenceCheck>();
-        // The directory ledger stores the identity form, without the class separator a listing keeps.
-        var directoryTicker = TickerNormalizer.NormalizeIdentity(ticker);
-        var current = GetAll()
-            .Where(listing =>
-                listing.Id == listingId
-                && listing.Active
-                && listing.MarketCountryCode == "US"
-                && listing.Ticker == ticker
-                && !observations.Any(observation =>
-                    observation.Cik == listing.Security.Issuer.Cik
-                    && observation.Ticker == directoryTicker
-                    && observation.FirstObservedOn >= newSymbolSince
-                )
-                && !admissions.Any(check =>
-                    check.Cik == listing.Security.Issuer.Cik
-                    && check.Outcome == SecListingEvidenceOutcome.Admitted
-                    && check.ProspectusFiledOn >= newSymbolSince
-                )
-            );
-        if (DbContext.Database.IsRelational())
-            return await current.ExecuteUpdateAsync(
-                    setters =>
-                        setters.SetProperty(
-                            listing => listing.YahooPriceSyncAttemptedAt,
-                            attemptedAt
-                        ),
-                    cancellationToken
-                ) == 1;
-        var listing = await current.SingleOrDefaultAsync(cancellationToken);
-        if (listing == null)
-            return false;
-        listing.YahooPriceSyncAttemptedAt = attemptedAt;
-        await DbContext.SaveChangesAsync(cancellationToken);
-        return true;
-    }
 
     // The caller supplies source-validated USD evidence; the database revalidates exact
     // current U.S. ownership under the same lock used by directory writers.
