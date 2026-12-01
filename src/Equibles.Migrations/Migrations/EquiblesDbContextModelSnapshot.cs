@@ -1851,9 +1851,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("BarsOverwroteFeedBar")
                         .HasColumnType("integer");
 
-                    b.Property<int>("BarsOverwroteYahoo")
-                        .HasColumnType("integer");
-
                     b.Property<int>("BarsRederived")
                         .HasColumnType("integer");
 
