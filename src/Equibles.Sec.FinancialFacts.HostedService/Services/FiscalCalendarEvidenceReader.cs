@@ -44,6 +44,7 @@ public class FiscalCalendarEvidenceReader(
                     d.DocumentType == DocumentType.TenK
                     || d.DocumentType == DocumentType.TwentyF
                     || d.DocumentType == DocumentType.FortyF
+                    || d.DocumentType == DocumentType.NCsr
                 )
             )
             .Select(d => d.ReportingForDate)
@@ -58,6 +59,7 @@ public class FiscalCalendarEvidenceReader(
                     f.Form == DocumentType.TenK
                     || f.Form == DocumentType.TwentyF
                     || f.Form == DocumentType.FortyF
+                    || f.Form == DocumentType.NCsr
                 )
                 && f.PeriodEnd >= f.PeriodStart.AddDays(350)
                 && f.PeriodEnd <= f.PeriodStart.AddDays(380)
@@ -80,7 +82,13 @@ public class FiscalCalendarEvidenceReader(
         var calendarChanged =
             stock.FiscalYearEndMonth is >= 1 and <= 12
             && stock.FiscalYearEndDay is >= 1 and <= 31
-            && annualPeriods.Any(p => !MatchesCurrentCalendar(p.End, stock));
+            && annualPeriods.Any(p =>
+                !HistoricalFiscalCalendar.EndsOnCalendar(
+                    p.End,
+                    stock.FiscalYearEndMonth,
+                    stock.FiscalYearEndDay
+                )
+            );
         if (calendarChanged)
         {
             // Retain metadata for gaps between ordinary annual spans, including transition
@@ -166,29 +174,4 @@ public class FiscalCalendarEvidenceReader(
         !string.IsNullOrWhiteSpace(left)
         && !string.IsNullOrWhiteSpace(right)
         && left.Trim().TrimStart('0') == right.Trim().TrimStart('0');
-
-    private static bool MatchesCurrentCalendar(DateOnly annualEnd, EquityIssuer stock)
-    {
-        if (
-            stock.FiscalYearEndMonth is not (>= 1 and <= 12)
-            || stock.FiscalYearEndDay is not (>= 1 and <= 31)
-        )
-            return false;
-        var month = stock.FiscalYearEndMonth.Value;
-        var day = Math.Min(
-            stock.FiscalYearEndDay.Value,
-            DateTime.DaysInMonth(annualEnd.Year, month)
-        );
-        return new[] { annualEnd.Year - 1, annualEnd.Year, annualEnd.Year + 1 }
-            .Where(year => year is >= 1 and <= 9999)
-            .Any(year =>
-                Math.Abs(
-                    new DateOnly(
-                        year,
-                        month,
-                        Math.Min(day, DateTime.DaysInMonth(year, month))
-                    ).DayNumber - annualEnd.DayNumber
-                ) <= 14
-            );
-    }
 }

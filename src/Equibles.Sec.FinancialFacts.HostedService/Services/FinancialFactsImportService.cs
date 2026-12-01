@@ -157,18 +157,21 @@ public class FinancialFactsImportService
             return;
         var attemptId = claim.Value;
 
-        var annualReportValues = responses
+        var annualSpanValues = responses
             .SelectMany(response => response.Facts.Values)
             .SelectMany(concepts => concepts.Values)
             .SelectMany(concept => concept.Units.Values)
             .SelectMany(values => values)
             .Where(value =>
                 value.Start.HasValue
-                && value.Form is "10-K" or "20-F" or "40-F"
+                && value.Form is "10-K" or "20-F" or "40-F" or "N-CSR"
                 && value.End.DayNumber - value.Start.Value.DayNumber is >= 350 and <= 380
             )
             .ToList();
-        var incomingAnnualPeriods = annualReportValues
+        // A registered fund's N-CSR closes its fiscal year as a 10-K does, so its span places the calendar; SEC states
+        // no fiscal year for it, so only the company annual reports name years.
+        var annualReportValues = annualSpanValues.Where(value => value.Form != "N-CSR").ToList();
+        var incomingAnnualPeriods = annualSpanValues
             .Select(value => (Start: value.Start.Value, End: value.End))
             .Distinct()
             .ToArray();
