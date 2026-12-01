@@ -7,6 +7,7 @@ namespace Equibles.Core.Contracts;
 /// </summary>
 public interface IFiledDividendEvidence
 {
+    /// <summary>Reads the issuer's operating reports of the last two years for a common dividend.</summary>
     /// <param name="equityIssuerId">The issuer whose reports are read.</param>
     /// <param name="usSymbol">
     /// A US listing's ticker, which counts only when the issuer's own 12(b) registration names that
