@@ -293,4 +293,38 @@ internal static class OscillatorFormulas
         }
         return bottom == 0 ? null : top / bottom;
     }
+
+    // Ehlers' Fisher transform as TradingView draws it: where the day's midpoint sits in the period's midpoint range,
+    // smoothed (0.66 of it plus 0.67 of the day before, set to ±0.999 past ±0.99) and passed through the Fisher transform,
+    // which is half smoothed again; the trigger is the day before's value. A flat range counts as its middle.
+    public static IReadOnlyList<IReadOnlyList<decimal?>> Fisher(
+        TechnicalIndicatorInput bars,
+        int period
+    )
+    {
+        var count = bars.Closes.Count;
+        var median = Enumerable.Range(0, count).Select(i => SeriesMath.Median(bars, i)).ToList();
+        var fisher = SeriesMath.Nulls(count);
+        var trigger = SeriesMath.Nulls(count);
+        double value = 0,
+            transform = 0;
+        for (var i = period - 1; i < count; i++)
+        {
+            var highest = SeriesMath.Highest(median, i, period);
+            var lowest = SeriesMath.Lowest(median, i, period);
+            var position =
+                highest == lowest ? 0 : (double)((median[i] - lowest) / (highest - lowest)) - 0.5;
+            value = 0.66 * position + 0.67 * value;
+            value =
+                value > 0.99 ? 0.999
+                : value < -0.99 ? -0.999
+                : value;
+            var previous = transform;
+            transform = 0.5 * Math.Log((1 + value) / (1 - value)) + 0.5 * transform;
+            fisher[i] = (decimal)transform;
+            if (i >= period)
+                trigger[i] = (decimal)previous;
+        }
+        return [SeriesMath.Rounded(fisher), SeriesMath.Rounded(trigger)];
+    }
 }

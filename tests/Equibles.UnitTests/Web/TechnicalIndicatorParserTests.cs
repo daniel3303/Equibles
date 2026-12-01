@@ -80,7 +80,7 @@ public class TechnicalIndicatorParserTests
     [Theory]
     [InlineData(
         "vwap",
-        "Unknown indicator 'vwap'. The valid ids are sma, ema, wma, hma, vwma, dema, tema, trima, kama, t3, macd, ppo, apo, adx, aroon, ichimoku, psar, supertrend, rsi, stoch, stochrsi, willr, cci, mom, roc, ao, uo, bbp, trix, cmo, dpo, coppock, kst, crsi, bop, bbands, keltner, donchian, atr, natr, tr, stddev, obv, adl, cho, mfi, cmf, rvol."
+        "Unknown indicator 'vwap'. The valid ids are sma, ema, wma, hma, vwma, dema, tema, trima, kama, t3, smma, mcginley, linreg, macd, ppo, apo, adx, aroon, vortex, ichimoku, psar, supertrend, chandelier, pivots, fibpivots, camarilla, rsi, stoch, stochrsi, willr, cci, mom, roc, ao, uo, bbp, trix, cmo, dpo, coppock, kst, crsi, bop, tsi, fisher, bbands, keltner, donchian, envelopes, atr, natr, tr, stddev, hv, chop, mass, obv, adl, pvt, cho, mfi, cmf, rvol, force, eom, vo."
     )]
     [InlineData("sma(1)", "sma period must be between 2 and 400.")]
     [InlineData("sma(20.5)", "sma period must be a whole number.")]
@@ -97,6 +97,7 @@ public class TechnicalIndicatorParserTests
     [InlineData("ppo(26,12)", "ppo fastPeriod must be below slowPeriod.")]
     [InlineData("apo(26,12)", "apo fastPeriod must be below slowPeriod.")]
     [InlineData("cho(10,3)", "cho fastPeriod must be below slowPeriod.")]
+    [InlineData("vo(10,5)", "vo fastPeriod must be below slowPeriod.")]
     [InlineData(
         "uo(7,28,14)",
         "uo fastPeriod must be below middlePeriod, and middlePeriod below slowPeriod."
@@ -106,7 +107,7 @@ public class TechnicalIndicatorParserTests
     [InlineData("sma((20))", "Parentheses cannot nest in an indicator list.")]
     [InlineData(
         " , ",
-        "No indicators given. Pass ids such as rsi, sma(50) or macd; the valid ids are sma, ema, wma, hma, vwma, dema, tema, trima, kama, t3, macd, ppo, apo, adx, aroon, ichimoku, psar, supertrend, rsi, stoch, stochrsi, willr, cci, mom, roc, ao, uo, bbp, trix, cmo, dpo, coppock, kst, crsi, bop, bbands, keltner, donchian, atr, natr, tr, stddev, obv, adl, cho, mfi, cmf, rvol."
+        "No indicators given. Pass ids such as rsi, sma(50) or macd; the valid ids are sma, ema, wma, hma, vwma, dema, tema, trima, kama, t3, smma, mcginley, linreg, macd, ppo, apo, adx, aroon, vortex, ichimoku, psar, supertrend, chandelier, pivots, fibpivots, camarilla, rsi, stoch, stochrsi, willr, cci, mom, roc, ao, uo, bbp, trix, cmo, dpo, coppock, kst, crsi, bop, tsi, fisher, bbands, keltner, donchian, envelopes, atr, natr, tr, stddev, hv, chop, mass, obv, adl, pvt, cho, mfi, cmf, rvol, force, eom, vo."
     )]
     public void Parse_AnInvalidList_ExplainsWhatToFix(string text, string expected)
     {
