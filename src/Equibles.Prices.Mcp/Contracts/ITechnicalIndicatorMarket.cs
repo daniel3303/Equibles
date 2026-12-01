@@ -12,6 +12,12 @@ public interface ITechnicalIndicatorMarket
     /// <summary>The market argument that selects it, such as crypto.</summary>
     string Name { get; }
 
+    /// <summary>
+    /// Other words a caller may pass as market for it, such as cryptocurrency for crypto. Answers always print
+    /// <see cref="Name"/>.
+    /// </summary>
+    IReadOnlyList<string> Aliases => [];
+
     /// <summary>One phrase on what it reads, such as "a coin such as BTC, in US dollars".</summary>
     string Description { get; }
 

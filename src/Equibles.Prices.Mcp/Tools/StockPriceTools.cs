@@ -721,11 +721,9 @@ public class StockPriceTools
                 if (!IsStockMarket(market))
                 {
                     var other = _markets.FirstOrDefault(candidate =>
-                        string.Equals(
-                            candidate.Name,
-                            market.Trim(),
-                            StringComparison.OrdinalIgnoreCase
-                        )
+                        candidate
+                            .Aliases.Prepend(candidate.Name)
+                            .Contains(market.Trim(), StringComparer.OrdinalIgnoreCase)
                     );
                     return other == null
                         ? $"Unknown market '{market.Trim()}'. This server reads {MarketNames()}."
