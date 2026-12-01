@@ -42,6 +42,7 @@ public class FinancialStatementTools
     // earnings release to point at.
     // Optional: without it, capital expenditures read only the lines the alias names.
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
@@ -52,10 +53,12 @@ public class FinancialStatementTools
         ILogger<FinancialStatementTools> logger,
         DocumentRepository documentRepository = null,
         ReleaseStatementFigureRepository releaseFigureRepository = null,
-        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
+        IEnumerable<IStandInFactSource> standInSources = null
     )
     {
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
+        _standInSources = [.. standInSources ?? []];
         _documentRepository = documentRepository;
         _releaseFigureRepository = releaseFigureRepository;
         _financialFactRepository = financialFactRepository;
@@ -388,22 +391,27 @@ public class FinancialStatementTools
             );
         // A line with an anchored stand-in reads as the issuer's whole history folds it, the figure the fact series
         // shows for the period (AnchoredStandIn).
-        if (_financialConceptAnchorRepository != null)
-            foreach (
-                var standIn in AnchoredStandIns.All.Where(s =>
-                    statementLines.Any(line => s.IsFamily(line.Concepts))
+        foreach (
+            var standIn in AnchoredStandIns.All.Where(s =>
+                statementLines.Any(line => s.IsFamily(line.Concepts))
+                && AnchoredStandInFacts.CanLoad(
+                    s,
+                    _financialConceptAnchorRepository,
+                    _standInSources
                 )
             )
-                facts = await AnchoredStandInFacts.ForStatement(
-                    standIn,
-                    knownFacts,
-                    _financialConceptRepository,
-                    _financialConceptAnchorRepository,
-                    stock.Id,
-                    facts,
-                    selectedYear,
-                    balanceSheetDate: balanceSheetDate
-                );
+        )
+            facts = await AnchoredStandInFacts.ForStatement(
+                standIn,
+                knownFacts,
+                _financialConceptRepository,
+                _financialConceptAnchorRepository,
+                stock.Id,
+                facts,
+                selectedYear,
+                balanceSheetDate: balanceSheetDate,
+                sources: _standInSources
+            );
         // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
         // figure the fact series shows for the period (ContinuingOperationsEps).
         if (statementLines.Any(line => ContinuingOperationsEps.IsFamily(line.Concepts)))
@@ -549,7 +557,7 @@ public class FinancialStatementTools
                 derivedOperatingIncomeRounding
             );
             return fact != null
-                && FactSplitBasis.Classify(reportedConcept, fact.Unit) != FactSplitKind.None;
+                && FactSplitBasis.Classify(fact, reportedConcept) != FactSplitKind.None;
         });
         var splits = splitSensitive
             ? await _stockSplitRepository
@@ -700,7 +708,7 @@ public class FinancialStatementTools
 
             var restated = FactSplitBasis.Restate(
                 fact,
-                FactSplitBasis.Classify(reportedConcept, fact.Unit),
+                FactSplitBasis.Classify(fact, reportedConcept),
                 splits,
                 stock.Presentation.EquityListingId
             );

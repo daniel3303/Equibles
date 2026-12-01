@@ -20,17 +20,21 @@ public class FinancialFactComparisonReader
     private readonly FinancialConceptResolver _concepts;
     private readonly INetIncomeFactsReader _netIncomeFactsReader;
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // The net income reader is optional: a host without one reads every issuer's filed net income. The anchor
-    // repository is optional too: without it, capital expenditures read only the lines the alias names.
+    // repository is optional too: without it, capital expenditures read only the lines the alias names. Without a host
+    // source, a stand-in that reads no anchors gives nothing.
     public FinancialFactComparisonReader(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         INetIncomeFactsReader netIncomeFactsReader = null,
-        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
+        IEnumerable<IStandInFactSource> standInSources = null
     )
     {
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
+        _standInSources = [.. standInSources ?? []];
         _financialFactRepository = financialFactRepository;
         _financialConceptRepository = financialConceptRepository;
         _concepts = new FinancialConceptResolver(
@@ -171,7 +175,11 @@ public class FinancialFactComparisonReader
             // reads it (AnchoredStandIn).
             else if (
                 AnchoredStandIns.For(conceptRefs) is { } anchoredStandIn
-                && _financialConceptAnchorRepository != null
+                && AnchoredStandInFacts.CanLoad(
+                    anchoredStandIn,
+                    _financialConceptAnchorRepository,
+                    _standInSources
+                )
             )
             {
                 var standIns = await AnchoredStandInFacts.Load(
@@ -179,7 +187,8 @@ public class FinancialFactComparisonReader
                     _financialFactRepository,
                     _financialConceptRepository,
                     _financialConceptAnchorRepository,
-                    stockIds
+                    stockIds,
+                    sources: _standInSources
                 );
                 var history = await _financialFactRepository
                     .GetConsolidatedByIssuerIds(stockIds)

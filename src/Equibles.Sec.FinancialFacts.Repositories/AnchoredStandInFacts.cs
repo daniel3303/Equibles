@@ -62,9 +62,23 @@ public static class AnchoredStandInFacts
         FinancialConceptRepository financialConceptRepository,
         FinancialConceptAnchorRepository financialConceptAnchorRepository,
         IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        IEnumerable<IStandInFactSource> sources = null
     )
     {
+        var stated = new List<FinancialFact>();
+        foreach (var source in sources ?? [])
+            stated.AddRange(await source.Read(standIn, issuerIds, cancellationToken));
+        var anchored = standIn.ReadsAnchors
+            ? await LoadAnchored(
+                standIn,
+                financialFactRepository,
+                financialConceptRepository,
+                financialConceptAnchorRepository,
+                issuerIds,
+                cancellationToken
+            )
+            : [];
         var combinedConceptIds =
             standIn.CombinedIfrsTag == null
                 ? []
@@ -77,6 +91,24 @@ public static class AnchoredStandInFacts
                         .Select(c => c.Id)
                         .ToListAsync(cancellationToken)
                 ).ToHashSet();
+        return new History(
+            standIn,
+            [.. standIn.FromAnchored(anchored), .. standIn.FromStated(stated)],
+            combinedConceptIds
+        );
+    }
+
+    // The consolidated facts of the company lines each report anchors under the definition's wider IFRS tag and over
+    // its narrower one.
+    private static async Task<List<FinancialFact>> LoadAnchored(
+        AnchoredStandIn standIn,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
         var ifrsTags = new[] { standIn.WiderIfrsTag, standIn.NarrowerIfrsTag };
         var ifrsConcepts = await financialConceptRepository
             .GetAll()
@@ -117,7 +149,7 @@ public static class AnchoredStandInFacts
             .Select(g => g.Key)
             .ToHashSet();
         if (lines.Count == 0)
-            return new History(standIn, [], combinedConceptIds);
+            return [];
 
         var documentIds = lines.Select(line => (Guid?)line.DocumentId).Distinct().ToList();
         var conceptIds = lines.Select(line => line.FinancialConceptId).Distinct().ToList();
@@ -129,13 +161,22 @@ public static class AnchoredStandInFacts
             // Read only: a stand-in is a copy, and a reader of many issuers in one scope would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);
-        var anchored = facts
+        return facts
             .Where(f =>
                 f.DocumentId is { } documentId && lines.Contains((documentId, f.FinancialConceptId))
             )
             .ToList();
-        return new History(standIn, standIn.FromAnchored(anchored), combinedConceptIds);
     }
+
+    /// <summary>
+    /// True when <see cref="Load"/> can give <paramref name="standIn"/> any figure: an anchored definition needs the
+    /// anchor repository, one that reads no anchors needs a host source.
+    /// </summary>
+    public static bool CanLoad(
+        AnchoredStandIn standIn,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IEnumerable<IStandInFactSource> sources
+    ) => standIn.ReadsAnchors ? financialConceptAnchorRepository != null : sources?.Any() == true;
 
     /// <summary>
     /// A statement's facts as the issuer's history folds them (<see cref="AnchoredStandIn.ForStatement"/>).
@@ -149,7 +190,8 @@ public static class AnchoredStandInFacts
         IReadOnlyCollection<FinancialFact> statementFacts,
         int fiscalYear,
         CancellationToken cancellationToken = default,
-        DateOnly? balanceSheetDate = null
+        DateOnly? balanceSheetDate = null,
+        IEnumerable<IStandInFactSource> sources = null
     )
     {
         var history = await Load(
@@ -158,7 +200,8 @@ public static class AnchoredStandInFacts
             financialConceptRepository,
             financialConceptAnchorRepository,
             [issuerId],
-            cancellationToken
+            cancellationToken,
+            sources
         );
         if (history.StandIns.Count == 0 && history.CombinedConceptIds.Count == 0)
             return [.. statementFacts];

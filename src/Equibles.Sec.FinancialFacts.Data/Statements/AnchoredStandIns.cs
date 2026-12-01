@@ -30,7 +30,32 @@ public static class AnchoredStandIns
         Symbol: "n"
     );
 
-    public static readonly IReadOnlyList<AnchoredStandIn> All = [CapitalExpenditures];
+    /// <summary>
+    /// Shares outstanding that the company stated on a fiscal period end in its own share capital notice, net of the
+    /// shares that cannot vote such as treasury shares, for a company whose reports tag no outstanding count. It reads
+    /// no anchors: a host supplies the figures through its own source.
+    /// </summary>
+    public static readonly AnchoredStandIn SharesOutstanding = new(
+        Alias: "shares-outstanding",
+        ConceptId: new Guid("65ff6b87-a3f2-4c43-ac61-a110a323a613"),
+        PeriodType: FactPeriodType.Instant,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: "Shares outstanding come from the company's own share capital notice dated on the period end: issued "
+            + "shares less the shares that cannot vote, such as treasury shares.",
+        Marker: "(from a share capital notice)",
+        Basis: "From a share capital notice",
+        Describes: "shares outstanding taken from the company's share capital notice",
+        Symbol: "c"
+    );
+
+    public static readonly IReadOnlyList<AnchoredStandIn> All =
+    [
+        CapitalExpenditures,
+        SharesOutstanding,
+    ];
 
     /// <summary>The definition whose alias chain is <paramref name="concepts"/>, or null.</summary>
     public static AnchoredStandIn For(IReadOnlyList<FinancialConceptAliases.ConceptRef> concepts) =>
