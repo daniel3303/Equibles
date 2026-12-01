@@ -228,6 +228,7 @@ public class CashDividendCaptureManager
                 if (amountChanged)
                 {
                     match.AmountPerShare = dividend.AmountPerShare;
+                    match.SupersededPriceExDate = null;
                     match.PriceAdjustmentAppliedAmountPerShare = null;
                     match.PriceAdjustmentAppliedTime = null;
                 }
@@ -254,31 +255,20 @@ public class CashDividendCaptureManager
         return changes;
     }
 
-    // A payment a source dates a day or two from the stored one that declared it is that payment again, so an
-    // undated copy never stands beside it: the copy would count the payment twice. Its ex-date falls no later
-    // than the declared record date, which tells it from a daily payer's next payment, whose record date is
-    // its own; a neighbour of several same-amount payments is never taken for one. A source that states
-    // dates still adds, so a corrected ex-date reaches the store.
+    // A daily payer can declare the same amount on adjacent days. Only reconciliation's verified
+    // obsolete ex-date identifies a price-feed copy, including when history arrives out of order.
     private static bool IsUndatedCopyOfDeclared(
         IReadOnlyCollection<CashDividend> existing,
         CapturedDividend dividend
-    )
-    {
-        if (dividend.RecordDate.HasValue || dividend.PaymentDate.HasValue)
-            return false;
-        var twins = existing
-            .Where(row =>
-                row.Currency == dividend.Currency
-                && Math.Abs(row.ExDate.DayNumber - dividend.ExDate.DayNumber)
-                    <= DividendEvents.SameEventWindowDays
-                && DividendEvents.IsSameAmount(dividend.AmountPerShare, row.AmountPerShare)
-            )
-            .Take(2)
-            .ToList();
-        return twins.Count == 1
-            && twins[0].RecordDate is { } recordDate
-            && dividend.ExDate <= recordDate;
-    }
+    ) =>
+        dividend.Source == CashDividendSource.Yahoo
+        && dividend.RecordDate == null
+        && dividend.PaymentDate == null
+        && existing.Any(row =>
+            row.SupersededPriceExDate == dividend.ExDate
+            && row.Currency == dividend.Currency
+            && DividendEvents.IsSameAmount(dividend.AmountPerShare, row.AmountPerShare)
+        );
 
     // A stated record or payment date replaces the stored one from a source that may supersede the row
     // and fills an empty one from any other source; an unstated date never clears a stored one, since a

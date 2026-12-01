@@ -479,6 +479,10 @@ public class CashDividendCaptureManagerTests
         declared.PaymentDate = DateOnly.Parse(recordDate).AddDays(1);
         await NewManager(db).Capture(stock.Id, "AAPL", [declared]);
 
+        var retained = await db.Set<CashDividend>().SingleAsync();
+        retained.SupersededPriceExDate = DateOnly.Parse(copyExDate);
+        await db.SaveChangesAsync();
+
         var changes = await NewManager(db)
             .Capture(stock.Id, "AAPL", [Dividend(DateOnly.Parse(copyExDate), 0.413m)]);
 
@@ -488,21 +492,25 @@ public class CashDividendCaptureManagerTests
             .Be(DateOnly.Parse(declaredExDate));
     }
 
-    [Fact]
-    public async Task Capture_DailyPayersNextPayment_IsAddedBesideTheDeclaredOne()
+    // Two separately declared daily payments can arrive in either order during a history import.
+    [Theory]
+    [InlineData(10, 11)]
+    [InlineData(11, 10)]
+    public async Task Capture_DailyPayersOtherPayment_IsAdded(int storedDay, int incomingDay)
     {
-        // A daily payer's record date is its own ex-date, so the next day's equal payment is a new one.
         await using var db = NewDb();
         var stock = await AddStock(db);
-        var declared = Dividend(new DateOnly(2026, 11, 12), 0.057m, CashDividendSource.External);
-        declared.RecordDate = new DateOnly(2026, 11, 12);
-        declared.PaymentDate = new DateOnly(2026, 11, 13);
+        var stored = new DateOnly(2026, 11, storedDay);
+        var incoming = new DateOnly(2026, 11, incomingDay);
+        var declared = Dividend(stored, 0.03m, CashDividendSource.External);
+        declared.RecordDate = stored;
         await NewManager(db).Capture(stock.Id, "AAPL", [declared]);
 
-        await NewManager(db)
-            .Capture(stock.Id, "AAPL", [Dividend(new DateOnly(2026, 11, 13), 0.057m)]);
+        await NewManager(db).Capture(stock.Id, "AAPL", [Dividend(incoming, 0.03m)]);
 
-        (await db.Set<CashDividend>().CountAsync()).Should().Be(2);
+        (await db.Set<CashDividend>().Select(row => row.ExDate).ToListAsync())
+            .Should()
+            .BeEquivalentTo([stored, incoming]);
     }
 
     [Fact]
