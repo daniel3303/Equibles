@@ -308,14 +308,15 @@ public class EquityListingRepository : BaseRepository<EquityListing>
         }
     }
 
-    // The listing-bound corporate actions the identity trigger guards, staged whole and dropped once restored, so a
-    // second move in the same transaction stages again.
+    // The listing-bound corporate actions the identity trigger guards. Each table's rows leave and are staged in one
+    // statement, so a write committed in between cannot be overwritten by an older copy; the staging tables are dropped
+    // once restored, so a second move in the same transaction stages again.
     private static readonly string[] LiftStatements =
     [
-        "CREATE TEMP TABLE moved_cash_dividend ON COMMIT DROP AS SELECT * FROM \"CashDividend\" WHERE \"EquityListingId\" = ANY({0})",
-        "DELETE FROM \"CashDividend\" WHERE \"EquityListingId\" = ANY({0})",
-        "CREATE TEMP TABLE moved_stock_split ON COMMIT DROP AS SELECT * FROM \"StockSplit\" WHERE \"EquityListingId\" = ANY({0})",
-        "DELETE FROM \"StockSplit\" WHERE \"EquityListingId\" = ANY({0})",
+        "CREATE TEMP TABLE moved_cash_dividend ON COMMIT DROP AS SELECT * FROM \"CashDividend\" WITH NO DATA",
+        "WITH lifted AS (DELETE FROM \"CashDividend\" WHERE \"EquityListingId\" = ANY({0}) RETURNING *) INSERT INTO moved_cash_dividend SELECT * FROM lifted",
+        "CREATE TEMP TABLE moved_stock_split ON COMMIT DROP AS SELECT * FROM \"StockSplit\" WITH NO DATA",
+        "WITH lifted AS (DELETE FROM \"StockSplit\" WHERE \"EquityListingId\" = ANY({0}) RETURNING *) INSERT INTO moved_stock_split SELECT * FROM lifted",
     ];
 
     private static readonly string[] RestoreStatements =
