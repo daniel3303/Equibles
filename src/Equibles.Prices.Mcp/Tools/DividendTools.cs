@@ -159,8 +159,9 @@ public class DividendTools
     // A bare ticker is the exact US listing; MIC:TICKER, or a provider suffix once the US lookup
     // misses, is one venue listing.
     // An empty answer is a gap in our data unless it is a date range that missed the listing's stored
-    // dividends, or the company's own recent statements report no dividend on its common shares.
-    // With no statement on record, or no evidence reader, it stays a gap.
+    // dividends, or the company's own recent statements report no dividend on the common shares the
+    // line trades. A line not known to trade them (a preferred series, a unit, a fund), a company with
+    // no operating report on record, or no evidence reader leaves it a gap.
     private async Task<bool> IsDividendGap(
         EquityIssuer issuer,
         EquityListing listing,
@@ -178,7 +179,21 @@ public class DividendTools
         }
         if (_filedDividends == null)
             return true;
-        var filed = await _filedDividends.Read(issuer.Id, DateOnly.FromDateTime(DateTime.UtcNow));
+        // A US line's security kind is mostly unset, so its own registration tells common shares apart;
+        // a venue line's kind comes from its regulator's record.
+        string usSymbol;
+        var kind = listing.Security?.SecurityType ?? EquitySecurityKind.Unknown;
+        if (kind == EquitySecurityKind.OrdinaryShare)
+            usSymbol = null;
+        else if (!venue && kind == EquitySecurityKind.Unknown)
+            usSymbol = listing.Ticker;
+        else
+            return true;
+        var filed = await _filedDividends.Read(
+            issuer.Id,
+            usSymbol,
+            DateOnly.FromDateTime(DateTime.UtcNow)
+        );
         return filed != FiledDividends.NoneFiled;
     }
 
