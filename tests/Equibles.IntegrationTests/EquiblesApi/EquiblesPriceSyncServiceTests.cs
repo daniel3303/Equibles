@@ -389,7 +389,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
                     ExDate = new DateOnly(2026, 3, 6),
                     AmountPerShare = 1.42m,
                     Currency = "USD",
-                    Source = CashDividendSource.Yahoo,
+                    Source = CashDividendSource.ChartFeed,
                 },
             ]
         );

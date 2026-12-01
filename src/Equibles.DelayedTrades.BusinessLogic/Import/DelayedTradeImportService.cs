@@ -591,6 +591,7 @@ public class DelayedTradeImportService(
                 break;
             case DelayedTradeBarOutcome.OverwroteFeedBar:
                 partition.BarsOverwroteYahoo++;
+                partition.BarsOverwroteFeedBar++;
                 break;
             case DelayedTradeBarOutcome.Rederived:
                 partition.BarsRederived++;
@@ -764,6 +765,7 @@ public class DelayedTradeImportService(
         to.CurrencyMismatchCount = from.CurrencyMismatchCount;
         to.BarsInserted = from.BarsInserted;
         to.BarsOverwroteYahoo = from.BarsOverwroteYahoo;
+        to.BarsOverwroteFeedBar = from.BarsOverwroteFeedBar;
         to.BarsRederived = from.BarsRederived;
         to.BarsSkippedBasis = from.BarsSkippedBasis;
         to.BarsSkippedInvalid = from.BarsSkippedInvalid;

@@ -233,7 +233,7 @@ public class HoldingsAggregateRefreshServiceCombinedLaneTests : IAsyncLifetime
                 EffectiveDate = OpenPrev.AddDays(30),
                 Numerator = 2,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         await seed.SaveChangesAsync();

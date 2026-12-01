@@ -59,7 +59,7 @@ public class CashDividendCaptureManagerTests
     private static CapturedDividend Dividend(
         DateOnly exDate,
         decimal amount,
-        CashDividendSource source = CashDividendSource.Yahoo
+        CashDividendSource source = CashDividendSource.ChartFeed
     ) =>
         new()
         {
@@ -119,7 +119,7 @@ public class CashDividendCaptureManagerTests
         var stored = await new CashDividendRepository(db).GetByStock(stock.Id).ToListAsync();
         stored.Should().HaveCount(2);
         stored.Single(d => d.ExDate == new DateOnly(2024, 2, 9)).AmountPerShare.Should().Be(0.24m);
-        stored.Should().OnlyContain(d => d.Source == CashDividendSource.Yahoo);
+        stored.Should().OnlyContain(d => d.Source == CashDividendSource.ChartFeed);
         stored.Should().OnlyContain(d => d.PriceAdjustmentAppliedTime == null);
         stored.Should().OnlyContain(d => d.PriceAdjustmentAppliedAmountPerShare == null);
     }
@@ -157,7 +157,7 @@ public class CashDividendCaptureManagerTests
         var stored = await new CashDividendRepository(db).GetByStock(stock.Id).SingleAsync();
         stored.ExDate.Should().Be(exDate);
         stored.AmountPerShare.Should().Be(0.82m);
-        stored.Source.Should().Be(CashDividendSource.Yahoo);
+        stored.Source.Should().Be(CashDividendSource.ChartFeed);
     }
 
     [Fact]
@@ -245,7 +245,7 @@ public class CashDividendCaptureManagerTests
 
         changes.Should().Be(1);
         stored = await db.Set<CashDividend>().SingleAsync();
-        stored.Source.Should().Be(CashDividendSource.Yahoo);
+        stored.Source.Should().Be(CashDividendSource.ChartFeed);
         stored.RecordDate.Should().Be(exDate);
         stored.PaymentDate.Should().Be(new DateOnly(2026, 12, 2));
     }
@@ -269,7 +269,7 @@ public class CashDividendCaptureManagerTests
         changes.Should().Be(1);
         var stored = await db.Set<CashDividend>().SingleAsync();
         stored.AmountPerShare.Should().Be(0.97m);
-        stored.Source.Should().Be(CashDividendSource.Yahoo);
+        stored.Source.Should().Be(CashDividendSource.ChartFeed);
         stored.RecordDate.Should().Be(exDate);
         stored.PaymentDate.Should().Be(new DateOnly(2026, 12, 1));
 
@@ -306,7 +306,7 @@ public class CashDividendCaptureManagerTests
         changes.Should().Be(1);
         var stored = await db.Set<CashDividend>().SingleAsync();
         stored.AmountPerShare.Should().Be(0.26m);
-        stored.Source.Should().Be(CashDividendSource.Yahoo);
+        stored.Source.Should().Be(CashDividendSource.ChartFeed);
         stored.PriceAdjustmentAppliedAmountPerShare.Should().BeNull();
         stored.PriceAdjustmentAppliedTime.Should().BeNull();
     }
@@ -336,7 +336,7 @@ public class CashDividendCaptureManagerTests
         changes.Should().Be(0);
         var stored = await db.Set<CashDividend>().SingleAsync();
         stored.AmountPerShare.Should().Be(0.26m);
-        stored.Source.Should().Be(CashDividendSource.Yahoo);
+        stored.Source.Should().Be(CashDividendSource.ChartFeed);
         stored.PriceAdjustmentAppliedAmountPerShare.Should().Be(0.26m);
         stored.PriceAdjustmentAppliedTime.Should().Be(appliedAt);
     }
@@ -365,7 +365,7 @@ public class CashDividendCaptureManagerTests
 
         changes.Should().Be(1);
         var stored = await db.Set<CashDividend>().SingleAsync();
-        stored.Source.Should().Be(CashDividendSource.Yahoo);
+        stored.Source.Should().Be(CashDividendSource.ChartFeed);
         stored.PriceAdjustmentAppliedAmountPerShare.Should().Be(0.26m);
         stored.PriceAdjustmentAppliedTime.Should().Be(appliedAt);
     }
@@ -373,7 +373,7 @@ public class CashDividendCaptureManagerTests
     // A provider that now states the payment, or a restated amount, may be served on the next full
     // fetch, so the earlier unserved verdict is dropped and the dividend queues again.
     [Theory]
-    [InlineData(0.26, CashDividendSource.Yahoo)]
+    [InlineData(0.26, CashDividendSource.ChartFeed)]
     [InlineData(0.27, CashDividendSource.External)]
     public async Task Capture_UnservedDividendPromotedOrRestated_QueuesAgain(
         double amount,

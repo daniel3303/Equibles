@@ -168,7 +168,7 @@ public class StockCombinedQuarterServiceTests : ParadeDbMcpTestBase
                 EffectiveDate = new DateOnly(2026, 5, 15),
                 Numerator = 2,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         await DbContext.SaveChangesAsync();

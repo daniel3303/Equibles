@@ -57,7 +57,12 @@ public class CollapseCrossSourceSplitCapturesMigrationTests(ParadeDbFixture fixt
         var rows = new Dictionary<string, StockSplit>
         {
             // The chart's stale date three weeks before the feed's executed date.
-            ["charted"] = Row(primary, "RUSHA", new DateOnly(2026, 8, 11), StockSplitSource.Yahoo),
+            ["charted"] = Row(
+                primary,
+                "RUSHA",
+                new DateOnly(2026, 8, 11),
+                StockSplitSource.ChartFeed
+            ),
             ["executed"] = Row(
                 primary,
                 "RUSHA",
@@ -75,7 +80,7 @@ public class CollapseCrossSourceSplitCapturesMigrationTests(ParadeDbFixture fixt
                 primary,
                 "RUSHA",
                 new DateOnly(2025, 3, 24),
-                StockSplitSource.Yahoo
+                StockSplitSource.ChartFeed
             ),
             // Not the same event: one source repeating, a near-unity ratio, beyond the window,
             // a sibling listing, no listing.
@@ -95,7 +100,7 @@ public class CollapseCrossSourceSplitCapturesMigrationTests(ParadeDbFixture fixt
                 primary,
                 "RUSHA",
                 new DateOnly(2023, 10, 2),
-                StockSplitSource.Yahoo,
+                StockSplitSource.ChartFeed,
                 numerator: 101m,
                 denominator: 100m
             ),
@@ -107,22 +112,22 @@ public class CollapseCrossSourceSplitCapturesMigrationTests(ParadeDbFixture fixt
                 numerator: 101m,
                 denominator: 100m
             ),
-            ["far1"] = Row(primary, "RUSHA", new DateOnly(2022, 1, 3), StockSplitSource.Yahoo),
+            ["far1"] = Row(primary, "RUSHA", new DateOnly(2022, 1, 3), StockSplitSource.ChartFeed),
             ["far2"] = Row(primary, "RUSHA", new DateOnly(2022, 2, 18), StockSplitSource.External),
             ["siblingCharted"] = Row(
                 sibling,
                 "RUSHB",
                 new DateOnly(2026, 8, 11),
-                StockSplitSource.Yahoo
+                StockSplitSource.ChartFeed
             ),
-            ["legacy"] = Row(null, "RUSHA", new DateOnly(2026, 8, 11), StockSplitSource.Yahoo),
+            ["legacy"] = Row(null, "RUSHA", new DateOnly(2026, 8, 11), StockSplitSource.ChartFeed),
             // Rows with a non-positive arm describe no ratio: the gate must neither divide by
             // them nor merge them, whatever the planner evaluates first.
             ["zeroDenominator"] = Row(
                 primary,
                 "RUSHA",
                 new DateOnly(2021, 6, 1),
-                StockSplitSource.Yahoo,
+                StockSplitSource.ChartFeed,
                 numerator: 3m,
                 denominator: 0m
             ),
@@ -130,7 +135,7 @@ public class CollapseCrossSourceSplitCapturesMigrationTests(ParadeDbFixture fixt
                 primary,
                 "RUSHA",
                 new DateOnly(2020, 6, 1),
-                StockSplitSource.Yahoo,
+                StockSplitSource.ChartFeed,
                 numerator: 0m,
                 denominator: 2m
             ),
