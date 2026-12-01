@@ -32,7 +32,7 @@ public class NativeActionAttributionTests(HistoricalEquityDbFixture fixture)
             EffectiveDate = new DateOnly(2025, 1, day),
             Numerator = 2,
             Denominator = 1,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
             PriceAdjustmentAppliedTime = new DateTime(2025, 2, 1, 0, 0, 0, DateTimeKind.Utc),
         };
 
@@ -55,7 +55,7 @@ public class NativeActionAttributionTests(HistoricalEquityDbFixture fixture)
                 EquityIssuerId = issuer.Id,
                 ExDate = new DateOnly(2025, 1, 1),
                 AmountPerShare = 1.25m,
-                Source = CashDividendSource.Yahoo,
+                Source = CashDividendSource.ChartFeed,
             }
         );
         await DbContext.SaveChangesAsync();

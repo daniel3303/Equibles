@@ -60,7 +60,7 @@ public class InstitutionalHoldingsToolsGetInstitutionQuarterlyActivitySplitAdjus
                 EffectiveDate = new DateOnly(2024, 11, 15),
                 Numerator = 2,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         DbContext.Add(MakeHolding(holder, apple, prior, shares: 1_000, value: 100_000));
@@ -122,7 +122,7 @@ public class InstitutionalHoldingsToolsGetInstitutionQuarterlyActivitySplitAdjus
                 EffectiveDate = new DateOnly(2024, 11, 15),
                 Numerator = 2,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         // Flat common stake across the split, a new call leg, and a flat convertible principal.

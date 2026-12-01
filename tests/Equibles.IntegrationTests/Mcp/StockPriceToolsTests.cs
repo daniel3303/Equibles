@@ -171,7 +171,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                 EffectiveDate = new DateOnly(2026, 3, 3),
                 Numerator = 1m,
                 Denominator = 5m,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         await DbContext.SaveChangesAsync();
@@ -498,7 +498,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                     EffectiveDate = splitDate,
                     Numerator = 1m,
                     Denominator = 5m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         DbContext
@@ -545,7 +545,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                     EffectiveDate = splitDate,
                     Numerator = numerator,
                     Denominator = denominator,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                     PriceAdjustmentAppliedTime = new DateTime(
                         2026,
                         8,
@@ -593,7 +593,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                     EffectiveDate = splitDate,
                     Numerator = 1m,
                     Denominator = 5m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         DbContext

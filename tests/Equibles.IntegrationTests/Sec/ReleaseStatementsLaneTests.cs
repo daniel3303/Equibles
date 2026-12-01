@@ -273,7 +273,7 @@ public class ReleaseStatementsLaneTests : ParadeDbMcpTestBase
                     EffectiveDate = ReleaseFiled.AddDays(4),
                     Numerator = 2,
                     Denominator = 1,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();

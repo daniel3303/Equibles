@@ -37,7 +37,7 @@ public class CollapseDuplicateSplitCapturesMigrationTests(ParadeDbFixture fixtur
             Guid? listingId,
             string ticker,
             DateOnly date,
-            StockSplitSource source = StockSplitSource.Yahoo,
+            StockSplitSource source = StockSplitSource.ChartFeed,
             decimal denominator = 50m
         ) =>
             new()
