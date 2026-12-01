@@ -37,8 +37,9 @@ public sealed record EquityMarket(
     public bool HomeRequiresIssuerRequest { get; init; } = HomeRequiresIssuerRequest;
 
     // CFI classes, beyond ordinary and preference shares, that are a company's own listed equity on this market: Oslo's
-    // savings banks list equity certificates, which FIRDS classes as other equity (EM). A line of such a class on one
-    // of the market's FIRDS venues passes the share checks; the same class anywhere else stays refused.
+    // savings banks list equity certificates, which FIRDS classes as other equity (EM). A line of such a class passes
+    // the share checks only in the market's own register, on one of its FIRDS venues, with a home venue of the market
+    // as its relevant venue; the same class anywhere else stays refused.
     public IReadOnlyList<string> OtherEquityClasses { get; init; } = [];
 
     // The operating code people write for a market whose lines are stored under segment codes only (Milan's XMIL);
