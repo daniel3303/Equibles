@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Core.AutoWiring;
+using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -190,6 +191,8 @@ public class CashDividendCaptureManager
             )
                 continue;
             var match = existing.SingleOrDefault(d => d.ExDate == dividend.ExDate);
+            if (match == null && IsUndatedCopyOfDeclared(existing, dividend))
+                continue;
             if (match == null)
             {
                 _dividendRepository.Add(
@@ -249,6 +252,32 @@ public class CashDividendCaptureManager
 
         await transaction.CommitAsync(cancellationToken);
         return changes;
+    }
+
+    // A payment a source dates a day or two from the stored one that declared it is that payment again, so an
+    // undated copy never stands beside it: the copy would count the payment twice. Its ex-date falls no later
+    // than the declared record date, which tells it from a daily payer's next payment, whose record date is
+    // its own; a neighbour of several same-amount payments is never taken for one. A source that states
+    // dates still adds, so a corrected ex-date reaches the store.
+    private static bool IsUndatedCopyOfDeclared(
+        IReadOnlyCollection<CashDividend> existing,
+        CapturedDividend dividend
+    )
+    {
+        if (dividend.RecordDate.HasValue || dividend.PaymentDate.HasValue)
+            return false;
+        var twins = existing
+            .Where(row =>
+                row.Currency == dividend.Currency
+                && Math.Abs(row.ExDate.DayNumber - dividend.ExDate.DayNumber)
+                    <= DividendEvents.SameEventWindowDays
+                && DividendEvents.IsSameAmount(dividend.AmountPerShare, row.AmountPerShare)
+            )
+            .Take(2)
+            .ToList();
+        return twins.Count == 1
+            && twins[0].RecordDate is { } recordDate
+            && dividend.ExDate <= recordDate;
     }
 
     // A stated record or payment date replaces the stored one from a source that may supersede the row

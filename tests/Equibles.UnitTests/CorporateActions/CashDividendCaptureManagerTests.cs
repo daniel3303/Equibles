@@ -456,6 +456,97 @@ public class CashDividendCaptureManagerTests
         stored.Source.Should().Be(CashDividendSource.Manual);
     }
 
+    // Recorded 2026-11-30: the issuer and the reference feed date this weekly payment 11-12 (record 11-12),
+    // while the price feed also lists it on 11-10; a feed correction (Veterans Day moved an ex-date from 11-11
+    // to 11-10, record 11-11) leaves the old date behind the same way.
+    [Theory]
+    [InlineData("2026-11-12", "2026-11-12", "2026-11-10")]
+    [InlineData("2026-11-10", "2026-11-11", "2026-11-11")]
+    public async Task Capture_UndatedCopyBesideADeclaredPayment_IsNotAdded(
+        string declaredExDate,
+        string recordDate,
+        string copyExDate
+    )
+    {
+        await using var db = NewDb();
+        var stock = await AddStock(db);
+        var declared = Dividend(
+            DateOnly.Parse(declaredExDate),
+            0.4127m,
+            CashDividendSource.External
+        );
+        declared.RecordDate = DateOnly.Parse(recordDate);
+        declared.PaymentDate = DateOnly.Parse(recordDate).AddDays(1);
+        await NewManager(db).Capture(stock.Id, "AAPL", [declared]);
+
+        var changes = await NewManager(db)
+            .Capture(stock.Id, "AAPL", [Dividend(DateOnly.Parse(copyExDate), 0.413m)]);
+
+        changes.Should().Be(0);
+        (await db.Set<CashDividend>().SingleAsync())
+            .ExDate.Should()
+            .Be(DateOnly.Parse(declaredExDate));
+    }
+
+    [Fact]
+    public async Task Capture_DailyPayersNextPayment_IsAddedBesideTheDeclaredOne()
+    {
+        // A daily payer's record date is its own ex-date, so the next day's equal payment is a new one.
+        await using var db = NewDb();
+        var stock = await AddStock(db);
+        var declared = Dividend(new DateOnly(2026, 11, 12), 0.057m, CashDividendSource.External);
+        declared.RecordDate = new DateOnly(2026, 11, 12);
+        declared.PaymentDate = new DateOnly(2026, 11, 13);
+        await NewManager(db).Capture(stock.Id, "AAPL", [declared]);
+
+        await NewManager(db)
+            .Capture(stock.Id, "AAPL", [Dividend(new DateOnly(2026, 11, 13), 0.057m)]);
+
+        (await db.Set<CashDividend>().CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Capture_DatedPaymentBesideADeclaredOne_IsAdded()
+    {
+        // A source that states dates may move its own event; the stale row is retired by its reader, not kept out here.
+        await using var db = NewDb();
+        var stock = await AddStock(db);
+        var first = Dividend(new DateOnly(2026, 11, 11), 0.14m, CashDividendSource.External);
+        first.RecordDate = new DateOnly(2026, 11, 11);
+        await NewManager(db).Capture(stock.Id, "AAPL", [first]);
+        var moved = Dividend(new DateOnly(2026, 11, 10), 0.14m, CashDividendSource.External);
+        moved.RecordDate = new DateOnly(2026, 11, 11);
+
+        await NewManager(db).Capture(stock.Id, "AAPL", [moved]);
+
+        (await db.Set<CashDividend>().CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task Capture_UndatedNeighbourWithoutADeclaredTwin_IsAdded()
+    {
+        await using var db = NewDb();
+        var stock = await AddStock(db);
+        await NewManager(db)
+            .Capture(stock.Id, "AAPL", [Dividend(new DateOnly(2026, 11, 12), 0.413m)]);
+
+        await NewManager(db)
+            .Capture(stock.Id, "AAPL", [Dividend(new DateOnly(2026, 11, 10), 0.413m)]);
+
+        (await db.Set<CashDividend>().CountAsync()).Should().Be(2);
+    }
+
+    [Theory]
+    [InlineData(0.2885, 0.289, true)]
+    [InlineData(0.0265, 0.027, true)]
+    [InlineData(0.1237, 0.120505, false)]
+    [InlineData(0.84, 1.5, false)]
+    public void IsSameAmount_AllowsRoundingAndNothingMore(
+        decimal stated,
+        decimal held,
+        bool same
+    ) => DividendEvents.IsSameAmount(stated, held).Should().Be(same);
+
     [Fact]
     public async Task Capture_NonPositiveAmount_IsDropped()
     {
