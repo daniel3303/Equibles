@@ -56,7 +56,10 @@ public static class EquityMarketCatalog
             "NOK",
             close: new(16, 20),
             auction: new(16, 25)
-        ),
+        ) with
+        {
+            OtherEquityClasses = ["EM"],
+        },
         Euronext(
             "euronext-milan",
             "Euronext Milan",

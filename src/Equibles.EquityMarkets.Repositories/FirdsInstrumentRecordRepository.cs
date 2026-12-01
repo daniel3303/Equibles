@@ -15,9 +15,38 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
                 row.RemovedAt == null && (row.TerminationDate == null || row.TerminationDate > asOf)
             );
 
-    // Ordinary and preference shares; receipts, convertibles, units and structured products are not stocks.
+    // "authority|venue|relevant venue|class" for every other equity class a market names as its companies' own listed
+    // equity (EquityMarket.OtherEquityClasses): a line of the market's own register, on one of its FIRDS venues, that
+    // FIRDS homes on the market. No other market can then count the line or home it.
+    private static readonly List<string> OtherEquityLines =
+    [
+        .. EquityMarketCatalog
+            .All.Where(market => market.FirdsAuthority != null)
+            .SelectMany(market =>
+                from equityClass in market.OtherEquityClasses
+                from venue in market.FirdsVenueCodes
+                from home in market.HomeVenueCodes
+                select $"{market.FirdsAuthority}|{venue}|{home}|{equityClass}"
+            ),
+    ];
+
+    // Ordinary and preference shares, and a class a market names as its own listed equity where FIRDS homes the line on
+    // that market; receipts, convertibles, units and structured products are not stocks.
     public IQueryable<FirdsInstrumentRecord> GetLiveShares(DateTime asOf) =>
-        GetLive(asOf).Where(row => row.Cfi.StartsWith("ES") || row.Cfi.StartsWith("EP"));
+        GetLive(asOf)
+            .Where(row =>
+                row.Cfi.StartsWith("ES")
+                || row.Cfi.StartsWith("EP")
+                || OtherEquityLines.Contains(
+                    row.Authority
+                        + "|"
+                        + row.Mic
+                        + "|"
+                        + row.RelevantTradingVenue
+                        + "|"
+                        + row.Cfi.Substring(0, 2)
+                )
+            );
 
     // The universe check a directory row must pass: a live share line the market's authority records on one of
     // its venues, the line filed on the relevant venue itself first when there is one.
