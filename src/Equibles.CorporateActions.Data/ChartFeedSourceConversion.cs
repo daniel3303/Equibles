@@ -2,19 +2,16 @@ using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 
 namespace Equibles.CorporateActions.Data;
 
-// The chart-feed source was stored under a provider's name. Running releases parse the stored text, so the rename
-// spans releases: this one keeps writing the legacy name and reads both, until every running release reads the new one.
+// The chart-feed source was stored under a provider's name. This release stores the new name, and its migration rewrote
+// the stored rows; the release it replaces still writes the legacy name during a rollout, so those rows read as the
+// chart feed too, until a later release rewrites them and drops the legacy read.
 public static class ChartFeedSourceConversion
 {
     public const string LegacyName = "Yahoo";
 
     public static ValueConverter<TEnum, string> For<TEnum>(TEnum chartFeed)
         where TEnum : struct, Enum =>
-        new(value => Write(value, chartFeed), stored => Read(stored, chartFeed));
-
-    public static string Write<TEnum>(TEnum value, TEnum chartFeed)
-        where TEnum : struct, Enum =>
-        EqualityComparer<TEnum>.Default.Equals(value, chartFeed) ? LegacyName : value.ToString();
+        new(value => value.ToString(), stored => Read(stored, chartFeed));
 
     // Unknown text reads as the enum's default, as the string conversion it replaces did.
     public static TEnum Read<TEnum>(string stored, TEnum chartFeed)

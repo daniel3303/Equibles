@@ -44,9 +44,6 @@ public class DelayedTradeImportPartition
     public int CurrencyMismatchCount { get; set; }
 
     public int BarsInserted { get; set; }
-    public int BarsOverwroteYahoo { get; set; }
-
-    // Replaces BarsOverwroteYahoo, which older releases still write; both are written until every running release reads this one.
     public int BarsOverwroteFeedBar { get; set; }
     public int BarsRederived { get; set; }
     public int BarsSkippedBasis { get; set; }

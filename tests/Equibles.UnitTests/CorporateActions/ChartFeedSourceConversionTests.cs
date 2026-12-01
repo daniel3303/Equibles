@@ -7,9 +7,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.UnitTests.CorporateActions;
 
 /// <summary>
-/// Pins the first release of the chart-feed rename: stored rows keep the legacy name, so a release
-/// that still parses it reads every row this one writes, and this one reads rows stored under
-/// either name.
+/// Pins the second release of the chart-feed rename: rows are stored under the new name, and a row
+/// the previous release stored under the legacy name during the rollout still reads as the chart feed.
 /// </summary>
 public class ChartFeedSourceConversionTests
 {
@@ -29,30 +28,28 @@ public class ChartFeedSourceConversionTests
         );
     }
 
-    [Fact]
-    public void ChartFeed_IsStoredUnderTheLegacyName()
+    [Theory]
+    [InlineData(CashDividendSource.ChartFeed, "ChartFeed")]
+    [InlineData(CashDividendSource.EquiblesApi, "EquiblesApi")]
+    public void DividendSources_AreStoredByName(CashDividendSource source, string stored)
     {
         ChartFeedSourceConversion
-            .Write(CashDividendSource.ChartFeed, CashDividendSource.ChartFeed)
+            .For(CashDividendSource.ChartFeed)
+            .ConvertToProvider(source)
             .Should()
-            .Be(ChartFeedSourceConversion.LegacyName);
-        ChartFeedSourceConversion
-            .Write(StockSplitSource.ChartFeed, StockSplitSource.ChartFeed)
-            .Should()
-            .Be(ChartFeedSourceConversion.LegacyName);
+            .Be(stored);
     }
 
-    [Fact]
-    public void OtherSources_AreStoredByName()
+    [Theory]
+    [InlineData(StockSplitSource.ChartFeed, "ChartFeed")]
+    [InlineData(StockSplitSource.SecFiling, "SecFiling")]
+    public void SplitSources_AreStoredByName(StockSplitSource source, string stored)
     {
         ChartFeedSourceConversion
-            .Write(CashDividendSource.EquiblesApi, CashDividendSource.ChartFeed)
+            .For(StockSplitSource.ChartFeed)
+            .ConvertToProvider(source)
             .Should()
-            .Be("EquiblesApi");
-        ChartFeedSourceConversion
-            .Write(StockSplitSource.SecFiling, StockSplitSource.ChartFeed)
-            .Should()
-            .Be("SecFiling");
+            .Be(stored);
     }
 
     [Theory]
@@ -84,7 +81,7 @@ public class ChartFeedSourceConversionTests
     }
 
     [Fact]
-    public void AFilterOnChartFeed_MatchesTheStoredLegacyName()
+    public void AFilterOnChartFeed_MatchesTheNewName()
     {
         using var ctx = CreateContext();
 
@@ -95,7 +92,7 @@ public class ChartFeedSourceConversionTests
             .Where(split => split.Source == StockSplitSource.ChartFeed)
             .ToQueryString();
 
-        dividends.Should().Contain("'Yahoo'").And.NotContain("'ChartFeed'");
-        splits.Should().Contain("'Yahoo'").And.NotContain("'ChartFeed'");
+        dividends.Should().Contain("'ChartFeed'").And.NotContain("'Yahoo'");
+        splits.Should().Contain("'ChartFeed'").And.NotContain("'Yahoo'");
     }
 }

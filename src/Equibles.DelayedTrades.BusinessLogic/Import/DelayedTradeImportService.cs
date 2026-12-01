@@ -375,7 +375,7 @@ public class DelayedTradeImportService(
         // A session no bar of which reached the store is not settled: unsettled or skipped bars are counted, never marked.
         var landed =
             partition.BarsInserted
-            + partition.BarsOverwroteYahoo
+            + partition.BarsOverwroteFeedBar
             + partition.BarsRederived
             + unchanged;
         if (landed == 0)
@@ -419,7 +419,7 @@ public class DelayedTradeImportService(
             partition.PrintCount,
             partition.MatchedCount,
             partition.BarsInserted,
-            partition.BarsOverwroteYahoo,
+            partition.BarsOverwroteFeedBar,
             partition.BarsRederived,
             partition.BarsSkippedBasis,
             partition.UnmatchedCount
@@ -590,7 +590,6 @@ public class DelayedTradeImportService(
                 partition.BarsInserted++;
                 break;
             case DelayedTradeBarOutcome.OverwroteFeedBar:
-                partition.BarsOverwroteYahoo++;
                 partition.BarsOverwroteFeedBar++;
                 break;
             case DelayedTradeBarOutcome.Rederived:
@@ -764,7 +763,6 @@ public class DelayedTradeImportService(
         to.AmbiguousCount = from.AmbiguousCount;
         to.CurrencyMismatchCount = from.CurrencyMismatchCount;
         to.BarsInserted = from.BarsInserted;
-        to.BarsOverwroteYahoo = from.BarsOverwroteYahoo;
         to.BarsOverwroteFeedBar = from.BarsOverwroteFeedBar;
         to.BarsRederived = from.BarsRederived;
         to.BarsSkippedBasis = from.BarsSkippedBasis;
