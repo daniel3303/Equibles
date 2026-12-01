@@ -179,13 +179,17 @@ public class DividendTools
         }
         if (_filedDividends == null)
             return true;
-        // A US line's security kind is mostly unset, so its own registration tells common shares apart;
-        // a venue line's kind comes from its regulator's record.
-        string usSymbol;
+        // A US line is judged only when its own 12(b) registration names its symbol as common shares,
+        // whatever kind it carries (most carry none); a venue line only when its regulator's record
+        // gives ordinary shares.
         var kind = listing.Security?.SecurityType ?? EquitySecurityKind.Unknown;
-        if (kind == EquitySecurityKind.OrdinaryShare)
-            usSymbol = null;
-        else if (!venue && kind == EquitySecurityKind.Unknown)
+        string usSymbol = null;
+        if (venue)
+        {
+            if (kind != EquitySecurityKind.OrdinaryShare)
+                return true;
+        }
+        else if (kind is EquitySecurityKind.Unknown or EquitySecurityKind.OrdinaryShare)
             usSymbol = listing.Ticker;
         else
             return true;
