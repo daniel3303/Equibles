@@ -6,7 +6,7 @@ public enum StockSplitSource
 {
     // Declaration order also defines capture precedence: Manual > SecFiling > External > EquiblesApi > ChartFeed.
     // A lower-priority refresh must never undo a corrected action definition.
-    // Read from a price chart's event list (see ChartFeedSourceConversion for its stored name).
+    // Read from a price chart's event list.
     [Display(Name = "Chart feed")]
     ChartFeed,
 

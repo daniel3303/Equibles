@@ -12,22 +12,22 @@ namespace Equibles.IntegrationTests.Migrations;
 
 /// <summary>
 /// The split trigger reads a changed Source as a revised event and clears its price stamp and
-/// share-count verdict. Renaming the stored source must keep both, in either direction, while a
-/// real revision still clears them. Down recreates the previous release's state (legacy name,
-/// plain trigger) for Up to run against.
+/// share-count verdict. Rewriting the rows still stored under the legacy name must keep both, and
+/// afterwards the trigger compares the stored text again. Down recreates the previous release's
+/// state (both names compared as one source) for Up to run against.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class StoreChartFeedSourceMigrationTests : ParadeDbMcpTestBase
+public class RetireLegacyChartFeedSourceMigrationTests : ParadeDbMcpTestBase
 {
     private static readonly DateTime Applied = new(2026, 8, 5, 0, 0, 0, DateTimeKind.Utc);
 
-    public StoreChartFeedSourceMigrationTests(ParadeDbFixture fixture)
+    public RetireLegacyChartFeedSourceMigrationTests(ParadeDbFixture fixture)
         : base(fixture) { }
 
     [Fact]
-    public async Task RenamingTheStoredSource_KeepsTheSplitStampAndVerdict()
+    public async Task RewritingLegacyRows_KeepsTheSplitStampAndVerdict()
     {
-        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "CFRN");
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "CFRT");
         // The listing trigger checks a dividend's currency against its listing's.
         issuer.Presentation.Listing.TradingCurrency = "USD";
         DbContext.Add(issuer);
@@ -37,7 +37,7 @@ public class StoreChartFeedSourceMigrationTests : ParadeDbMcpTestBase
         {
             EquityIssuerId = issuer.Id,
             EquityListingId = listingId,
-            PriceSeriesTicker = "CFRN",
+            PriceSeriesTicker = "CFRT",
             EffectiveDate = new DateOnly(2026, 8, 3),
             Numerator = 4m,
             Denominator = 1m,
@@ -58,12 +58,12 @@ public class StoreChartFeedSourceMigrationTests : ParadeDbMcpTestBase
         };
         DbContext.AddRange(split, dividend);
         await DbContext.SaveChangesAsync();
-        var migration = new StoreChartFeedSource();
+        var migration = new RetireLegacyChartFeedSource();
 
         try
         {
             await Run(migration.DownOperations);
-            (await StoredSources(split.Id, dividend.Id)).Should().Be(("Yahoo", "Yahoo"));
+            await StoreLegacyName(split.Id, dividend.Id);
             await AssertKept(split.Id);
         }
         finally
@@ -74,29 +74,39 @@ public class StoreChartFeedSourceMigrationTests : ParadeDbMcpTestBase
         (await StoredSources(split.Id, dividend.Id)).Should().Be(("ChartFeed", "ChartFeed"));
         await AssertKept(split.Id);
 
-        await DbContext.Database.ExecuteSqlRawAsync(
-            "UPDATE \"StockSplit\" SET \"Numerator\" = 5 WHERE \"Id\" = {0}",
-            split.Id
+        await StoreLegacyName(split.Id, dividend.Id);
+        (await Stamps(split.Id)).Should().Be((null, null, null, null));
+    }
+
+    private async Task AssertKept(Guid splitId) =>
+        (await Stamps(splitId))
+            .Should()
+            .Be((Applied, "Confirmed", new DateOnly(2026, 9, 30), Applied));
+
+    // Read raw: this release's model refuses the legacy name, which these rows hold mid-test.
+    private async Task<(
+        DateTime? Applied,
+        string Evidence,
+        DateOnly? EvidenceAsOf,
+        DateTime? EvidenceTime
+    )> Stamps(Guid splitId)
+    {
+        await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT \"PriceAdjustmentAppliedTime\", \"ShareCountEvidence\", \"ShareCountEvidenceAsOf\", "
+                + "\"ShareCountEvidenceTime\" FROM \"StockSplit\" WHERE \"Id\" = @split",
+            connection
         );
-        var revised = await Split(split.Id);
-        revised.PriceAdjustmentAppliedTime.Should().BeNull();
-        revised.ShareCountEvidence.Should().BeNull();
-        revised.ShareCountEvidenceTime.Should().BeNull();
-    }
-
-    private async Task AssertKept(Guid splitId)
-    {
-        var stored = await Split(splitId);
-        stored.PriceAdjustmentAppliedTime.Should().Be(Applied);
-        stored.ShareCountEvidence.Should().Be(StockSplitShareCountEvidence.Confirmed);
-        stored.ShareCountEvidenceAsOf.Should().Be(new DateOnly(2026, 9, 30));
-        stored.ShareCountEvidenceTime.Should().Be(Applied);
-    }
-
-    private async Task<StockSplit> Split(Guid id)
-    {
-        DbContext.ChangeTracker.Clear();
-        return await DbContext.Set<StockSplit>().AsNoTracking().SingleAsync(row => row.Id == id);
+        command.Parameters.AddWithValue("split", splitId);
+        await using var reader = await command.ExecuteReaderAsync();
+        await reader.ReadAsync();
+        return (
+            reader.IsDBNull(0) ? null : reader.GetFieldValue<DateTime>(0),
+            reader.IsDBNull(1) ? null : reader.GetString(1),
+            reader.IsDBNull(2) ? null : reader.GetFieldValue<DateOnly>(2),
+            reader.IsDBNull(3) ? null : reader.GetFieldValue<DateTime>(3)
+        );
     }
 
     private async Task Run(IReadOnlyList<MigrationOperation> operations)
@@ -105,7 +115,18 @@ public class StoreChartFeedSourceMigrationTests : ParadeDbMcpTestBase
             await DbContext.Database.ExecuteSqlRawAsync(command.CommandText);
     }
 
-    // The raw text, which the converter would map back to the same member under either name.
+    private async Task StoreLegacyName(Guid splitId, Guid dividendId)
+    {
+        await DbContext.Database.ExecuteSqlRawAsync(
+            "UPDATE \"StockSplit\" SET \"Source\" = 'Yahoo' WHERE \"Id\" = {0}",
+            splitId
+        );
+        await DbContext.Database.ExecuteSqlRawAsync(
+            "UPDATE \"CashDividend\" SET \"Source\" = 'Yahoo' WHERE \"Id\" = {0}",
+            dividendId
+        );
+    }
+
     private async Task<(string Split, string Dividend)> StoredSources(Guid splitId, Guid dividendId)
     {
         await using var connection = new NpgsqlConnection(Fixture.ConnectionString);
