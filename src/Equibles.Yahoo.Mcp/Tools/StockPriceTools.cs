@@ -641,14 +641,15 @@ public class StockPriceTools
     )]
     [Description(
         "Technical indicators for one stock or ETF, several per call, in one table by date, newest first. "
-            + "Pass ids with optional parameters in parentheses, positional or named: "
-            + "trend sma(50), ema, wma, hma, vwma, dema, tema, trima, kama, t3, macd(12,26,9), ppo, apo, adx, aroon, ichimoku, psar, supertrend; "
-            + "momentum rsi(14), stoch, stochrsi, willr, cci, mom, roc, ao, uo, bbp, trix, cmo, dpo, coppock, kst, crsi, bop; "
-            + "volatility bbands(20,2), keltner, donchian, atr, natr, tr, stddev; volume obv, adl, cho, mfi, cmf, rvol. "
-            + "Omitted parameters take their defaults; ListTechnicalIndicators gives each id's parameters, bounds and columns. "
-            + "At most 10 indicators and 16 columns a call. Each indicator warms up on history before startDate, so its first "
-            + "rows are complete and a value never depends on the other indicators; running totals (obv, adl) start on the "
-            + "range's first day. A value whose look-back crosses a stock split is left out. maxResults=1 gives the latest values."
+            + "Pass ids with optional parameters in parentheses, positional or named, such as rsi, sma(50), macd(12,26,9). "
+            + "Trend: sma ema wma hma vwma dema tema trima kama t3 smma mcginley linreg macd ppo apo adx aroon vortex "
+            + "ichimoku psar supertrend chandelier pivots fibpivots camarilla. Momentum: rsi stoch stochrsi willr cci mom "
+            + "roc ao uo bbp trix cmo dpo coppock kst crsi bop tsi fisher. Volatility: bbands keltner donchian envelopes atr "
+            + "natr tr stddev hv chop mass. Volume: obv adl pvt cho mfi cmf rvol force eom vo. "
+            + "ListTechnicalIndicators gives each id's parameters, bounds and columns. At most 10 indicators and 16 columns "
+            + "a call. Each warms up on history before startDate, so a value never depends on the other indicators; "
+            + "running totals (obv, adl, pvt) start on the range's first day. A value whose look-back crosses a stock "
+            + "split is left out. maxResults=1 gives the latest values."
     )]
     public Task<string> GetTechnicalIndicators(
         [Description(
@@ -848,7 +849,8 @@ public class StockPriceTools
 
     private static string Cell(TechnicalIndicatorOutput output, decimal? value) =>
         value is not { } number ? "—"
-        : output.Unit == TechnicalIndicatorUnit.Shares ? McpFormat.WholeNumber((long)number)
+        // Whole-number columns (share totals, the force index) print with thousands separators.
+        : output.Decimals == 0 ? McpFormat.WholeNumber((long)Math.Round(number))
         : output.Decimals is { } decimals ? McpFormat.Invariant(number, $"F{decimals}")
         : McpFormat.Price(number);
 

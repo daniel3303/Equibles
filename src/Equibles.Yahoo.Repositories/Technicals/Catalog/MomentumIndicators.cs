@@ -493,6 +493,67 @@ internal static class MomentumIndicators
             ReadsBack = _ => 1,
             Compute = (bars, _) => [OscillatorFormulas.BalanceOfPower(bars)],
         },
+        new()
+        {
+            Id = "tsi",
+            Name = "True strength index (TSI)",
+            ShortName = "TSI",
+            Family = TechnicalIndicatorFamily.Momentum,
+            Reading =
+                "The double-smoothed daily change over its double-smoothed size, from -100 to 100; above 0 and the line above its signal read as rising momentum.",
+            Aliases = ["truestrengthindex"],
+            Parameters =
+            [
+                new("longPeriod", "Days in the first EMA.", 25, 2, 100),
+                new("shortPeriod", "Days in the second EMA.", 13, 2, 100),
+                new("signalPeriod", "Days in the signal line's EMA.", 13, 2, 100),
+            ],
+            Outputs =
+            [
+                new("line", "Line", TechnicalIndicatorUnit.Ratio, 2, ReferenceLevels: ZeroLine),
+                new("signal", "Signal", TechnicalIndicatorUnit.Ratio, 2),
+            ],
+            WarmupBars = args =>
+                Math.Min(
+                    TechnicalIndicatorCatalog.MaxWarmupBars,
+                    (Whole(args[0]) + Whole(args[1])) * 10 + Whole(args[2]) * 5
+                ),
+            ReadsBack = _ => null,
+            Compute = (bars, args) =>
+                PriceOscillatorFormulas.Tsi(
+                    bars.Closes,
+                    Whole(args[0]),
+                    Whole(args[1]),
+                    Whole(args[2])
+                ),
+        },
+        new()
+        {
+            Id = "fisher",
+            Name = "Fisher transform",
+            ShortName = "Fisher",
+            Family = TechnicalIndicatorFamily.Momentum,
+            Reading =
+                "Where the day's midpoint sits in its recent range, stretched so turns stand out; extremes beyond ±1.5 and the line crossing its trigger read as turning points.",
+            Aliases = ["fishertransform", "ehlersfisher"],
+            Parameters = [Period(9, 200)],
+            Outputs =
+            [
+                new(
+                    "fisher",
+                    "Fisher",
+                    TechnicalIndicatorUnit.Ratio,
+                    4,
+                    ReferenceLevels: [1.5m, -1.5m]
+                ),
+                new("trigger", "Trigger", TechnicalIndicatorUnit.Ratio, 4),
+            ],
+            // Recursive: each day keeps 0.67 and half of the day before, so sixty days after the window leave the
+            // start's weight below a billionth.
+            WarmupBars = args => Whole(args[0]) + 60,
+            ReadsBack = _ => null,
+            Compute = (bars, args) => OscillatorFormulas.Fisher(bars, Whole(args[0])),
+        },
     ];
 
     private static int DpoReadsBack(IReadOnlyList<decimal> args) =>

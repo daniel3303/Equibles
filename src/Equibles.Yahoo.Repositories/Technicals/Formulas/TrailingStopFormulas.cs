@@ -115,4 +115,25 @@ internal static class TrailingStopFormulas
         }
         return SeriesMath.Rounded(result);
     }
+
+    // Chandelier exits: the period's highest high less `multiplier` ATRs for a long position, its lowest low plus as
+    // many for a short one, with the atr indicator's ATR before its rounding, which the multiplier would magnify.
+    public static IReadOnlyList<IReadOnlyList<decimal?>> Chandelier(
+        TechnicalIndicatorInput bars,
+        int period,
+        decimal multiplier
+    )
+    {
+        var atr = SeriesMath.Atr(bars, period);
+        var longStop = SeriesMath.Nulls(bars.Closes.Count);
+        var shortStop = SeriesMath.Nulls(bars.Closes.Count);
+        for (var i = period - 1; i < bars.Closes.Count; i++)
+        {
+            if (atr[i] is not { } range)
+                continue;
+            longStop[i] = SeriesMath.Highest(bars.Highs, i, period) - multiplier * range;
+            shortStop[i] = SeriesMath.Lowest(bars.Lows, i, period) + multiplier * range;
+        }
+        return [SeriesMath.Rounded(longStop), SeriesMath.Rounded(shortStop)];
+    }
 }
