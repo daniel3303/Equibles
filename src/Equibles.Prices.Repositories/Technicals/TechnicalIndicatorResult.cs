@@ -10,4 +10,9 @@ public sealed record TechnicalIndicatorResult(
     int SliceStart,
     int ReadsBack,
     bool SplitCut
-);
+)
+{
+    // Per output, how many more decimals the values carry than the catalogue prints: a series computed scaled up (a
+    // coin priced below a cent) is divided back, so its price columns hold that many more digits. Zero for a stock.
+    public IReadOnlyList<int> ExtraDecimals { get; init; } = [];
+}
