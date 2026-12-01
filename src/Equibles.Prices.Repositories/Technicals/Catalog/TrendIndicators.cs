@@ -80,6 +80,7 @@ internal static class TrendIndicators
             Reading =
                 "The average close weighted by each day's volume; above the SMA when heavy days closed higher.",
             Aliases = ["volumeweightedmovingaverage"],
+            UsesVolume = true,
             Parameters = [Period(20, 400)],
             Outputs = [new("value", "VWMA", TechnicalIndicatorUnit.Price, null, Overlay: true)],
             WarmupBars = args => Whole(args[0]) - 1,
