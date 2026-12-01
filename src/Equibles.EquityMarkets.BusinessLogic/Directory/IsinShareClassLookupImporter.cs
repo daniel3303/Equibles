@@ -2,6 +2,7 @@ using System.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Identity;
 using Equibles.Integrations.OpenFigi;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,10 +11,11 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 /// <summary>
-/// Records OpenFIGI's answer for the listed ISINs of issuers that hold no CIK: the US line of the same
-/// share and whether it is quoted over the counter. A foreign share's US over-the-counter line carries
-/// no ISIN in the SEC directory, so this answer is the only identifier linking the two. It is stored as
-/// source evidence for duplicate-issuer review and never joins anything itself.
+/// Records OpenFIGI's answer for listed ISINs: the US line of the same share and whether it is quoted over
+/// the counter. A foreign share's US over-the-counter line carries no ISIN in the SEC directory, so this
+/// answer is the only identifier linking the two. Its own pass asks about the listed ISINs of issuers that
+/// hold no CIK or hold a US line without an ISIN; a caller may also ask about ISINs no security holds yet,
+/// such as those funds state. It is stored as source evidence and never joins anything itself.
 /// </summary>
 [Service]
 public partial class IsinShareClassLookupImporter(
@@ -40,6 +42,41 @@ public partial class IsinShareClassLookupImporter(
                 .ServiceProvider.GetRequiredService<IsinShareClassLookupRepository>()
                 .GetDue(DateTime.UtcNow, BatchSize, cancellationToken);
         }
+        var found = await Ask(due, cancellationToken);
+        LogBatch(logger, due.Count, found);
+        return due.Count;
+    }
+
+    /// <summary>
+    /// Looks up the named ISINs that are due: never asked, or answered longer ago than the refresh. An ISIN
+    /// whose check digit fails is never asked. Returns how many were asked.
+    /// </summary>
+    public async Task<int> LookUp(
+        IReadOnlyCollection<string> isins,
+        CancellationToken cancellationToken
+    )
+    {
+        var valid = isins
+            .Where(InternationalSecurityIdentifiers.IsValidIsin)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        List<string> answered;
+        await using (var scope = scopeFactory.CreateAsyncScope())
+        {
+            answered = await scope
+                .ServiceProvider.GetRequiredService<IsinShareClassLookupRepository>()
+                .GetAnswered(valid, DateTime.UtcNow)
+                .ToListAsync(cancellationToken);
+        }
+        var due = valid.Except(answered, StringComparer.Ordinal).ToList();
+        var found = await Ask(due, cancellationToken);
+        LogBatch(logger, due.Count, found);
+        return due.Count;
+    }
+
+    // Asks OpenFIGI about each ISIN and stores its answer; returns how many state a US line.
+    private async Task<int> Ask(List<string> due, CancellationToken cancellationToken)
+    {
         var found = 0;
         foreach (var isins in due.Chunk(IsinsPerRequest))
         {
@@ -94,8 +131,7 @@ public partial class IsinShareClassLookupImporter(
                     found++;
             }
         }
-        LogBatch(logger, due.Count, found);
-        return due.Count;
+        return found;
     }
 
     private async Task Store(

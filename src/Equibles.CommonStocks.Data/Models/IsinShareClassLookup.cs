@@ -3,8 +3,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.CommonStocks.Data.Models;
 
-// OpenFIGI's answer for one listed ISIN: the US line of that same share, and whether it is quoted over the
-// counter. It is merge evidence only and never joins a security or an issuer.
+// OpenFIGI's answer for one ISIN: the US line of that same share, and whether it is quoted over the counter.
+// It is evidence only: the lookup never writes a security or an issuer.
 [Index(nameof(NextAttemptAt))]
 public class IsinShareClassLookup
 {

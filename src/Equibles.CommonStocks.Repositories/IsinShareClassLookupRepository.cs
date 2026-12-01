@@ -8,16 +8,25 @@ public class IsinShareClassLookupRepository(EquiblesFinancialDbContext dbContext
     : BaseRepository<IsinShareClassLookup>(dbContext)
 {
     /// <summary>
-    /// ISINs of actively listed securities whose issuer holds no CIK, never asked or due again; the
-    /// longest-waiting first. Only such an issuer can be the venue half of a company that also trades
-    /// in the US under an SEC registration.
+    /// ISINs of actively listed securities, never asked or due again, the longest-waiting first, whose
+    /// issuer holds no CIK (only such an issuer can be the venue half of a company that also trades in
+    /// the US under an SEC registration) or holds an active US line on a security without an ISIN (the
+    /// same share's US line, split from it).
     /// </summary>
     public Task<List<string>> GetDue(DateTime now, int take, CancellationToken cancellationToken) =>
         DbContext
             .Set<EquitySecurity>()
             .Where(security =>
                 security.Isin != null
-                && security.Issuer.Cik == null
+                && (
+                    security.Issuer.Cik == null
+                    || security.Issuer.Securities.Any(other =>
+                        other.Isin == null
+                        && other.Listings.Any(listing =>
+                            listing.Active && listing.MarketCountryCode == "US"
+                        )
+                    )
+                )
                 && security.Listings.Any(listing => listing.Active)
             )
             .Select(security => security.Isin)
@@ -33,6 +42,12 @@ public class IsinShareClassLookupRepository(EquiblesFinancialDbContext dbContext
             .ThenBy(isin => isin)
             .Take(take)
             .ToListAsync(cancellationToken);
+
+    /// <summary>The named ISINs whose answer is not due again yet.</summary>
+    public IQueryable<string> GetAnswered(IReadOnlyCollection<string> isins, DateTime now) =>
+        GetAll()
+            .Where(row => isins.Contains(row.Isin) && row.NextAttemptAt > now)
+            .Select(row => row.Isin);
 
     public IQueryable<IsinShareClassLookup> GetByIsins(IEnumerable<string> isins) =>
         GetAll().Where(row => isins.Contains(row.Isin));
