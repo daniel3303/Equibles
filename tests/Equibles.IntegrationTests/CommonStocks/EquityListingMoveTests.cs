@@ -34,7 +34,7 @@ public class EquityListingMoveTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             Currency = "USD",
             ExDate = new DateOnly(2025, 4, 17),
             AmountPerShare = 0.5m,
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
             CreationTime = new DateTime(2025, 4, 18, 0, 0, 0, DateTimeKind.Utc),
         };
         var split = new StockSplit
@@ -45,7 +45,7 @@ public class EquityListingMoveTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             EffectiveDate = new DateOnly(2024, 1, 2),
             Numerator = 2,
             Denominator = 1,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
             CreationTime = new DateTime(2024, 1, 3, 0, 0, 0, DateTimeKind.Utc),
         };
         DbContext.AddRange(dividend, split);
