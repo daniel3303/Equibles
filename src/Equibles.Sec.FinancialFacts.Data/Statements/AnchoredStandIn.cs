@@ -8,7 +8,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// anchors under <see cref="WiderIfrsTag"/> and over <see cref="NarrowerIfrsTag"/> (ESMA wider-narrower anchors,
 /// <see cref="FinancialConceptAnchor"/>), and, when <see cref="CombinedIfrsTag"/> is set, the alias's IFRS line that
 /// states the wider measure. Stored facts stay as filed: a stand-in is a copy carrying <see cref="ConceptId"/>, and
-/// every surface marks it and says <see cref="Note"/>. <see cref="AnchoredStandIns"/> lists the definitions.
+/// every surface marks it and says <see cref="Note"/>. A definition without anchor tags reads none: its figures come
+/// only from what a host's own source states (<see cref="FromStated"/>). <see cref="AnchoredStandIns"/> lists the
+/// definitions.
 /// </summary>
 /// <param name="Alias">The alias the stand-in fills.</param>
 /// <param name="ConceptId">The id every stand-in carries; no stored concept has it.</param>
@@ -45,6 +47,9 @@ public sealed record AnchoredStandIn(
     /// <summary>True for a figure this definition stands in with.</summary>
     public bool IsStandIn(FinancialFact fact) => fact.FinancialConceptId == ConceptId;
 
+    /// <summary>True when the company's anchored lines give stand-ins; false when a host's source alone does.</summary>
+    public bool ReadsAnchors => WiderIfrsTag != null && NarrowerIfrsTag != null;
+
     /// <summary>
     /// The stand-ins a company's anchored lines give: <paramref name="anchored"/> holds each line's consolidated facts
     /// from the report that anchors it. One figure per report and exact period, and a period whose lines state
@@ -54,6 +59,20 @@ public sealed record AnchoredStandIn(
         anchored
             .Where(IsConsolidated)
             .GroupBy(f => (f.DocumentId, f.PeriodStart, f.PeriodEnd, f.Unit))
+            .Where(g => g.Select(ValueOf).Distinct().Count() == 1)
+            .Select(g => Copy(g.OrderByDescending(f => f.FiledDate).First()))
+            .Where(f => f.Value > 0m)
+            .ToList();
+
+    /// <summary>
+    /// The stand-ins a host's own source states: consolidated figures of the definition's period type, each carrying
+    /// its fiscal year and period. One figure per issuer and exact period, and a period stated with different figures
+    /// gives none.
+    /// </summary>
+    public List<FinancialFact> FromStated(IReadOnlyCollection<FinancialFact> stated) =>
+        stated
+            .Where(IsConsolidated)
+            .GroupBy(f => (f.EquityIssuerId, f.PeriodStart, f.PeriodEnd, f.Unit))
             .Where(g => g.Select(ValueOf).Distinct().Count() == 1)
             .Select(g => Copy(g.OrderByDescending(f => f.FiledDate).First()))
             .Where(f => f.Value > 0m)

@@ -320,4 +320,57 @@ public class AnchoredStandInTests
 
         facts.Should().ContainSingle().Which.Value.Should().Be(80_000_000m);
     }
+
+    // Share counts a host states for a definition that reads no anchors. Schneider Electric's 2025-12-31 notice:
+    // 577,122,512 shares issued less 14,899,626 votes that cannot be cast. The other issuer's count is made up.
+    private static readonly AnchoredStandIn Shares = AnchoredStandIns.SharesOutstanding;
+
+    private static FinancialFact Notice(Guid issuer, decimal shares, DateOnly filed)
+    {
+        var notice = YearEnd(Guid.Empty, 2025, 0m);
+        notice.EquityIssuerId = issuer;
+        notice.DocumentId = null;
+        notice.Unit = "shares";
+        notice.Value = shares;
+        notice.FiledDate = filed;
+        return notice;
+    }
+
+    [Fact]
+    public void FromStated_TwoIssuersOnOneDate_ReadOneStandInEach()
+    {
+        var schneider = Guid.NewGuid();
+
+        var standIns = Shares.FromStated([
+            Notice(Issuer, 262_096_701m, new DateOnly(2026, 1, 12)),
+            Notice(schneider, 562_222_886m, new DateOnly(2026, 2, 27)),
+            Notice(schneider, 562_222_886m, new DateOnly(2026, 2, 27)),
+        ]);
+
+        standIns
+            .Select(f => (f.EquityIssuerId, f.Value, Shares.IsStandIn(f)))
+            .Should()
+            .BeEquivalentTo([(Issuer, 262_096_701m, true), (schneider, 562_222_886m, true)]);
+    }
+
+    [Fact]
+    public void FromStated_TwoCountsForOneIssuerAndDate_GiveNone()
+    {
+        var standIns = Shares.FromStated([
+            Notice(Issuer, 262_096_701m, new DateOnly(2026, 1, 12)),
+            Notice(Issuer, 262_100_000m, new DateOnly(2026, 1, 20)),
+        ]);
+
+        standIns.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void FromStated_ACountOfAnotherPeriodType_GivesNone()
+    {
+        var flow = Notice(Issuer, 262_096_701m, new DateOnly(2026, 1, 12));
+        flow.PeriodType = FactPeriodType.Duration;
+        flow.PeriodStart = new DateOnly(2025, 1, 1);
+
+        Shares.FromStated([flow]).Should().BeEmpty();
+    }
 }
