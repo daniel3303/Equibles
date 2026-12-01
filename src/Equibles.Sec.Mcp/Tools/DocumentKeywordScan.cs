@@ -1,4 +1,5 @@
 using System.Text;
+using Equibles.Core.Contracts;
 using Equibles.Mcp.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.BusinessLogic.Search;
@@ -48,6 +49,8 @@ internal static class DocumentKeywordScan
 
         if (allMatches.Count == 0)
         {
+            AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
+            AnswerOutcome.MarkQuery(keyword);
             return $"No matches found for \"{keyword}\" in {DocumentTextFormat.Header(document)}.";
         }
 
@@ -86,15 +89,25 @@ internal static class DocumentKeywordScan
         Guid documentId
     )
     {
+        // Every caller answers with the error as it stands, so the empty-answer mark is set here once.
         var document = await documentRepository.GetWithContent(documentId);
         if (document == null)
+        {
+            AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
             return (null, null, $"Document {documentId} not found.");
+        }
         if (document.Content == null)
+        {
+            AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
             return (null, null, $"Document {documentId} has no content.");
+        }
 
         var bytes = await fileManager.GetContent(document.Content);
         if (bytes == null)
+        {
+            AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
             return (null, null, $"Document {documentId} has no content.");
+        }
 
         var text = Encoding.UTF8.GetString(bytes);
         return (document, text.Split('\n'), null);
