@@ -10,8 +10,9 @@ public class IsinShareClassLookupRepository(EquiblesFinancialDbContext dbContext
     /// <summary>
     /// ISINs of actively listed securities, never asked or due again, the longest-waiting first, whose
     /// issuer holds no CIK (only such an issuer can be the venue half of a company that also trades in
-    /// the US under an SEC registration) or holds an active US line on a security without an ISIN (the
-    /// same share's US line, split from it).
+    /// the US under an SEC registration), or whose security trades outside the US while its issuer holds
+    /// an active US line on a security without an ISIN (the same share's US line, split from it). A US
+    /// share's ISIN beside the issuer's other US lines, such as its preferreds, is never one.
     /// </summary>
     public Task<List<string>> GetDue(DateTime now, int take, CancellationToken cancellationToken) =>
         DbContext
@@ -20,12 +21,15 @@ public class IsinShareClassLookupRepository(EquiblesFinancialDbContext dbContext
                 security.Isin != null
                 && (
                     security.Issuer.Cik == null
-                    || security.Issuer.Securities.Any(other =>
-                        other.Isin == null
-                        && other.Listings.Any(listing =>
-                            listing.Active && listing.MarketCountryCode == "US"
-                        )
+                    || security.Listings.Any(listing =>
+                        listing.Active && listing.MarketCountryCode != "US"
                     )
+                        && security.Issuer.Securities.Any(other =>
+                            other.Isin == null
+                            && other.Listings.Any(listing =>
+                                listing.Active && listing.MarketCountryCode == "US"
+                            )
+                        )
                 )
                 && security.Listings.Any(listing => listing.Active)
             )

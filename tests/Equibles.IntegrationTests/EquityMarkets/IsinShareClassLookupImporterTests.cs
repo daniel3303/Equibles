@@ -141,7 +141,8 @@ public class IsinShareClassLookupImporterTests(ParadeDbFixture fixture)
     }
 
     // An issuer holding a CIK is asked about only once it also holds a US line on a security without an ISIN: the
-    // same share's US line, split from it.
+    // same share's US line, split from it. Only a share trading outside the US can be that home; a US share beside
+    // the issuer's other US lines never is.
     [Fact]
     public async Task AsksAboutTheShareOfAnSecIssuerWhoseUsLineHoldsNoIsin()
     {
@@ -149,8 +150,25 @@ public class IsinShareClassLookupImporterTests(ParadeDbFixture fixture)
         await SeedListing(services);
         var issuer = await DbContext.Set<EquityIssuer>().SingleAsync();
         issuer.Cik = "0001378580";
+        DbContext.Add(
+            new EquitySecurity
+            {
+                EquityIssuerId = issuer.Id,
+                Isin = "US0378331005",
+                Listings =
+                [
+                    new EquityListing
+                    {
+                        Ticker = "AAPL",
+                        MarketCountryCode = "US",
+                        Active = true,
+                    },
+                ],
+            }
+        );
         await DbContext.SaveChangesAsync();
-        var importer = Importer(services, new Reply(HttpStatusCode.OK, Answer));
+        var reply = new Reply(HttpStatusCode.OK, Answer);
+        var importer = Importer(services, reply);
 
         (await importer.Refresh(CancellationToken.None)).Should().Be(0);
 
@@ -172,6 +190,7 @@ public class IsinShareClassLookupImporterTests(ParadeDbFixture fixture)
         await DbContext.SaveChangesAsync();
 
         (await importer.Refresh(CancellationToken.None)).Should().Be(1);
+        reply.Bodies.Should().ContainSingle().Which.Should().Contain(Isin);
     }
 
     private sealed class Reply(HttpStatusCode status, string body) : HttpMessageHandler
