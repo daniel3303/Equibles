@@ -18,6 +18,17 @@ public sealed class HistoricalFiscalCalendar(
 {
     public bool RequiresHistoricalEvidence { get; } = requiresHistoricalEvidence;
 
+    // After a calendar change, the newest annual span that already ends on the current calendar shows the change is
+    // done, so a period starting after it follows that calendar. A fund that files only N-CSR, N-CSRS and prospectuses
+    // states no year end anywhere else, and its every later fact was refused (Ellington Credit's NAV per share after
+    // its March 2025 annual report).
+    private readonly DateOnly? adoptedAfter = AdoptedAfter(
+        annualPeriods,
+        currentMonth,
+        currentDay,
+        requiresHistoricalEvidence
+    );
+
     public bool HasEvidence(DateOnly start, DateOnly end) =>
         annualPeriods.Any(period => start >= period.Start && end <= period.End)
         || reportedYearEnds.Any(observation => Applies(observation, start, end));
@@ -36,8 +47,40 @@ public sealed class HistoricalFiscalCalendar(
             .Select(p => (p.Month, p.Day))
             .Distinct()
             .Count();
-        return calendars > 1 || (RequiresHistoricalEvidence && calendars == 0);
+        return calendars > 1
+            || (RequiresHistoricalEvidence && calendars == 0 && !FollowsAdoptedCalendar(start));
     }
+
+    /// <summary>Whether an annual span ends on the given year end, within 14 days for 52/53-week years.</summary>
+    public static bool EndsOnCalendar(DateOnly annualEnd, int? month, int? day)
+    {
+        if (month is not { } m || day is not { } d || m is < 1 or > 12 || d is < 1 or > 31)
+            return false;
+        return new[] { annualEnd.Year - 1, annualEnd.Year, annualEnd.Year + 1 }
+            .Where(year => year is >= 1 and <= 9999)
+            .Any(year =>
+                Math.Abs(
+                    new DateOnly(year, m, Math.Min(d, DateTime.DaysInMonth(year, m))).DayNumber
+                        - annualEnd.DayNumber
+                ) <= 14
+            );
+    }
+
+    private static DateOnly? AdoptedAfter(
+        IReadOnlyCollection<(DateOnly Start, DateOnly End)> annualPeriods,
+        int? month,
+        int? day,
+        bool requiresHistoricalEvidence
+    )
+    {
+        if (!requiresHistoricalEvidence || annualPeriods.Count == 0)
+            return null;
+        var newest = annualPeriods.Max(period => period.End);
+        return EndsOnCalendar(newest, month, day) ? newest : null;
+    }
+
+    private bool FollowsAdoptedCalendar(DateOnly start) =>
+        adoptedAfter is { } after && start > after;
 
     public string Fingerprint { get; } =
         Convert.ToHexString(
@@ -51,6 +94,22 @@ public sealed class HistoricalFiscalCalendar(
                                 $"{currentMonth}:{currentDay}:{requiresHistoricalEvidence}"
                             ),
                         }
+                            // A calendar adopted after the newest annual span places facts that were refused, so
+                            // it re-arms their import.
+                            .Concat(
+                                AdoptedAfter(
+                                    annualPeriods,
+                                    currentMonth,
+                                    currentDay,
+                                    requiresHistoricalEvidence
+                                )
+                                    is { } adopted
+                                    ?
+                                    [
+                                        $"C:{adopted.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}",
+                                    ]
+                                    : Array.Empty<string>()
+                            )
                             .Concat(
                                 annualPeriods
                                     .Distinct()
@@ -104,7 +163,11 @@ public sealed class HistoricalFiscalCalendar(
             .ToArray();
         if (sourceCalendars.Length > 1)
             return null;
-        if (sourceCalendars.Length == 0 && RequiresHistoricalEvidence)
+        if (
+            sourceCalendars.Length == 0
+            && RequiresHistoricalEvidence
+            && !FollowsAdoptedCalendar(start)
+        )
             return null;
         var (month, day) =
             sourceCalendars.Length == 1

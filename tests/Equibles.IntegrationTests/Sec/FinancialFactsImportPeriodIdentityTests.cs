@@ -272,6 +272,164 @@ public class FinancialFactsImportPeriodIdentityTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Import_FundAfterCalendarChange_PlacesLaterFactsOnTheCalendarItsNCsrYearCloses()
+    {
+        // Ellington Credit (2026-12-01): December 10-Ks, a March transition 10-K, then a fund filing N-CSR for its
+        // April-March year; its September NAV per share came only in a 424B3 and was refused for want of a calendar.
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "EARN",
+            Name: "Ellington Credit",
+            Cik: "0001560672",
+            FiscalYearEndMonth: 3,
+            FiscalYearEndDay: 31
+        );
+        Equibles.Media.Data.Models.File File() =>
+            new()
+            {
+                Name = "filing",
+                Extension = "txt",
+                ContentType = "text/plain",
+            };
+        Document Report(DocumentType type, DateOnly end, string accession) =>
+            new()
+            {
+                EquityIssuerId = stock.Id,
+                Content = File(),
+                DocumentType = type,
+                ReportingForDate = end,
+                ReportingDate = end.AddDays(60),
+                AccessionNumber = accession,
+            };
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.Add(stock);
+            seed.AddRange(
+                Report(DocumentType.TenK, new DateOnly(2024, 12, 31), "0001628280-25-008291"),
+                Report(DocumentType.TenK, new DateOnly(2025, 3, 31), "0001628280-25-026001"),
+                Report(DocumentType.NCsr, new DateOnly(2026, 3, 31), "0001628280-26-039063")
+            );
+            await seed.SaveChangesAsync(CancellationToken.None);
+        }
+        CompanyFactValue Value(
+            DateOnly? start,
+            DateOnly end,
+            decimal value,
+            string form,
+            string accession,
+            DateOnly filed
+        ) =>
+            new()
+            {
+                Start = start,
+                End = end,
+                Val = value,
+                Form = form,
+                Filed = filed,
+                Accn = accession,
+            };
+        var response = new CompanyFactsResponse
+        {
+            Cik = 1560672,
+            EntityName = stock.Name,
+            Facts = new()
+            {
+                ["us-gaap"] = new()
+                {
+                    ["InvestmentIncomeInterest"] = new()
+                    {
+                        Label = "Interest income",
+                        Units = new()
+                        {
+                            ["USD"] =
+                            [
+                                Value(
+                                    new(2024, 1, 1),
+                                    new(2024, 12, 31),
+                                    100m,
+                                    "10-K",
+                                    "0001628280-25-008291",
+                                    new(2025, 3, 10)
+                                ),
+                                Value(
+                                    new(2025, 4, 1),
+                                    new(2026, 3, 31),
+                                    120m,
+                                    "N-CSR",
+                                    "0001628280-26-039063",
+                                    new(2026, 5, 29)
+                                ),
+                            ],
+                        },
+                    },
+                    ["NetAssetValuePerShare"] = new()
+                    {
+                        Label = "Net asset value per share",
+                        Units = new()
+                        {
+                            ["USD/shares"] =
+                            [
+                                Value(
+                                    null,
+                                    new(2026, 3, 31),
+                                    4.09m,
+                                    "N-CSR",
+                                    "0001628280-26-039063",
+                                    new(2026, 5, 29)
+                                ),
+                                Value(
+                                    null,
+                                    new(2026, 9, 30),
+                                    4.04m,
+                                    "424B3",
+                                    "0001628280-26-067117",
+                                    new(2026, 10, 26)
+                                ),
+                            ],
+                        },
+                    },
+                },
+            },
+        };
+        var client = Substitute.For<ISecEdgarClient>();
+        client.GetCompanyFacts(stock.Cik).Returns(response);
+        var scopes = CreateScopeFactory();
+        var reader = new FiscalCalendarEvidenceReader(
+            scopes,
+            Substitute.For<Equibles.Media.BusinessLogic.IFileManager>(),
+            new Equibles.Sec.FinancialFacts.BusinessLogic.Parsers.InlineXbrlParser()
+        );
+        var sut = new FinancialFactsImportService(
+            scopes,
+            client,
+            Substitute.For<ILogger<FinancialFactsImportService>>(),
+            Substitute.For<ErrorReporter>(
+                Substitute.For<IServiceScopeFactory>(),
+                Substitute.For<ILogger<ErrorReporter>>()
+            ),
+            reader
+        );
+
+        await sut.Import(stock, CancellationToken.None);
+
+        await using var verify = _fixture.CreateDbContext();
+        var september = await verify
+            .Set<FinancialFact>()
+            .SingleAsync(f =>
+                f.EquityIssuerId == stock.Id && f.PeriodEnd == new DateOnly(2026, 9, 30)
+            );
+        september.Value.Should().Be(4.04m);
+        september.FiscalYear.Should().Be(2027);
+        september.FiscalPeriod.Should().Be(SecFiscalPeriod.Q2);
+        (
+            await verify
+                .Set<FinancialFactsSyncStatus>()
+                .SingleAsync(s => s.EquityIssuerId == stock.Id)
+        )
+            .LastFiledDateSeen.Should()
+            .Be(new DateOnly(2026, 10, 26));
+    }
+
+    [Fact]
     public async Task Import_TenKWithThreeComparableYears_DerivesFiscalYearFromPeriodEndPerCompanyFYE()
     {
         // Apple's FYE is Sept 28 (52/53-week filer, so actual end dates
