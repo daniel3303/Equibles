@@ -288,14 +288,20 @@ internal static class VolatilityIndicators
             ShortName = "HV",
             Family = TechnicalIndicatorFamily.Volatility,
             Reading =
-                "The annualised standard deviation of daily log returns over the period, in percent; compare it with implied volatility or its own history.",
+                "The annualised standard deviation of daily log returns over the period, in percent (252 sessions a year for stocks, 365 for a market that trades every day); compare it with implied volatility or its own history.",
             Aliases = ["historicalvolatility", "realizedvolatility", "realisedvolatility", "hvol"],
             Parameters = [Period(20, 400)],
             Outputs = [new("value", "HV", TechnicalIndicatorUnit.Ratio, 2)],
             WarmupBars = args => Whole(args[0]),
             ReadsBack = args => Whole(args[0]) + 1,
             Compute = (bars, args) =>
-                [VolatilityFormulas.HistoricalVolatility(bars.Closes, Whole(args[0]))],
+                [
+                    VolatilityFormulas.HistoricalVolatility(
+                        bars.Closes,
+                        Whole(args[0]),
+                        bars.SessionsPerYear
+                    ),
+                ],
         },
         new()
         {
