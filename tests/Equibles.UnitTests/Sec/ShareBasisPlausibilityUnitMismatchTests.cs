@@ -15,7 +15,7 @@ public class ShareBasisPlausibilityUnitMismatchTests
     [Fact]
     public void IsUnitMismatch_OrdinarySharesAgainstAdsCount_Fires()
     {
-        // AKTX's shape: the 10-Q cover page counts 91.57B ordinary shares while Yahoo's base is
+        // AKTX's shape: the 10-Q cover page counts 91.57B ordinary shares while the price feed's base is
         // the ~2.5M listed ADSs (80,000 ordinary per ADS) — a ~37,000x disagreement.
         ShareBasisPlausibility.IsUnitMismatch(91_567_009_533L, 2_477_000L).Should().BeTrue();
     }
@@ -31,7 +31,7 @@ public class ShareBasisPlausibilityUnitMismatchTests
     [Fact]
     public void IsUnitMismatch_ReverseSplitLag_DoesNotFire()
     {
-        // COPR's shape (#3575): Yahoo lags a 1-for-20 reverse split, so its base is 20x the
+        // COPR's shape (#3575): The price feed lags a 1-for-20 reverse split, so its base is 20x the
         // EDGAR count. EDGAR is RIGHT here — the rescale must proceed, the guard must stay out.
         ShareBasisPlausibility.IsUnitMismatch(5_000_000L, 100_000_000L).Should().BeFalse();
     }
@@ -39,7 +39,7 @@ public class ShareBasisPlausibilityUnitMismatchTests
     [Fact]
     public void IsUnitMismatch_MultiClassQuotedClassBase_DoesNotFire()
     {
-        // GOOGL's shape: EDGAR's entity total vs Yahoo's quoted-class count differ ~2x. Same
+        // GOOGL's shape: EDGAR's entity total vs the price feed's quoted-class count differ ~2x. Same
         // unit, different scopes — the rescale handles this; the guard must not interfere.
         ShareBasisPlausibility.IsUnitMismatch(12_116_000_000L, 5_826_000_000L).Should().BeFalse();
     }

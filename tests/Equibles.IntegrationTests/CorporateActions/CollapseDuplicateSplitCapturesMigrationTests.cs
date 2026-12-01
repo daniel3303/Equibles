@@ -61,14 +61,14 @@ public class CollapseDuplicateSplitCapturesMigrationTests(ParadeDbFixture fixtur
             ["chain2"] = Row(primary, "COLL", new DateOnly(2026, 3, 24)),
             ["chain3"] = Row(primary, "COLL", new DateOnly(2026, 3, 25)),
             // Precedence beats date in both directions.
-            ["yahooEarly"] = Row(primary, "COLL", new DateOnly(2026, 8, 21)),
+            ["feedEarly"] = Row(primary, "COLL", new DateOnly(2026, 8, 21)),
             ["externalLate"] = Row(
                 primary,
                 "COLL",
                 new DateOnly(2026, 8, 24),
                 StockSplitSource.External
             ),
-            ["yahooLate"] = Row(primary, "COLL", new DateOnly(2026, 6, 10)),
+            ["feedLate"] = Row(primary, "COLL", new DateOnly(2026, 6, 10)),
             ["externalEarly"] = Row(
                 primary,
                 "COLL",

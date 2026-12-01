@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Core.AutoWiring;
+using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -190,6 +191,8 @@ public class CashDividendCaptureManager
             )
                 continue;
             var match = existing.SingleOrDefault(d => d.ExDate == dividend.ExDate);
+            if (match == null && IsUndatedCopyOfDeclared(existing, dividend))
+                continue;
             if (match == null)
             {
                 _dividendRepository.Add(
@@ -225,6 +228,7 @@ public class CashDividendCaptureManager
                 if (amountChanged)
                 {
                     match.AmountPerShare = dividend.AmountPerShare;
+                    match.SupersededPriceExDate = null;
                     match.PriceAdjustmentAppliedAmountPerShare = null;
                     match.PriceAdjustmentAppliedTime = null;
                 }
@@ -250,6 +254,21 @@ public class CashDividendCaptureManager
         await transaction.CommitAsync(cancellationToken);
         return changes;
     }
+
+    // A daily payer can declare the same amount on adjacent days. Only reconciliation's verified
+    // obsolete ex-date identifies a price-feed copy, including when history arrives out of order.
+    private static bool IsUndatedCopyOfDeclared(
+        IReadOnlyCollection<CashDividend> existing,
+        CapturedDividend dividend
+    ) =>
+        dividend.Source == CashDividendSource.Yahoo
+        && dividend.RecordDate == null
+        && dividend.PaymentDate == null
+        && existing.Any(row =>
+            row.SupersededPriceExDate == dividend.ExDate
+            && row.Currency == dividend.Currency
+            && DividendEvents.IsSameAmount(dividend.AmountPerShare, row.AmountPerShare)
+        );
 
     // A stated record or payment date replaces the stored one from a source that may supersede the row
     // and fills an empty one from any other source; an unstated date never clears a stored one, since a

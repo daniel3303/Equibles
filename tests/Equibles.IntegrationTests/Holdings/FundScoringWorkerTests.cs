@@ -10,9 +10,9 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
@@ -43,7 +43,7 @@ public class FundScoringWorkerTests : IDisposable
             new HoldingsModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),
             new CommonStocksModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
         _fundScoreRepository = new FundScoreRepository(_dbContext);
         _worker = new FundScoringWorker(

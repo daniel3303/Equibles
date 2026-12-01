@@ -172,9 +172,9 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         usWins.Venue.Should().BeNull();
     }
 
-    // B3 states no provider symbol, so the suffix people write for it is read from the caller alone.
+    // B3's ".SA" reaches its venue listings like any other market's suffix.
     [Fact]
-    public async Task CallerSuffix_ReachesAMarketWithoutAProviderSymbol()
+    public async Task SymbolSuffix_ReachesB3VenueListings()
     {
         Venue("PETR4", "BVMF", "BR", "Petrobras");
         await _dbContext.SaveChangesAsync();
@@ -186,7 +186,7 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         (await _repository.ResolveListing("VALE3.SA")).Error.Should().Contain("not found");
     }
 
-    // NSE spells a few companies with an ampersand; the venue symbol and the provider suffix reach it.
+    // NSE spells a few companies with an ampersand; the venue symbol and the market suffix reach it.
     [Fact]
     public async Task AmpersandSpelling_ReachesTheStoredVenueTicker()
     {

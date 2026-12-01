@@ -51,6 +51,7 @@ public class FinancialFactsTools
     private readonly FinancialConceptResolver _conceptResolver;
     private readonly FinancialFactComparisonReader _comparisonReader;
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // The document repository is optional: a host without the filings module has no stored
     // earnings release to point at.
@@ -64,11 +65,13 @@ public class FinancialFactsTools
         DocumentRepository documentRepository = null,
         ReleaseStatementFigureRepository releaseFigureRepository = null,
         INetIncomeFactsReader netIncomeFactsReader = null,
-        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
+        IEnumerable<IStandInFactSource> standInSources = null
     )
     {
         _netIncomeFactsReader = netIncomeFactsReader;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
+        _standInSources = [.. standInSources ?? []];
         _documentRepository = documentRepository;
         _releaseFigureRepository = releaseFigureRepository;
         _financialFactRepository = financialFactRepository;
@@ -84,7 +87,8 @@ public class FinancialFactsTools
             financialFactRepository,
             financialConceptRepository,
             netIncomeFactsReader,
-            financialConceptAnchorRepository
+            financialConceptAnchorRepository,
+            _standInSources
         );
     }
 
@@ -217,7 +221,11 @@ public class FinancialFactsTools
                 // (AnchoredStandIn).
                 if (
                     AnchoredStandIns.For(conceptRefs) is { } anchoredStandIn
-                    && _financialConceptAnchorRepository != null
+                    && AnchoredStandInFacts.CanLoad(
+                        anchoredStandIn,
+                        _financialConceptAnchorRepository,
+                        _standInSources
+                    )
                 )
                 {
                     var history = await AnchoredStandInFacts.Load(
@@ -225,7 +233,8 @@ public class FinancialFactsTools
                         _financialFactRepository,
                         _financialConceptRepository,
                         _financialConceptAnchorRepository,
-                        [stock.Id]
+                        [stock.Id],
+                        sources: _standInSources
                     );
                     (facts, conceptPriority) = history.Fold(facts, conceptPriority);
                 }
@@ -1438,8 +1447,7 @@ public class FinancialFactsTools
     private static FactSplitKind SplitKind(
         FinancialFact fact,
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById
-    ) =>
-        FactSplitBasis.Classify(conceptsById.GetValueOrDefault(fact.FinancialConceptId), fact.Unit);
+    ) => FactSplitBasis.Classify(fact, conceptsById.GetValueOrDefault(fact.FinancialConceptId));
 
     // Accepts an absent bound (null/blank → no bound) but rejects a non-empty
     // value that is not an ISO yyyy-MM-dd date, so a typo can't silently widen

@@ -12,10 +12,10 @@ using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Messaging.Contracts.CommonStocks;
+using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Models;
-using Equibles.Yahoo.Data.Models;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -727,7 +727,7 @@ public class CompanySyncService : ICompanySyncService
             return;
 
         // Ask EDGAR BEFORE taking the directory-write lock: the call can stall for minutes
-        // and every other identity writer (Yahoo quotations, holdings) waits on that lock.
+        // and every other identity writer (price quotations, holdings) waits on that lock.
         var fetchedWebsite = missingWebsite ? await FetchWebsite(secCompany.Cik) : null;
         // A refill that answered nothing for a row already holding null is a no-op; do not
         // take the lock for it.

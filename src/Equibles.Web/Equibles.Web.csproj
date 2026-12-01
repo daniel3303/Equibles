@@ -44,7 +44,7 @@
     <ProjectReference Include="..\Equibles.Plugins\Equibles.Plugins.csproj" />
     <ProjectReference Include="..\Equibles.Search\Equibles.Search.csproj" />
     <ProjectReference Include="..\Equibles.Search.Abstractions\Equibles.Search.Abstractions.csproj" />
-    <ProjectReference Include="..\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj" />
+    <ProjectReference Include="..\Equibles.Prices.Repositories\Equibles.Prices.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.EquiblesApi.BusinessLogic\Equibles.EquiblesApi.BusinessLogic.csproj" />
     <ProjectReference Include="..\Equibles.Cftc.Repositories\Equibles.Cftc.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Cboe.Repositories\Equibles.Cboe.Repositories.csproj" />

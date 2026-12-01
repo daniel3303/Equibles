@@ -17,14 +17,14 @@ using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
 using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.Web.Extensions;
 using Equibles.Web.ViewModels.Stocks;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -56,6 +56,7 @@ public class StockTabService
 
     // Optional: without it, capital expenditures read only the lines the alias names.
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // Data before the configured sync floor is partial — the scrapers only
     // backfill from it — so historical series clamp to it rather than render
@@ -100,10 +101,12 @@ public class StockTabService
         IOptions<WorkerOptions> workerOptions = null,
         MarketActivityShareRestater marketActivityShareRestater = null,
         StockSplitRepository stockSplitRepository = null,
-        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
+        IEnumerable<IStandInFactSource> standInSources = null
     )
     {
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
+        _standInSources = [.. standInSources ?? []];
         _minSyncDate = workerOptions?.Value.MinSyncDate is { } floor
             ? DateOnly.FromDateTime(floor)
             : null;
@@ -846,22 +849,27 @@ public class StockTabService
             );
         // A line with an anchored stand-in reads it, labelled, where its own concepts state nothing, the figure
         // the MCP statement tool shows (AnchoredStandIn).
-        if (_financialConceptAnchorRepository != null)
-            foreach (
-                var standIn in AnchoredStandIns.All.Where(s =>
-                    statementLines.Any(line => s.IsFamily(line.Concepts))
+        foreach (
+            var standIn in AnchoredStandIns.All.Where(s =>
+                statementLines.Any(line => s.IsFamily(line.Concepts))
+                && AnchoredStandInFacts.CanLoad(
+                    s,
+                    _financialConceptAnchorRepository,
+                    _standInSources
                 )
             )
-                facts = await AnchoredStandInFacts.ForStatement(
-                    standIn,
-                    _financialFactRepository,
-                    _financialConceptRepository,
-                    _financialConceptAnchorRepository,
-                    stock.Id,
-                    facts,
-                    fiscalYear,
-                    balanceSheetDate: balanceSheetDate
-                );
+        )
+            facts = await AnchoredStandInFacts.ForStatement(
+                standIn,
+                _financialFactRepository,
+                _financialConceptRepository,
+                _financialConceptAnchorRepository,
+                stock.Id,
+                facts,
+                fiscalYear,
+                balanceSheetDate: balanceSheetDate,
+                sources: _standInSources
+            );
         // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
         // figure the fact series shows for the period (ContinuingOperationsEps).
         if (statementLines.Any(line => ContinuingOperationsEps.IsFamily(line.Concepts)))

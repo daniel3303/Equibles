@@ -2,9 +2,9 @@ using System.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.EquiblesApi.Models;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Data.Prices;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Data.Prices;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.EquiblesApi.BusinessLogic;

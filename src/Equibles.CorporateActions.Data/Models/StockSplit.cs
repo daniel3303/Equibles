@@ -26,10 +26,10 @@ public class StockSplit
     public virtual EquityListing Listing { get; set; }
 
     /// <summary>
-    /// The exact listed ticker whose Yahoo series produced this issuer-level action. The price
+    /// The exact listed ticker whose price series produced this issuer-level action. The price
     /// reconciliation lane uses it instead of whichever symbol is primary later. Null preserves
     /// rows captured before exact series attribution existed, including by the old worker during a
-    /// rolling upgrade; those rows stay pending until a new exact Yahoo observation labels them.
+    /// rolling upgrade; those rows stay pending until a new exact series observation labels them.
     /// </summary>
     [MaxLength(32)]
     public string PriceSeriesTicker { get; set; }

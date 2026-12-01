@@ -29,7 +29,7 @@ public class CommonStock : IActivable
     public DateOnly? DelistedOn { get; set; }
 
     /// <summary>
-    /// Last bounded Yahoo history attempt for an inactive listing. Successful backfills also add
+    /// Last bounded price history attempt for an inactive listing. Successful backfills also add
     /// the ticker to <see cref="PriceHistoryBackfilledTickers"/>; failed responses cool down
     /// before retrying instead of occupying every price cycle.
     /// </summary>
@@ -77,7 +77,7 @@ public class CommonStock : IActivable
     public DateTime? WebsiteCheckedAt { get; set; }
 
     /// <summary>
-    /// When Yahoo enrichment was last attempted for the primary ticker (UTC). Null until first
+    /// When price-feed enrichment was last attempted for the primary ticker (UTC). Null until first
     /// attempted. Completed and failed non-cancellation attempts advance the checkpoint so an
     /// unsupported ticker cannot pin a batch; the configured interval controls its next retry.
     /// The worker selects the oldest due stocks, so a restart resumes through the universe.
@@ -122,7 +122,7 @@ public class CommonStock : IActivable
     } = [];
 
     /// <summary>
-    /// Exact listed symbols whose full Yahoo history has been committed atomically. A reference
+    /// Exact listed symbols whose full price history has been committed atomically. A reference
     /// symbol absent from this set is still a grouped-daily bootstrap and must retry the deep
     /// history fetch even after more forward bars arrive.
     /// </summary>

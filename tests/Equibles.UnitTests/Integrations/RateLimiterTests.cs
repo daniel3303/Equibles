@@ -87,7 +87,7 @@ public class RateLimiterTests
     public async Task WaitAsync_FillsCapacity_NextRequestWaitsForOldestToAgeOut()
     {
         // RateLimiter is the only thing standing between our scrapers and rate-limit bans
-        // from FRED, FINRA, Yahoo, CBOE, and CFTC. Its core function is throttling: when
+        // from FRED, FINRA, CBOE, and CFTC. Its core function is throttling: when
         // the in-window request count reaches `maxRequests`, the next WaitAsync MUST block
         // until the oldest request ages out of the window. The existing tests cover the
         // "within capacity" path (everything fast) and PauseFor (external 429 reaction)
@@ -242,7 +242,7 @@ public class RateLimiterTests
     {
         // RateLimiter's core contract — "at most `maxRequests` releases per `timeWindow`"
         // — is the only thing standing between this app's scrapers and rate-limit bans
-        // from FRED, FINRA, Yahoo, CBOE, SEC, and CFTC. The existing concurrent test
+        // from FRED, FINRA, CBOE, SEC, and CFTC. The existing concurrent test
         // (MultipleRapidRequests_WithinLimit_AllSucceedQuickly) covers exactly `maxRequests`
         // callers in flight; nothing pins behavior under EXCESS concurrent load, which is
         // the realistic case when several scrapers share a limiter or a burst hits at once.

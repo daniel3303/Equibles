@@ -41,7 +41,7 @@ public class FredServiceCollectionExtensionsTests
         // a critical error and continues, the dashboard reads stale data
         // indefinitely.
         //
-        // Mirror the Cboe/Cftc/Yahoo Integrations-assembly-scan pin
+        // Mirror the Cboe/Cftc Integrations-assembly-scan pin
         // pattern.
         var services = new ServiceCollection();
 

@@ -3,7 +3,7 @@ namespace Equibles.DelayedTrades.BusinessLogic.Bars;
 public enum DelayedTradeBarOutcome
 {
     Inserted,
-    OverwroteYahoo,
+    OverwroteFeedBar,
     Rederived,
     Unchanged,
     SkippedBasis,

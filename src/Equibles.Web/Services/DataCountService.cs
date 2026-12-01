@@ -7,8 +7,8 @@ using Equibles.Data;
 using Equibles.Fred.Repositories;
 using Equibles.Holdings.Repositories;
 using Equibles.InsiderTrading.Repositories;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Repositories;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Web.Services;

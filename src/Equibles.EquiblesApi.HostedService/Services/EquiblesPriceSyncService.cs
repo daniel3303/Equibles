@@ -16,8 +16,8 @@ using Equibles.Integrations.EquiblesApi;
 using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Integrations.EquiblesApi.Contracts;
 using Equibles.Integrations.EquiblesApi.Models;
+using Equibles.Prices.Repositories;
 using Equibles.Worker;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -503,7 +503,7 @@ public class EquiblesPriceSyncService : IImporter
     }
 
     // The account's stock profile files the company under an industry and sector, and its valuation gives the market
-    // value's share base, as Yahoo's lane did; both are read about monthly.
+    // value's share base; both are read about monthly.
     private async Task SyncProfileIfDue(
         string credential,
         EquiblesPriceSeries series,

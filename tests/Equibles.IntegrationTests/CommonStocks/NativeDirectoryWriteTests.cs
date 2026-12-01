@@ -2,7 +2,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.CommonStocks;
@@ -316,13 +316,13 @@ public class NativeDirectoryWriteTests(ParadeDbFixture fixture) : ParadeDbMcpTes
             .Should()
             .Be(expectedSymbolRows);
         (
-            await new Equibles.Yahoo.Repositories.EquityDailyStockPriceRepository(DbContext)
+            await new Equibles.Prices.Repositories.EquityDailyStockPriceRepository(DbContext)
                 .GetUsSeries(issuer.Id, "SAME")
                 .CountAsync()
         )
             .Should()
             .Be(expectedSymbolRows);
-        var prices = await new Equibles.Yahoo.Repositories.YahooStockPriceProvider(
+        var prices = await new Equibles.Prices.Repositories.StoredStockPriceProvider(
             DbContext
         ).GetClosingPrices([(issuer.Id, (string)null, date)]);
         prices[(issuer.Id, null, date)].Should().Be(10m);
