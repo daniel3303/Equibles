@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using System.IO.Compression;
 using System.Net.Sockets;
@@ -193,18 +194,9 @@ public partial class Program
         await RetryOnTransientConnectionFailure(
             async () =>
             {
-                await dbContext.Database.OpenConnectionAsync();
-                string problem;
-                try
-                {
-                    problem = await FindSearchExtensionAheadOfImage(
-                        dbContext.Database.GetDbConnection()
-                    );
-                }
-                finally
-                {
-                    await dbContext.Database.CloseConnectionAsync();
-                }
+                var problem = await FindSearchExtensionAheadOfImage(
+                    dbContext.Database.GetDbConnection()
+                );
                 if (problem != null)
                 {
                     logger.LogCritical("{Problem}", problem);
@@ -220,23 +212,42 @@ public partial class Program
 
     // pg_search ships no downgrade scripts, so a database whose extension is newer than the
     // image's fails ALTER EXTENSION ... UPDATE with an error that names no remedy.
-    public static async Task<string> FindSearchExtensionAheadOfImage(DbConnection openConnection)
+    public static async Task<string> FindSearchExtensionAheadOfImage(DbConnection connection)
     {
-        await using var command = openConnection.CreateCommand();
-        command.CommandText = """
-            SELECT e.extversion, a.default_version, current_setting('server_version_num')::int / 10000
-            FROM pg_extension e
-            JOIN pg_available_extensions a ON a.name = e.extname
-            WHERE e.extname = 'pg_search'
-            """;
-        await using var reader = await command.ExecuteReaderAsync();
-        if (!await reader.ReadAsync())
+        var opened = connection.State != ConnectionState.Open;
+        try
+        {
+            if (opened)
+                await connection.OpenAsync();
+        }
+        catch (PostgresException ex) when (ex.SqlState == PostgresErrorCodes.InvalidCatalogName)
+        {
+            // No database yet: the migration creates it, and nothing is installed to check.
             return null;
-        return DescribeSearchExtensionAheadOfImage(
-            reader.GetString(0),
-            reader.IsDBNull(1) ? null : reader.GetString(1),
-            reader.GetInt32(2)
-        );
+        }
+        try
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = """
+                SELECT e.extversion, a.default_version, current_setting('server_version_num')::int / 10000
+                FROM pg_extension e
+                JOIN pg_available_extensions a ON a.name = e.extname
+                WHERE e.extname = 'pg_search'
+                """;
+            await using var reader = await command.ExecuteReaderAsync();
+            if (!await reader.ReadAsync())
+                return null;
+            return DescribeSearchExtensionAheadOfImage(
+                reader.GetString(0),
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                reader.GetInt32(2)
+            );
+        }
+        finally
+        {
+            if (opened)
+                await connection.CloseAsync();
+        }
     }
 
     public static string DescribeSearchExtensionAheadOfImage(
