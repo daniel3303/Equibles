@@ -13,6 +13,7 @@ internal static class VolumeIndicators
             Name = "On-balance volume (OBV)",
             ShortName = "OBV",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "A running total adding the day's volume on up closes and subtracting it on down closes; read its slope, not its level.",
             Aliases = ["onbalancevolume"],
@@ -34,6 +35,7 @@ internal static class VolumeIndicators
             Name = "Accumulation/distribution line (A/D)",
             ShortName = "ADL",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "A running total of each day's volume weighted by where the close sits in its range; read its slope, not its level.",
             Aliases = ["ad", "accumulationdistribution", "accumulationdistributionline", "adline"],
@@ -49,6 +51,7 @@ internal static class VolumeIndicators
             Name = "Price volume trend (PVT)",
             ShortName = "PVT",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "A running total of each day's volume times its percent change in the close; read its slope, not its level.",
             Aliases = ["pricevolumetrend", "vpt", "volumepricetrend"],
@@ -64,6 +67,7 @@ internal static class VolumeIndicators
             Name = "Chaikin oscillator",
             ShortName = "CHO",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "The fast EMA of the accumulation/distribution line minus the slow one; above 0 reads as buying pressure building.",
             Aliases = ["chaikinosc", "chaikinoscillator"],
@@ -91,6 +95,7 @@ internal static class VolumeIndicators
             Name = "Money flow index (MFI)",
             ShortName = "MFI",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "A volume-weighted RSI of the typical price, 0 to 100; above 80 reads overbought, below 20 oversold.",
             Aliases = ["moneyflowindex"],
@@ -115,6 +120,7 @@ internal static class VolumeIndicators
             Name = "Chaikin Money Flow (CMF)",
             ShortName = "CMF",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "Volume weighted by where each close sits in its day's range, from -1 to 1; above 0 reads as buying pressure.",
             Aliases = ["chaikinmoneyflow"],
@@ -133,6 +139,7 @@ internal static class VolumeIndicators
             Name = "Relative volume",
             ShortName = "RVOL",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "The day's volume over the average of the sessions before it; above 1 reads as heavier trading than usual, above 2 as a spike.",
             Aliases = ["relativevolume", "relvol"],
@@ -151,6 +158,7 @@ internal static class VolumeIndicators
             Name = "Force index",
             ShortName = "FI",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "Elder's EMA of each day's change in the close times its volume, in the listing's price unit times shares; above 0 reads as buyers in control.",
             Aliases = ["fi", "forceindex", "elderforceindex", "efi"],
@@ -170,13 +178,19 @@ internal static class VolumeIndicators
             Name = "Ease of movement (EOM)",
             ShortName = "EOM",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "How far the price moved for the volume traded, averaged; above 0 reads as the price rising easily, near 0 as heavy trading for little move.",
             Aliases = ["emv", "easeofmovement"],
             Parameters = [Period(14, 400)],
             Outputs =
             [
-                new("value", "EOM", TechnicalIndicatorUnit.Ratio, 4, ReferenceLevels: ZeroLine),
+                // The price move times the day's range over its volume: price squared over volume.
+                new("value", "EOM", TechnicalIndicatorUnit.Ratio, 4, ReferenceLevels: ZeroLine)
+                {
+                    PriceDegree = 2,
+                    VolumeDegree = -1,
+                },
             ],
             WarmupBars = args => Whole(args[0]),
             ReadsBack = args => Whole(args[0]) + 1,
@@ -188,6 +202,7 @@ internal static class VolumeIndicators
             Name = "Volume oscillator",
             ShortName = "VO",
             Family = TechnicalIndicatorFamily.Volume,
+            UsesVolume = true,
             Reading =
                 "The fast EMA of volume against the slow one, in percent; above 0 reads as volume rising.",
             Aliases = ["volumeoscillator", "volosc"],

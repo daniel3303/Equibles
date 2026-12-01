@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Equibles.CommonStocks.Data.Helpers;
@@ -47,19 +48,24 @@ public class StockPriceTools
     // stored bar to every caller registers nothing and resolves an empty one.
     private readonly IDailyBarRelease _release;
 
+    // Markets besides stocks the indicator tool reads; empty unless a deployment registers one.
+    private readonly IReadOnlyList<ITechnicalIndicatorMarket> _markets;
+
     public StockPriceTools(
         EquityDailyStockPriceRepository priceRepository,
         EquityIssuerRepository commonStockRepository,
         StockSplitRepository stockSplitRepository,
         ErrorManager errorManager,
         ILogger<StockPriceTools> logger,
-        IEnumerable<IDailyBarRelease> releases = null
+        IEnumerable<IDailyBarRelease> releases = null,
+        IEnumerable<ITechnicalIndicatorMarket> markets = null
     )
     {
         _priceRepository = priceRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
         _release = releases?.FirstOrDefault();
+        _markets = markets?.ToList() ?? [];
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -668,23 +674,37 @@ public class StockPriceTools
         [Description(
             "Maximum number of days to return (default: 60, max: 500); the newest days are kept and listed newest first."
         )]
-            int maxResults = 60
-    ) => GetTechnicalIndicators(ticker, IndicatorItems(indicators), startDate, endDate, maxResults);
+            int maxResults = 60,
+        [Description(
+            "stock (default; also ETFs). ListTechnicalIndicators names any other market this server reads."
+        )]
+            string market = null
+    ) =>
+        GetTechnicalIndicators(
+            ticker,
+            IndicatorItems(indicators),
+            startDate,
+            endDate,
+            maxResults,
+            market
+        );
 
     public Task<string> GetTechnicalIndicators(
         string ticker,
         string indicators,
         string startDate = null,
         string endDate = null,
-        int maxResults = 60
-    ) => GetTechnicalIndicators(ticker, [indicators], startDate, endDate, maxResults);
+        int maxResults = 60,
+        string market = null
+    ) => GetTechnicalIndicators(ticker, [indicators], startDate, endDate, maxResults, market);
 
     private Task<string> GetTechnicalIndicators(
         string ticker,
         IReadOnlyList<string> indicators,
         string startDate,
         string endDate,
-        int maxResults
+        int maxResults,
+        string market
     )
     {
         return _runner.Execute(
@@ -698,6 +718,27 @@ public class StockPriceTools
 
                 maxResults = McpLimit.Clamp(maxResults);
 
+                if (!IsStockMarket(market))
+                {
+                    var other = _markets.FirstOrDefault(candidate =>
+                        string.Equals(
+                            candidate.Name,
+                            market.Trim(),
+                            StringComparison.OrdinalIgnoreCase
+                        )
+                    );
+                    return other == null
+                        ? $"Unknown market '{market.Trim()}'. This server reads {MarketNames()}."
+                        : await MarketIndicators(
+                            other,
+                            ticker,
+                            requests,
+                            startDate,
+                            endDate,
+                            maxResults
+                        );
+                }
+
                 var (listing, records, renderFrom, holdNote, error) =
                     await LoadAscendingPriceWindow(
                         ticker,
@@ -706,7 +747,9 @@ public class StockPriceTools
                         TechnicalIndicatorCalculator.WarmupBars(requests)
                     );
                 if (error != null)
-                    return error;
+                    return listing == null && _markets.Count > 0
+                        ? $"{error.TrimEnd()} For {MarketList()}, pass market."
+                        : error;
 
                 var splitBoundary = await IndicatorSplitBoundary(
                     listing,
@@ -721,77 +764,247 @@ public class StockPriceTools
                 );
                 RecordIndicators(listing, results, records, renderFrom, maxResults, holdNote);
 
-                var columns = results
-                    .SelectMany(result =>
-                        result.Request.Definition.Outputs.Select(
-                            (output, line) => (result, output, line)
-                        )
-                    )
-                    .ToList();
-                var header =
-                    "| Date | Close | "
-                    + string.Join(
-                        " | ",
-                        columns.Select(column => column.result.Request.ColumnLabel(column.output))
-                    )
-                    + " |";
-                var separator = "|------|-------|" + string.Concat(columns.Select(_ => "----|"));
-
-                var notes = new List<string>
-                {
-                    "_'—' marks a value whose window lacks enough earlier price history._",
-                };
-                var priced = results
-                    .Where(result =>
-                        result.Request.Definition.Outputs.Any(output =>
-                            output.Unit == TechnicalIndicatorUnit.Price
-                        )
-                    )
-                    .Select(result => result.Request.Definition.ShortName)
-                    .Distinct()
-                    .ToList();
-                if (priced.Count > 0)
-                    notes.Add(
-                        $"_{Listed(priced)} {(priced.Count == 1 ? "is" : "are")} in the stock's price units (USD for a US listing, otherwise the unit named in the title)._"
-                    );
-                var totals = results
-                    .Where(result => result.Request.Definition.Anchored)
-                    .Select(result => result.Request.Definition.ShortName)
-                    .Distinct()
-                    .ToList();
-                if (totals.Count > 0)
-                    notes.Add(
-                        $"_{Listed(totals)} {(totals.Count == 1 ? "is a running total" : "are running totals")} counted from {records[renderFrom].Date:yyyy-MM-dd} (the first day of the range); {(totals.Count == 1 ? "its level shifts" : "their levels shift")} with startDate, so compare slopes, not levels._"
-                    );
+                var notes = new List<string>();
                 if (results.Any(result => result.SplitCut) && splitBoundary is { } split)
                     notes.Add(
                         $"_Values that reach back across the {split:yyyy-MM-dd} split are left out: stored prices on its two sides may sit on different bases._"
                     );
-
-                return RenderNewestFirst(
-                    $"Technical indicators for {ListingTitle(listing)}: {string.Join(", ", results.Select(result => result.Request.Label))}",
-                    header,
-                    separator,
+                return RenderIndicatorTable(
+                    ListingTitle(listing),
+                    results,
                     records.Count,
                     renderFrom,
                     maxResults,
-                    i =>
-                        $"| {DateAndCloseCells(records[i])} | "
-                        + string.Join(
-                            " | ",
-                            columns.Select(column =>
-                                Cell(column.output, column.result.Values[column.line][i])
-                            )
-                        )
-                        + " |",
-                    string.Join(Environment.NewLine, notes),
+                    i => DateAndCloseCells(records[i]),
+                    (output, _, value) => Cell(output, value),
+                    "the stock's price units (USD for a US listing, otherwise the unit named in the title)",
+                    records[renderFrom].Date,
+                    notes,
                     holdNote
                 );
             },
             "GetTechnicalIndicators",
-            $"ticker: {ticker}"
+            market == null ? $"ticker: {ticker}" : $"ticker: {ticker}, market: {market}"
         );
     }
+
+    // One indicator answer for every market: the title, a Date and Close column then one per indicator column, newest
+    // first, and the notes on dashes, price units, running totals, then the caller's own.
+    private static string RenderIndicatorTable(
+        string subject,
+        IReadOnlyList<TechnicalIndicatorResult> results,
+        int count,
+        int renderFrom,
+        int maxResults,
+        Func<int, string> dateAndClose,
+        Func<TechnicalIndicatorOutput, int, decimal?, string> cell,
+        string priceUnits,
+        DateOnly firstDay,
+        IReadOnlyList<string> trailingNotes,
+        string holdNote
+    )
+    {
+        var columns = results
+            .SelectMany(result =>
+                result.Request.Definition.Outputs.Select((output, line) => (result, output, line))
+            )
+            .ToList();
+        var header =
+            "| Date | Close | "
+            + string.Join(
+                " | ",
+                columns.Select(column => column.result.Request.ColumnLabel(column.output))
+            )
+            + " |";
+        var separator = "|------|-------|" + string.Concat(columns.Select(_ => "----|"));
+
+        var notes = new List<string>
+        {
+            "_'—' marks a value whose window lacks enough earlier price history._",
+        };
+        var priced = results
+            .Where(result =>
+                result.Request.Definition.Outputs.Any(output =>
+                    output.Unit == TechnicalIndicatorUnit.Price
+                )
+            )
+            .Select(result => result.Request.Definition.ShortName)
+            .Distinct()
+            .ToList();
+        if (priced.Count > 0)
+            notes.Add($"_{Listed(priced)} {(priced.Count == 1 ? "is" : "are")} in {priceUnits}._");
+        var totals = results
+            .Where(result => result.Request.Definition.Anchored)
+            .Select(result => result.Request.Definition.ShortName)
+            .Distinct()
+            .ToList();
+        if (totals.Count > 0)
+            notes.Add(
+                $"_{Listed(totals)} {(totals.Count == 1 ? "is a running total" : "are running totals")} counted from {firstDay:yyyy-MM-dd} (the first day of the range); {(totals.Count == 1 ? "its level shifts" : "their levels shift")} with startDate, so compare slopes, not levels._"
+            );
+        notes.AddRange(trailingNotes);
+
+        return RenderNewestFirst(
+            $"Technical indicators for {subject}: {string.Join(", ", results.Select(result => result.Request.Label))}",
+            header,
+            separator,
+            count,
+            renderFrom,
+            maxResults,
+            i =>
+                $"| {dateAndClose(i)} | "
+                + string.Join(
+                    " | ",
+                    columns.Select(column =>
+                        cell(
+                            column.output,
+                            column.result.ExtraDecimals.ElementAtOrDefault(column.line),
+                            column.result.Values[column.line][i]
+                        )
+                    )
+                )
+                + " |",
+            string.Join(Environment.NewLine, notes),
+            holdNote
+        );
+    }
+
+    // The indicators over another market's bars (a coin, a currency pair), read through the market a deployment
+    // registered. Prices print in full at the precision they were computed to, as that market's own price tools do.
+    private async Task<string> MarketIndicators(
+        ITechnicalIndicatorMarket market,
+        string ticker,
+        IReadOnlyList<TechnicalIndicatorRequest> requests,
+        string startDate,
+        string endDate,
+        int maxResults
+    )
+    {
+        if (!market.ServesVolume)
+        {
+            var volume = requests
+                .Where(request => request.Definition.UsesVolume)
+                .Select(request => request.Definition.Id)
+                .Distinct()
+                .ToList();
+            if (volume.Count > 0)
+                return $"{Listed(volume)} {(volume.Count == 1 ? "reads" : "read")} traded volume, which the {market.Name} market does not serve; ask without {(volume.Count == 1 ? "it" : "them")}. Indicators that read volume: {string.Join(", ", TechnicalIndicatorCatalog.All.Where(definition => definition.UsesVolume).Select(definition => definition.Id))}.";
+        }
+        var rangeError = ParseRangeStrict(
+            startDate,
+            endDate,
+            McpToolExecutor.UtcMonthsAgo(6),
+            out var start,
+            out var end
+        );
+        if (rangeError != null)
+            return rangeError;
+
+        var read = await market.Read(
+            ticker,
+            start,
+            end,
+            TechnicalIndicatorCalculator.WarmupBars(requests)
+        );
+        if (read.Error != null)
+            return read.Error;
+        if (read.Bars.Count <= read.RenderFrom)
+        {
+            AnswerOutcome.Mark(AnswerOutcome.NoData, read.Symbol);
+            return $"No daily bars for {read.Symbol} in the specified date range."
+                + string.Concat(read.Notes.Select(note => $" {note}"));
+        }
+
+        var results = TechnicalIndicatorCalculator.Compute(
+            requests,
+            read.Bars,
+            read.RenderFrom,
+            null,
+            read.Traits
+        );
+        RecordMarketIndicators(market, read, results, maxResults);
+
+        var notes = new List<string>();
+        var counted = results
+            .Where(result =>
+                result.Request.Definition.Outputs.Any(output =>
+                    output.Unit == TechnicalIndicatorUnit.Shares
+                )
+            )
+            .Select(result => result.Request.Definition.ShortName)
+            .Distinct()
+            .ToList();
+        if (counted.Count > 0)
+            notes.Add(
+                $"_{Listed(counted)} {(counted.Count == 1 ? "counts" : "count")} volume in {read.VolumeUnit}._"
+            );
+        var traded = results
+            .Where(result =>
+                result.Request.Definition.Outputs.Any(output =>
+                    output.Unit == TechnicalIndicatorUnit.Value
+                )
+            )
+            .Select(result => result.Request.Definition.ShortName)
+            .Distinct()
+            .ToList();
+        if (traded.Count > 0)
+            notes.Add(
+                $"_{Listed(traded)} {(traded.Count == 1 ? "is" : "are")} in {read.PriceUnit} × {read.VolumeUnit}._"
+            );
+        notes.AddRange(read.Notes.Select(note => $"_{note}_"));
+
+        return RenderIndicatorTable(
+            read.Title,
+            results,
+            read.Bars.Count,
+            read.RenderFrom,
+            maxResults,
+            i => $"{read.Bars[i].Date:yyyy-MM-dd} | {Full(read.Bars[i].Close)}",
+            (output, extra, value) => MarketCell(output, extra, value),
+            read.PriceUnit,
+            read.Bars[read.RenderFrom].Date,
+            notes,
+            null
+        );
+    }
+
+    private static bool IsStockMarket(string market) =>
+        string.IsNullOrWhiteSpace(market)
+        || market.Trim().ToLowerInvariant() is "stock" or "stocks" or "etf" or "etfs";
+
+    // "stock (default)", or "stock (default), crypto and forex" on a deployment with more markets.
+    private string MarketNames() =>
+        Listed(["stock (default)", .. _markets.Select(market => market.Name)]);
+
+    // "crypto (a coin such as BTC, in US dollars) or forex (…)".
+    private string MarketList()
+    {
+        var described = _markets.Select(market => $"{market.Name} ({market.Description})").ToList();
+        return described.Count == 1
+            ? described[0]
+            : $"{string.Join(", ", described.Take(described.Count - 1))} or {described[^1]}";
+    }
+
+    // A market column at the precision it was computed to, trailing zeros dropped: the catalogue's decimals (four
+    // for a price level) plus the digits the scaled computation added.
+    private static string MarketCell(TechnicalIndicatorOutput output, int extra, decimal? value) =>
+        value is not { } number
+            ? "—"
+            : Full(
+                Math.Round(
+                    number,
+                    Math.Clamp(
+                        (output.Decimals ?? TechnicalIndicatorSeriesTraits.FormulaDecimals) + extra,
+                        0,
+                        28
+                    ),
+                    MidpointRounding.AwayFromZero
+                )
+            );
+
+    // A number in full with trailing zeros dropped (0.2694, not 0.269400000000), never in exponent form.
+    private static string Full(decimal value) =>
+        (value / 1.0000000000000000000000000000m).ToString(CultureInfo.InvariantCulture);
 
     [McpServerTool(
         Name = "ListTechnicalIndicators",
@@ -823,6 +1036,27 @@ public class StockPriceTools
         result.AppendLine(
             "_Write an indicator as its id with optional parameters, positional or named: sma(50), macd(12,26,9), bbands(period=20,stdDev=2)._"
         );
+        if (_markets.Count > 0)
+        {
+            var volume = string.Join(
+                ", ",
+                TechnicalIndicatorCatalog
+                    .All.Where(definition => definition.UsesVolume)
+                    .Select(definition => definition.Id)
+            );
+            var sentences = new List<string>
+            {
+                $"Besides stocks and ETFs (market stock, the default), GetTechnicalIndicators reads {MarketList()}: pass market.",
+            };
+            sentences.AddRange(
+                _markets
+                    .Where(market => !market.ServesVolume)
+                    .Select(market =>
+                        $"The {market.Name} market serves no indicator that reads volume ({volume})."
+                    )
+            );
+            result.AppendLine($"_{string.Join(" ", sentences)}_");
+        }
         return result.ToString();
     }
 
@@ -960,6 +1194,81 @@ public class StockPriceTools
                 records.Count - renderFrom,
                 holdNote
             )
+        );
+    }
+
+    // The market answer's capture: the printed rows' bars with their exact volumes beside them, and each indicator's
+    // printed values with the decimals they carry.
+    private static void RecordMarketIndicators(
+        ITechnicalIndicatorMarket market,
+        TechnicalIndicatorMarketRead read,
+        IReadOnlyList<TechnicalIndicatorResult> results,
+        int maxResults
+    )
+    {
+        var first = Math.Max(read.RenderFrom, read.Bars.Count - maxResults);
+        var printed = read.Bars.Skip(first).ToList();
+        McpResultCapture.Record(
+            new StockIndicatorCapture(
+                null,
+                printed
+                    .Select(bar => new PriceBar(
+                        bar.Date,
+                        bar.Date,
+                        bar.Open,
+                        bar.High,
+                        bar.Low,
+                        bar.Close,
+                        bar.Close,
+                        (long)Math.Round(bar.Volume),
+                        false
+                    ))
+                    .ToList(),
+                results
+                    .Select(result =>
+                    {
+                        var warmupFrom = Math.Max(
+                            result.SliceStart,
+                            first - (result.ReadsBack - 1)
+                        );
+                        return new StockIndicatorCaptureSeries(
+                            result.Request.Definition.Id,
+                            result.Request.Label,
+                            result.Request.ParameterText,
+                            result
+                                .Request.Definition.Outputs.Select(output => output.Label)
+                                .ToList(),
+                            result
+                                .Values.Select(line =>
+                                    (IReadOnlyList<decimal?>)line.Skip(first).ToList()
+                                )
+                                .ToList(),
+                            result.ReadsBack,
+                            read.Bars.Skip(warmupFrom)
+                                .Take(Math.Max(0, first - warmupFrom))
+                                .Select(bar => bar.Date)
+                                .ToList()
+                        )
+                        {
+                            ExtraDecimals = result.ExtraDecimals,
+                        };
+                    })
+                    .ToList(),
+                read.Bars.Count - read.RenderFrom,
+                null
+            )
+            {
+                Market = new StockIndicatorMarketSubject(
+                    market.Name,
+                    read.Symbol,
+                    read.Title,
+                    read.PriceUnit,
+                    read.VolumeUnit,
+                    market.ServesVolume,
+                    read.Traits,
+                    printed.Select(bar => bar.Volume).ToList()
+                ),
+            }
         );
     }
 
