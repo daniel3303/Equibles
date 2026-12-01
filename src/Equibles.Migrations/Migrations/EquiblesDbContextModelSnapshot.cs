@@ -664,12 +664,6 @@ namespace Equibles.Migrations.Migrations
                     b.Property<bool>("WasReferenceListed")
                         .HasColumnType("boolean");
 
-                    b.Property<DateTime?>("YahooEnrichmentAttemptedAt")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateTime?>("YahooPriceSyncAttemptedAt")
-                        .HasColumnType("timestamp with time zone");
-
                     b.HasKey("Id");
 
                     b.HasIndex("EquitySecurityId");
