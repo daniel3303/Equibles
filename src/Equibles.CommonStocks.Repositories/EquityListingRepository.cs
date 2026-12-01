@@ -264,4 +264,61 @@ public class EquityListingRepository : BaseRepository<EquityListing>
 
     public IQueryable<EquityListing> GetUsByTicker(string ticker) =>
         GetActiveUsListings().Where(listing => listing.Ticker == ticker);
+
+    /// <summary>
+    /// Moves listings onto another security of their issuer, inside the caller's transaction. The
+    /// corporate-action identity trigger refuses to move a listing that records a dividend or a split, so
+    /// those rows are lifted out first and go back unchanged: the issuer, ticker and currency their
+    /// insert checks read stay the same.
+    /// </summary>
+    public async Task MoveToSecurity(
+        IReadOnlyCollection<Guid> listingIds,
+        Guid securityId,
+        CancellationToken cancellationToken
+    )
+    {
+        var ids = listingIds.ToArray();
+        if (!DbContext.Database.IsRelational())
+        {
+            foreach (
+                var listing in await GetAll()
+                    .Where(row => ids.Contains(row.Id))
+                    .ToListAsync(cancellationToken)
+            )
+                listing.EquitySecurityId = securityId;
+            await DbContext.SaveChangesAsync(cancellationToken);
+            return;
+        }
+        if (DbContext.Database.CurrentTransaction == null)
+            throw new InvalidOperationException(
+                "Moving listings requires the caller's transaction."
+            );
+        var stage = Guid.NewGuid().ToString("N");
+        foreach (var table in LiftedActionTables)
+        {
+            await DbContext.Database.ExecuteSqlRawAsync(
+                $"CREATE TEMP TABLE \"{table}_{stage}\" ON COMMIT DROP AS SELECT * FROM \"{table}\" WHERE \"EquityListingId\" = ANY({{0}})",
+                [ids],
+                cancellationToken
+            );
+            await DbContext.Database.ExecuteSqlRawAsync(
+                $"DELETE FROM \"{table}\" WHERE \"EquityListingId\" = ANY({{0}})",
+                [ids],
+                cancellationToken
+            );
+        }
+        await DbContext.Database.ExecuteSqlRawAsync(
+            "UPDATE \"EquityListing\" SET \"EquitySecurityId\" = {0} WHERE \"Id\" = ANY({1})",
+            [securityId, ids],
+            cancellationToken
+        );
+        foreach (var table in LiftedActionTables)
+            await DbContext.Database.ExecuteSqlRawAsync(
+                $"INSERT INTO \"{table}\" SELECT * FROM \"{table}_{stage}\"",
+                cancellationToken
+            );
+    }
+
+    // The listing-bound corporate actions the identity trigger guards.
+    private static readonly string[] LiftedActionTables = ["CashDividend", "StockSplit"];
 }
