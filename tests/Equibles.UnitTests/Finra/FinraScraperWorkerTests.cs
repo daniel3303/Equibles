@@ -133,7 +133,7 @@ public class FinraScraperWorkerTests
         // a failure, it tags the error with this enum value as the routing key for the
         // issue-tracker queue. The Errors.Data.Models namespace defines a row of
         // visually-similar ErrorSource members (CftcScraper, FredScraper, CboeScraper,
-        // PriceScraper) alongside FinraScraper, so a copy-paste regression that picks
+        // EquiblesPriceSync) alongside FinraScraper, so a copy-paste regression that picks
         // the wrong sibling would silently misroute FINRA failures into the wrong
         // on-call queue — pointing the responder at the wrong API outage page. The
         // existing ValidateConfiguration / SleepInterval pins don't touch this

@@ -6,8 +6,7 @@ namespace Equibles.UnitTests.Sec;
 /// <summary>
 /// Tests for <see cref="DocumentTextTools"/>. The public MCP tools hit the database
 /// for document content, so we exercise the pure-logic private static helpers via
-/// reflection — the same pattern used by CftcClientTests for its private
-/// static ToUnixTimestamp / FromUnixTimestamp helpers.
+/// reflection.
 /// </summary>
 public class DocumentTextToolsTests
 {

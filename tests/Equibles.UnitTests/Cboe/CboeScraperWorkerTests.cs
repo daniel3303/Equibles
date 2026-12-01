@@ -82,7 +82,7 @@ public class CboeScraperWorkerTests
         // base `BaseScraperWorker` hands this enum value to `ErrorReporter.Report`
         // as the routing key for the issue-tracker queue. The Errors.Data.Models
         // namespace defines a long list of visually-similar ErrorSource members
-        // (CftcScraper, FinraScraper, FredScraper, PriceScraper, etc.) all sitting
+        // (CftcScraper, FinraScraper, FredScraper, EquiblesPriceSync, etc.) all sitting
         // alongside CboeScraper, so a copy-paste regression that picks the wrong
         // sibling is the obvious failure mode — and it has no test signal from
         // the existing SleepInterval pin. Pin the literal enum value so any

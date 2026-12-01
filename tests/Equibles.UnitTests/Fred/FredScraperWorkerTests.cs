@@ -125,7 +125,7 @@ public class FredScraperWorkerTests
         // this enum value as the routing key for the issue-tracker queue. The
         // Errors.Data.Models namespace defines a row of visually-similar
         // ErrorSource members (CftcScraper, FinraScraper, CboeScraper,
-        // PriceScraper) alongside FredScraper, so a copy-paste regression that
+        // EquiblesPriceSync) alongside FredScraper, so a copy-paste regression that
         // picks the wrong sibling silently misroutes every macro-series failure
         // into the wrong on-call queue — pointing the responder at FINRA or
         // CFTC when the actual outage is at the St. Louis Fed. The existing
