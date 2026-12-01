@@ -152,12 +152,12 @@ internal static class VolumeIndicators
             ShortName = "FI",
             Family = TechnicalIndicatorFamily.Volume,
             Reading =
-                "Elder's EMA of each day's change in the close times its volume, in the listing's price unit; above 0 reads as buyers in control.",
+                "Elder's EMA of each day's change in the close times its volume, in the listing's price unit times shares; above 0 reads as buyers in control.",
             Aliases = ["fi", "forceindex", "elderforceindex", "efi"],
             Parameters = [Period(13, 100)],
             Outputs =
             [
-                new("value", "FI", TechnicalIndicatorUnit.Price, 0, ReferenceLevels: ZeroLine),
+                new("value", "FI", TechnicalIndicatorUnit.Value, 0, ReferenceLevels: ZeroLine),
             ],
             // Recursive: it prints whole units of a figure in the billions on a heavily traded stock, so twenty periods.
             WarmupBars = args => Whole(args[0]) * 20,

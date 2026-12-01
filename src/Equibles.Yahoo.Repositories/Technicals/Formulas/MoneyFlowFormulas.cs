@@ -117,7 +117,7 @@ internal static class MoneyFlowFormulas
         return total;
     }
 
-    // Elder's force index: the EMA of each day's change in the close times its volume, in the listing's price unit.
+    // Elder's force index: the EMA of each day's change in the close times its volume.
     public static IReadOnlyList<decimal?> ForceIndex(TechnicalIndicatorInput bars, int period)
     {
         var force = SeriesMath.Nulls(bars.Closes.Count);

@@ -251,6 +251,52 @@ public class TechnicalIndicatorCatalogTests
     }
 
     [Fact]
+    public void McGinley_AOneDayCrash_StopsAtTheCloseAndKeepsMoving()
+    {
+        // From 100 to 40 in a day: the step would carry the line below zero, so it stops at 40; when the close moves
+        // to 45 it rises by 5 / (14 × 1.125^4) = 0.2230.
+        List<decimal> closes = [.. Enumerable.Repeat(100m, 30), .. Enumerable.Repeat(40m, 11), 45m];
+        var bars = new TechnicalIndicatorInput(
+            closes,
+            closes,
+            closes,
+            closes,
+            closes.Select(_ => 1_000L).ToList()
+        );
+
+        var values = TechnicalIndicatorCatalog.Find("mcginley").Compute(bars, [14]);
+
+        values[0][30].Should().Be(40m);
+        values[0][^1].Should().Be(40.2230m);
+    }
+
+    [Theory]
+    // A ratio of 10^8 raised to the fourth power overflows a decimal, and its inverse underflows to a zero divisor.
+    [InlineData(1_000_000, 0.01)]
+    [InlineData(0.01, 1_000_000)]
+    public void McGinley_ACloseFarFromTheLine_NeitherThrowsNorPassesIt(double before, double after)
+    {
+        List<decimal> closes = [.. Enumerable.Repeat((decimal)before, 14), (decimal)after];
+        var bars = new TechnicalIndicatorInput(
+            closes,
+            closes,
+            closes,
+            closes,
+            closes.Select(_ => 1_000L).ToList()
+        );
+
+        var values = TechnicalIndicatorCatalog.Find("mcginley").Compute(bars, [14]);
+
+        values[0]
+            [^1]
+            .Should()
+            .BeInRange(
+                Math.Min((decimal)before, (decimal)after),
+                Math.Max((decimal)before, (decimal)after)
+            );
+    }
+
+    [Fact]
     public void VolumeOscillator_YearsWithoutVolume_ReadsMinus100()
     {
         var values = TechnicalIndicatorCatalog
