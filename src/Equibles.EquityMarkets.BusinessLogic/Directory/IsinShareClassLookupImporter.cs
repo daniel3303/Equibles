@@ -48,12 +48,14 @@ public partial class IsinShareClassLookupImporter(
     }
 
     /// <summary>
-    /// Looks up the named ISINs that are due: never asked, or answered longer ago than the refresh. An ISIN
-    /// whose check digit fails is never asked. Returns how many were asked.
+    /// Looks up the named ISINs that are due: never asked, answered longer ago than the refresh, or, when
+    /// <paramref name="answeredSince"/> is given, not answered since then, for a caller that acts only on a
+    /// current answer. An ISIN whose check digit fails is never asked. Returns how many were asked.
     /// </summary>
     public async Task<int> LookUp(
         IReadOnlyCollection<string> isins,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        DateTime? answeredSince = null
     )
     {
         var valid = isins
@@ -65,7 +67,7 @@ public partial class IsinShareClassLookupImporter(
         {
             answered = await scope
                 .ServiceProvider.GetRequiredService<IsinShareClassLookupRepository>()
-                .GetAnswered(valid, DateTime.UtcNow)
+                .GetAnswered(valid, DateTime.UtcNow, answeredSince)
                 .ToListAsync(cancellationToken);
         }
         var due = valid.Except(answered, StringComparer.Ordinal).ToList();

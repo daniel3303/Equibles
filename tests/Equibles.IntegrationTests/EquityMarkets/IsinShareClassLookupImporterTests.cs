@@ -130,6 +130,15 @@ public class IsinShareClassLookupImporterTests(ParadeDbFixture fixture)
             .Should()
             .Be(1);
         (await importer.LookUp(["US78462F1030"], CancellationToken.None)).Should().Be(0);
+        (
+            await importer.LookUp(
+                ["US78462F1030"],
+                CancellationToken.None,
+                answeredSince: DateTime.UtcNow.AddMinutes(-5)
+            )
+        )
+            .Should()
+            .Be(0);
 
         reply.Bodies.Should().ContainSingle();
         DbContext.ChangeTracker.Clear();
@@ -138,6 +147,18 @@ public class IsinShareClassLookupImporterTests(ParadeDbFixture fixture)
             .Should()
             .Be(("US78462F1030", "BBG001S72SM3", "Mutual Fund", false));
         lookup.UsTickers.Should().Equal("SPY");
+
+        // A caller acting only on a current answer has one answered before its pass asked again.
+        (
+            await importer.LookUp(
+                ["US78462F1030"],
+                CancellationToken.None,
+                answeredSince: DateTime.UtcNow.AddMinutes(1)
+            )
+        )
+            .Should()
+            .Be(1);
+        reply.Bodies.Should().HaveCount(2);
     }
 
     // An issuer holding a CIK is asked about only once it also holds a US line on a security without an ISIN: the

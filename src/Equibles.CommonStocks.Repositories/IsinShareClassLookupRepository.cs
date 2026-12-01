@@ -47,10 +47,21 @@ public class IsinShareClassLookupRepository(EquiblesFinancialDbContext dbContext
             .Take(take)
             .ToListAsync(cancellationToken);
 
-    /// <summary>The named ISINs whose answer is not due again yet.</summary>
-    public IQueryable<string> GetAnswered(IReadOnlyCollection<string> isins, DateTime now) =>
+    /// <summary>
+    /// The named ISINs whose answer is not due again yet and, when <paramref name="since"/> is given, was
+    /// answered at or after it.
+    /// </summary>
+    public IQueryable<string> GetAnswered(
+        IReadOnlyCollection<string> isins,
+        DateTime now,
+        DateTime? since = null
+    ) =>
         GetAll()
-            .Where(row => isins.Contains(row.Isin) && row.NextAttemptAt > now)
+            .Where(row =>
+                isins.Contains(row.Isin)
+                && row.NextAttemptAt > now
+                && (since == null || row.CheckedAt >= since)
+            )
             .Select(row => row.Isin);
 
     public IQueryable<IsinShareClassLookup> GetByIsins(IEnumerable<string> isins) =>
