@@ -141,8 +141,8 @@ internal static class MovingAverageFormulas
 
     // The McGinley dynamic as TradingView draws it: seeded with the EMA, then each day moves toward the close by
     // (close − previous) / (period × (close / previous)^4), so it slows when the price runs ahead of it. One step never
-    // carries it past the close: after a one-day fall of about half TradingView's step overshoots below zero, and the
-    // line would read a negative price. The ratio's fourth power runs in double, where an extreme ratio cannot throw.
+    // carries it past the close: after a one-day fall of about half at period 14 (sooner at shorter periods),
+    // TradingView's step overshoots and can read a negative price. The fourth power runs in double, so it cannot throw.
     public static IReadOnlyList<decimal?> McGinley(IReadOnlyList<decimal> closes, int period)
     {
         var result = SeriesMath.Nulls(closes.Count);
