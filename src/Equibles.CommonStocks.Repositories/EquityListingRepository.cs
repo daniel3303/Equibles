@@ -293,32 +293,36 @@ public class EquityListingRepository : BaseRepository<EquityListing>
             throw new InvalidOperationException(
                 "Moving listings requires the caller's transaction."
             );
-        var stage = Guid.NewGuid().ToString("N");
-        foreach (var table in LiftedActionTables)
+        foreach (var statement in LiftStatements)
         {
-            await DbContext.Database.ExecuteSqlRawAsync(
-                $"CREATE TEMP TABLE \"{table}_{stage}\" ON COMMIT DROP AS SELECT * FROM \"{table}\" WHERE \"EquityListingId\" = ANY({{0}})",
-                [ids],
-                cancellationToken
-            );
-            await DbContext.Database.ExecuteSqlRawAsync(
-                $"DELETE FROM \"{table}\" WHERE \"EquityListingId\" = ANY({{0}})",
-                [ids],
-                cancellationToken
-            );
+            await DbContext.Database.ExecuteSqlRawAsync(statement, [ids], cancellationToken);
         }
         await DbContext.Database.ExecuteSqlRawAsync(
             "UPDATE \"EquityListing\" SET \"EquitySecurityId\" = {0} WHERE \"Id\" = ANY({1})",
             [securityId, ids],
             cancellationToken
         );
-        foreach (var table in LiftedActionTables)
-            await DbContext.Database.ExecuteSqlRawAsync(
-                $"INSERT INTO \"{table}\" SELECT * FROM \"{table}_{stage}\"",
-                cancellationToken
-            );
+        foreach (var statement in RestoreStatements)
+        {
+            await DbContext.Database.ExecuteSqlRawAsync(statement, cancellationToken);
+        }
     }
 
-    // The listing-bound corporate actions the identity trigger guards.
-    private static readonly string[] LiftedActionTables = ["CashDividend", "StockSplit"];
+    // The listing-bound corporate actions the identity trigger guards, staged whole and dropped once restored, so a
+    // second move in the same transaction stages again.
+    private static readonly string[] LiftStatements =
+    [
+        "CREATE TEMP TABLE moved_cash_dividend ON COMMIT DROP AS SELECT * FROM \"CashDividend\" WHERE \"EquityListingId\" = ANY({0})",
+        "DELETE FROM \"CashDividend\" WHERE \"EquityListingId\" = ANY({0})",
+        "CREATE TEMP TABLE moved_stock_split ON COMMIT DROP AS SELECT * FROM \"StockSplit\" WHERE \"EquityListingId\" = ANY({0})",
+        "DELETE FROM \"StockSplit\" WHERE \"EquityListingId\" = ANY({0})",
+    ];
+
+    private static readonly string[] RestoreStatements =
+    [
+        "INSERT INTO \"CashDividend\" SELECT * FROM moved_cash_dividend",
+        "DROP TABLE moved_cash_dividend",
+        "INSERT INTO \"StockSplit\" SELECT * FROM moved_stock_split",
+        "DROP TABLE moved_stock_split",
+    ];
 }
