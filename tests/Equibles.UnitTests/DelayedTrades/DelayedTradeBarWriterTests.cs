@@ -1,7 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.DelayedTrades.BusinessLogic.Bars;
 using Equibles.DelayedTrades.BusinessLogic.Sessions;
-using Equibles.Yahoo.Data.Prices;
+using Equibles.Prices.Data.Prices;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.UnitTests.DelayedTrades;

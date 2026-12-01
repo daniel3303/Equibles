@@ -232,7 +232,7 @@ public class HoldingsScraperWorker : BaseScraperWorker
         // full SleepInterval.
         await RepairAbandonedValues(stoppingToken);
 
-        // Recalculate holdings that were imported without a Yahoo price available
+        // Recalculate holdings that were imported without a stored price available
         await RecalculatePendingValues(stoppingToken);
 
         // Withdraw the derived value from stored positions bigger than their issuer. Self-

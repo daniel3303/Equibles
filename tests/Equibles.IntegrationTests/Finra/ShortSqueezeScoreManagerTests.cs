@@ -9,12 +9,12 @@ using Equibles.Finra.Data;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
 using FluentAssertions;
 using Xunit;
 
@@ -36,7 +36,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
             new FinraModuleConfiguration(),
             new CommonStocksModuleConfiguration(),
             new FailToDeliverOnlyModule(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
         _manager = new ShortSqueezeScoreManager(
             new ShortInterestRepository(_dbContext),

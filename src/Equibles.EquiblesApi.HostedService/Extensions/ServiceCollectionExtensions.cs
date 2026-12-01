@@ -17,7 +17,7 @@ public static class ServiceCollectionExtensions
         services.AutoWireServicesFrom<EquiblesPriceSyncService>();
         // The capture managers that write dividends and splits, and the reconciliation that stamps them applied.
         services.AutoWireServicesFrom<StockSplitCaptureManager>();
-        // The account's profile is a company-website source, as Yahoo's profile was when Yahoo synced prices.
+        // The account's profile is a company-website source.
         services.AddScoped<IWebsiteSource, EquiblesAccountWebsiteSource>();
         services.AddHostedService<EquiblesPriceSyncWorker>();
         return services;

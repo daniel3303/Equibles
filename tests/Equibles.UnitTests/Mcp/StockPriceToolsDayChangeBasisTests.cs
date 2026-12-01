@@ -1,6 +1,6 @@
 using System.Reflection;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Mcp.Tools;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Mcp.Tools;
 
 namespace Equibles.UnitTests.Mcp;
 

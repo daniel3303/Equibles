@@ -9,9 +9,9 @@ using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 
 namespace Equibles.IntegrationTests.Holdings;
 
@@ -29,7 +29,7 @@ public class SmartMoneyIndexManagerTests : IDisposable
             new HoldingsModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),
             new CommonStocksModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
         _manager = new SmartMoneyIndexManager(
             new FundScoreRepository(_dbContext),

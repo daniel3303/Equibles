@@ -1,7 +1,7 @@
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;

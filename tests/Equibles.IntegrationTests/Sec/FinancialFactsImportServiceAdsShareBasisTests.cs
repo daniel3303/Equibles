@@ -23,7 +23,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// form-based FPI guard can't see: a former foreign private issuer that lost FPI status files
 /// 10-K/10-Q while its US listing is still an ADS, so its cover page counts ordinary shares —
 /// AKTX: 91.57B ordinary against ~2.5M listed ADSs (80,000 ordinary per ADS). Writing that count
-/// would put the share count back on the ordinary base while the market cap the Yahoo importer
+/// would put the share count back on the ordinary base while the market cap the price importer
 /// maintains stays on the ADS base, re-breaking the pair every facts cycle. A stored count that is
 /// itself garbage (nominal placeholder, or one whose implied price is nothing a listing could
 /// trade at) must still be repaired by the cover-page figure.
@@ -177,7 +177,7 @@ public class FinancialFactsImportServiceAdsShareBasisTests : IAsyncLifetime
     [Fact]
     public async Task Import_DomesticAdsIssuer_LeavesStoredListedSecurityCountUntouched()
     {
-        // AKTX steady state after the Yahoo importer healed the pair: ~2.5M ADSs against a ~$27M
+        // AKTX steady state after the price importer healed the pair: ~2.5M ADSs against a ~$27M
         // market cap (implied ~$10.90 — a real quote). The 10-K cover page counts 91.57B ordinary
         // shares; a domestic-form filer, so the FPI guard is blind and only the unit-mismatch
         // guard stands between the ordinary count and the stored ADS base.
@@ -232,7 +232,7 @@ public class FinancialFactsImportServiceAdsShareBasisTests : IAsyncLifetime
     public async Task Import_SameUnitDivergence_RefreshesSharesFromCoverPage()
     {
         // An ordinary refresh: stored pair on the listed basis (implied ~$3/share) and a
-        // cover-page count 5% away — a buyback landing on EDGAR before Yahoo catches up. Same
+        // cover-page count 5% away — a buyback landing on EDGAR before the price feed catches up. Same
         // unit, so the guard stays out and the authoritative count is written.
         EquityIssuer stock = await Seed(14_000_000_000, 42_000_000_000d, "AAPL");
 

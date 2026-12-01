@@ -239,7 +239,7 @@ public class StockSplitCaptureRevisedRatioTests
         (await context.Set<StockSplit>().CountAsync()).Should().Be(2);
     }
 
-    // Yahoo's chart still lists the withdrawn 1:40 on 8 September beside the feed's 1:30.
+    // One feed's chart still listed the withdrawn 1:40 on 8 September beside another feed's 1:30.
     [Fact]
     public async Task CaptureForListing_LowerSourceStillServingTheRevisedRatio_IsNotCaptured()
     {

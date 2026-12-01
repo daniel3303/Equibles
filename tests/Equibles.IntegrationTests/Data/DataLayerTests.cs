@@ -33,10 +33,10 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.Data;
 using Equibles.Media.Data.Extensions;
 using Equibles.Messaging;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Extensions;
+using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Extensions;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Extensions;
-using Equibles.Yahoo.Data.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -253,15 +253,15 @@ public class ModuleBuilderExtensionTests
     }
 
     [Fact]
-    public void AddYahoo_RegistersBothYahooAndCommonStocksModules()
+    public void AddPrices_RegistersBothPricesAndCommonStocksModules()
     {
         var builder = new EquiblesModuleBuilder();
 
-        builder.AddYahoo();
+        builder.AddPrices();
 
         builder.Modules.Should().HaveCount(2);
         builder.Modules.Should().ContainSingle(m => m is CommonStocksModuleConfiguration);
-        builder.Modules.Should().ContainSingle(m => m is YahooModuleConfiguration);
+        builder.Modules.Should().ContainSingle(m => m is PricesModuleConfiguration);
     }
 
     [Fact]
@@ -294,7 +294,7 @@ public class ModuleBuilderExtensionTests
         builder.AddInsiderTrading();
         builder.AddCongress();
         builder.AddFinra();
-        builder.AddYahoo();
+        builder.AddPrices();
 
         builder.Modules.Count(m => m is CommonStocksModuleConfiguration).Should().Be(1);
     }
@@ -313,7 +313,7 @@ public class ModuleBuilderExtensionTests
             .AddErrors()
             .AddFred()
             .AddFinra()
-            .AddYahoo()
+            .AddPrices()
             .AddCftc()
             .AddCboe()
             .Should()
@@ -517,20 +517,20 @@ public class ModuleConfigurationTests : IDisposable
     }
 
     [Fact]
-    public void YahooModuleConfiguration_ConfigureEntities_DoesNotThrow()
+    public void PricesModuleConfiguration_ConfigureEntities_DoesNotThrow()
     {
         var act = () =>
-            CreateContext(new CommonStocksModuleConfiguration(), new YahooModuleConfiguration());
+            CreateContext(new CommonStocksModuleConfiguration(), new PricesModuleConfiguration());
 
         act.Should().NotThrow();
     }
 
     [Fact]
-    public void YahooModuleConfiguration_EntitiesAreDiscoverable()
+    public void PricesModuleConfiguration_EntitiesAreDiscoverable()
     {
         var context = CreateContext(
             new CommonStocksModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
 
         context.Set<EquityDailyStockPrice>().Should().NotBeNull();
@@ -587,7 +587,7 @@ public class ModuleConfigurationTests : IDisposable
                 new ErrorsModuleConfiguration(),
                 new FredModuleConfiguration(),
                 new FinraModuleConfiguration(),
-                new YahooModuleConfiguration(),
+                new PricesModuleConfiguration(),
                 new CftcModuleConfiguration(),
                 new CboeModuleConfiguration()
             );
@@ -609,7 +609,7 @@ public class ModuleConfigurationTests : IDisposable
             new ErrorsModuleConfiguration(),
             new FredModuleConfiguration(),
             new FinraModuleConfiguration(),
-            new YahooModuleConfiguration(),
+            new PricesModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration()
         );

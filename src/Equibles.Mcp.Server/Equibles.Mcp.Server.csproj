@@ -17,13 +17,13 @@
     <ProjectReference Include="..\Equibles.Congress.Repositories\Equibles.Congress.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Finra.Repositories\Equibles.Finra.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Media.Repositories\Equibles.Media.Repositories.csproj" />
-    <ProjectReference Include="..\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj" />
+    <ProjectReference Include="..\Equibles.Prices.Repositories\Equibles.Prices.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Cftc.Mcp\Equibles.Cftc.Mcp.csproj" />
     <ProjectReference Include="..\Equibles.Cboe.Mcp\Equibles.Cboe.Mcp.csproj" />
     <ProjectReference Include="..\Equibles.FdaCatalysts.Mcp\Equibles.FdaCatalysts.Mcp.csproj" />
     <ProjectReference Include="..\Equibles.Congress.Mcp\Equibles.Congress.Mcp.csproj" />
     <ProjectReference Include="..\Equibles.Finra.Mcp\Equibles.Finra.Mcp.csproj" />
-    <ProjectReference Include="..\Equibles.Yahoo.Mcp\Equibles.Yahoo.Mcp.csproj" />
+    <ProjectReference Include="..\Equibles.Prices.Mcp\Equibles.Prices.Mcp.csproj" />
     <ProjectReference Include="..\Equibles.GovernmentContracts.Mcp\Equibles.GovernmentContracts.Mcp.csproj" />
     <ProjectReference Include="..\Equibles.Plugins\Equibles.Plugins.csproj" />
     <ProjectReference Include="..\Equibles.Messaging\Equibles.Messaging.csproj" />

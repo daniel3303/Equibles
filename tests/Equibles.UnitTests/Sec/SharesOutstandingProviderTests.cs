@@ -56,7 +56,7 @@ public class SharesOutstandingProviderTests
             Tag = "EntityCommonStockSharesOutstanding",
         };
         db.AddRange(stock, concept);
-        // Older filing — the stale pre-split figure Yahoo also carries.
+        // Older filing — the stale pre-split figure a price feed also carries.
         db.Add(
             Fact(
                 stock,

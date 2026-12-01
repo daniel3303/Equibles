@@ -108,19 +108,19 @@ public class StockSplitCaptureMovedDateTests
     {
         var (context, stock) = await SeedIssuer();
         await using var _ = context;
-        var yahooApplied = Utc(2026, 8, 5);
+        var feedApplied = Utc(2026, 8, 5);
         var earlier = Stored(
             stock,
             new DateOnly(2021, 3, 5),
             Utc(2026, 7, 7),
-            yahooApplied,
+            feedApplied,
             StockSplitSource.Yahoo
         );
         var previous = Stored(
             stock,
             new DateOnly(2024, 6, 12),
             Utc(2026, 7, 7),
-            yahooApplied,
+            feedApplied,
             StockSplitSource.Yahoo
         );
         var withdrawn = Stored(stock, RecordDate, Utc(2026, 8, 6), applied: Utc(2026, 8, 18));
@@ -160,7 +160,7 @@ public class StockSplitCaptureMovedDateTests
         stored
             .Select(row => row.PriceAdjustmentAppliedTime)
             .Should()
-            .Equal(yahooApplied, yahooApplied, Utc(2026, 9, 4));
+            .Equal(feedApplied, feedApplied, Utc(2026, 9, 4));
     }
 
     [Fact]

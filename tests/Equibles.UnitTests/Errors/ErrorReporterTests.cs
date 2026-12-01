@@ -30,7 +30,7 @@ public class ErrorReporterTests
 
         await sut.Report(
             ErrorSource.YahooPriceScraper,
-            context: "Yahoo.Fetch",
+            context: "Prices.Fetch",
             message: "rate limited",
             stackTrace: null
         );
@@ -43,7 +43,7 @@ public class ErrorReporterTests
         captured.Should().HaveCount(1);
         captured[0].Source.Should().Be(ErrorSource.YahooPriceScraper.Value);
         captured[0].Severity.Should().Be(ScraperActivitySeverity.Error);
-        captured[0].Message.Should().Contain("Yahoo.Fetch").And.Contain("rate limited");
+        captured[0].Message.Should().Contain("Prices.Fetch").And.Contain("rate limited");
     }
 
     [Fact]
