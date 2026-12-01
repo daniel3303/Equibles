@@ -113,6 +113,25 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task GetTechnicalIndicators_WholeNumberColumnsAndRunningTotals_ReadAsSuch()
+    {
+        // Closes rise $10 a day on 1,000 shares: each day's force is $10,000, so its EMA reads 10,000 once warm.
+        await Seed(80, i => 100m + 10 * i);
+
+        var result = await Sut()
+            .GetTechnicalIndicators(
+                "AAPL",
+                "force(2), obv, pvt",
+                startDate: Date(60),
+                endDate: Date(80),
+                maxResults: 1
+            );
+
+        result.Should().Contain("| 10,000 |");
+        result.Should().Contain($"OBV and PVT are running totals counted from {Date(60)}");
+    }
+
+    [Fact]
     public async Task GetTechnicalIndicators_TheMcpArgument_TakesAListOrOneString()
     {
         await Seed(30, i => 100m + i % 5);

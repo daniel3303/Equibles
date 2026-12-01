@@ -3,8 +3,7 @@ namespace Equibles.Prices.Repositories.Technicals.Formulas;
 internal static class ChannelFormulas
 {
     // Keltner Channels as TradingView draws them: the EMA of the close, with bands `multiplier` ATRs either side, from
-    // the ema and atr indicators' formulas. Keltner warms its ATR up longer than the atr column's two periods, so beside
-    // atr in one table the band width can differ until that column's seed fades.
+    // the ema and atr indicators' formulas.
     public static IReadOnlyList<IReadOnlyList<decimal?>> Keltner(
         TechnicalIndicatorInput bars,
         int period,
@@ -50,6 +49,19 @@ internal static class ChannelFormulas
             lower[i] = SeriesMath.Lowest(bars.Lows, i, period);
             middle[i] = (upper[i] + lower[i]) / 2;
         }
+        return [SeriesMath.Rounded(lower), SeriesMath.Rounded(middle), SeriesMath.Rounded(upper)];
+    }
+
+    // Moving-average envelopes: the simple average of the close with bands a fixed percent above and below it.
+    public static IReadOnlyList<IReadOnlyList<decimal?>> Envelopes(
+        IReadOnlyList<decimal> closes,
+        int period,
+        decimal percent
+    )
+    {
+        var middle = SeriesMath.Average(closes.Select(close => (decimal?)close).ToList(), period);
+        var lower = middle.Select(value => value * (1 - percent / 100)).ToArray();
+        var upper = middle.Select(value => value * (1 + percent / 100)).ToArray();
         return [SeriesMath.Rounded(lower), SeriesMath.Rounded(middle), SeriesMath.Rounded(upper)];
     }
 }

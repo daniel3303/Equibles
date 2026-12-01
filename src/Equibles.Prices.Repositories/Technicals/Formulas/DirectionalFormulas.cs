@@ -23,17 +23,44 @@ internal static class DirectionalFormulas
             range[i] = SeriesMath.TrueRange(bars, i);
         }
 
-        var smoothedPlus = SeriesMath.Wilder(plusMove, 1, period);
-        var smoothedMinus = SeriesMath.Wilder(minusMove, 1, period);
-        var smoothedRange = SeriesMath.Wilder(range, 1, period);
         var plus = SeriesMath.Nulls(count);
         var minus = SeriesMath.Nulls(count);
         var dx = new decimal[count];
+        if (count <= period)
+            return [plus, minus, SeriesMath.Nulls(count)];
+        decimal smoothedPlus = 0,
+            smoothedMinus = 0,
+            smoothedRange = 0;
+        for (var i = 1; i <= period; i++)
+        {
+            smoothedPlus += plusMove[i];
+            smoothedMinus += minusMove[i];
+            smoothedRange += range[i];
+        }
+        smoothedPlus /= period;
+        smoothedMinus /= period;
+        smoothedRange /= period;
+        // A day without any range has no move either, so Wilder's smoothing would shrink all three alike and leave
+        // +DI and −DI where they were; the shrinking waits for the next day with a range, as RSI's does. Over a long
+        // flat run the three would otherwise fall below decimal's smallest step on different days and read 100.
+        var keep = (period - 1m) / period;
+        var shrink = 1m;
         for (var i = period; i < count; i++)
         {
-            var total = smoothedRange[i].Value;
-            plus[i] = total == 0 ? 0 : 100 * smoothedPlus[i].Value / total;
-            minus[i] = total == 0 ? 0 : 100 * smoothedMinus[i].Value / total;
+            if (i > period)
+            {
+                if (range[i] == 0)
+                    shrink *= keep;
+                else
+                {
+                    smoothedPlus = (smoothedPlus * shrink * (period - 1) + plusMove[i]) / period;
+                    smoothedMinus = (smoothedMinus * shrink * (period - 1) + minusMove[i]) / period;
+                    smoothedRange = (smoothedRange * shrink * (period - 1) + range[i]) / period;
+                    shrink = 1m;
+                }
+            }
+            plus[i] = smoothedRange == 0 ? 0 : 100 * smoothedPlus / smoothedRange;
+            minus[i] = smoothedRange == 0 ? 0 : 100 * smoothedMinus / smoothedRange;
             var sum = plus[i].Value + minus[i].Value;
             dx[i] = sum == 0 ? 0 : 100 * Math.Abs(plus[i].Value - minus[i].Value) / sum;
         }
@@ -68,5 +95,33 @@ internal static class DirectionalFormulas
             oscillator[i] = up[i] - down[i];
         }
         return [SeriesMath.Rounded(up), SeriesMath.Rounded(down), SeriesMath.Rounded(oscillator)];
+    }
+
+    // The vortex indicator: VI+ sums the distance from each day's high to the previous low, VI- from each low to the
+    // previous high, each over the period's summed true range; VI+ above VI- reads as an uptrend.
+    public static IReadOnlyList<IReadOnlyList<decimal?>> Vortex(
+        TechnicalIndicatorInput bars,
+        int period
+    )
+    {
+        var plus = SeriesMath.Nulls(bars.Closes.Count);
+        var minus = SeriesMath.Nulls(bars.Closes.Count);
+        for (var i = period; i < bars.Closes.Count; i++)
+        {
+            decimal up = 0,
+                down = 0,
+                range = 0;
+            for (var j = i - period + 1; j <= i; j++)
+            {
+                up += Math.Abs(bars.Highs[j] - bars.Lows[j - 1]);
+                down += Math.Abs(bars.Lows[j] - bars.Highs[j - 1]);
+                range += SeriesMath.TrueRange(bars, j);
+            }
+            if (range == 0)
+                continue;
+            plus[i] = up / range;
+            minus[i] = down / range;
+        }
+        return [SeriesMath.Rounded(plus), SeriesMath.Rounded(minus)];
     }
 }
