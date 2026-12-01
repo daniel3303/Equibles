@@ -54,17 +54,14 @@ public sealed class HistoricalFiscalCalendar(
     /// <summary>Whether an annual span ends on the given year end, within 14 days for 52/53-week years.</summary>
     public static bool EndsOnCalendar(DateOnly annualEnd, int? month, int? day)
     {
-        if (month is not (>= 1 and <= 12) || day is not (>= 1 and <= 31))
+        if (month is not { } m || day is not { } d || m is < 1 or > 12 || d is < 1 or > 31)
             return false;
         return new[] { annualEnd.Year - 1, annualEnd.Year, annualEnd.Year + 1 }
             .Where(year => year is >= 1 and <= 9999)
             .Any(year =>
                 Math.Abs(
-                    new DateOnly(
-                        year,
-                        month.Value,
-                        Math.Min(day.Value, DateTime.DaysInMonth(year, month.Value))
-                    ).DayNumber - annualEnd.DayNumber
+                    new DateOnly(year, m, Math.Min(d, DateTime.DaysInMonth(year, m))).DayNumber
+                        - annualEnd.DayNumber
                 ) <= 14
             );
     }
