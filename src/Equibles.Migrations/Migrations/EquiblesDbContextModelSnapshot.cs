@@ -1854,6 +1854,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("BarsInserted")
                         .HasColumnType("integer");
 
+                    b.Property<int>("BarsOverwroteFeedBar")
+                        .HasColumnType("integer");
+
                     b.Property<int>("BarsOverwroteYahoo")
                         .HasColumnType("integer");
 
@@ -5798,6 +5801,109 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("PendingBlobDeletion");
                 });
 
+            modelBuilder.Entity("Equibles.Prices.Data.Models.EquityDailyStockPrice", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("AdjustedClose")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<decimal>("Close")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<DateTime>("CreationTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("High")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<decimal>("Low")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<decimal>("Open")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<string>("SourceTicker")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<long>("Volume")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Date");
+
+                    b.HasIndex("EquityListingId", "Date")
+                        .IsUnique()
+                        .HasDatabaseName("IX_EquityDailyStockPrice_ListingSeries");
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("EquityListingId", "Date"), new[] { "Close", "Volume", "SourceTicker" });
+
+                    b.ToTable("EquityDailyStockPrice");
+                });
+
+            modelBuilder.Entity("Equibles.Prices.Data.Models.UnattributedDailyStockPrice", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("AdjustedClose")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<decimal>("Close")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<DateTime>("CreationTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly>("Date")
+                        .HasColumnType("date");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<decimal>("High")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<decimal>("Low")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<decimal>("Open")
+                        .HasPrecision(18, 4)
+                        .HasColumnType("numeric(18,4)");
+
+                    b.Property<long>("Volume")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Date");
+
+                    b.HasIndex("EquityIssuerId", "Date")
+                        .IsUnique();
+
+                    b.ToTable("UnattributedDailyStockPrice");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.BackfillState", b =>
                 {
                     b.Property<string>("Name")
@@ -8103,109 +8209,6 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("ReportedFinancialStatement");
                 });
 
-            modelBuilder.Entity("Equibles.Yahoo.Data.Models.EquityDailyStockPrice", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<decimal>("AdjustedClose")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<decimal>("Close")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<DateTime>("CreationTime")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateOnly>("Date")
-                        .HasColumnType("date");
-
-                    b.Property<Guid>("EquityListingId")
-                        .HasColumnType("uuid");
-
-                    b.Property<decimal>("High")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<decimal>("Low")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<decimal>("Open")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<string>("SourceTicker")
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
-
-                    b.Property<long>("Volume")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("Date");
-
-                    b.HasIndex("EquityListingId", "Date")
-                        .IsUnique()
-                        .HasDatabaseName("IX_EquityDailyStockPrice_ListingSeries");
-
-                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("EquityListingId", "Date"), new[] { "Close", "Volume", "SourceTicker" });
-
-                    b.ToTable("EquityDailyStockPrice");
-                });
-
-            modelBuilder.Entity("Equibles.Yahoo.Data.Models.UnattributedDailyStockPrice", b =>
-                {
-                    b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("uuid");
-
-                    b.Property<decimal>("AdjustedClose")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<decimal>("Close")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<DateTime>("CreationTime")
-                        .HasColumnType("timestamp with time zone");
-
-                    b.Property<DateOnly>("Date")
-                        .HasColumnType("date");
-
-                    b.Property<Guid>("EquityIssuerId")
-                        .HasColumnType("uuid");
-
-                    b.Property<decimal>("High")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<decimal>("Low")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<decimal>("Open")
-                        .HasPrecision(18, 4)
-                        .HasColumnType("numeric(18,4)");
-
-                    b.Property<long>("Volume")
-                        .HasColumnType("bigint");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("Date");
-
-                    b.HasIndex("EquityIssuerId", "Date")
-                        .IsUnique();
-
-                    b.ToTable("UnattributedDailyStockPrice");
-                });
-
             modelBuilder.Entity("Equibles.Media.Data.Models.Image", b =>
                 {
                     b.HasBaseType("Equibles.Media.Data.Models.File");
@@ -9016,6 +9019,28 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("File");
                 });
 
+            modelBuilder.Entity("Equibles.Prices.Data.Models.EquityDailyStockPrice", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Listing");
+                });
+
+            modelBuilder.Entity("Equibles.Prices.Data.Models.UnattributedDailyStockPrice", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Issuer");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.Chunks.Chunk", b =>
                 {
                     b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
@@ -9448,28 +9473,6 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Document");
-
-                    b.Navigation("Issuer");
-                });
-
-            modelBuilder.Entity("Equibles.Yahoo.Data.Models.EquityDailyStockPrice", b =>
-                {
-                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
-                        .WithMany()
-                        .HasForeignKey("EquityListingId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
-
-                    b.Navigation("Listing");
-                });
-
-            modelBuilder.Entity("Equibles.Yahoo.Data.Models.UnattributedDailyStockPrice", b =>
-                {
-                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
-                        .WithMany()
-                        .HasForeignKey("EquityIssuerId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
 
                     b.Navigation("Issuer");
                 });

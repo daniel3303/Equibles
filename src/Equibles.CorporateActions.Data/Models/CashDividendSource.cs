@@ -4,8 +4,9 @@ namespace Equibles.CorporateActions.Data.Models;
 
 public enum CashDividendSource
 {
-    [Display(Name = "Yahoo")]
-    Yahoo,
+    // Read from a price chart's event list; first so it keeps ordinal 0 (see ChartFeedSourceConversion for its stored name).
+    [Display(Name = "Chart feed")]
+    ChartFeed,
 
     [Display(Name = "Manual")]
     Manual,

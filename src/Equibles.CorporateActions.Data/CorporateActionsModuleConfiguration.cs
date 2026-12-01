@@ -45,7 +45,9 @@ public class CorporateActionsModuleConfiguration : Equibles.Data.IFinancialModul
             .HasIndex(row => new { row.EquityIssuerId, row.ExDate })
             .IsUnique()
             .HasFilter("\"EquityListingId\" IS NULL");
-        stockSplit.Property(s => s.Source).HasConversion<string>();
+        stockSplit
+            .Property(s => s.Source)
+            .HasConversion(ChartFeedSourceConversion.For(StockSplitSource.ChartFeed));
         stockSplit.Property(s => s.ShareCountEvidence).HasConversion<string>().HasMaxLength(32);
         stockSplit
             .HasIndex(s => new
@@ -60,7 +62,10 @@ public class CorporateActionsModuleConfiguration : Equibles.Data.IFinancialModul
             .HasIndex(s => new { s.EquityIssuerId, s.EffectiveDate })
             .IsUnique()
             .HasFilter("\"PriceSeriesTicker\" IS NULL AND \"EquityListingId\" IS NULL");
-        builder.Entity<CashDividend>().Property(d => d.Source).HasConversion<string>();
+        builder
+            .Entity<CashDividend>()
+            .Property(d => d.Source)
+            .HasConversion(ChartFeedSourceConversion.For(CashDividendSource.ChartFeed));
         builder
             .Entity<CorporateActionPriceReconciliationCursor>()
             .HasData(

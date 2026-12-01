@@ -143,7 +143,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             Currency = "HKD",
             ExDate = new DateOnly(2026, 6, 12),
             AmountPerShare = 0.25m,
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
         };
         var split = new StockSplit
         {
@@ -153,7 +153,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             EffectiveDate = new DateOnly(2019, 7, 30),
             Numerator = 8m,
             Denominator = 1m,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
             PriceAdjustmentAppliedTime = applied,
             ShareCountEvidence = StockSplitShareCountEvidence.Confirmed,
             ShareCountEvidenceAsOf = new DateOnly(2019, 9, 30),
@@ -500,7 +500,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                     Currency = "HKD",
                     ExDate = new DateOnly(2026, 6, 12),
                     AmountPerShare = 0.25m,
-                    Source = CashDividendSource.Yahoo,
+                    Source = CashDividendSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();

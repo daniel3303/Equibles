@@ -476,7 +476,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
                     EffectiveDate = splitDate,
                     Numerator = 10m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await _dbContext.SaveChangesAsync();
@@ -515,7 +515,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
                     EffectiveDate = eventDate,
                     Numerator = 1907m,
                     Denominator = 2000m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                     ShareCountEvidence = StockSplitShareCountEvidence.Contradicted,
                 },
                 new StockSplit
@@ -526,7 +526,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
                     EffectiveDate = eventDate,
                     Numerator = 1m,
                     Denominator = 2m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                     ShareCountEvidence = StockSplitShareCountEvidence.Confirmed,
                 }
             );
@@ -578,7 +578,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
                     EffectiveDate = today.AddDays(1),
                     Numerator = 10m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await _dbContext.SaveChangesAsync();
