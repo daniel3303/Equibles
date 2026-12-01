@@ -4,6 +4,7 @@ using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -178,6 +179,51 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
             calendar.Resolve(new(2026, 1, 1), quarterEnd).Should().Be((2026, SecFiscalPeriod.Q1));
             calendar.Resolve(quarterEnd, quarterEnd).Should().Be((2026, SecFiscalPeriod.Q1));
         }
+    }
+
+    [Fact]
+    public async Task FundAnnualSpansOnItsOwnCalendarLeaveTheFingerprintAsBefore()
+    {
+        // A fund that never changed its year end gains nothing from its N-CSR spans, and must not import again.
+        var stock = new EquityIssuer
+        {
+            Name = "Closed-end fund",
+            Cik = "0000000021",
+            FiscalYearEndMonth = 12,
+            FiscalYearEndDay = 31,
+        };
+        Document Fund(DateOnly end) =>
+            new()
+            {
+                Issuer = stock,
+                Content = new File
+                {
+                    Name = "n-csr",
+                    Extension = "txt",
+                    ContentType = "text/plain",
+                },
+                DocumentType = DocumentType.NCsr,
+                ReportingForDate = end,
+                ReportingDate = end.AddDays(60),
+                AccessionNumber = end.ToString("yyyyMMdd"),
+            };
+        DbContext.AddRange(Fund(new DateOnly(2024, 12, 31)), Fund(new DateOnly(2025, 12, 31)));
+        await DbContext.SaveChangesAsync();
+        var scopes = ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext));
+        var sut = new FiscalCalendarEvidenceReader(
+            scopes,
+            Substitute.For<IFileManager>(),
+            new InlineXbrlParser()
+        );
+
+        var calendar = await sut.Read(
+            stock.Id,
+            [(new(2025, 1, 1), new(2025, 12, 31))],
+            CancellationToken.None
+        );
+
+        calendar.RequiresHistoricalEvidence.Should().BeFalse();
+        calendar.Fingerprint.Should().Be(new HistoricalFiscalCalendar([], [], 12, 31).Fingerprint);
     }
 
     [Fact]

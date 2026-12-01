@@ -37,7 +37,7 @@ public class FiscalCalendarEvidenceReader(
         var stock = await db.Set<EquityIssuer>()
             .AsNoTracking()
             .SingleAsync(issuer => issuer.Id == issuerId, cancellationToken);
-        var annualDates = await db.Set<Document>()
+        var annualReports = await db.Set<Document>()
             .Where(d =>
                 d.EquityIssuerId == stock.Id
                 && (
@@ -47,9 +47,14 @@ public class FiscalCalendarEvidenceReader(
                     || d.DocumentType == DocumentType.NCsr
                 )
             )
-            .Select(d => d.ReportingForDate)
+            .Select(d => new { d.ReportingForDate, Fund = d.DocumentType == DocumentType.NCsr })
             .Distinct()
             .ToListAsync(cancellationToken);
+        var annualDates = annualReports.Select(r => r.ReportingForDate).Distinct().ToList();
+        var companyAnnualDates = annualReports
+            .Where(r => !r.Fund)
+            .Select(r => r.ReportingForDate)
+            .ToHashSet();
         var stored = await db.Set<FinancialFact>()
             .Where(f =>
                 f.EquityIssuerId == stock.Id
@@ -68,7 +73,7 @@ public class FiscalCalendarEvidenceReader(
             .Select(f => new { f.PeriodStart, f.PeriodEnd })
             .Distinct()
             .ToListAsync(cancellationToken);
-        var annualPeriods = stored
+        var reportedAnnualPeriods = stored
             .Select(f => (Start: f.PeriodStart, End: f.PeriodEnd))
             .Concat(
                 incomingAnnualPeriods.Where(p =>
@@ -82,13 +87,18 @@ public class FiscalCalendarEvidenceReader(
         var calendarChanged =
             stock.FiscalYearEndMonth is >= 1 and <= 12
             && stock.FiscalYearEndDay is >= 1 and <= 31
-            && annualPeriods.Any(p =>
+            && reportedAnnualPeriods.Any(p =>
                 !HistoricalFiscalCalendar.EndsOnCalendar(
                     p.End,
                     stock.FiscalYearEndMonth,
                     stock.FiscalYearEndDay
                 )
             );
+        // A fund's N-CSR span places the calendar only once the spans show a change, when it gives the year a fund's
+        // later filings follow; otherwise it agrees with the stored year end, and leaving it out keeps the fingerprint.
+        var annualPeriods = calendarChanged
+            ? reportedAnnualPeriods
+            : reportedAnnualPeriods.Where(p => companyAnnualDates.Contains(p.End)).ToArray();
         if (calendarChanged)
         {
             // Retain metadata for gaps between ordinary annual spans, including transition
