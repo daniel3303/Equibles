@@ -1,5 +1,3 @@
-using System.Globalization;
-
 namespace Equibles.EquityMarkets.Data.Catalog;
 
 // One venue family the directory and price lanes know how to serve; the code is the join key on every stored row.
@@ -9,8 +7,8 @@ public sealed record EquityMarket(
     string CountryCode,
     IReadOnlyList<string> MarketIdentifierCodes,
     string Currency,
-    string YahooSuffix,
-    string YahooExchangeCode,
+    // The suffix people write after a ticker on this market (".DE", B3's ".SA"); null where none is used.
+    string SymbolSuffix,
     string TimeZoneId,
     TimeOnly SessionOpen,
     TimeOnly SessionClose,
@@ -21,7 +19,6 @@ public sealed record EquityMarket(
     IReadOnlyList<string> FirdsVenueCodes = null,
     IReadOnlyList<string> HomeVenueCodes = null,
     string FirdsAuthority = "ESMA",
-    int? YahooNumericSymbolWidth = null,
     int? NumericTickerWidth = null,
     IReadOnlyList<string> ExtendedSessionCodes = null,
     bool HomeRequiresIssuerRequest = false
@@ -42,10 +39,6 @@ public sealed record EquityMarket(
     // The operating code people write for a market whose lines are stored under segment codes only (Milan's XMIL);
     // it names the market for a reader and is never stored on a listing.
     public string OperatingCode { get; init; }
-
-    // The suffix people write after a ticker on a market that states no provider symbol (B3's ".SA"); it names
-    // the market for a reader and never starts a price series.
-    public string CallerSuffix { get; init; }
 
     // The zone whose clock fixes the close when it is not the market's own (B3 closes on New York's clock);
     // SessionClose and ClosingAuctionEnd then state the market's clock while both zones keep standard time.
@@ -89,26 +82,4 @@ public sealed record EquityMarket(
     public bool IsHomeVenue(string marketIdentifierCode) =>
         marketIdentifierCode != null
         && HomeVenueCodes.Contains(marketIdentifierCode, StringComparer.Ordinal);
-
-    // The Yahoo-style symbol for one of this market's tickers, which price and reference providers share;
-    // null without a suffix or when a numeric code is not the venue's width.
-    public string YahooSymbol(string ticker)
-    {
-        if (string.IsNullOrWhiteSpace(ticker) || string.IsNullOrWhiteSpace(YahooSuffix))
-            return null;
-        if (NumericTickerWidth is { } sourceWidth && ticker.Length != sourceWidth)
-            return null;
-        if (YahooNumericSymbolWidth is not { } width)
-            return ticker + YahooSuffix;
-        // Exchange numeric codes and provider symbols can have different leading-zero widths.
-        return
-            ticker.All(char.IsAsciiDigit)
-            && int.TryParse(ticker, NumberStyles.None, CultureInfo.InvariantCulture, out var code)
-            && code > 0
-            ? code.ToString(
-                "D" + width.ToString(CultureInfo.InvariantCulture),
-                CultureInfo.InvariantCulture
-            ) + YahooSuffix
-            : null;
-    }
 }

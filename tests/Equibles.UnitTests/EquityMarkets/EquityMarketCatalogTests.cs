@@ -24,13 +24,8 @@ public class EquityMarketCatalogTests
             market
                 .MarketIdentifierCodes.Should()
                 .AllSatisfy(mic => mic.Should().MatchRegex("^[A-Z0-9]{4}$"));
-            if (market.YahooSuffix == null)
-                market.YahooExchangeCode.Should().BeNull();
-            else
-            {
-                market.YahooSuffix.Should().StartWith(".");
-                market.YahooExchangeCode.Should().NotBeNullOrWhiteSpace();
-            }
+            if (market.SymbolSuffix != null)
+                market.SymbolSuffix.Should().StartWith(".");
             TimeZoneInfo.FindSystemTimeZoneById(market.TimeZoneId).Should().NotBeNull();
             market.SessionOpen.Should().BeBefore(market.SessionClose);
             market.SessionClose.Should().BeOnOrBefore(market.ClosingAuctionEnd);
@@ -176,25 +171,24 @@ public class EquityMarketCatalogTests
     }
 
     [Theory]
-    [InlineData("beijing", "BJSE", "CN", "CNY", null, null, "Asia/Shanghai")]
-    [InlineData("shanghai", "XSHG", "CN", "CNY", ".SS", "SHH", "Asia/Shanghai")]
-    [InlineData("shenzhen", "XSHE", "CN", "CNY", ".SZ", "SHZ", "Asia/Shanghai")]
-    [InlineData("hong-kong", "XHKG", "HK", "HKD", ".HK", "HKG", "Asia/Hong_Kong")]
-    [InlineData("tokyo", "XTKS", "JP", "JPY", ".T", "JPX", "Asia/Tokyo")]
-    [InlineData("tsx", "XTSE", "CA", "CAD", ".TO", "TOR", "America/Toronto")]
-    [InlineData("tsx-venture", "XTSX", "CA", "CAD", ".V", "VAN", "America/Toronto")]
-    [InlineData("cse", "XCNQ", "CA", "CAD", ".CN", "CNQ", "America/Toronto")]
-    [InlineData("cboe-canada", "NEOE", "CA", "CAD", ".NE", "NEO", "America/Toronto")]
-    [InlineData("nse", "XNSE", "IN", "INR", ".NS", "NSI", "Asia/Kolkata")]
-    [InlineData("bse", "XBOM", "IN", "INR", ".BO", "BSE", "Asia/Kolkata")]
-    [InlineData("sao-paulo", "BVMF", "BR", "BRL", null, null, "America/Sao_Paulo")]
+    [InlineData("beijing", "BJSE", "CN", "CNY", null, "Asia/Shanghai")]
+    [InlineData("shanghai", "XSHG", "CN", "CNY", ".SS", "Asia/Shanghai")]
+    [InlineData("shenzhen", "XSHE", "CN", "CNY", ".SZ", "Asia/Shanghai")]
+    [InlineData("hong-kong", "XHKG", "HK", "HKD", ".HK", "Asia/Hong_Kong")]
+    [InlineData("tokyo", "XTKS", "JP", "JPY", ".T", "Asia/Tokyo")]
+    [InlineData("tsx", "XTSE", "CA", "CAD", ".TO", "America/Toronto")]
+    [InlineData("tsx-venture", "XTSX", "CA", "CAD", ".V", "America/Toronto")]
+    [InlineData("cse", "XCNQ", "CA", "CAD", ".CN", "America/Toronto")]
+    [InlineData("cboe-canada", "NEOE", "CA", "CAD", ".NE", "America/Toronto")]
+    [InlineData("nse", "XNSE", "IN", "INR", ".NS", "Asia/Kolkata")]
+    [InlineData("bse", "XBOM", "IN", "INR", ".BO", "Asia/Kolkata")]
+    [InlineData("sao-paulo", "BVMF", "BR", "BRL", ".SA", "America/Sao_Paulo")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
         string mic,
         string country,
         string currency,
         string suffix,
-        string exchange,
         string timeZone
     )
     {
@@ -202,12 +196,10 @@ public class EquityMarketCatalogTests
         market.MarketIdentifierCodes.Should().Equal(mic);
         market.CountryCode.Should().Be(country);
         market.Currency.Should().Be(currency);
-        market.YahooSuffix.Should().Be(suffix);
-        market.YahooExchangeCode.Should().Be(exchange);
+        market.SymbolSuffix.Should().Be(suffix);
         market.TimeZoneId.Should().Be(timeZone);
         market.FirdsAuthority.Should().BeNull();
         market.DirectorySource.Should().BeNull();
-        market.YahooNumericSymbolWidth.Should().Be(code == "hong-kong" ? 4 : null);
     }
 
     [Fact]
@@ -246,28 +238,26 @@ public class EquityMarketCatalogTests
     }
 
     [Theory]
-    [InlineData("XLIS", "euronext-lisbon", "PT", ".LS", "LIS", "Europe/Lisbon")]
-    [InlineData("ALXP", "euronext-paris", "FR", ".PA", "PAR", "Europe/Paris")]
-    [InlineData("XETR", "xetra", "DE", ".DE", "GER", "Europe/Berlin")]
-    [InlineData("XLON", "lse", "GB", ".L", "LSE", "Europe/London")]
-    [InlineData("FNSE", "nasdaq-stockholm", "SE", ".ST", "STO", "Europe/Stockholm")]
-    [InlineData("XCSE", "nasdaq-copenhagen", "DK", ".CO", "CPH", "Europe/Copenhagen")]
-    [InlineData("XMAD", "bme", "ES", ".MC", "MCE", "Europe/Madrid")]
-    [InlineData("XWAR", "gpw", "PL", ".WA", "WSE", "Europe/Warsaw")]
-    public void ByMarketIdentifierCode_ReturnsTheVerifiedProviderIdentity(
+    [InlineData("XLIS", "euronext-lisbon", "PT", ".LS", "Europe/Lisbon")]
+    [InlineData("ALXP", "euronext-paris", "FR", ".PA", "Europe/Paris")]
+    [InlineData("XETR", "xetra", "DE", ".DE", "Europe/Berlin")]
+    [InlineData("XLON", "lse", "GB", ".L", "Europe/London")]
+    [InlineData("FNSE", "nasdaq-stockholm", "SE", ".ST", "Europe/Stockholm")]
+    [InlineData("XCSE", "nasdaq-copenhagen", "DK", ".CO", "Europe/Copenhagen")]
+    [InlineData("XMAD", "bme", "ES", ".MC", "Europe/Madrid")]
+    [InlineData("XWAR", "gpw", "PL", ".WA", "Europe/Warsaw")]
+    public void ByMarketIdentifierCode_ReturnsTheVerifiedMarket(
         string mic,
         string code,
         string country,
         string suffix,
-        string exchange,
         string timeZone
     )
     {
         var market = EquityMarketCatalog.ByMarketIdentifierCode(mic);
         market.Code.Should().Be(code);
         market.CountryCode.Should().Be(country);
-        market.YahooSuffix.Should().Be(suffix);
-        market.YahooExchangeCode.Should().Be(exchange);
+        market.SymbolSuffix.Should().Be(suffix);
         market.TimeZoneId.Should().Be(timeZone);
         EquityMarketCatalog.TryGet(code).Should().BeSameAs(market);
     }
@@ -394,25 +384,6 @@ public class EquityMarketCatalogTests
             .CloseOn(new DateOnly(2027, 7, 1))
             .Should()
             .Be((market.SessionClose, market.ClosingAuctionEnd));
-    }
-
-    [Theory]
-    [InlineData("AAPL", "US", null, "AAPL")]
-    [InlineData("SAP", "DE", "XETR", "SAP.DE")]
-    [InlineData("ABC", "FR", "XETR", null)]
-    [InlineData("ABC", null, "ZZZZ", null)]
-    [InlineData("ABC", null, null, null)]
-    public void YahooSymbol_ComesOnlyFromAMarketInItsOwnCountry(
-        string ticker,
-        string countryCode,
-        string marketIdentifierCode,
-        string expected
-    )
-    {
-        EquityMarketCatalog
-            .YahooSymbol(ticker, countryCode, marketIdentifierCode)
-            .Should()
-            .Be(expected);
     }
 
     [Fact]

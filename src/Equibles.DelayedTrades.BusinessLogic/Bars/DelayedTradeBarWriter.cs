@@ -108,7 +108,7 @@ public class DelayedTradeBarWriter(
                 stored.Volume
             );
             Overwrite(stored, bar, sourceKey);
-            outcome = DelayedTradeBarOutcome.OverwroteYahoo;
+            outcome = DelayedTradeBarOutcome.OverwroteFeedBar;
         }
 
         try

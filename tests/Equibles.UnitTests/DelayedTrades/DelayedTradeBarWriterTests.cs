@@ -69,7 +69,7 @@ public class DelayedTradeBarWriterTests
         var outcome = await Writer(db)
             .Write(db.Reference(issuer), Bar(), "EUR", LocalToday, CancellationToken.None);
 
-        outcome.Should().Be(DelayedTradeBarOutcome.OverwroteYahoo);
+        outcome.Should().Be(DelayedTradeBarOutcome.OverwroteFeedBar);
         var row = db.Prices(listing.Id).Single();
         row.SourceTicker.Should().Be("XLIS:PTPTC0AM0009");
         row.Close.Should().Be(0.0890m);

@@ -29,7 +29,7 @@ public class ErrorReporterTests
         var sut = new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>());
 
         await sut.Report(
-            ErrorSource.YahooPriceScraper,
+            ErrorSource.EquiblesPriceSync,
             context: "Prices.Fetch",
             message: "rate limited",
             stackTrace: null
@@ -41,7 +41,7 @@ public class ErrorReporterTests
             .ToList();
 
         captured.Should().HaveCount(1);
-        captured[0].Source.Should().Be(ErrorSource.YahooPriceScraper.Value);
+        captured[0].Source.Should().Be(ErrorSource.EquiblesPriceSync.Value);
         captured[0].Severity.Should().Be(ScraperActivitySeverity.Error);
         captured[0].Message.Should().Contain("Prices.Fetch").And.Contain("rate limited");
     }
@@ -110,7 +110,7 @@ public class ErrorReporterTests
         var sut = new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>());
 
         await sut.Report(
-            ErrorSource.YahooPriceScraper,
+            ErrorSource.EquiblesPriceSync,
             context: "ReconcilePendingSplits(JILL)",
             exception: new TaskCanceledException("The operation was canceled.")
         );
