@@ -5,6 +5,11 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Mcp.Tools;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -22,6 +27,64 @@ public class DividendToolsTests : ParadeDbMcpTestBase
             ErrorManager,
             NullLogger<DividendTools>()
         );
+
+    private DividendTools SutReadingFilings() =>
+        new(
+            new CashDividendRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            ErrorManager,
+            NullLogger<DividendTools>(),
+            new FiledDividendEvidence(new FinancialFactRepository(DbContext))
+        );
+
+    private async Task SeedFact(
+        EquityIssuer stock,
+        string tag,
+        decimal value,
+        string dimensionsKey = "",
+        FactTaxonomy taxonomy = FactTaxonomy.UsGaap
+    )
+    {
+        var concept =
+            DbContext
+                .Set<FinancialConcept>()
+                .Local.FirstOrDefault(c => c.Tag == tag && c.Taxonomy == taxonomy)
+            ?? DbContext
+                .Set<FinancialConcept>()
+                .FirstOrDefault(c => c.Tag == tag && c.Taxonomy == taxonomy)
+            ?? DbContext
+                .Set<FinancialConcept>()
+                .Add(
+                    new FinancialConcept
+                    {
+                        Taxonomy = taxonomy,
+                        Tag = tag,
+                        Label = tag,
+                    }
+                )
+                .Entity;
+        var end = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-3);
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = stock.Id,
+                FinancialConceptId = concept.Id,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = end.AddYears(-1).AddDays(1),
+                PeriodEnd = end,
+                Value = value,
+                FiscalYear = end.Year,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Form = DocumentType.TenK,
+                FiledDate = end.AddMonths(1),
+                AccessionNumber =
+                    $"0000000000-{Random.Shared.Next(10, 99)}-{Random.Shared.Next(100000, 999999)}",
+                DimensionsKey = dimensionsKey,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+    }
 
     private async Task<EquityIssuer> SeedStock(
         string ticker = "AAPL",
@@ -130,6 +193,86 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         ownPayments.Should().NotContain("2025-02-10");
         primary.Should().Contain("2025-02-10 | $0.25");
         primary.Should().NotContain("2025-03-10");
+    }
+
+    // A company whose own statements report a common dividend we do not store is a gap in our data.
+    [Fact]
+    public async Task GetDividendHistory_FiledCommonDividendNotStored_IsMarkedNoData()
+    {
+        var stock = await SeedStock("KO", "Coca-Cola Co");
+        await SeedFact(stock, "CommonStockDividendsPerShareDeclared", 1.94m);
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await SutReadingFilings().GetDividendHistory("KO");
+
+        result.Should().Contain("No cash-dividend records are stored for KO.");
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "KO"));
+    }
+
+    // A company whose statements are on record but report no dividend on its common shares pays none:
+    // its empty answer is correct, including one that pays only preferred dividends.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetDividendHistory_NoCommonDividendFiled_IsNotMarked(bool preferredOnly)
+    {
+        var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.");
+        await SeedFact(stock, "Revenues", 8_000_000_000m);
+        if (preferredOnly)
+        {
+            await SeedFact(stock, "PaymentsOfDividends", 100_000_000m);
+            await SeedFact(stock, "PreferredStockDividendsIncomeStatementImpact", 100_000_000m);
+        }
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await SutReadingFilings().GetDividendHistory("BHF");
+
+        result.Should().Contain("No cash-dividend records are stored for BHF.");
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
+
+    // The total over every class counts when no preferred dividend sits beside it; an IFRS owners'
+    // total counts undimensioned; a company with no statement on record keeps the mark.
+    [Theory]
+    [InlineData("PaymentsOfDividends", FactTaxonomy.UsGaap, "")]
+    [InlineData("DividendsPaidClassifiedAsFinancingActivities", FactTaxonomy.IfrsFull, "")]
+    [InlineData(null, FactTaxonomy.UsGaap, "")]
+    public async Task GetDividendHistory_TotalsAndMissingStatements_AreMarked(
+        string tag,
+        FactTaxonomy taxonomy,
+        string dimensionsKey
+    )
+    {
+        var stock = await SeedStock("ASML", "ASML Holding N.V.");
+        if (tag != null)
+            await SeedFact(stock, tag, 2_000_000_000m, dimensionsKey, taxonomy);
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        await SutReadingFilings().GetDividendHistory("ASML");
+
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "ASML"));
+    }
+
+    // A date range that misses the listing's stored dividends is a correct empty answer.
+    [Fact]
+    public async Task GetDividendHistory_RangeMissingStoredDividends_IsNotMarked()
+    {
+        var stock = await SeedStock();
+        await SeedFact(stock, "CommonStockDividendsPerShareDeclared", 1m);
+        await SeedDividend(stock, new DateOnly(2025, 2, 10), 0.25m);
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await SutReadingFilings()
+            .GetDividendHistory(
+                "AAPL",
+                startDate: new DateTime(2020, 1, 1),
+                endDate: new DateTime(2020, 12, 31)
+            );
+
+        result
+            .Should()
+            .Contain("No stored cash-dividend records match the ex-date range for AAPL.");
+        outcome.Read().Should().Be(((string)null, (string)null));
     }
 
     [Fact]

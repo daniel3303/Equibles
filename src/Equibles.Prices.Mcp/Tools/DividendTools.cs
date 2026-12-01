@@ -22,16 +22,21 @@ public class DividendTools
     private readonly CashDividendRepository _cashDividendRepository;
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly McpToolRunner _runner;
+    private readonly IFiledDividendEvidence _filedDividends;
 
+    // The filed-dividend evidence comes from the financial-facts module; a host without it marks
+    // every empty answer, as before.
     public DividendTools(
         CashDividendRepository cashDividendRepository,
         EquityIssuerRepository commonStockRepository,
         ErrorManager errorManager,
-        ILogger<DividendTools> logger
+        ILogger<DividendTools> logger,
+        IFiledDividendEvidence filedDividends = null
     )
     {
         _cashDividendRepository = cashDividendRepository;
         _commonStockRepository = commonStockRepository;
+        _filedDividends = filedDividends;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -62,7 +67,7 @@ public class DividendTools
                     return $"startDate {McpFormat.Invariant(startDate.Value, "yyyy-MM-dd")} is after endDate {McpFormat.Invariant(endDate.Value, "yyyy-MM-dd")} — swap the values.";
                 }
 
-                var (listing, label, venue, error) = await ResolveDividendListing(ticker);
+                var (issuer, listing, label, venue, error) = await ResolveDividendListing(ticker);
                 if (listing == null)
                     return error;
 
@@ -85,7 +90,11 @@ public class DividendTools
                     if (total > 0)
                         return McpOutput.PagedTruncationNote(0, total, offset);
 
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(listing));
+                    if (await IsDividendGap(issuer, listing, venue, start.HasValue || end.HasValue))
+                        AnswerOutcome.Mark(
+                            AnswerOutcome.NoData,
+                            EquityListingSymbol.Display(listing)
+                        );
                     return start.HasValue || end.HasValue
                         ? $"No stored cash-dividend records match the ex-date range for {EquityListingSymbol.Display(listing)}."
                         : $"No cash-dividend records are stored for {EquityListingSymbol.Display(listing)}.";
@@ -149,7 +158,32 @@ public class DividendTools
 
     // A bare ticker is the exact US listing; MIC:TICKER, or a provider suffix once the US lookup
     // misses, is one venue listing.
+    // An empty answer is a gap in our data unless it is a date range that missed the listing's stored
+    // dividends, or the company's own recent statements report no dividend on its common shares.
+    // With no statement on record, or no evidence reader, it stays a gap.
+    private async Task<bool> IsDividendGap(
+        EquityIssuer issuer,
+        EquityListing listing,
+        bool venue,
+        bool ranged
+    )
+    {
+        if (ranged)
+        {
+            var stored = _cashDividendRepository.GetHistoryByListing(listing.Id, null, null);
+            if (!venue)
+                stored = stored.Where(dividend => dividend.Currency == "USD");
+            if (await stored.AnyAsync())
+                return false;
+        }
+        if (_filedDividends == null)
+            return true;
+        var filed = await _filedDividends.Read(issuer.Id, DateOnly.FromDateTime(DateTime.UtcNow));
+        return filed != FiledDividends.NoneFiled;
+    }
+
     private async Task<(
+        EquityIssuer Issuer,
         EquityListing Listing,
         string Label,
         bool Venue,
@@ -173,16 +207,17 @@ public class DividendTools
                         usListing.Id == stock.Presentation?.EquityListingId
                             ? $"{MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(usListing.Ticker)})"
                             : MarkdownTable.EscapeCell(usListing.Ticker);
-                    return (usListing, usLabel, false, null);
+                    return (stock, usListing, usLabel, false, null);
                 }
             }
             if (ticker == null || !ticker.Contains('.'))
-                return (null, null, false, await NotFoundNamingVenues(ticker));
+                return (null, null, null, false, await NotFoundNamingVenues(ticker));
         }
 
         var (venueStock, venue, error) = await _commonStockRepository.ResolveListing(ticker);
         if (venue == null)
             return (
+                null,
                 null,
                 null,
                 false,
@@ -191,6 +226,7 @@ public class DividendTools
                     : await NotFoundNamingVenues(ticker)
             );
         return (
+            venueStock,
             venue,
             $"{MarkdownTable.EscapeCell(venueStock.Name)} ({MarkdownTable.EscapeCell(EquityListingSymbol.Display(venue))})",
             true,
