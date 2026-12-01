@@ -33,7 +33,13 @@ public class StockPriceToolsIndicatorMarketTests : ParadeDbMcpTestBase
             markets:
             [
                 new FakeMarket("crypto", "a coin such as TEST, in US dollars", servesVolume: true),
-                new FakeMarket("forex", "a currency pair such as EUR/USD", servesVolume: false),
+                new FakeMarket(
+                    "forex",
+                    "a currency pair such as EUR/USD",
+                    servesVolume: false,
+                    "fx",
+                    "currency"
+                ),
             ]
         );
 
@@ -81,6 +87,23 @@ public class StockPriceToolsIndicatorMarketTests : ParadeDbMcpTestBase
             );
     }
 
+    // A market answers to its other names too, in any case, and the answer and its capture carry the market's own name.
+    [Theory]
+    [InlineData("fx")]
+    [InlineData(" Currency ")]
+    public async Task GetTechnicalIndicators_AMarketsOtherName_ReadsThatMarket(string market)
+    {
+        using var scope = McpResultCapture.Begin();
+
+        var result = await Sut()
+            .GetTechnicalIndicators("EUR/USD", "sma(5)", startDate: Date(0), market: market);
+
+        result
+            .Should()
+            .StartWith("Technical indicators for EUR/USD in US dollars, UTC days: SMA(5)");
+        scope.Get<StockIndicatorCapture>().Market.Market.Should().Be("forex");
+    }
+
     [Fact]
     public async Task GetTechnicalIndicators_AnUnknownMarket_NamesTheMarketsRead()
     {
@@ -118,8 +141,12 @@ public class StockPriceToolsIndicatorMarketTests : ParadeDbMcpTestBase
     private static string Date(int day) => Start.AddDays(day).ToString("yyyy-MM-dd");
 
     // Forty UTC days of a coin that rises a millionth of a dollar a day on a quarter more of it traded each day.
-    private sealed class FakeMarket(string name, string description, bool servesVolume)
-        : ITechnicalIndicatorMarket
+    private sealed class FakeMarket(
+        string name,
+        string description,
+        bool servesVolume,
+        params string[] aliases
+    ) : ITechnicalIndicatorMarket
     {
         private static readonly List<TechnicalIndicatorBar> Days = Enumerable
             .Range(0, 40)
@@ -138,6 +165,8 @@ public class StockPriceToolsIndicatorMarketTests : ParadeDbMcpTestBase
             .ToList();
 
         public string Name => name;
+
+        public IReadOnlyList<string> Aliases => aliases;
 
         public string Description => description;
 
