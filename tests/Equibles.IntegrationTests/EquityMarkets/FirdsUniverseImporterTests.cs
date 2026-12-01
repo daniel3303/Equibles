@@ -227,6 +227,67 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .Be(1);
     }
 
+    // FIRDS rows read on 2026-12-01: SpareBank 1 SMN's equity certificate on Oslo and a French regional bank's
+    // cooperative certificate on Paris, both classed as other equity. Oslo's own list holds 26 savings banks this way.
+    [Fact]
+    public async Task HomeShares_CountAnotherEquityClassOnlyOnTheMarketThatNamesItAsItsOwn()
+    {
+        var observedAt = DateTime.UtcNow;
+        FirdsInstrumentRecord Line(
+            string isin,
+            string mic,
+            string cfi,
+            string country,
+            string relevantVenue,
+            string authority = EsmaFirdsClient.AuthorityCode
+        ) =>
+            new()
+            {
+                Authority = authority,
+                Isin = isin,
+                Mic = mic,
+                IssuerRequested = true,
+                Cfi = cfi,
+                RelevantCompetentAuthority = country,
+                RelevantTradingVenue = relevantVenue,
+                ObservedAt = observedAt,
+            };
+        DbContext
+            .Set<FirdsInstrumentRecord>()
+            .AddRange(
+                Line("NO0006390301", "XOSL", "EMXXXR", "NO", "XOSL"),
+                // The British register files the same Oslo line under a London venue as its relevant one.
+                Line("NO0006390301", "XOSL", "EMXXXR", "GB", "TRQM", FcaFirdsClient.AuthorityCode),
+                Line("FR0000044323", "XPAR", "EMXXXN", "FR", "XPAR")
+            );
+        await DbContext.SaveChangesAsync();
+        var records = new FirdsInstrumentRecordRepository(DbContext);
+        var oslo = EquityMarketCatalog.TryGet("euronext-oslo");
+        var paris = EquityMarketCatalog.TryGet("euronext-paris");
+
+        var certificate = await records.GetLiveShare(
+            "NO0006390301",
+            oslo.FirdsAuthority,
+            oslo.FirdsVenueCodes,
+            observedAt
+        );
+
+        certificate.Should().NotBeNull();
+        certificate.RelevantTradingVenue.Should().Be("XOSL");
+        (await records.CountHomeShares(oslo, observedAt)).Should().Be(1);
+        (
+            await records.GetLiveShare(
+                "FR0000044323",
+                paris.FirdsAuthority,
+                paris.FirdsVenueCodes,
+                observedAt
+            )
+        )
+            .Should()
+            .BeNull("Paris names no other equity class as its own");
+        (await records.CountHomeShares(paris, observedAt)).Should().Be(0);
+    }
+
     [Fact]
     public async Task HomeShares_CountAnIssuerRequestedLineWhoseRelevantVenueTheIssuerNeverSought()
     {

@@ -15,9 +15,26 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
                 row.RemovedAt == null && (row.TerminationDate == null || row.TerminationDate > asOf)
             );
 
-    // Ordinary and preference shares; receipts, convertibles, units and structured products are not stocks.
+    // "venue|class" for every other equity class a market names as its companies' own listed equity
+    // (EquityMarket.OtherEquityClasses), on each FIRDS venue of that market.
+    private static readonly List<string> OtherEquityLines =
+    [
+        .. EquityMarketCatalog.All.SelectMany(market =>
+            market.OtherEquityClasses.SelectMany(equityClass =>
+                market.FirdsVenueCodes.Select(venue => venue + "|" + equityClass)
+            )
+        ),
+    ];
+
+    // Ordinary and preference shares, and a class a market names as its own listed equity on that market's venues;
+    // receipts, convertibles, units and structured products are not stocks.
     public IQueryable<FirdsInstrumentRecord> GetLiveShares(DateTime asOf) =>
-        GetLive(asOf).Where(row => row.Cfi.StartsWith("ES") || row.Cfi.StartsWith("EP"));
+        GetLive(asOf)
+            .Where(row =>
+                row.Cfi.StartsWith("ES")
+                || row.Cfi.StartsWith("EP")
+                || OtherEquityLines.Contains(row.Mic + "|" + row.Cfi.Substring(0, 2))
+            );
 
     // The universe check a directory row must pass: a live share line the market's authority records on one of
     // its venues, the line filed on the relevant venue itself first when there is one.
