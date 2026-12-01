@@ -174,4 +174,66 @@ public class EquityListingRepository : BaseRepository<EquityListing>
 
     public IQueryable<EquityListing> GetUsByTicker(string ticker) =>
         GetActiveUsListings().Where(listing => listing.Ticker == ticker);
+
+    /// <summary>
+    /// Moves listings onto another security of their issuer, inside the caller's transaction. The
+    /// corporate-action identity trigger refuses to move a listing that records a dividend or a split, so
+    /// those rows are lifted out first and go back unchanged: the issuer, ticker and currency their
+    /// insert checks read stay the same.
+    /// </summary>
+    public async Task MoveToSecurity(
+        IReadOnlyCollection<Guid> listingIds,
+        Guid securityId,
+        CancellationToken cancellationToken
+    )
+    {
+        var ids = listingIds.ToArray();
+        if (!DbContext.Database.IsRelational())
+        {
+            foreach (
+                var listing in await GetAll()
+                    .Where(row => ids.Contains(row.Id))
+                    .ToListAsync(cancellationToken)
+            )
+                listing.EquitySecurityId = securityId;
+            await DbContext.SaveChangesAsync(cancellationToken);
+            return;
+        }
+        if (DbContext.Database.CurrentTransaction == null)
+            throw new InvalidOperationException(
+                "Moving listings requires the caller's transaction."
+            );
+        foreach (var statement in LiftStatements)
+        {
+            await DbContext.Database.ExecuteSqlRawAsync(statement, [ids], cancellationToken);
+        }
+        await DbContext.Database.ExecuteSqlRawAsync(
+            "UPDATE \"EquityListing\" SET \"EquitySecurityId\" = {0} WHERE \"Id\" = ANY({1})",
+            [securityId, ids],
+            cancellationToken
+        );
+        foreach (var statement in RestoreStatements)
+        {
+            await DbContext.Database.ExecuteSqlRawAsync(statement, cancellationToken);
+        }
+    }
+
+    // The listing-bound corporate actions the identity trigger guards. Each table's rows leave and are staged in one
+    // statement, so a write committed in between cannot be overwritten by an older copy; the staging tables are dropped
+    // once restored, so a second move in the same transaction stages again.
+    private static readonly string[] LiftStatements =
+    [
+        "CREATE TEMP TABLE moved_cash_dividend ON COMMIT DROP AS SELECT * FROM \"CashDividend\" WITH NO DATA",
+        "WITH lifted AS (DELETE FROM \"CashDividend\" WHERE \"EquityListingId\" = ANY({0}) RETURNING *) INSERT INTO moved_cash_dividend SELECT * FROM lifted",
+        "CREATE TEMP TABLE moved_stock_split ON COMMIT DROP AS SELECT * FROM \"StockSplit\" WITH NO DATA",
+        "WITH lifted AS (DELETE FROM \"StockSplit\" WHERE \"EquityListingId\" = ANY({0}) RETURNING *) INSERT INTO moved_stock_split SELECT * FROM lifted",
+    ];
+
+    private static readonly string[] RestoreStatements =
+    [
+        "INSERT INTO \"CashDividend\" SELECT * FROM moved_cash_dividend",
+        "DROP TABLE moved_cash_dividend",
+        "INSERT INTO \"StockSplit\" SELECT * FROM moved_stock_split",
+        "DROP TABLE moved_stock_split",
+    ];
 }

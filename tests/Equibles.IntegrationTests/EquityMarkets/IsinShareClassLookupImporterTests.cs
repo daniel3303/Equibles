@@ -111,6 +111,109 @@ public class IsinShareClassLookupImporterTests(ParadeDbFixture fixture)
             .BeCloseTo(DateTime.UtcNow.AddDays(1), TimeSpan.FromMinutes(5));
     }
 
+    // OpenFIGI's own answer for SPY's ISIN, which no security held: the US composite line, and no over-the-counter quote.
+    private const string FundAnswer = """
+        [{"data":[{"figi":"BBG000BDTBL9","name":"SS SPDR S&P 500 ETF TRUST-US","ticker":"SPY","exchCode":"US","compositeFIGI":"BBG000BDTBL9","securityType":"ETP","marketSector":"Equity","shareClassFIGI":"BBG001S72SM3","securityType2":"Mutual Fund","securityDescription":"SPY"}]},
+         {"warning":"No identifier found."}]
+        """;
+
+    // A caller asks about ISINs no security holds, such as those funds state; one whose check digit fails is never
+    // asked, and an answered one is not asked again until its refresh.
+    [Fact]
+    public async Task LooksUpNamedIsinsOnceUntilTheirRefresh()
+    {
+        await using var services = Services();
+        var reply = new Reply(HttpStatusCode.OK, FundAnswer);
+        var importer = Importer(services, reply);
+
+        (await importer.LookUp(["US78462F1030", "US78462F1031"], CancellationToken.None))
+            .Should()
+            .Be(1);
+        (await importer.LookUp(["US78462F1030"], CancellationToken.None)).Should().Be(0);
+        (
+            await importer.LookUp(
+                ["US78462F1030"],
+                CancellationToken.None,
+                answeredSince: DateTime.UtcNow.AddMinutes(-5)
+            )
+        )
+            .Should()
+            .Be(0);
+
+        reply.Bodies.Should().ContainSingle();
+        DbContext.ChangeTracker.Clear();
+        var lookup = await DbContext.Set<IsinShareClassLookup>().SingleAsync();
+        (lookup.Isin, lookup.ShareClassFigi, lookup.UsSecurityType, lookup.QuotedOverTheCounter)
+            .Should()
+            .Be(("US78462F1030", "BBG001S72SM3", "Mutual Fund", false));
+        lookup.UsTickers.Should().Equal("SPY");
+
+        // A caller acting only on a current answer has one answered before its pass asked again.
+        (
+            await importer.LookUp(
+                ["US78462F1030"],
+                CancellationToken.None,
+                answeredSince: DateTime.UtcNow.AddMinutes(1)
+            )
+        )
+            .Should()
+            .Be(1);
+        reply.Bodies.Should().HaveCount(2);
+    }
+
+    // An issuer holding a CIK is asked about only once it also holds a US line on a security without an ISIN: the
+    // same share's US line, split from it. Only a share trading outside the US can be that home; a US share beside
+    // the issuer's other US lines never is.
+    [Fact]
+    public async Task AsksAboutTheShareOfAnSecIssuerWhoseUsLineHoldsNoIsin()
+    {
+        await using var services = Services();
+        await SeedListing(services);
+        var issuer = await DbContext.Set<EquityIssuer>().SingleAsync();
+        issuer.Cik = "0001378580";
+        DbContext.Add(
+            new EquitySecurity
+            {
+                EquityIssuerId = issuer.Id,
+                Isin = "US0378331005",
+                Listings =
+                [
+                    new EquityListing
+                    {
+                        Ticker = "AAPL",
+                        MarketCountryCode = "US",
+                        Active = true,
+                    },
+                ],
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        var reply = new Reply(HttpStatusCode.OK, Answer);
+        var importer = Importer(services, reply);
+
+        (await importer.Refresh(CancellationToken.None)).Should().Be(0);
+
+        DbContext.Add(
+            new EquitySecurity
+            {
+                EquityIssuerId = issuer.Id,
+                Listings =
+                [
+                    new EquityListing
+                    {
+                        Ticker = "EADSF",
+                        MarketCountryCode = "US",
+                        Active = true,
+                    },
+                ],
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await importer.Refresh(CancellationToken.None)).Should().Be(1);
+        reply.Bodies.Should().ContainSingle().Which.Should().Contain(Isin);
+    }
+
     private sealed class Reply(HttpStatusCode status, string body) : HttpMessageHandler
     {
         public List<string> Bodies { get; } = [];
