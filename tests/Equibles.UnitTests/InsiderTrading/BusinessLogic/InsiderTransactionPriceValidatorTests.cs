@@ -35,7 +35,7 @@ public class InsiderTransactionPriceValidatorTests
         result.Should().BeTrue();
     }
 
-    // No Yahoo data on file (delisted ticker, brand-new IPO not yet ingested,
+    // No price data on file (delisted ticker, brand-new IPO not yet ingested,
     // foreign listing). Can't validate — must not flip valid rows to invalid
     // just because the price feed hasn't caught up.
     [Fact]

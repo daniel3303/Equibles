@@ -1,4 +1,4 @@
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Repositories;
 using FluentAssertions;
 
 namespace Equibles.UnitTests.Web;

@@ -14,10 +14,10 @@ using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
+using Equibles.Prices.Data;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Repositories;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using MediaFile = Equibles.Media.Data.Models.File;
@@ -244,7 +244,7 @@ public class InsiderTradingFilingProcessorAmendmentTests
             new CommonStocksModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),
             new ErrorsModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
 
         var ownerRepo = new InsiderOwnerRepository(dbContext);

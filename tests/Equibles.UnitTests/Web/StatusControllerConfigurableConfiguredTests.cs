@@ -52,7 +52,7 @@ public class StatusControllerConfigurableConfiguredTests
         var result = (WorkerStatus)
             method!.Invoke(
                 null,
-                ["Yahoo", "Daily stock prices", true, "Configured ✓", "API key required"]
+                ["Prices", "Daily stock prices", true, "Configured ✓", "API key required"]
             );
 
         result.Active.Should().BeTrue();

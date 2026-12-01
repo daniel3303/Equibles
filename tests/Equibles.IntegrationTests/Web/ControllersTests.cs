@@ -26,6 +26,8 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Data;
 using Equibles.Messaging;
+using Equibles.Prices.Data;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -37,8 +39,6 @@ using Equibles.Web.Services;
 using Equibles.Web.Services.Activity;
 using Equibles.Web.ViewModels.EconomicData;
 using Equibles.Web.ViewModels.Stocks;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Repositories;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
@@ -296,7 +296,7 @@ public class StocksControllerTests : IDisposable
             new FinraModuleConfiguration(),
             new InsiderTradingModuleConfiguration(),
             new CongressModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
 
         _commonStockRepository = new EquityIssuerRepository(_dbContext);
@@ -885,7 +885,7 @@ public class StatusControllerTests : IDisposable
             new InsiderTradingModuleConfiguration(),
             new CongressModuleConfiguration(),
             new FredModuleConfiguration(),
-            new YahooModuleConfiguration(),
+            new PricesModuleConfiguration(),
             new ErrorsModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration()

@@ -1,11 +1,11 @@
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Mcp;
-using Equibles.Yahoo.Mcp.Captures;
-using Equibles.Yahoo.Mcp.Contracts;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
-using Equibles.Yahoo.Repositories.Technicals;
+using Equibles.Prices.Mcp.Captures;
+using Equibles.Prices.Mcp.Contracts;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
+using Equibles.Prices.Repositories.Technicals;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;

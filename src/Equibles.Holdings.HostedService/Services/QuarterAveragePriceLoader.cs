@@ -4,7 +4,7 @@ using Equibles.Data;
 using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.BusinessLogic.Intelligence.Models;
 using Equibles.Holdings.Data.Models;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services;

@@ -16,9 +16,9 @@ using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Integrations.EquiblesApi.Contracts;
 using Equibles.Integrations.EquiblesApi.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Data.Prices;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Data.Prices;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -712,7 +712,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
             .BeNull("the next cycle asks for the history again");
     }
 
-    // Yahoo filed each company under an industry and sector; without it the account's stock profile does, about monthly.
+    // The account's stock profile files each company under an industry and sector, about monthly.
     [Fact]
     public async Task A_sync_files_the_company_under_the_industry_the_account_profile_names_once_a_month()
     {

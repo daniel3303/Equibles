@@ -14,13 +14,13 @@ using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.Data;
+using Equibles.Prices.Data;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.Web.Services;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Repositories;
 
 namespace Equibles.IntegrationTests.Web;
 
@@ -48,7 +48,7 @@ public class StockTabServiceLoadHoldingsCombinedTabFewerThanTwoQuartersTests : I
             new CorporateActionsModuleConfiguration(),
             new InsiderTradingModuleConfiguration(),
             new CongressModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
 
         _sut = new StockTabService(

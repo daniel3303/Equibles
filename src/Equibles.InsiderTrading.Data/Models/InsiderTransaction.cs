@@ -213,7 +213,7 @@ public class InsiderTransaction
     public bool? IsRule10b5One { get; set; }
 
     /// <summary>
-    /// Tri-state price-plausibility flag, cross-checked against the Yahoo
+    /// Tri-state price-plausibility flag, cross-checked against the stored
     /// unadjusted close on TransactionDate:
     /// <list type="bullet">
     /// <item><c>null</c> — not evaluated yet (no close available when the row

@@ -1,6 +1,6 @@
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
-using Equibles.Yahoo.Repositories.Technicals;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
+using Equibles.Prices.Repositories.Technicals;
 
 namespace Equibles.UnitTests.Web;
 

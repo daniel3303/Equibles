@@ -14,6 +14,6 @@
     <ProjectReference Include="..\Equibles.DelayedTrades.Repositories\Equibles.DelayedTrades.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.EquityMarkets.Repositories\Equibles.EquityMarkets.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Integrations.DelayedTrades\Equibles.Integrations.DelayedTrades.csproj" />
-    <ProjectReference Include="..\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj" />
+    <ProjectReference Include="..\Equibles.Prices.Repositories\Equibles.Prices.Repositories.csproj" />
   </ItemGroup>
 </Project>

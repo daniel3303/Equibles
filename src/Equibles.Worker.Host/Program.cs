@@ -30,13 +30,13 @@ using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Media.Data.Extensions;
 using Equibles.Media.HostedService.Extensions;
 using Equibles.Messaging.Extensions;
+using Equibles.Prices.Data.Extensions;
 using Equibles.Sec.Data.Extensions;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Extensions;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Worker.Extensions;
-using Equibles.Yahoo.Data.Extensions;
 using Serilog;
 using Serilog.Events;
 
@@ -199,7 +199,7 @@ if (equiblesApiOptions.Enabled)
 // Holdings valuation reads the stored closes.
 builder.Services.AddScoped<
     Equibles.Core.Contracts.IStockPriceProvider,
-    Equibles.Yahoo.Repositories.YahooStockPriceProvider
+    Equibles.Prices.Repositories.StoredStockPriceProvider
 >();
 builder.Services.AddCftcWorker();
 builder.Services.AddCboeWorker();

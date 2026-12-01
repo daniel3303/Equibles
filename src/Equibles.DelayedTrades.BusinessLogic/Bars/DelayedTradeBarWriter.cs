@@ -5,9 +5,9 @@ using Equibles.Core.AutoWiring;
 using Equibles.DelayedTrades.BusinessLogic.Sessions;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Data.Prices;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Data.Prices;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -15,7 +15,7 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.DelayedTrades.BusinessLogic.Bars;
 
 // One short transaction per bar: lock the issuer row, revalidate the listing, then insert or overwrite the
-// session's row in the shared price store. Prices stay in the listing's quotation unit, as the Yahoo lane stores them.
+// session's row in the shared price store. Prices stay in the listing's quotation unit, as the daily price feed stores them.
 [Service]
 public class DelayedTradeBarWriter(
     IServiceScopeFactory scopeFactory,
@@ -94,7 +94,7 @@ public class DelayedTradeBarWriter(
         }
         else
         {
-            // A Yahoo bar on another split basis belongs to the reconcile; the venue never restates it.
+            // A price-feed bar on another split basis belongs to the reconcile; the venue never restates it.
             if (!DailyBarGuards.IsSameSplitBasis(stored.Close, bar.Close.Value))
             {
                 await transaction.RollbackAsync(cancellationToken);

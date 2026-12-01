@@ -83,8 +83,8 @@
     <ProjectReference Include="..\..\src\Equibles.EquiblesApi.BusinessLogic\Equibles.EquiblesApi.BusinessLogic.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Worker\Equibles.Worker.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Web\Equibles.Web.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Yahoo.Data\Equibles.Yahoo.Data.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.Prices.Data\Equibles.Prices.Data.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.Prices.Repositories\Equibles.Prices.Repositories.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Integrations.DelayedTrades\Equibles.Integrations.DelayedTrades.csproj" />
     <ProjectReference Include="..\..\src\Equibles.DelayedTrades.Data\Equibles.DelayedTrades.Data.csproj" />
     <ProjectReference Include="..\..\src\Equibles.DelayedTrades.Repositories\Equibles.DelayedTrades.Repositories.csproj" />
@@ -102,7 +102,7 @@
     <ProjectReference Include="..\..\src\Equibles.Sec.Mcp\Equibles.Sec.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Congress.Mcp\Equibles.Congress.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Finra.Mcp\Equibles.Finra.Mcp.csproj" />
-    <ProjectReference Include="..\..\src\Equibles.Yahoo.Mcp\Equibles.Yahoo.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\Equibles.Prices.Mcp\Equibles.Prices.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Cboe.Mcp\Equibles.Cboe.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.FdaCatalysts.Mcp\Equibles.FdaCatalysts.Mcp.csproj" />
     <ProjectReference Include="..\..\src\Equibles.Cftc.Mcp\Equibles.Cftc.Mcp.csproj" />
