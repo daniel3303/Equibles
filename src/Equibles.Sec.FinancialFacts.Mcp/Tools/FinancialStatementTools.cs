@@ -557,7 +557,7 @@ public class FinancialStatementTools
                 derivedOperatingIncomeRounding
             );
             return fact != null
-                && FactSplitBasis.Classify(reportedConcept, fact.Unit) != FactSplitKind.None;
+                && FactSplitBasis.Classify(fact, reportedConcept) != FactSplitKind.None;
         });
         var splits = splitSensitive
             ? await _stockSplitRepository
@@ -708,7 +708,7 @@ public class FinancialStatementTools
 
             var restated = FactSplitBasis.Restate(
                 fact,
-                FactSplitBasis.Classify(reportedConcept, fact.Unit),
+                FactSplitBasis.Classify(fact, reportedConcept),
                 splits,
                 stock.Presentation.EquityListingId
             );
