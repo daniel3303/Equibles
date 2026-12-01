@@ -208,6 +208,52 @@ public class CorporateActionPriceReconciliationManagerSelectionTests
     }
 
     [Fact]
+    public async Task SelectPendingSeries_ServedMarkets_LeaveAnotherMarketsActionsUnselected()
+    {
+        await using var db = NewDb();
+        var (us, paris, saoPaulo) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        db.AddRange(
+            Stock(us),
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Id: paris,
+                Ticker: "MC",
+                MarketCountryCode: "FR",
+                MarketIdentifierCode: "XPAR"
+            ),
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Id: saoPaulo,
+                Ticker: "PETR4",
+                MarketCountryCode: "BR",
+                MarketIdentifierCode: "BVMF"
+            )
+        );
+        db.AddRange(
+            PendingDividend(us, new DateOnly(2024, 1, 1)),
+            PendingDividend(paris, new DateOnly(2024, 1, 1)),
+            PendingDividend(saoPaulo, new DateOnly(2024, 1, 1)),
+            PendingSplit(saoPaulo, new DateOnly(2024, 2, 1), "PETR4")
+        );
+        await SaveFixture(db);
+
+        var manager = NewManager(db);
+        var selection = await manager.SelectPendingSeries(
+            50,
+            SettledBefore,
+            DateOnly.MinValue,
+            new PriceReconciliationMarkets(["US"], ["XPAR"])
+        );
+
+        selection
+            .Series.Select(series => series.EquityIssuerId)
+            .Should()
+            .BeEquivalentTo([us, paris]);
+        selection.TotalPending.Should().Be(2);
+        (await manager.SelectPendingSeries(50, SettledBefore))
+            .Series.Should()
+            .Contain(series => series.EquityIssuerId == saoPaulo);
+    }
+
+    [Fact]
     public async Task SelectPendingSeries_DividendsOnOrBeforeHistoryFloor_AreNotSelected()
     {
         await using var db = NewDb();
