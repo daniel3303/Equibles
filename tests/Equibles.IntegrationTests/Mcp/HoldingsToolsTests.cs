@@ -470,7 +470,7 @@ public class InstitutionalHoldingsToolsTests : ParadeDbMcpTestBase
                 EffectiveDate = new DateOnly(2025, 1, 15),
                 Numerator = 10,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         await DbContext.SaveChangesAsync();

@@ -70,7 +70,7 @@ public class CorporateActionPriceReconciliationManagerStampingTests
             EffectiveDate = effectiveDate,
             Numerator = 2m,
             Denominator = 1m,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
         };
 
     private static CashDividend PendingDividend(
@@ -84,7 +84,7 @@ public class CorporateActionPriceReconciliationManagerStampingTests
             ExDate = exDate,
             AmountPerShare = amount,
             Currency = "USD",
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
         };
 
     private static CapturedDividend PriceSeriesDividend(DateOnly exDate, decimal amount) =>
@@ -93,7 +93,7 @@ public class CorporateActionPriceReconciliationManagerStampingTests
             ExDate = exDate,
             AmountPerShare = amount,
             Currency = "USD",
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
         };
 
     // These fixtures explicitly represent known primary payments and named split observations.

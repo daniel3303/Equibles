@@ -74,7 +74,7 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
                 EffectiveDate = effective,
                 Numerator = numerator,
                 Denominator = denominator,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             };
 
         var spinOff = Split(new DateOnly(2025, 10, 30), 1061m, 1000m, presentation: true);
@@ -173,7 +173,7 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
             EffectiveDate = effective,
             Numerator = numerator,
             Denominator = denominator,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
         };
 
     [Fact]

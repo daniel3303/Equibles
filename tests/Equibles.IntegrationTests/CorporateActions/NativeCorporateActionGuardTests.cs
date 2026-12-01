@@ -32,7 +32,7 @@ public class NativeCorporateActionGuardTests(HistoricalEquityDbFixture fixture)
             EffectiveDate = new DateOnly(2025, 1, 1),
             Numerator = 2,
             Denominator = 1,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
             CreationTime = at.AddYears(-1),
             PriceAdjustmentAppliedTime = at,
         };
@@ -43,7 +43,7 @@ public class NativeCorporateActionGuardTests(HistoricalEquityDbFixture fixture)
             Currency = "USD",
             ExDate = split.EffectiveDate,
             AmountPerShare = 1.234567m,
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
             CreationTime = at.AddYears(-1),
             PriceAdjustmentAppliedAmountPerShare = 1.234567m,
             PriceAdjustmentAppliedTime = at,

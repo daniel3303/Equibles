@@ -28,7 +28,7 @@ public class NativeDividendCaptureTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             ExDate = new(2025, 1, 2),
             AmountPerShare = amount,
             Currency = currency,
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
         };
 
     private async Task<EquityIssuer> Seed()

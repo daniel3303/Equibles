@@ -225,7 +225,7 @@ public class StockPriceToolsTechnicalIndicatorsTests : ParadeDbMcpTestBase
                     EffectiveDate = Start.AddDays(10),
                     Numerator = 2m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await DbContext.SaveChangesAsync();

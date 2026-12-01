@@ -95,7 +95,7 @@ public class InsiderTradingToolsSplitAdjustmentTests
                 EffectiveDate = new DateOnly(2024, 6, 10),
                 Numerator = 10,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         db.Add(
@@ -160,7 +160,7 @@ public class InsiderTradingToolsSplitAdjustmentTests
                 EffectiveDate = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(7),
                 Numerator = 10,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         db.Add(
@@ -210,7 +210,7 @@ public class InsiderTradingToolsSplitAdjustmentTests
                 EffectiveDate = new DateOnly(2024, 6, 10),
                 Numerator = 10,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         db.Add(
