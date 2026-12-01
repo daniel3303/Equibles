@@ -8,9 +8,9 @@ using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 
 namespace Equibles.IntegrationTests.Holdings;
 
@@ -23,7 +23,7 @@ public class BacktestPriceLoaderInactiveStockTests : IDisposable
         _dbContext = TestDbContextFactory.Create(
             new CorporateActionsModuleConfiguration(),
             new CommonStocksModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
     }
 

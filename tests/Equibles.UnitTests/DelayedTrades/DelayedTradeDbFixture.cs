@@ -6,10 +6,10 @@ using Equibles.DelayedTrades.Data;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data;
 using Equibles.EquityMarkets.Repositories;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Equibles.TestSupport;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Storage;
@@ -23,7 +23,7 @@ internal sealed class DelayedTradeDbFixture
     private static readonly IModuleConfiguration[] Modules =
     [
         new CommonStocksModuleConfiguration(),
-        new YahooModuleConfiguration(),
+        new PricesModuleConfiguration(),
         new EquityMarketsModuleConfiguration(),
         new DelayedTradesModuleConfiguration(),
     ];

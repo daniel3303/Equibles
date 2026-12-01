@@ -1,4 +1,4 @@
-using Equibles.Yahoo.Repositories.Technicals;
+using Equibles.Prices.Repositories.Technicals;
 
 namespace Equibles.UnitTests.Web;
 

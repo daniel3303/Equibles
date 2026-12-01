@@ -2,7 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Finra.Data.Models;
 using Equibles.Holdings.Data.Models;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;

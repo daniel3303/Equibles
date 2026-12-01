@@ -14,7 +14,7 @@ namespace Equibles.UnitTests.Holdings;
 
 /// <summary>
 /// HoldingsValueRecalculator is the batch second-chance resolver that heals every
-/// ValuePending holding once a Yahoo close price lands, recomputing Value = Shares ×
+/// ValuePending holding once a stored close price lands, recomputing Value = Shares ×
 /// price. Shares is stored straight from the filer's SSHPRNAMT (ParseLong accepts any
 /// value up to long.MaxValue), so a corrupt/oversized count can sit pending until a price
 /// arrives. The recompute uses an unguarded (long)(Shares × closePrice) cast with no

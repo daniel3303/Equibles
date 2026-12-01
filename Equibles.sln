@@ -93,9 +93,9 @@ Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{0AB3BF05
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Worker", "src\Equibles.Worker\Equibles.Worker.csproj", "{177909BB-B23C-4823-8A47-2FB23869AEAE}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Yahoo.Data", "src\Equibles.Yahoo.Data\Equibles.Yahoo.Data.csproj", "{D758E158-5B31-48D3-9B10-4C2957579368}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Prices.Data", "src\Equibles.Prices.Data\Equibles.Prices.Data.csproj", "{D758E158-5B31-48D3-9B10-4C2957579368}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Yahoo.Repositories", "src\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj", "{C2D86747-21D1-4F9A-9F88-B2326D27D2FD}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Prices.Repositories", "src\Equibles.Prices.Repositories\Equibles.Prices.Repositories.csproj", "{C2D86747-21D1-4F9A-9F88-B2326D27D2FD}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Cftc.Data", "src\Equibles.Cftc.Data\Equibles.Cftc.Data.csproj", "{5C10F521-B3D9-4685-B70F-0F05E7F322C5}"
 EndProject
@@ -123,7 +123,7 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Congress.Mcp", "sr
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Finra.Mcp", "src\Equibles.Finra.Mcp\Equibles.Finra.Mcp.csproj", "{A07E8FC4-C113-425A-B033-E3780044BB30}"
 EndProject
-Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Yahoo.Mcp", "src\Equibles.Yahoo.Mcp\Equibles.Yahoo.Mcp.csproj", "{1715A6E7-C5E7-43D6-9FCA-8752040FD3B7}"
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.Prices.Mcp", "src\Equibles.Prices.Mcp\Equibles.Prices.Mcp.csproj", "{1715A6E7-C5E7-43D6-9FCA-8752040FD3B7}"
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Equibles.FunctionalTests", "tests\Equibles.FunctionalTests\Equibles.FunctionalTests.csproj", "{618EBD42-DF65-4048-AB48-71CD08B87CD9}"
 EndProject

@@ -22,13 +22,13 @@ using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.Data;
 using Equibles.Media.Data.Models;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
 using Equibles.Web.Services;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
 using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Web;
@@ -49,7 +49,7 @@ public class DataCountServiceTests : IDisposable
             new HoldingsModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),
             new FredModuleConfiguration(),
-            new YahooModuleConfiguration(),
+            new PricesModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration()
         );

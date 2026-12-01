@@ -4,7 +4,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
 /// <summary>
 /// Reads a stock's shares-outstanding figures from the SEC cover-page XBRL facts. Abstracted so
-/// callers in other modules (e.g. the Yahoo price importer) depend on the contract rather than the
+/// callers in other modules (e.g. a price importer) depend on the contract rather than the
 /// concrete provider, which lets module-isolated tests substitute it without pulling in the
 /// FinancialFacts/SEC entity model.
 /// </summary>

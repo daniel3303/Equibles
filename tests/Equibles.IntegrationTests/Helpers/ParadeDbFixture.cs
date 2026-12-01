@@ -17,9 +17,9 @@ using Equibles.InsiderTrading.Data;
 using Equibles.Media.Data;
 using Equibles.Messaging;
 using Equibles.ParadeDB.EntityFrameworkCore;
+using Equibles.Prices.Data;
 using Equibles.Sec.Data;
 using Equibles.Sec.FinancialFacts.Data;
-using Equibles.Yahoo.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -182,7 +182,7 @@ public class ParadeDbFixture : IAsyncLifetime
             new CongressModuleConfiguration(),
             new FinraModuleConfiguration(),
             new FredModuleConfiguration(),
-            new YahooModuleConfiguration(),
+            new PricesModuleConfiguration(),
             new Equibles.EquiblesApi.Data.EquiblesApiModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration(),

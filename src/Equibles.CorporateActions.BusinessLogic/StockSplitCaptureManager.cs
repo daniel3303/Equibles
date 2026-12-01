@@ -362,7 +362,7 @@ public class StockSplitCaptureManager
     }
 
     // A lower-precedence source can keep serving a definition the higher source has revised:
-    // Yahoo's chart still lists MGN's withdrawn 1:40 nine days before the feed's 1:30. Inside the
+    // one price feed's chart still listed MGN's withdrawn 1:40 nine days before another feed's 1:30. Inside the
     // same-event window a different ratio moving the share count the same way is that event's
     // stale definition, so it is not captured as a second split. Rows already stored are left to
     // their own source.

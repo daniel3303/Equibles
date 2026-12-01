@@ -14,8 +14,8 @@ namespace Equibles.CorporateActions.Data;
 /// </para>
 /// <para>
 /// This resolver checks split attribution and whether reconciliation was stamped applied. It does
-/// not inspect price values and cannot prove a raw stored Close is on today's basis: Yahoo can
-/// serve either basis during a full-history replacement. Do not use a successful resolution as
+/// not inspect price values and cannot prove a raw stored Close is on today's basis: a price feed
+/// can serve either basis during a full-history replacement. Do not use a successful resolution as
 /// evidence for a universal raw-price basis. A pending or unattributed split is reported as
 /// unresolvable (<c>false</c>) instead of guessed at.
 /// </para>

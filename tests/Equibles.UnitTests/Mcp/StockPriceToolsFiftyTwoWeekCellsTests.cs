@@ -1,6 +1,6 @@
 using System.Globalization;
 using System.Reflection;
-using Equibles.Yahoo.Mcp.Tools;
+using Equibles.Prices.Mcp.Tools;
 
 namespace Equibles.UnitTests.Mcp;
 

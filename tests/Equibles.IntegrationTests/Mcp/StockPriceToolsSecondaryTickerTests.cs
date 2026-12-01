@@ -2,9 +2,9 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 

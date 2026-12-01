@@ -11,6 +11,6 @@
   <ItemGroup>
     <ProjectReference Include="..\Equibles.EquiblesApi.Repositories\Equibles.EquiblesApi.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Integrations.EquiblesApi\Equibles.Integrations.EquiblesApi.csproj" />
-    <ProjectReference Include="..\Equibles.Yahoo.Repositories\Equibles.Yahoo.Repositories.csproj" />
+    <ProjectReference Include="..\Equibles.Prices.Repositories\Equibles.Prices.Repositories.csproj" />
   </ItemGroup>
 </Project>

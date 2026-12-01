@@ -1,15 +1,15 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
 
 /// <summary>
-/// Pins the MCP-audit fixes on the Yahoo price tools: strict yyyy-MM-dd date parsing
+/// Pins the MCP-audit fixes on the stock price tools: strict yyyy-MM-dd date parsing
 /// (no silent fallback to the default window), inverted-range errors, newest-kept
 /// truncation notes, the maxResults clamp on the indicator tools, the dot→dash
 /// class-share ticker fold, the day-over-day change columns on GetLatestClosingPrices, the
@@ -167,7 +167,7 @@ public class StockPriceToolsStrictArgsAndWarmupTests : ParadeDbMcpTestBase
     [Fact]
     public async Task GetLatestClosingPrices_DotClassTicker_ResolvesDashStoredForm()
     {
-        // Price data stores class shares in the Yahoo dash form (BRK-B). The dot form
+        // Price data stores class shares in the dash form (BRK-B). The dot form
         // (BRK.B) is the same symbol in a different notation — a mechanical format
         // conversion, so the lookup folds '.' to '-' on a miss instead of reporting
         // the stock as not found.

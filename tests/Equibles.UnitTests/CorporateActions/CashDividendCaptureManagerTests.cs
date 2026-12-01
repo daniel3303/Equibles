@@ -440,7 +440,7 @@ public class CashDividendCaptureManagerTests
                 [Dividend(exDate, 0.255m, CashDividendSource.Manual)]
             );
 
-        var yahooChanges = await NewManager(db)
+        var feedChanges = await NewManager(db)
             .Capture(stock.Id, stock.Presentation.Listing.Ticker, [Dividend(exDate, 0.26m)]);
         var externalChanges = await NewManager(db)
             .Capture(
@@ -449,7 +449,7 @@ public class CashDividendCaptureManagerTests
                 [Dividend(exDate, 0.24m, CashDividendSource.External)]
             );
 
-        yahooChanges.Should().Be(0);
+        feedChanges.Should().Be(0);
         externalChanges.Should().Be(0);
         var stored = await db.Set<CashDividend>().SingleAsync();
         stored.AmountPerShare.Should().Be(0.255m);

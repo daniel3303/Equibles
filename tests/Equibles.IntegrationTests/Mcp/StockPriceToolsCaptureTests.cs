@@ -2,11 +2,11 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Mcp;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Data.Prices;
-using Equibles.Yahoo.Mcp.Captures;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Data.Prices;
+using Equibles.Prices.Mcp.Captures;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
 
 namespace Equibles.IntegrationTests.Mcp;
 

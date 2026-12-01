@@ -133,7 +133,7 @@ public class FinraScraperWorkerTests
         // a failure, it tags the error with this enum value as the routing key for the
         // issue-tracker queue. The Errors.Data.Models namespace defines a row of
         // visually-similar ErrorSource members (CftcScraper, FredScraper, CboeScraper,
-        // YahooScraper) alongside FinraScraper, so a copy-paste regression that picks
+        // EquiblesPriceSync) alongside FinraScraper, so a copy-paste regression that picks
         // the wrong sibling would silently misroute FINRA failures into the wrong
         // on-call queue — pointing the responder at the wrong API outage page. The
         // existing ValidateConfiguration / SleepInterval pins don't touch this
@@ -157,7 +157,7 @@ public class FinraScraperWorkerTests
     public void WorkerName_IsFinraScraper()
     {
         // Eighth WorkerName pin in the natural-extension family (CBOE, Holdings,
-        // SEC filing, FTD, Document processor, FRED, Yahoo price, and now FINRA).
+        // SEC filing, FTD, Document processor, FRED, daily price, and now FINRA).
         // WorkerName flows into BaseScraperWorker's structured log scope and shows
         // up in every Serilog line — on-call greps `data/worker/logs/log<date>.txt`
         // for "FINRA scraper" when short-interest ingestion stalls. Like FRED,

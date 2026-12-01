@@ -15,7 +15,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
 // Resolves a stock's common shares outstanding from the authoritative SEC cover-page tag
 // (dei:EntityCommonStockSharesOutstanding) the financial-facts importer already ingests, rather
-// than the per-share-class figure Yahoo returns (which understates multi-class issuers ~2x and
+// than the per-share-class figure a price feed returns (which understates multi-class issuers ~2x and
 // lags corporate actions like reverse splits). A single-class issuer reports a consolidated fact,
 // read by GetReportedSharesOutstanding, giving the current entity total (#3575). A multi-class
 // issuer reports the count only per share class (dimensional facts on a class-of-stock axis,

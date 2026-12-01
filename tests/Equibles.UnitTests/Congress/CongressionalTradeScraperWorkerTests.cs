@@ -82,7 +82,7 @@ public class CongressionalTradeScraperWorkerTests
     public void WorkerName_IsCongressionalTradeScraper()
     {
         // Ninth WorkerName pin in the natural-extension family (CBOE, Holdings,
-        // SEC filing, FTD, Document processor, FRED, Yahoo price, FINRA, and now
+        // SEC filing, FTD, Document processor, FRED, daily price, FINRA, and now
         // Congressional trade). WorkerName flows into BaseScraperWorker's
         // structured log scope and shows up in every Serilog line — on-call
         // greps `data/worker/logs/log<date>.txt` for "Congressional trade
