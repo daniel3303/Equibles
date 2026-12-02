@@ -39,17 +39,16 @@ public static class CashDividendKindNames
     // one that returns capital.
     public static CashDividendKinds Parse(IEnumerable<string> names)
     {
-        var kinds = CashDividendKinds.None;
-        foreach (var name in names ?? [])
-        {
-            // By member name alone: Enum.TryParse would also read a number or a comma-joined list.
-            var kind = Each.FirstOrDefault(each =>
-                string.Equals(each.ToString(), name, StringComparison.OrdinalIgnoreCase)
-            );
-            if (kind == CashDividendKinds.None)
-                return CashDividendKinds.None;
-            kinds |= kind;
-        }
-        return kinds;
+        // By member name alone: Enum.TryParse would also read a number or a comma-joined list.
+        var kinds = (names ?? [])
+            .Select(name =>
+                Each.FirstOrDefault(each =>
+                    string.Equals(each.ToString(), name, StringComparison.OrdinalIgnoreCase)
+                )
+            )
+            .ToList();
+        return kinds.Contains(CashDividendKinds.None)
+            ? CashDividendKinds.None
+            : kinds.Aggregate(CashDividendKinds.None, (all, kind) => all | kind);
     }
 }
