@@ -64,6 +64,13 @@ public static class EquityMarketDirectoryGate
         : cfi.StartsWith("EY", StringComparison.Ordinal) ? EquitySecurityKind.ExchangeTradedNote
         : null;
 
+    // The security kind FIRDS states for a line admitted as a share: a depositary receipt (CFI ED) is recorded as one,
+    // since a receipt is never an ordinary share; null leaves any other class as the directory finds it.
+    public static EquitySecurityKind? ShareKind(string cfi) =>
+        cfi is { Length: 6 } && cfi.StartsWith("ED", StringComparison.Ordinal)
+            ? EquitySecurityKind.DepositaryReceipt
+            : null;
+
     // FIRDS can name as relevant venue one the issuer never sought, such as a venue that traded a new or transferred
     // ISIN first. A line sought on this market is then the home, provided every line the issuer sought is on this
     // market and no other catalog market homes the share by its own lines; a null flag counts as sought, so it never

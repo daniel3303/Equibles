@@ -227,9 +227,9 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .Be(1);
     }
 
-    // FIRDS rows read on 2026-12-01: SpareBank 1 SMN's equity certificate on Oslo, in both registers, and a French
-    // regional bank's cooperative certificate on Paris, all classed as other equity. Oslo's own list holds 26 savings
-    // banks this way. The last row is not a register row: it is the shape that must never count for another market.
+    // FIRDS rows read on 2026-12-01: SpareBank 1 SMN's equity certificate on Oslo, in both registers, classed as other
+    // equity. Oslo's own list holds 26 savings banks this way. The last two rows are not register rows: they are the
+    // shapes that must never count for another market.
     [Fact]
     public async Task HomeShares_CountAnotherEquityClassOnlyOnTheMarketThatNamesItAsItsOwn()
     {
@@ -248,6 +248,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
                 Isin = isin,
                 Mic = mic,
                 IssuerRequested = true,
+                Lei = "7V6Z97IO7R1SEAO84Q32",
                 Cfi = cfi,
                 RelevantCompetentAuthority = country,
                 RelevantTradingVenue = relevantVenue,
@@ -258,14 +259,12 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .AddRange(
                 Line("NO0006390301", "XOSL", "EMXXXR", "NO", "XOSL"),
                 Line("NO0006390301", "XOSL", "EMXXXR", "GB", "TRQM", FcaFirdsClient.AuthorityCode),
-                Line("FR0000044323", "XPAR", "EMXXXN", "FR", "XPAR"),
                 Line("NO0010000001", "XOSL", "EMXXXR", "GB", "XLON", FcaFirdsClient.AuthorityCode),
                 Line("NO0010000002", "XOSL", "EMXXXR", "FR", "XPAR")
             );
         await DbContext.SaveChangesAsync();
         var records = new FirdsInstrumentRecordRepository(DbContext);
         var oslo = EquityMarketCatalog.TryGet("euronext-oslo");
-        var paris = EquityMarketCatalog.TryGet("euronext-paris");
 
         var certificate = await records.GetLiveShare(
             "NO0006390301",
@@ -284,22 +283,88 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .Which.Authority.Should()
             .Be(EsmaFirdsClient.AuthorityCode);
         (await records.CountHomeShares(oslo, observedAt)).Should().Be(1);
-        (
-            await records.GetLiveShare(
-                "FR0000044323",
-                paris.FirdsAuthority,
-                paris.FirdsVenueCodes,
-                observedAt
-            )
-        )
-            .Should()
-            .BeNull("Paris names no other equity class as its own");
-        (await records.CountHomeShares(paris, observedAt))
+        (await records.CountHomeShares(EquityMarketCatalog.TryGet("euronext-paris"), observedAt))
             .Should()
             .Be(0, "an Oslo line of the class whose relevant venue is Paris is nobody's share");
         (await records.CountHomeShares(EquityMarketCatalog.TryGet("lse"), observedAt))
             .Should()
-            .Be(0, "London cannot list an Oslo line, so its coverage never counts one");
+            .Be(0, "London names no such class, and cannot list an Oslo line");
+    }
+
+    // FIRDS rows read on 2026-12-02. Counted: ABN AMRO's certificates of shares on Amsterdam, a French regional bank's
+    // cooperative certificate on Paris, Implantica's Swedish receipts on Stockholm's growth market, and The Kingfish
+    // Company on Oslo, whose one ISIN ESMA's register classes as convertible and the British register as a share.
+    // Refused: Robertet's investment certificate, since Robertet's share is listed in Paris, and Autoliv's Swedish
+    // receipt, since Autoliv's share trades under its American ISIN. The last row is not a register row: a line that
+    // names no issuer.
+    [Fact]
+    public async Task HomeShares_CountACertificateOrReceiptOnlyWhileTheRegisterListsNoShareOfItsIssuer()
+    {
+        var observedAt = DateTime.UtcNow;
+        FirdsInstrumentRecord Line(
+            string isin,
+            string mic,
+            string cfi,
+            string lei,
+            string country,
+            string relevantVenue,
+            string authority = EsmaFirdsClient.AuthorityCode
+        ) =>
+            new()
+            {
+                Authority = authority,
+                Isin = isin,
+                Mic = mic,
+                IssuerRequested = true,
+                Lei = lei,
+                Cfi = cfi,
+                RelevantCompetentAuthority = country,
+                RelevantTradingVenue = relevantVenue,
+                ObservedAt = observedAt,
+            };
+        const string robertet = "969500EUEC3HIYQOCS92";
+        const string autoliv = "A23RUXWKASG834LTMK28";
+        const string kingfish = "9845004WD3997B9F1061";
+        DbContext
+            .Set<FirdsInstrumentRecord>()
+            .AddRange(
+                Line("NL0011540547", "XAMS", "EDSXDR", "BFXS5XCH7N0Y05NIXW11", "NL", "XAMS"),
+                Line("FR0000044323", "XPAR", "EMXXXN", "969500VSI0Q11PB93327", "FR", "XPAR"),
+                Line("SE0014855029", "MNSE", "EDSXDR", "5493007VLX358PSHF006", "SE", "MNSE"),
+                Line("NL00150001S5", "MERK", "ECVUFB", kingfish, "NO", "MERK"),
+                Line(
+                    "NL00150001S5",
+                    "MERK",
+                    "ESVUFR",
+                    kingfish,
+                    "GB",
+                    "BLOX",
+                    FcaFirdsClient.AuthorityCode
+                ),
+                Line("FR0000045601", "XPAR", "EMXXXN", robertet, "FR", "XPAR"),
+                Line("FR0000039091", "XPAR", "ESVUFN", robertet, "FR", "XPAR"),
+                Line("SE0021309614", "XSTO", "EDSXDR", autoliv, "SE", "XSTO"),
+                Line("US0528001094", "FRAB", "ESVUFR", autoliv, "DE", "MUNB"),
+                Line("NL0010000003", "XAMS", "EDSXDR", null, "NL", "XAMS")
+            );
+        await DbContext.SaveChangesAsync();
+        var records = new FirdsInstrumentRecordRepository(DbContext);
+        Task<List<string>> Home(string market) =>
+            records
+                .GetHomeShareIsins(EquityMarketCatalog.TryGet(market), observedAt)
+                .OrderBy(isin => isin)
+                .ToListAsync();
+
+        (await Home("euronext-amsterdam")).Should().Equal("NL0011540547");
+        (await Home("euronext-paris"))
+            .Should()
+            .Equal(["FR0000039091", "FR0000044323"], "Robertet is listed by its share");
+        (await Home("nasdaq-stockholm"))
+            .Should()
+            .Equal(["SE0014855029"], "Autoliv's share trades, so its receipt is a second line");
+        (await Home("euronext-oslo"))
+            .Should()
+            .Equal(["NL00150001S5"], "a share row of the same ISIN is no second line");
     }
 
     [Fact]
