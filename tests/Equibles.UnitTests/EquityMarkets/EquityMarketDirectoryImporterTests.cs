@@ -99,7 +99,8 @@ public class EquityMarketDirectoryImporterTests
         string cfi = "ESVUFR",
         DateTime? terminated = null,
         string authority = "FR",
-        bool? issuerRequested = null
+        bool? issuerRequested = null,
+        string lei = Lei
     )
     {
         using var context = NewContext(options);
@@ -110,7 +111,7 @@ public class EquityMarketDirectoryImporterTests
                 Isin = isin,
                 Mic = mic,
                 IssuerRequested = issuerRequested,
-                Lei = Lei,
+                Lei = lei,
                 Cfi = cfi,
                 Currency = "EUR",
                 FullName = isin,
@@ -481,6 +482,52 @@ public class EquityMarketDirectoryImporterTests
                     && input.LegalEntityIdentifier == Lei
                     && input.TradingCurrency == "EUR"
                     && input.QuoteUnitMultiplier == 1m
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    // ABN AMRO lists certificates of its shares on Amsterdam and no share (FIRDS row read on 2026-12-02). The second
+    // receipt is not a register row: its issuer also lists a share, so the receipt is a second line of the company.
+    [Fact]
+    public async Task AReceiptThatIsItsIssuersOnlyLine_IsImportedAsADepositaryReceipt()
+    {
+        const string abnAmro = "BFXS5XCH7N0Y05NIXW11";
+        var amsterdam = EquityMarketCatalog.TryGet("euronext-amsterdam");
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        await SeedFirds(
+            options,
+            "NL0011540547",
+            "XAMS",
+            "XAMS",
+            "EDSXDR",
+            authority: "NL",
+            lei: abnAmro
+        );
+        await SeedFirds(options, "NL0000852523", "XAMS", "XAMS", "EDSXNR", authority: "NL");
+        await SeedFirds(options, "NL0000235190", "XAMS", "XAMS", authority: "NL");
+        var harness = Build(
+            options,
+            "euronext",
+            "euronext-amsterdam",
+            [Row("NL0011540547", "ABN", "XAMS"), Row("NL0000852523", "SECOND", "XAMS")]
+        );
+        harness
+            .Gleif.GetIssuerForIsin("NL0011540547", Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(Issuer("NL0011540547", abnAmro)));
+
+        var result = await harness.Importer.Import(amsterdam, CancellationToken.None);
+
+        result.Error.Should().BeNull();
+        (result.Imported, result.Skipped, result.Failed).Should().Be((1, 1, 0));
+        await harness
+            .Identity.Received(1)
+            .ImportListing(
+                Arg.Is<EquityDirectoryListingInput>(input =>
+                    input.Isin == "NL0011540547"
+                    && input.LegalEntityIdentifier == abnAmro
+                    && input.SecurityType == EquitySecurityKind.DepositaryReceipt
                 ),
                 Arg.Any<CancellationToken>()
             );

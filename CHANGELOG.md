@@ -7,6 +7,14 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- List a receipt or certificate that is a company's only listed line. Euronext and Nasdaq Nordic markets now name three classes in `EquityMarket.OtherEquityClasses`: other equity (CFI EM), depositary receipts (ED) and shares the register classes as convertible (EC). A line of one passes the directory's share checks on its home market only while FIRDS lists no share of its issuer under another ISIN, so the certificates of shares of Dutch companies, the cooperative certificates of French regional banks and the receipts of companies registered abroad get a listing, while a receipt of a company whose share trades stays a second line. A receipt is stored as `EquitySecurityKind.DepositaryReceipt`.
+
+### Changed
+
+- A class a market names in `EquityMarket.OtherEquityClasses` now also needs an issuer on its FIRDS line and no share of that issuer under another ISIN. The 26 Oslo equity certificates listed since 2.0.0 all keep their listing.
+
 ## [2.0.0] — 2026-12-01
 
 ### Upgrading from 1.6

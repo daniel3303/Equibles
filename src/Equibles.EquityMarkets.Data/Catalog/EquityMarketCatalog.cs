@@ -4,6 +4,14 @@ namespace Equibles.EquityMarkets.Data.Catalog;
 // suffix and time zone below was verified against the venue before being written.
 public static class EquityMarketCatalog
 {
+    // What Euronext and Nasdaq Nordic list as a company's only equity line, read from their FIRDS rows: the equity
+    // certificates of Norwegian savings banks, French cooperative banks' certificates and Finnish cooperatives' shares
+    // (EM), Dutch certificates of shares and the Norwegian and Swedish receipts of companies registered abroad (ED),
+    // and a share the register classes as convertible (EC). London and the German venues quote thousands of receipts
+    // of companies listed outside FIRDS, which the register cannot tell from these, so they name none.
+    // Declared before All, which reads it while the markets are built.
+    private static readonly string[] OnlyLineEquityClasses = ["EC", "ED", "EM"];
+
     public static readonly IReadOnlyList<EquityMarket> All =
     [
         Euronext(
@@ -56,10 +64,7 @@ public static class EquityMarketCatalog
             "NOK",
             close: new(16, 20),
             auction: new(16, 25)
-        ) with
-        {
-            OtherEquityClasses = ["EM"],
-        },
+        ),
         Euronext(
             "euronext-milan",
             "Euronext Milan",
@@ -448,7 +453,10 @@ public static class EquityMarketCatalog
             DirectorySource: "euronext",
             DelayedTradeSource: "euronext",
             DelayedTradeLocationCode: location
-        );
+        )
+        {
+            OtherEquityClasses = OnlyLineEquityClasses,
+        };
 
     private static EquityMarket Canadian(string code, string name, string mic, string suffix) =>
         new(
@@ -517,5 +525,8 @@ public static class EquityMarketCatalog
             DelayedTradeLocationCode: null,
             FirdsVenueCodes: venues,
             HomeVenueCodes: venues
-        );
+        )
+        {
+            OtherEquityClasses = OnlyLineEquityClasses,
+        };
 }

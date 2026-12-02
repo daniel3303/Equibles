@@ -266,6 +266,15 @@ public class EquityMarketDirectoryGateTests
     public void ProductKind_ComesFromTheCfiAlone(string cfi, EquitySecurityKind? kind) =>
         EquityMarketDirectoryGate.ProductKind(cfi).Should().Be(kind);
 
+    [Theory]
+    [InlineData("EDSXDR", EquitySecurityKind.DepositaryReceipt)]
+    [InlineData("EMXXXR", null)]
+    [InlineData("ECVUFB", null)]
+    [InlineData("ESVUFR", null)]
+    [InlineData(null, null)]
+    public void ShareKind_NamesOnlyADepositaryReceipt(string cfi, EquitySecurityKind? kind) =>
+        EquityMarketDirectoryGate.ShareKind(cfi).Should().Be(kind);
+
     private static FirdsInstrumentRecord Line(
         string mic,
         string relevantVenue,

@@ -444,7 +444,7 @@ public class EquityMarketDirectoryImporter(
             QuoteUnitMultiplier = quoted ? multiplier : null,
             SecurityType = exchangeTradedProduct
                 ? EquityMarketDirectoryGate.ProductKind(firds.Cfi)
-                : null,
+                : EquityMarketDirectoryGate.ShareKind(firds.Cfi),
             SourceUrl = product.SourceUrl.AbsoluteUri,
             PayloadJson = JsonSerializer.Serialize(
                 new
