@@ -500,7 +500,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
                 Currency = "BRL",
                 ExDate = new DateOnly(2026, 3, 2),
                 AmountPerShare = 2m,
-                Kinds = CashDividendKinds.Amortization | CashDividendKinds.FundIncome,
+                Kinds = CashDividendKinds.Amortization | CashDividendKinds.Income,
                 ReturnOfCapitalPerShare = 1.2m,
                 Source = CashDividendSource.External,
             }
@@ -513,7 +513,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
                 Currency = "BRL",
                 ExDate = new DateOnly(2026, 2, 2),
                 AmountPerShare = 0.8m,
-                Kinds = CashDividendKinds.FundIncome,
+                Kinds = CashDividendKinds.Income,
                 ReturnOfCapitalPerShare = 0m,
                 Source = CashDividendSource.External,
             }
@@ -525,8 +525,8 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         var result = await Sut().GetDividendHistory("BVMF:HGLG11");
 
         result.Should().Contain("Amount Per Share | Kind | Of Which Return Of Capital");
-        result.Should().Contain("2026-03-02 | 2.00 BRL | Fund income, Amortization | 1.20 BRL");
-        result.Should().Contain("2026-02-02 | 0.80 BRL | Fund income | -");
+        result.Should().Contain("2026-03-02 | 2.00 BRL | Income, Amortization | 1.20 BRL");
+        result.Should().Contain("2026-02-02 | 0.80 BRL | Income | -");
         result.Should().Contain("A return of capital is cash paid to holders that is no income");
         var unclassified = await Sut().GetDividendHistory("AAPL");
         unclassified.Should().NotContain("| Kind").And.NotContain("return of capital");

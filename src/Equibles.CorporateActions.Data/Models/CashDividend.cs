@@ -38,10 +38,9 @@ public class CashDividend
     public CashDividendKinds Kinds { get; set; }
 
     /// <summary>
-    /// The part of <see cref="AmountPerShare"/> that hands the holder's capital back (an amortization, a capital
-    /// reduction) and is no income. Null while <see cref="Kinds"/> is none, zero where the source classifies the
-    /// payment and none of it is capital. The price falls by the whole amount, so price adjustment reads
-    /// <see cref="AmountPerShare"/>; a yield or a yearly total reads <see cref="IncomePerShare"/>.
+    /// The part of <see cref="AmountPerShare"/> that hands the holder's capital back and is no income: null while
+    /// <see cref="Kinds"/> is none, zero where the payment is classified and none of it is capital. The price falls
+    /// by the whole amount, so price adjustment reads that, and a yield reads <see cref="IncomePerShare"/>.
     /// </summary>
     public decimal? ReturnOfCapitalPerShare { get; set; }
 

@@ -12,13 +12,13 @@ public class CashDividendKindNamesTests
     [Fact]
     public void Names_ReadBackAsTheSameKinds()
     {
-        var kinds = CashDividendKinds.Amortization | CashDividendKinds.FundIncome;
+        var kinds = CashDividendKinds.Amortization | CashDividendKinds.Income;
 
         var names = CashDividendKindNames.Names(kinds);
 
-        names.Should().Equal("FundIncome", "Amortization");
+        names.Should().Equal("Income", "Amortization");
         CashDividendKindNames.Parse(names).Should().Be(kinds);
-        CashDividendKindNames.Parse(["fundincome"]).Should().Be(CashDividendKinds.FundIncome);
+        CashDividendKindNames.Parse(["income"]).Should().Be(CashDividendKinds.Income);
     }
 
     [Fact]
@@ -34,6 +34,7 @@ public class CashDividendKindNamesTests
     [InlineData("Dividend", "StockBonus")]
     [InlineData("None")]
     [InlineData("48")]
+    [InlineData("16")]
     [InlineData("Dividend, Amortization")]
     [InlineData("")]
     public void Parse_AnUnreadableName_StatesNoKinds(params string[] names)

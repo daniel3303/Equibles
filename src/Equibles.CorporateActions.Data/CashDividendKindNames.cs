@@ -42,10 +42,11 @@ public static class CashDividendKindNames
         var kinds = CashDividendKinds.None;
         foreach (var name in names ?? [])
         {
-            if (
-                !Enum.TryParse<CashDividendKinds>(name, ignoreCase: true, out var kind)
-                || !Each.Contains(kind)
-            )
+            // By member name alone: Enum.TryParse would also read a number or a comma-joined list.
+            var kind = Each.FirstOrDefault(each =>
+                string.Equals(each.ToString(), name, StringComparison.OrdinalIgnoreCase)
+            );
+            if (kind == CashDividendKinds.None)
                 return CashDividendKinds.None;
             kinds |= kind;
         }

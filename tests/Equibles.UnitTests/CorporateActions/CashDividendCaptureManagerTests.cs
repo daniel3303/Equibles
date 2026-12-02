@@ -188,7 +188,7 @@ public class CashDividendCaptureManagerTests
         var events = new[]
         {
             Classified(exDate, 1.2m, CashDividendKinds.Amortization),
-            Classified(exDate, 0.8m, CashDividendKinds.FundIncome),
+            Classified(exDate, 0.8m, CashDividendKinds.Income),
         };
 
         var changes = await NewManager(db)
@@ -199,7 +199,7 @@ public class CashDividendCaptureManagerTests
         (changes, secondPass).Should().Be((1, 0));
         var stored = await db.Set<CashDividend>().SingleAsync();
         stored.AmountPerShare.Should().Be(2m);
-        stored.Kinds.Should().Be(CashDividendKinds.Amortization | CashDividendKinds.FundIncome);
+        stored.Kinds.Should().Be(CashDividendKinds.Amortization | CashDividendKinds.Income);
         stored.ReturnOfCapitalPerShare.Should().Be(1.2m);
         stored.IncomePerShare.Should().Be(0.8m);
     }
@@ -326,11 +326,18 @@ public class CashDividendCaptureManagerTests
         EquityIssuer stock = await AddStock(db);
         var same = new DateOnly(2024, 2, 9);
         var other = new DateOnly(2024, 5, 10);
+        var roundedUp = new DateOnly(2024, 8, 9);
+        var mixed = new DateOnly(2024, 11, 8);
         await NewManager(db)
             .Capture(
                 stock.Id,
                 stock.Presentation.Listing.Ticker,
-                [Dividend(same, 1.234m), Dividend(other, 0.9m)]
+                [
+                    Dividend(same, 1.234m),
+                    Dividend(other, 0.9m),
+                    Dividend(roundedUp, 1.235m),
+                    Dividend(mixed, 2.001m),
+                ]
             );
 
         var changes = await NewManager(db)
@@ -340,10 +347,13 @@ public class CashDividendCaptureManagerTests
                 [
                     Classified(same, 1.2345m, CashDividendKinds.Amortization),
                     Classified(other, 0.4m, CashDividendKinds.Amortization),
+                    Classified(roundedUp, 1.2345m, CashDividendKinds.Amortization),
+                    Classified(mixed, 1.2m, CashDividendKinds.Amortization),
+                    Classified(mixed, 0.8m, CashDividendKinds.Income),
                 ]
             );
 
-        changes.Should().Be(1);
+        changes.Should().Be(3);
         var stored = await db.Set<CashDividend>().OrderBy(row => row.ExDate).ToListAsync();
         stored.Should().OnlyContain(row => row.Source == CashDividendSource.ChartFeed);
         (stored[0].AmountPerShare, stored[0].Kinds, stored[0].ReturnOfCapitalPerShare)
@@ -352,6 +362,13 @@ public class CashDividendCaptureManagerTests
         (stored[1].AmountPerShare, stored[1].Kinds, stored[1].ReturnOfCapitalPerShare)
             .Should()
             .Be((0.9m, CashDividendKinds.None, null));
+        // All capital stays all capital at the amount the row keeps, and a mixed day keeps its stated capital part.
+        (stored[2].AmountPerShare, stored[2].ReturnOfCapitalPerShare, stored[2].IncomePerShare)
+            .Should()
+            .Be((1.235m, 1.235m, 0m));
+        (stored[3].AmountPerShare, stored[3].ReturnOfCapitalPerShare, stored[3].IncomePerShare)
+            .Should()
+            .Be((2.001m, 1.2m, 0.801m));
     }
 
     // Stored kinds describe the stored amount: a restatement that states none clears them, while the same amount

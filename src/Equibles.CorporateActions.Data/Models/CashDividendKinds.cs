@@ -16,9 +16,10 @@ public enum CashDividendKinds
     [Display(Name = "Interest on equity")]
     InterestOnEquity = 2,
 
-    // A listed fund paying out its income.
-    [Display(Name = "Fund income")]
-    FundIncome = 4,
+    // Income that is neither of the two above: a listed fund paying out what it earned, or the correction a company
+    // pays on a dividend it declared earlier.
+    [Display(Name = "Income")]
+    Income = 4,
 
     [Display(Name = "Interest")]
     Interest = 8,

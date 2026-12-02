@@ -316,10 +316,9 @@ public class CashDividendCaptureManager
         return changed;
     }
 
-    // Stated kinds replace the stored ones together with the capital part they measure; neither touches the price
-    // adjustment, which depends on the amount alone. A capture that states none keeps what is stored, unless it changes
-    // the amount: the stored kinds described the old one. The capital part never exceeds the amount the row keeps,
-    // which a rounding source may hold a fraction below the classifying one's.
+    // Stated kinds replace the stored ones with the capital part they measure, and never touch the price adjustment,
+    // which depends on the amount alone. A capture that states none keeps the stored ones unless it changes the amount
+    // they described.
     private static bool ApplyStatedKinds(
         CashDividend match,
         CapturedDividend dividend,
@@ -334,7 +333,12 @@ public class CashDividendCaptureManager
             (match.Kinds, match.ReturnOfCapitalPerShare) = (CashDividendKinds.None, null);
             return true;
         }
-        var capital = Math.Min(dividend.ReturnOfCapitalPerShare ?? 0m, keptAmount);
+        // The row may keep an amount a rounding source holds a fraction off the classifying one's: a payment that is
+        // all capital stays all capital, and no capital part exceeds the kept amount.
+        var capital =
+            dividend.ReturnOfCapitalPerShare == dividend.AmountPerShare
+                ? keptAmount
+                : Math.Min(dividend.ReturnOfCapitalPerShare ?? 0m, keptAmount);
         if (match.Kinds == dividend.Kinds && match.ReturnOfCapitalPerShare == capital)
             return false;
         (match.Kinds, match.ReturnOfCapitalPerShare) = (dividend.Kinds, capital);

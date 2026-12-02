@@ -502,7 +502,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
                 ExDate = Today.AddDays(-20),
                 AmountPerShare = 2m,
                 Currency = "BRL",
-                Kinds = ["FundIncome", "Amortization"],
+                Kinds = ["Income", "Amortization"],
                 ReturnOfCapitalPerShare = 1.2m,
             },
             new EquiblesDividend
@@ -510,7 +510,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
                 ExDate = Today.AddDays(-50),
                 AmountPerShare = 0.7m,
                 Currency = "BRL",
-                Kinds = ["FundIncome", "LiquidationProceeds"],
+                Kinds = ["Income", "LiquidationProceeds"],
                 ReturnOfCapitalPerShare = 0.1m,
             },
             new EquiblesDividend
@@ -533,7 +533,7 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
             .ToListAsync();
         (stored[0].AmountPerShare, stored[0].Kinds, stored[0].ReturnOfCapitalPerShare)
             .Should()
-            .Be((2m, CashDividendKinds.Amortization | CashDividendKinds.FundIncome, 1.2m));
+            .Be((2m, CashDividendKinds.Amortization | CashDividendKinds.Income, 1.2m));
         (stored[1].AmountPerShare, stored[1].Kinds, stored[1].ReturnOfCapitalPerShare)
             .Should()
             .Be((0.7m, CashDividendKinds.None, null));
