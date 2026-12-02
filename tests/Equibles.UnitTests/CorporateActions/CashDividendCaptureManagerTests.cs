@@ -160,6 +160,253 @@ public class CashDividendCaptureManagerTests
         stored.Source.Should().Be(CashDividendSource.ChartFeed);
     }
 
+    private static CapturedDividend Classified(
+        DateOnly exDate,
+        decimal amount,
+        CashDividendKinds kind,
+        CashDividendSource source = CashDividendSource.External
+    ) =>
+        new()
+        {
+            ExDate = exDate,
+            AmountPerShare = amount,
+            Currency = "USD",
+            Source = source,
+            Kinds = kind,
+            ReturnOfCapitalPerShare =
+                (kind & CashDividendKindNames.ReturnsOfCapital) != 0 ? amount : 0m,
+        };
+
+    // A fund repays capital and pays income on one day: the row holds all the cash, names both kinds and keeps the
+    // repaid part apart, so its income is the rest.
+    [Fact]
+    public async Task Capture_AnAmortizationPaidWithIncome_StoresTheTotalItsKindsAndTheCapitalPart()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var exDate = new DateOnly(2026, 8, 7);
+        var events = new[]
+        {
+            Classified(exDate, 1.2m, CashDividendKinds.Amortization),
+            Classified(exDate, 0.8m, CashDividendKinds.Income),
+        };
+
+        var changes = await NewManager(db)
+            .Capture(stock.Id, stock.Presentation.Listing.Ticker, events);
+        var secondPass = await NewManager(db)
+            .Capture(stock.Id, stock.Presentation.Listing.Ticker, events);
+
+        (changes, secondPass).Should().Be((1, 0));
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.AmountPerShare.Should().Be(2m);
+        stored.Kinds.Should().Be(CashDividendKinds.Amortization | CashDividendKinds.Income);
+        stored.ReturnOfCapitalPerShare.Should().Be(1.2m);
+        stored.IncomePerShare.Should().Be(0.8m);
+    }
+
+    // Income kinds are classified with no capital part, which is zero and not unknown.
+    [Fact]
+    public async Task Capture_ADividendPaidWithInterestOnEquity_IsAllIncome()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var exDate = new DateOnly(2026, 8, 7);
+
+        await NewManager(db)
+            .Capture(
+                stock.Id,
+                stock.Presentation.Listing.Ticker,
+                [
+                    Classified(exDate, 0.3m, CashDividendKinds.Dividend),
+                    Classified(exDate, 0.2m, CashDividendKinds.InterestOnEquity),
+                ]
+            );
+
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.Kinds.Should().Be(CashDividendKinds.Dividend | CashDividendKinds.InterestOnEquity);
+        stored.ReturnOfCapitalPerShare.Should().Be(0m);
+        stored.IncomePerShare.Should().Be(0.5m);
+    }
+
+    // A source that starts classifying a payment it already stated changes neither its amount nor its price
+    // adjustment, so the stored row is classified in place and never queued for another adjustment.
+    [Fact]
+    public async Task Capture_KindsStatedForAStoredPayment_ClassifiesItAndKeepsItsAdjustment()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var exDate = new DateOnly(2024, 2, 9);
+        await NewManager(db)
+            .Capture(
+                stock.Id,
+                stock.Presentation.Listing.Ticker,
+                [Dividend(exDate, 1.5m, CashDividendSource.External)]
+            );
+        var original = await db.Set<CashDividend>().SingleAsync();
+        var appliedAt = DateTime.UtcNow;
+        original.PriceAdjustmentAppliedAmountPerShare = original.AmountPerShare;
+        original.PriceAdjustmentAppliedTime = appliedAt;
+        original.PriceAdjustmentUnservedTime = appliedAt;
+        await db.SaveChangesAsync();
+        original.Kinds.Should().Be(CashDividendKinds.None);
+        original.ReturnOfCapitalPerShare.Should().BeNull();
+        var classified = new[] { Classified(exDate, 1.5m, CashDividendKinds.CapitalReduction) };
+
+        var changes = await NewManager(db)
+            .Capture(stock.Id, stock.Presentation.Listing.Ticker, classified);
+        var secondPass = await NewManager(db)
+            .Capture(stock.Id, stock.Presentation.Listing.Ticker, classified);
+
+        (changes, secondPass).Should().Be((1, 0));
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.Kinds.Should().Be(CashDividendKinds.CapitalReduction);
+        stored.ReturnOfCapitalPerShare.Should().Be(1.5m);
+        stored.IncomePerShare.Should().Be(0m);
+        stored.AmountPerShare.Should().Be(1.5m);
+        stored.PriceAdjustmentAppliedAmountPerShare.Should().Be(1.5m);
+        stored.PriceAdjustmentAppliedTime.Should().Be(appliedAt);
+        stored.PriceAdjustmentUnservedTime.Should().Be(appliedAt);
+    }
+
+    // One payment of unknown kind could be capital too, so the day's income cannot be told and nothing is classified.
+    [Fact]
+    public async Task Capture_AComponentOfUnknownKindBesideAClassifiedOne_LeavesTheDayUnclassified()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var exDate = new DateOnly(2026, 8, 7);
+
+        await NewManager(db)
+            .Capture(
+                stock.Id,
+                stock.Presentation.Listing.Ticker,
+                [
+                    Classified(exDate, 1.2m, CashDividendKinds.Amortization),
+                    Dividend(exDate, 0.8m, CashDividendSource.External),
+                ]
+            );
+
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.AmountPerShare.Should().Be(2m);
+        stored.Kinds.Should().Be(CashDividendKinds.None);
+        stored.ReturnOfCapitalPerShare.Should().BeNull();
+        stored.IncomePerShare.Should().Be(2m);
+    }
+
+    // The capital part is stated with the kinds and lies within the amount; anything else is no usable payment.
+    [Theory]
+    [InlineData(CashDividendKinds.Amortization, 1.3)]
+    [InlineData(CashDividendKinds.Amortization, -0.1)]
+    [InlineData(CashDividendKinds.Amortization, null)]
+    [InlineData(CashDividendKinds.None, 0.5)]
+    public async Task Capture_ACapitalPartThatContradictsItsPayment_IsDropped(
+        CashDividendKinds kinds,
+        double? capital
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var payment = Dividend(new DateOnly(2026, 8, 7), 1.2m, CashDividendSource.External);
+        payment.Kinds = kinds;
+        payment.ReturnOfCapitalPerShare = (decimal?)capital;
+
+        var changes = await NewManager(db)
+            .Capture(stock.Id, stock.Presentation.Listing.Ticker, [payment]);
+
+        changes.Should().Be(0);
+        (await db.Set<CashDividend>().CountAsync()).Should().Be(0);
+    }
+
+    // A source that may not restate a row still classifies it where both state one payment; the capital part is held
+    // to the amount the row keeps, which a price feed rounds a fraction below the exchange's.
+    [Fact]
+    public async Task Capture_LowerPrioritySourceStatingTheSamePayment_ClassifiesTheStoredRow()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var same = new DateOnly(2024, 2, 9);
+        var other = new DateOnly(2024, 5, 10);
+        var roundedUp = new DateOnly(2024, 8, 9);
+        var mixed = new DateOnly(2024, 11, 8);
+        await NewManager(db)
+            .Capture(
+                stock.Id,
+                stock.Presentation.Listing.Ticker,
+                [
+                    Dividend(same, 1.234m),
+                    Dividend(other, 0.9m),
+                    Dividend(roundedUp, 1.235m),
+                    Dividend(mixed, 2.001m),
+                ]
+            );
+
+        var changes = await NewManager(db)
+            .Capture(
+                stock.Id,
+                stock.Presentation.Listing.Ticker,
+                [
+                    Classified(same, 1.2345m, CashDividendKinds.Amortization),
+                    Classified(other, 0.4m, CashDividendKinds.Amortization),
+                    Classified(roundedUp, 1.2345m, CashDividendKinds.Amortization),
+                    Classified(mixed, 1.2m, CashDividendKinds.Amortization),
+                    Classified(mixed, 0.8m, CashDividendKinds.Income),
+                ]
+            );
+
+        changes.Should().Be(3);
+        var stored = await db.Set<CashDividend>().OrderBy(row => row.ExDate).ToListAsync();
+        stored.Should().OnlyContain(row => row.Source == CashDividendSource.ChartFeed);
+        (stored[0].AmountPerShare, stored[0].Kinds, stored[0].ReturnOfCapitalPerShare)
+            .Should()
+            .Be((1.234m, CashDividendKinds.Amortization, 1.234m));
+        (stored[1].AmountPerShare, stored[1].Kinds, stored[1].ReturnOfCapitalPerShare)
+            .Should()
+            .Be((0.9m, CashDividendKinds.None, null));
+        // All capital stays all capital at the amount the row keeps, and a mixed day keeps its stated capital part.
+        (stored[2].AmountPerShare, stored[2].ReturnOfCapitalPerShare, stored[2].IncomePerShare)
+            .Should()
+            .Be((1.235m, 1.235m, 0m));
+        (stored[3].AmountPerShare, stored[3].ReturnOfCapitalPerShare, stored[3].IncomePerShare)
+            .Should()
+            .Be((2.001m, 1.2m, 0.801m));
+    }
+
+    // Stored kinds describe the stored amount: a restatement that states none clears them, while the same amount
+    // stated again without kinds keeps them.
+    [Fact]
+    public async Task Capture_AnUnclassifiedRestatement_ClearsTheKindsOnlyWhenTheAmountChanges()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db);
+        var exDate = new DateOnly(2024, 2, 9);
+        await NewManager(db)
+            .Capture(
+                stock.Id,
+                stock.Presentation.Listing.Ticker,
+                [Classified(exDate, 1.5m, CashDividendKinds.Amortization)]
+            );
+
+        var sameAmount = await NewManager(db)
+            .Capture(
+                stock.Id,
+                stock.Presentation.Listing.Ticker,
+                [Dividend(exDate, 1.5m, CashDividendSource.External)]
+            );
+        var kept = (await db.Set<CashDividend>().AsNoTracking().SingleAsync()).Kinds;
+        var restated = await NewManager(db)
+            .Capture(
+                stock.Id,
+                stock.Presentation.Listing.Ticker,
+                [Dividend(exDate, 1.7m, CashDividendSource.External)]
+            );
+
+        (sameAmount, kept, restated).Should().Be((0, CashDividendKinds.Amortization, 1));
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        (stored.AmountPerShare, stored.Kinds, stored.ReturnOfCapitalPerShare)
+            .Should()
+            .Be((1.7m, CashDividendKinds.None, null));
+    }
+
     [Fact]
     public async Task Capture_MixedSourcesOnSameExDate_ThrowsWithoutWriting()
     {

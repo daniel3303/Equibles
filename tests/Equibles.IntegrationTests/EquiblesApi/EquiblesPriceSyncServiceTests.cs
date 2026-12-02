@@ -488,6 +488,60 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
         (dividend.AmountPerShare, dividend.Currency).Should().Be((0.0832m, "GBP"));
     }
 
+    // The account names each payment's kinds and the capital it returns, and the install stores both; a payment whose
+    // kinds this version cannot read, or whose capital part exceeds it, is stored unclassified and never dropped.
+    [Fact]
+    public async Task The_accounts_payment_kinds_are_stored_and_an_unreadable_one_is_left_unclassified()
+    {
+        var listing = await SeedVenueListing("HGLG11", "BVMF", "BR", "BRL", 1m);
+        _api.Bars["BVMF:HGLG11"] = [FakeEquiblesApi.Bar(Today.AddDays(-1), 160m)];
+        _api.Dividends["BVMF:HGLG11"] =
+        [
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-20),
+                AmountPerShare = 2m,
+                Currency = "BRL",
+                Kinds = ["Income", "Amortization"],
+                ReturnOfCapitalPerShare = 1.2m,
+            },
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-50),
+                AmountPerShare = 0.7m,
+                Currency = "BRL",
+                Kinds = ["Income", "LiquidationProceeds"],
+                ReturnOfCapitalPerShare = 0.1m,
+            },
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-80),
+                AmountPerShare = 0.5m,
+                Currency = "BRL",
+                Kinds = ["Amortization"],
+                ReturnOfCapitalPerShare = 0.6m,
+            },
+        ];
+
+        await Import("bvmf:hglg11");
+
+        var stored = await DbContext
+            .Set<CashDividend>()
+            .AsNoTracking()
+            .Where(row => row.EquityListingId == listing.Id)
+            .OrderByDescending(row => row.ExDate)
+            .ToListAsync();
+        (stored[0].AmountPerShare, stored[0].Kinds, stored[0].ReturnOfCapitalPerShare)
+            .Should()
+            .Be((2m, CashDividendKinds.Amortization | CashDividendKinds.Income, 1.2m));
+        (stored[1].AmountPerShare, stored[1].Kinds, stored[1].ReturnOfCapitalPerShare)
+            .Should()
+            .Be((0.7m, CashDividendKinds.None, null));
+        (stored[2].AmountPerShare, stored[2].Kinds, stored[2].ReturnOfCapitalPerShare)
+            .Should()
+            .Be((0.5m, CashDividendKinds.None, null));
+    }
+
     // An unverified listing is not one the account prices.
     [Fact]
     public async Task An_unverified_listing_on_another_exchange_is_not_synced()

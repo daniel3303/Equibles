@@ -4,6 +4,8 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Core.Contracts;
+using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
@@ -42,7 +44,7 @@ public class DividendTools
 
     [McpServerTool(Name = "GetDividendHistory", Title = "Dividend History", ReadOnly = true)]
     [Description(
-        "Get the stored cash dividends of an exact stock or ETF listing, newest first. Each row gives the ex-dividend date and cash amount per share: in USD for a US listing, and in the listing's trading currency for a listing on another exchange (MIC:TICKER). Amounts are as the data source states them today: a dividend paid before a later split is normally restated to the post-split share count, so it can differ from the amount declared at the time. Date filters apply to the ex-dividend date. Future ex-dates can appear after a dividend is declared. Each listing reports its own payments: a share class (BRK-A beside BRK-B) or a fund series sharing its trust's filer (SCHD beside FNDA) never inherits another listing's dividends."
+        "Get the stored cash dividends of an exact stock or ETF listing, newest first. Each row gives the ex-dividend date and cash amount per share: in USD for a US listing, and in the listing's trading currency for a listing on another exchange (MIC:TICKER). Amounts are as the data source states them today: a dividend paid before a later split is normally restated to the post-split share count, so it can differ from the amount declared at the time. Date filters apply to the ex-dividend date. Future ex-dates can appear after a dividend is declared. Where the exchange classifies its payments, a row also names its kinds (such as dividend, interest on equity, amortization or capital reduction) and the part that returns capital: cash paid but no income, so leave it out of a yield or a yearly total. Each listing reports its own payments: a share class (BRK-A beside BRK-B) or a fund series sharing its trust's filer (SCHD beside FNDA) never inherits another listing's dividends."
     )]
     public Task<string> GetDividendHistory(
         [Description(
@@ -105,28 +107,53 @@ public class DividendTools
                 var dated = dividends.Any(dividend =>
                     dividend.RecordDate.HasValue || dividend.PaymentDate.HasValue
                 );
+                // What each payment is appears only where a shown row's source classifies it; a return of capital
+                // is stated beside the amount it is part of, since it is cash paid but no income.
+                var classified = dividends.Any(dividend =>
+                    dividend.Kinds != CashDividendKinds.None
+                );
                 var result = MarkdownTable.Start(
                     $"Cash dividends for {label} by ex-dividend date, newest first:",
-                    dated
-                        ? "Ex-Date | Record Date | Payment Date | Amount Per Share"
-                        : "Ex-Date | Amount Per Share",
-                    dated
-                        ? "--------|-------------|--------------|-----------------"
-                        : "--------|-----------------"
+                    (
+                        dated
+                            ? "Ex-Date | Record Date | Payment Date | Amount Per Share"
+                            : "Ex-Date | Amount Per Share"
+                    ) + (classified ? " | Kind | Of Which Return Of Capital" : ""),
+                    (
+                        dated
+                            ? "--------|-------------|--------------|-----------------"
+                            : "--------|-----------------"
+                    ) + (classified ? "|------|---------------------------" : "")
                 );
                 result.AppendRows(
                     dividends,
                     dividend =>
                     {
-                        var amount = venue
-                            ? $"{McpFormat.PerShareAmount(dividend.AmountPerShare)} {dividend.Currency}"
-                            : $"${McpFormat.PerShareAmount(dividend.AmountPerShare)}";
+                        string Amount(decimal value) =>
+                            venue
+                                ? $"{McpFormat.PerShareAmount(value)} {dividend.Currency}"
+                                : $"${McpFormat.PerShareAmount(value)}";
+                        var amount = Amount(dividend.AmountPerShare);
                         var exDate = McpFormat.Invariant(dividend.ExDate, "yyyy-MM-dd");
-                        return dated
+                        var row = dated
                             ? $"{exDate} | {Day(dividend.RecordDate)} | {Day(dividend.PaymentDate)} | {amount}"
                             : $"{exDate} | {amount}";
+                        if (!classified)
+                            return row;
+                        var kinds = string.Join(", ", CashDividendKindNames.Labels(dividend.Kinds));
+                        var capital = dividend.ReturnOfCapitalPerShare is > 0
+                            ? Amount(dividend.ReturnOfCapitalPerShare.Value)
+                            : "-";
+                        return $"{row} | {(kinds.Length == 0 ? "-" : kinds)} | {capital}";
                     }
                 );
+                if (dividends.Any(dividend => dividend.ReturnOfCapitalPerShare is > 0))
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        "A return of capital is cash paid to holders that is no income: leave it out of a dividend yield or a yearly dividend total."
+                    );
+                }
 
                 var pagingNote = McpOutput.PagedTruncationNote(dividends.Count, total, offset);
                 if (!string.IsNullOrEmpty(pagingNote))

@@ -7,4 +7,9 @@ public class EquiblesDividend
     public string Currency { get; set; }
     public DateOnly? RecordDate { get; set; }
     public DateOnly? PaymentDate { get; set; }
+
+    // The kinds of payment the amount is made of, by name, and the part of it that returns capital; none and null where
+    // the account's source classifies nothing.
+    public List<string> Kinds { get; set; } = [];
+    public decimal? ReturnOfCapitalPerShare { get; set; }
 }

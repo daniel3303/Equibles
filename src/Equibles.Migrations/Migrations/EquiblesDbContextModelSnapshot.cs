@@ -1640,6 +1640,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateOnly>("ExDate")
                         .HasColumnType("date");
 
+                    b.Property<int>("Kinds")
+                        .HasColumnType("integer");
+
                     b.Property<DateOnly?>("PaymentDate")
                         .HasColumnType("date");
 
@@ -1654,6 +1657,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<DateOnly?>("RecordDate")
                         .HasColumnType("date");
+
+                    b.Property<decimal?>("ReturnOfCapitalPerShare")
+                        .HasColumnType("numeric");
 
                     b.Property<string>("Source")
                         .IsRequired()

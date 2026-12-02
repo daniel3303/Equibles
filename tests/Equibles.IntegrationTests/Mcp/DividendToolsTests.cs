@@ -476,6 +476,62 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         (await Sut().GetDividendHistory("MC")).Should().NotContain("LVMH");
     }
 
+    // Where a line's source classifies its payments the table names each row's kinds and states the part that
+    // returns capital, with the note that it is no income; a line whose source classifies nothing shows neither.
+    [Fact]
+    public async Task GetDividendHistory_ClassifiedPayments_NameTheirKindsAndTheCapitalReturned()
+    {
+        EquityIssuer fund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "HGLG11",
+            Name: "Logistics Fund",
+            MarketCountryCode: "BR",
+            MarketIdentifierCode: "BVMF",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "BRL",
+            QuoteUnitMultiplier: 1m
+        );
+        fund.Presentation.Listing.IdentitySourceUrl = "https://example.test/exchange-directory";
+        DbContext.Add(fund);
+        DbContext.Add(
+            new CashDividend
+            {
+                EquityIssuerId = fund.Id,
+                EquityListingId = fund.Presentation.Listing.Id,
+                Currency = "BRL",
+                ExDate = new DateOnly(2026, 3, 2),
+                AmountPerShare = 2m,
+                Kinds = CashDividendKinds.Amortization | CashDividendKinds.Income,
+                ReturnOfCapitalPerShare = 1.2m,
+                Source = CashDividendSource.External,
+            }
+        );
+        DbContext.Add(
+            new CashDividend
+            {
+                EquityIssuerId = fund.Id,
+                EquityListingId = fund.Presentation.Listing.Id,
+                Currency = "BRL",
+                ExDate = new DateOnly(2026, 2, 2),
+                AmountPerShare = 0.8m,
+                Kinds = CashDividendKinds.Income,
+                ReturnOfCapitalPerShare = 0m,
+                Source = CashDividendSource.External,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        EquityIssuer plain = await SeedStock();
+        await SeedDividend(plain, new DateOnly(2025, 2, 10), 0.25m);
+
+        var result = await Sut().GetDividendHistory("BVMF:HGLG11");
+
+        result.Should().Contain("Amount Per Share | Kind | Of Which Return Of Capital");
+        result.Should().Contain("2026-03-02 | 2.00 BRL | Income, Amortization | 1.20 BRL");
+        result.Should().Contain("2026-02-02 | 0.80 BRL | Income | -");
+        result.Should().Contain("A return of capital is cash paid to holders that is no income");
+        var unclassified = await Sut().GetDividendHistory("AAPL");
+        unclassified.Should().NotContain("| Kind").And.NotContain("return of capital");
+    }
+
     // A bare ticker only a listing abroad uses names that MIC:TICKER spelling to retry with.
     [Fact]
     public async Task GetDividendHistory_BareTickerListedOnlyAbroad_NamesItsMicTickerSpelling()

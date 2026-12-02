@@ -32,6 +32,26 @@ public class CashDividend
     public decimal AmountPerShare { get; set; }
 
     /// <summary>
+    /// The kinds of payment <see cref="AmountPerShare"/> is made of, where the capturing source classifies its
+    /// payments; <see cref="CashDividendKinds.None"/> where it does not.
+    /// </summary>
+    public CashDividendKinds Kinds { get; set; }
+
+    /// <summary>
+    /// The part of <see cref="AmountPerShare"/> that hands the holder's capital back and is no income: null while
+    /// <see cref="Kinds"/> is none, zero where the payment is classified and none of it is capital. The price falls
+    /// by the whole amount, so price adjustment reads that, and a yield reads <see cref="IncomePerShare"/>.
+    /// </summary>
+    public decimal? ReturnOfCapitalPerShare { get; set; }
+
+    /// <summary>
+    /// The amount less its return of capital; the whole amount where the source classifies nothing. Not a column: a
+    /// query subtracts the two columns itself.
+    /// </summary>
+    [NotMapped]
+    public decimal IncomePerShare => AmountPerShare - (ReturnOfCapitalPerShare ?? 0m);
+
+    /// <summary>
     /// The record and payment dates the issuer declared, where the capturing source states them
     /// (an exchange's dividend record does; a price feed's adjustment history does not). Null is
     /// unstated, never "none".
