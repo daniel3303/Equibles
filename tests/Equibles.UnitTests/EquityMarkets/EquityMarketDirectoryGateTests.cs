@@ -350,6 +350,11 @@ public class EquityMarketDirectoryGateTests
     [InlineData("the relevant venue's own row names another issuer")]
     [InlineData("the register holds a line outside GLEIF's list")]
     [InlineData("GLEIF names the same issuer")]
+    [InlineData("the register holds one of the entity's ISINs twice")]
+    [InlineData("a row of the entity's ISINs is off its relevant venue")]
+    [InlineData("a row of the entity's ISINs names no issuer")]
+    [InlineData("another register holds one of the rows")]
+    [InlineData("no register names a receipt of the issuer")]
     public void AReceiptWhoseSourcesDisagreeAnyOtherWay_IsNotKeptByARegistrar(string change)
     {
         var line = Receipt(OmcTankersReceipt, "MERK", OmcTankers);
@@ -371,7 +376,6 @@ public class EquityMarketDirectoryGateTests
                 lines[0].Cfi = "ESVUFR";
                 break;
             case "GLEIF's list of the entity's ISINs is not the whole set":
-                registered.RelatedIsins = [OmcTankersReceipt];
                 registered.RelatedIsinCount = 2_400;
                 break;
             case "the line is a share":
@@ -385,6 +389,21 @@ public class EquityMarketDirectoryGateTests
                 break;
             case "GLEIF names the same issuer":
                 registered = RegisteredTo(OmcTankers);
+                break;
+            case "the register holds one of the entity's ISINs twice":
+                lines.Add(Receipt("NO0013036814", "MERK", "5493005YJTU769NW5I10"));
+                break;
+            case "a row of the entity's ISINs is off its relevant venue":
+                lines[0].Mic = "XOSL";
+                break;
+            case "a row of the entity's ISINs names no issuer":
+                lines[0].Lei = null;
+                break;
+            case "another register holds one of the rows":
+                lines[0].Authority = "FCA";
+                break;
+            case "no register names a receipt of the issuer":
+                issuerReceipts.Clear();
                 break;
         }
 

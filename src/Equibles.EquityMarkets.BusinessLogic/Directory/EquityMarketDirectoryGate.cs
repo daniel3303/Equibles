@@ -87,7 +87,8 @@ public static class EquityMarketDirectoryGate
         && registered.RelatedIsinCount == registered.RelatedIsins.Count
         && registeredLines.Any(line => line.Isin == firds.Isin && line.Lei == firds.Lei)
         && registeredLines.All(line =>
-            registered.RelatedIsins.Contains(line.Isin)
+            line.Authority == firds.Authority
+            && registered.RelatedIsins.Contains(line.Isin)
             && line.Mic == line.RelevantTradingVenue
             && ShareKind(line.Cfi) == EquitySecurityKind.DepositaryReceipt
             && line.Lei != null
@@ -95,6 +96,7 @@ public static class EquityMarketDirectoryGate
         )
         && registeredLines.GroupBy(line => line.Isin).All(lines => lines.Count() == 1)
         && registeredLines.Select(line => line.Lei).Distinct(StringComparer.Ordinal).Count() >= 2
+        && issuerReceipts.Contains(firds.Isin)
         && issuerReceipts.All(isin => isin == firds.Isin);
 
     // The security kind FIRDS states for a line admitted as a share: a depositary receipt (CFI ED) is recorded as one,
