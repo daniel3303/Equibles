@@ -106,6 +106,34 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
         CancellationToken cancellationToken = default
     ) => GetLiveShares(asOf).Where(row => row.Isin == isin).ToListAsync(cancellationToken);
 
+    // The line each of the ISINs' own relevant venue files in one register. That row states the issuer the venue
+    // admitted; a row another venue files names whoever reported it, at times the reporting firm itself.
+    public Task<List<FirdsInstrumentRecord>> GetRelevantVenueLines(
+        string authority,
+        IReadOnlyCollection<string> isins,
+        DateTime asOf,
+        CancellationToken cancellationToken = default
+    ) =>
+        GetLive(asOf)
+            .Where(row =>
+                row.Authority == authority
+                && isins.Contains(row.Isin)
+                && row.Mic == row.RelevantTradingVenue
+            )
+            .ToListAsync(cancellationToken);
+
+    // The depositary receipts any register names the issuer for.
+    public Task<List<string>> GetReceiptIsins(
+        string lei,
+        DateTime asOf,
+        CancellationToken cancellationToken = default
+    ) =>
+        GetLive(asOf)
+            .Where(row => row.Lei == lei && row.Cfi.StartsWith("ED"))
+            .Select(row => row.Isin)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
     // Live shares homed on the market: by relevant venue, or by the issuer's own request where FIRDS names a relevant
     // venue the issuer never sought (EquityMarketDirectoryGate.IsHomedByIssuerRequest, by the same conditions).
     public Task<int> CountHomeShares(

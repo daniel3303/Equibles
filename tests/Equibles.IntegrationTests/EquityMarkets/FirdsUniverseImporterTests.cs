@@ -291,6 +291,68 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .Be(0, "London names no such class, and cannot list an Oslo line");
     }
 
+    // Bruton's Oslo receipt as three venues file it (rows read 2026-12-02): Euronext Growth Oslo, its relevant venue,
+    // names the company; the British register's own relevant venue for it names the firm that reported it. Only the
+    // relevant venue's row in the asked register states the issuer the venue admitted.
+    [Fact]
+    public async Task RelevantVenueLines_AreTheRowsEachIsinsOwnRelevantVenueFilesInOneRegister()
+    {
+        const string bruton = "2138002THGIF5AGMVR57";
+        const string omcTankers = "213800UN25ILPRUQVA75";
+        var observedAt = DateTime.UtcNow;
+        FirdsInstrumentRecord Line(
+            string isin,
+            string mic,
+            string relevantVenue,
+            string lei,
+            string authority = EsmaFirdsClient.AuthorityCode,
+            string cfi = "EDSXDR",
+            DateTime? removedAt = null
+        ) =>
+            new()
+            {
+                Authority = authority,
+                Isin = isin,
+                Mic = mic,
+                Lei = lei,
+                Cfi = cfi,
+                RelevantCompetentAuthority = "NO",
+                RelevantTradingVenue = relevantVenue,
+                ObservedAt = observedAt,
+                RemovedAt = removedAt,
+            };
+        DbContext
+            .Set<FirdsInstrumentRecord>()
+            .AddRange(
+                Line("NO0013036814", "MERK", "MERK", bruton),
+                Line("NO0013036814", "CEUX", "MERK", bruton),
+                Line("NO0013036814", "SGMX", "SGMX", "N9FYJ29MC81JI74MJE92", "FCA"),
+                Line("NO0013759159", "MERK", "MERK", omcTankers),
+                Line("NO0013597419", "XOSL", "XOSL", "5493005YJTU769NW5I10"),
+                Line("NO0012785098", "MERK", "MERK", bruton, removedAt: observedAt),
+                Line("NO0010096985", "XOSL", "XOSL", bruton, cfi: "ESVUFR")
+            );
+        await DbContext.SaveChangesAsync();
+        var records = new FirdsInstrumentRecordRepository(DbContext);
+        var asOf = DateTime.UtcNow;
+
+        var lines = await records.GetRelevantVenueLines(
+            EsmaFirdsClient.AuthorityCode,
+            ["NO0013036814", "NO0013759159", "NO0012785098", "NO0012751991"],
+            asOf
+        );
+        var receipts = await records.GetReceiptIsins(bruton, asOf);
+
+        lines
+            .Select(line => (line.Isin, line.Mic, line.Lei))
+            .Should()
+            .BeEquivalentTo([
+                ("NO0013036814", "MERK", bruton),
+                ("NO0013759159", "MERK", omcTankers),
+            ]);
+        receipts.Should().Equal("NO0013036814");
+    }
+
     // FIRDS rows read on 2026-12-02. Counted: ABN AMRO's certificates of shares on Amsterdam, a French regional bank's
     // cooperative certificate on Paris, Implantica's Swedish receipts on Stockholm's growth market, and The Kingfish
     // Company on Oslo, whose one ISIN ESMA's register classes as convertible and the British register as a share.
