@@ -14,7 +14,8 @@ public class EquityDirectoryListingInput
     public string SourceListingIdentifier { get; set; }
 
     // An existing security the source proved is this same share, such as an interlisted line's home-market
-    // security; the listing joins it, and any identifier naming another security or issuer refuses the row.
+    // security; the listing joins it, and any identifier naming another security or issuer refuses the row. A proven
+    // security recorded without an ISIN takes Isin when it records no CUSIP either, or when Isin embeds its CUSIP.
     public Guid? ProvenSecurityId { get; set; }
 
     // An existing issuer the source proved is this company, such as a registrant whose own regulatory filings state

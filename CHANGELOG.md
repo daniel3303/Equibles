@@ -15,6 +15,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- A directory line joining a security the source proved is the same share (`EquityDirectoryListingInput.ProvenSecurityId`) now gives that security the ISIN the line states when the security records neither an ISIN nor a CUSIP. Before, a proven security took a stated ISIN only when it embedded the security's CUSIP, so a home share held through a US over-the-counter line with no identifiers could never take its home market's ISIN. A proven security that records a CUSIP still takes only an ISIN embedding it, and an ISIN another company's security holds still refuses the line.
 - A class a market names in `EquityMarket.OtherEquityClasses` now also needs an issuer on its FIRDS line and no share of that issuer under another ISIN. The 26 Oslo equity certificates listed since 2.0.0 all keep their listing.
 
 ## [2.0.0] — 2026-12-01

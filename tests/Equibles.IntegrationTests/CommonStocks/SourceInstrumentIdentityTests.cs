@@ -408,6 +408,66 @@ public class SourceInstrumentIdentityTests(ParadeDbFixture fixture) : ParadeDbMc
             .Be(joins ? 1 : 0);
     }
 
+    // A home share traded over the counter in the US is held with no CUSIP and no ISIN, so nothing recorded contradicts
+    // the ISIN its home market states; from the second pass the line is found by that ISIN, no longer proven.
+    [Fact]
+    public async Task ProvenSecurityWithoutACusipTakesTheStatedIsin()
+    {
+        var held = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "NRSCF",
+            Name: "Nomura Holdings Inc",
+            Cik: "1163653"
+        );
+        DbContext.Add(held);
+        await DbContext.SaveChangesAsync();
+        var security = held.Securities.Single();
+        await using var services = Services();
+        var importer = Importer(services);
+        var input = Input("share-8604", "line-8604", "8604", "JPY", "JP3762600009");
+        input.MarketIdentifierCode = "XTKS";
+        input.MarketCountryCode = "JP";
+        input.ProvenSecurityId = security.Id;
+
+        var listingId = await importer.ImportListing(input);
+        input.ProvenSecurityId = null;
+        (await importer.ImportListing(input)).Should().Be(listingId);
+
+        DbContext.ChangeTracker.Clear();
+        var stored = await DbContext.Set<EquitySecurity>().SingleAsync();
+        stored.Id.Should().Be(security.Id);
+        stored.Isin.Should().Be("JP3762600009");
+        (await DbContext.Set<EquityIssuer>().CountAsync()).Should().Be(1);
+        (await DbContext.Set<EquityListing>().CountAsync()).Should().Be(2);
+    }
+
+    [Fact]
+    public async Task ProvenSecurityWithoutACusipRefusesAnIsinAnotherCompanyHolds()
+    {
+        var held = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "NRSCF",
+            Name: "Nomura Holdings Inc",
+            Cik: "1163653"
+        );
+        DbContext.Add(held);
+        await DbContext.SaveChangesAsync();
+        await using var services = Services();
+        var importer = Importer(services);
+        await importer.ImportListing(Input(isin: "JP3762600009"));
+        var input = Input("share-8604", "line-8604", "8604", "JPY", "JP3762600009", "issuer-8604");
+        input.MarketIdentifierCode = "XTKS";
+        input.MarketCountryCode = "JP";
+        input.ProvenSecurityId = held.Securities.Single().Id;
+
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(input));
+
+        DbContext.ChangeTracker.Clear();
+        var stored = await DbContext
+            .Set<EquitySecurity>()
+            .SingleAsync(row => row.EquityIssuerId == held.Id);
+        stored.Isin.Should().BeNull();
+        (await DbContext.Set<EquityListing>().CountAsync()).Should().Be(2);
+    }
+
     [Fact]
     public async Task MissingListingBindingCannotReassignAnActiveTicker()
     {
