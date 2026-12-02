@@ -1,6 +1,8 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.Core.Identity;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
+using Equibles.Integrations.Gleif.Models;
 
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
@@ -63,6 +65,39 @@ public static class EquityMarketDirectoryGate
         : cfi.StartsWith("CE", StringComparison.Ordinal) ? EquitySecurityKind.ExchangeTradedFund
         : cfi.StartsWith("EY", StringComparison.Ordinal) ? EquitySecurityKind.ExchangeTradedNote
         : null;
+
+    // GLEIF maps an ISIN to whoever registered it with the numbering agency: for a receipt a registrar keeps, that is
+    // the registrar, while the venue's register names the company. The entity is taken for a registrar only on the
+    // register's own word: GLEIF's whole ISIN list for it is known, every ISIN of the list the register holds is a
+    // receipt its relevant venue files under another issuer, those issuers are at least two, this line's own is among
+    // them, and the company it names issues no other receipt, which a depositary named in its place would.
+    public static bool IsReceiptKeptByARegistrar(
+        FirdsInstrumentRecord firds,
+        GleifIssuerIdentity registered,
+        IReadOnlyCollection<FirdsInstrumentRecord> registeredLines,
+        IReadOnlyCollection<string> issuerReceipts
+    ) =>
+        firds != null
+        && registered?.LegalEntityIdentifier != null
+        && registeredLines != null
+        && issuerReceipts != null
+        && ShareKind(firds.Cfi) == EquitySecurityKind.DepositaryReceipt
+        && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
+        && registered.LegalEntityIdentifier != firds.Lei
+        && registered.RelatedIsinCount == registered.RelatedIsins.Count
+        && registeredLines.Any(line => line.Isin == firds.Isin && line.Lei == firds.Lei)
+        && registeredLines.All(line =>
+            line.Authority == firds.Authority
+            && registered.RelatedIsins.Contains(line.Isin)
+            && line.Mic == line.RelevantTradingVenue
+            && ShareKind(line.Cfi) == EquitySecurityKind.DepositaryReceipt
+            && line.Lei != null
+            && line.Lei != registered.LegalEntityIdentifier
+        )
+        && registeredLines.GroupBy(line => line.Isin).All(lines => lines.Count() == 1)
+        && registeredLines.Select(line => line.Lei).Distinct(StringComparer.Ordinal).Count() >= 2
+        && issuerReceipts.Contains(firds.Isin)
+        && issuerReceipts.All(isin => isin == firds.Isin);
 
     // The security kind FIRDS states for a line admitted as a share: a depositary receipt (CFI ED) is recorded as one,
     // since a receipt is never an ordinary share; null leaves any other class as the directory finds it.

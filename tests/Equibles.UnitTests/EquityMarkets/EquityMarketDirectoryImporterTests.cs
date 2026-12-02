@@ -533,6 +533,168 @@ public class EquityMarketDirectoryImporterTests
             );
     }
 
+    // OMC Tankers lists only a receipt on Euronext Growth Oslo. GLEIF maps the receipt's ISIN to the registrar keeping
+    // it, whose nine ISINs the register files under three companies and never under the registrar (read 2026-12-02), so
+    // the company the register names is the issuer, confirmed through GLEIF, and claims that one ISIN.
+    [Fact]
+    public async Task AReceiptGleifRegistersToItsRegistrar_TakesTheCompanyItsRegisterNames()
+    {
+        const string registrar = "6367005P4D1VRKCB0O07";
+        const string omcTankers = "213800UN25ILPRUQVA75";
+        string[] registered =
+        [
+            "NO0012785098",
+            "NO0013597419",
+            "NO0013036814",
+            "NO0013758250",
+            "NO0012843079",
+            "NO0012748609",
+            "NO0013759159",
+            "NO0013326033",
+            "NO0012751991",
+        ];
+        var oslo = EquityMarketCatalog.TryGet("euronext-oslo");
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        await SeedFirds(
+            options,
+            "NO0013759159",
+            "MERK",
+            "MERK",
+            "EDSXDR",
+            authority: "NO",
+            lei: omcTankers
+        );
+        await SeedFirds(
+            options,
+            "NO0013036814",
+            "MERK",
+            "MERK",
+            "EDSXDR",
+            authority: "NO",
+            lei: "2138002THGIF5AGMVR57"
+        );
+        await SeedFirds(
+            options,
+            "NO0013597419",
+            "XOSL",
+            "XOSL",
+            "EDSXDR",
+            authority: "NO",
+            lei: "5493005YJTU769NW5I10"
+        );
+        var harness = Build(
+            options,
+            "euronext",
+            "euronext-oslo",
+            [Row("NO0013759159", "OMC", "MERK")]
+        );
+        harness
+            .Gleif.GetIssuerForIsin("NO0013759159", Arg.Any<CancellationToken>())
+            .Returns(
+                new GleifIssuerIdentity
+                {
+                    RequestedIsin = "NO0013759159",
+                    LegalEntityIdentifier = registrar,
+                    LegalName = "EQURO ISSUER SERVICES AS",
+                    EntityStatus = "ACTIVE",
+                    RegistrationStatus = "ISSUED",
+                    RelatedIsins = [.. registered],
+                    RelatedIsinCount = registered.Length,
+                }
+            );
+        harness
+            .Gleif.GetIssuerForLei(omcTankers, Arg.Any<CancellationToken>())
+            .Returns(
+                new GleifIssuerIdentity
+                {
+                    RequestedLei = omcTankers,
+                    LegalEntityIdentifier = omcTankers,
+                    LegalName = "OMC TANKERS LTD.",
+                    EntityStatus = "ACTIVE",
+                    RegistrationStatus = "ISSUED",
+                }
+            );
+
+        var result = await harness.Importer.Import(oslo, CancellationToken.None);
+
+        result.Error.Should().BeNull();
+        (result.Imported, result.Skipped, result.Failed).Should().Be((1, 0, 0));
+        await harness
+            .Identity.Received(1)
+            .ImportListing(
+                Arg.Is<EquityDirectoryListingInput>(input =>
+                    input.Isin == "NO0013759159"
+                    && input.LegalEntityIdentifier == omcTankers
+                    && input.IssuerName == "OMC TANKERS LTD."
+                    && input.RelatedIsins.SequenceEqual(new[] { "NO0013759159" })
+                    && input.SecurityType == EquitySecurityKind.DepositaryReceipt
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    // The British register files receipts of many companies under the operator of the venue that reported them
+    // (rows read 2026-12-02). Were GLEIF to map such a receipt to its company, the register's entity names other
+    // receipts and the company's ISINs prove nothing of a registrar, so the two sources stay in disagreement.
+    [Fact]
+    public async Task AReceiptWhoseRegisterNamesTheIssuerOfOtherReceipts_StaysRefused()
+    {
+        const string venueOperator = "21380063ZX54EUEMBR73";
+        const string company = "7V6Z97IO7R1SEAO84Q32";
+        var stockholm = EquityMarketCatalog.TryGet("nasdaq-stockholm");
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        await SeedFirds(
+            options,
+            "SE0011115963",
+            "MNSE",
+            "MNSE",
+            "EDSXDR",
+            authority: "SE",
+            lei: venueOperator
+        );
+        await SeedFirds(
+            options,
+            "AU0000045098",
+            "MNSE",
+            "MNSE",
+            "EDSNXR",
+            authority: "SE",
+            lei: venueOperator
+        );
+        var harness = Build(
+            options,
+            "nasdaq-nordic",
+            "nasdaq-stockholm",
+            [Row("SE0011115963", "VNE-SDB", "FNSE")]
+        );
+        harness
+            .Gleif.GetIssuerForIsin("SE0011115963", Arg.Any<CancellationToken>())
+            .Returns(
+                new GleifIssuerIdentity
+                {
+                    RequestedIsin = "SE0011115963",
+                    LegalEntityIdentifier = company,
+                    LegalName = "The company",
+                    EntityStatus = "ACTIVE",
+                    RegistrationStatus = "ISSUED",
+                    RelatedIsins = ["SE0011115963", "AU0000045098"],
+                    RelatedIsinCount = 2,
+                }
+            );
+
+        var result = await harness.Importer.Import(stockholm, CancellationToken.None);
+
+        (result.Imported, result.Failed).Should().Be((0, 1));
+        await harness
+            .Gleif.DidNotReceive()
+            .GetIssuerForLei(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        await harness
+            .Identity.DidNotReceive()
+            .ImportListing(Arg.Any<EquityDirectoryListingInput>(), Arg.Any<CancellationToken>());
+    }
+
     [Fact]
     public async Task AShareFirdsHomesOnAnUnsoughtVenue_IsImportedOnTheMarketItsIssuerSought()
     {

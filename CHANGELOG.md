@@ -10,6 +10,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Added
 
 - List a receipt or certificate that is a company's only listed line. Euronext and Nasdaq Nordic markets now name three classes in `EquityMarket.OtherEquityClasses`: other equity (CFI EM), depositary receipts (ED) and shares the register classes as convertible (EC). A line of one passes the directory's share checks on its home market only while FIRDS lists no share of its issuer under another ISIN, so the certificates of shares of Dutch companies, the cooperative certificates of French regional banks and the receipts of companies registered abroad get a listing, while a receipt of a company whose share trades stays a second line. A receipt is stored as `EquitySecurityKind.DepositaryReceipt`.
+- Name the company behind a receipt its registrar registered. GLEIF maps a receipt's ISIN to whoever registered it with the numbering agency, which for some receipts is the registrar keeping them, and the directory refused those lines because FIRDS names the company. The company FIRDS names is now taken, confirmed through GLEIF's legal-entity record, where the register itself shows the other entity to be a registrar: GLEIF's whole ISIN list for it is known, every ISIN of the list the register holds is a receipt its relevant venue files under another issuer, those issuers are at least two, and the company issues no other receipt. Any other disagreement between the two sources stays a refusal.
 
 ### Changed
 
