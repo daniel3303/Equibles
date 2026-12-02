@@ -14,6 +14,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Changed
 
 - A class a market names in `EquityMarket.OtherEquityClasses` now also needs an issuer on its FIRDS line and no share of that issuer under another ISIN. The 26 Oslo equity certificates listed since 2.0.0 all keep their listing.
+- Say what a cash payment is and how much of it returns capital. `CashDividend.Kinds` names the kinds of payment a row's amount is made of (dividend, interest on equity, fund income, interest, amortization, capital reduction) where the capturing source classifies them, and `ReturnOfCapitalPerShare` holds the part that hands capital back; `IncomePerShare` is the rest. The amount stays everything paid on the ex-date, so price adjustment is unchanged. `CapturedDividend` carries both, the capture manager classifies a stored payment in place without queueing another adjustment, `GetDividendHistory` shows the kinds and the capital returned, and the Equibles account sync stores what the account states. A source that classifies nothing leaves a row as before. Applies one migration (`AddCashDividendKinds`: two columns on `CashDividend`).
 
 ## [2.0.0] — 2026-12-01
 

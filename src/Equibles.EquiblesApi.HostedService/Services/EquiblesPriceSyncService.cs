@@ -1263,14 +1263,28 @@ public class EquiblesPriceSyncService : IImporter
     {
         var listing = series.Listing;
         var dividends = served
-            .Select(dividend => new CapturedDividend
+            .Select(dividend =>
             {
-                ExDate = dividend.ExDate,
-                AmountPerShare = dividend.AmountPerShare,
-                Currency = dividend.Currency,
-                RecordDate = dividend.RecordDate,
-                PaymentDate = dividend.PaymentDate,
-                Source = CashDividendSource.EquiblesApi,
+                // Kinds and the capital part travel together: without readable kinds, or with a capital part outside
+                // the amount, the payment is stored unclassified and never dropped, since its price effect still holds.
+                var kinds =
+                    dividend.ReturnOfCapitalPerShare is { } capital
+                    && capital >= 0
+                    && capital <= dividend.AmountPerShare
+                        ? CashDividendKindNames.Parse(dividend.Kinds)
+                        : CashDividendKinds.None;
+                return new CapturedDividend
+                {
+                    ExDate = dividend.ExDate,
+                    AmountPerShare = dividend.AmountPerShare,
+                    Currency = dividend.Currency,
+                    RecordDate = dividend.RecordDate,
+                    PaymentDate = dividend.PaymentDate,
+                    Source = CashDividendSource.EquiblesApi,
+                    Kinds = kinds,
+                    ReturnOfCapitalPerShare =
+                        kinds == CashDividendKinds.None ? null : dividend.ReturnOfCapitalPerShare,
+                };
             })
             .ToList();
         var capturedSplits = splits

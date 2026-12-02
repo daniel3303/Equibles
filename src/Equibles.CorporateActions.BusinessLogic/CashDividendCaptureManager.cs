@@ -206,6 +206,8 @@ public class CashDividendCaptureManager
                         RecordDate = dividend.RecordDate,
                         PaymentDate = dividend.PaymentDate,
                         Source = dividend.Source,
+                        Kinds = dividend.Kinds,
+                        ReturnOfCapitalPerShare = dividend.ReturnOfCapitalPerShare,
                     }
                 );
                 changes++;
@@ -218,9 +220,15 @@ public class CashDividendCaptureManager
                 var amountChanged = match.AmountPerShare != dividend.AmountPerShare;
                 var sourceChanged = match.Source != dividend.Source;
                 var datesChanged = ApplyDeclaredDates(match, dividend, replace: true);
+                var kindsChanged = ApplyStatedKinds(
+                    match,
+                    dividend,
+                    dividend.AmountPerShare,
+                    amountChanged
+                );
                 if (!amountChanged && !sourceChanged)
                 {
-                    if (datesChanged)
+                    if (datesChanged || kindsChanged)
                         changes++;
                     continue;
                 }
@@ -239,12 +247,21 @@ public class CashDividendCaptureManager
                 match.Source = dividend.Source;
                 changes++;
             }
-            else if (
-                match.Currency == dividend.Currency
-                && ApplyDeclaredDates(match, dividend, replace: false)
-            )
+            else if (match.Currency == dividend.Currency)
             {
-                changes++;
+                var datesFilled = ApplyDeclaredDates(match, dividend, replace: false);
+                // A lower source classifies a row it may not restate only where both state one amount.
+                var kindsFilled =
+                    match.Kinds == CashDividendKinds.None
+                    && DividendEvents.IsSameAmount(dividend.AmountPerShare, match.AmountPerShare)
+                    && ApplyStatedKinds(
+                        match,
+                        dividend,
+                        match.AmountPerShare,
+                        amountChanged: false
+                    );
+                if (datesFilled || kindsFilled)
+                    changes++;
             }
         }
 
@@ -299,6 +316,31 @@ public class CashDividendCaptureManager
         return changed;
     }
 
+    // Stated kinds replace the stored ones together with the capital part they measure; neither touches the price
+    // adjustment, which depends on the amount alone. A capture that states none keeps what is stored, unless it changes
+    // the amount: the stored kinds described the old one. The capital part never exceeds the amount the row keeps,
+    // which a rounding source may hold a fraction below the classifying one's.
+    private static bool ApplyStatedKinds(
+        CashDividend match,
+        CapturedDividend dividend,
+        decimal keptAmount,
+        bool amountChanged
+    )
+    {
+        if (dividend.Kinds == CashDividendKinds.None)
+        {
+            if (!amountChanged || match.Kinds == CashDividendKinds.None)
+                return false;
+            (match.Kinds, match.ReturnOfCapitalPerShare) = (CashDividendKinds.None, null);
+            return true;
+        }
+        var capital = Math.Min(dividend.ReturnOfCapitalPerShare ?? 0m, keptAmount);
+        if (match.Kinds == dividend.Kinds && match.ReturnOfCapitalPerShare == capital)
+            return false;
+        (match.Kinds, match.ReturnOfCapitalPerShare) = (dividend.Kinds, capital);
+        return true;
+    }
+
     // A current U.S. listing trades in dollars; an explicitly USD payment on that exact listing records
     // the denomination its dividends need, while the unproven quotation scale stays unknown.
     private static bool AdoptsUsDollarDenomination(
@@ -343,6 +385,7 @@ public class CashDividendCaptureManager
                     dividend.AmountPerShare > 0
                     && dividend.Currency is { Length: 3 }
                     && dividend.Currency.All(character => character is >= 'A' and <= 'Z')
+                    && IsConsistentlyClassified(dividend)
                 )
                 && group
                     .Select(dividend => dividend.Currency)
@@ -364,6 +407,8 @@ public class CashDividendCaptureManager
             );
         }
 
+        // A day is classified only when every payment of it is: a part of unknown kind could be capital too.
+        var classified = dividends.All(dividend => dividend.Kinds != CashDividendKinds.None);
         return new CapturedDividend
         {
             ExDate = dividends.Key,
@@ -372,8 +417,26 @@ public class CashDividendCaptureManager
             Currency = dividends.First().Currency,
             RecordDate = SharedDate(dividends.Select(dividend => dividend.RecordDate)),
             PaymentDate = SharedDate(dividends.Select(dividend => dividend.PaymentDate)),
+            Kinds = classified
+                ? dividends.Aggregate(
+                    CashDividendKinds.None,
+                    (kinds, dividend) => kinds | dividend.Kinds
+                )
+                : CashDividendKinds.None,
+            ReturnOfCapitalPerShare = classified
+                ? dividends.Sum(dividend => dividend.ReturnOfCapitalPerShare ?? 0m)
+                : null,
         };
     }
+
+    // The capital part is stated with the kinds and lies within the amount; a source that classifies nothing states
+    // neither.
+    private static bool IsConsistentlyClassified(CapturedDividend dividend) =>
+        dividend.Kinds == CashDividendKinds.None
+            ? dividend.ReturnOfCapitalPerShare == null
+            : dividend.ReturnOfCapitalPerShare is { } capital
+                && capital >= 0
+                && capital <= dividend.AmountPerShare;
 
     // Components summed into one payment keep a date only when every stated one agrees.
     private static DateOnly? SharedDate(IEnumerable<DateOnly?> dates)
