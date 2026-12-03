@@ -100,12 +100,21 @@ public static class CommonEquityReferenceRules
         new("EquityIssuerTickerEvidence") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("HoldingLabelConvergenceState") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         // A presence mask is derived from holdings; the next rebuild of each quarter restores a dropped bit.
+        // Which annual report's subsidiary list is in use is state of one issuer; the survivor's own stands.
+        new("GovernmentSubcontractOwnerList")
+        {
+            OnCollision = EquityReferenceCollision.KeepSurvivor,
+        },
         new("HolderStockPresence") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         // Cost slots, signals and overlap peers are derived the same way and rebuilt with their quarter.
         new("HolderPositionCostBasis") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderSignals") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderOverlap") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("HoldingsCusipRescan"),
+        // A subcontract pair names its prime and its subcontractor without foreign keys, as a party names the company
+        // it resolved to; each follows its company.
+        new("GovernmentSubcontract"),
+        new("GovernmentSubcontractParty"),
         // A collision here means two records disagree about the same filing or listing; an operator decides.
         new("EquityListingRetirementEvidence"),
         new("IssuerSecurityRegistration"),
