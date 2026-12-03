@@ -563,7 +563,9 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         result.Should().Contain("Amount Per Share | Converted From");
         result.Should().Contain("2026-11-14 | $0.690931 | 0.97 CAD at 0.7123 (2026-12-01)");
         result.Should().Contain("2026-08-14 | $0.68 | -");
-        result.Should().Contain("A converted amount is the declared amount at the official exchange rate");
+        result
+            .Should()
+            .Contain("A converted amount is the declared amount at the official exchange rate");
         var stated = await Sut().GetDividendHistory("AAPL");
         stated.Should().NotContain("Converted From").And.NotContain("converted amount");
     }

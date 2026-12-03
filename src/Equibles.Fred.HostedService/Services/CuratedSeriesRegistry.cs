@@ -17,8 +17,7 @@ namespace Equibles.Fred.HostedService.Services;
 // same trap STLFSI2 sprang.
 public static class CuratedSeriesRegistry
 {
-    public static readonly IReadOnlyList<CuratedSeries> Series = WithDollarRates(
-    [
+    public static readonly IReadOnlyList<CuratedSeries> Series = WithDollarRates([
         // Interest Rates
         new("FEDFUNDS", FredSeriesCategory.InterestRates),
         new("EFFR", FredSeriesCategory.InterestRates),
@@ -340,7 +339,9 @@ public static class CuratedSeriesRegistry
         };
 
     // Every rate UsdExchangeRates names is imported too, so a currency it converts never lacks observations.
-    private static IReadOnlyList<CuratedSeries> WithDollarRates(IReadOnlyList<CuratedSeries> listed) =>
+    private static IReadOnlyList<CuratedSeries> WithDollarRates(
+        IReadOnlyList<CuratedSeries> listed
+    ) =>
         [
             .. listed,
             .. UsdExchangeRates

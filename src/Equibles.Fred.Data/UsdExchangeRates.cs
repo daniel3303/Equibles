@@ -13,7 +13,10 @@ public static class UsdExchangeRates
         UnitsPerDollar,
     }
 
-    public static IReadOnlyDictionary<string, (string SeriesId, Quote Quote)> SeriesByCurrency { get; } =
+    public static IReadOnlyDictionary<
+        string,
+        (string SeriesId, Quote Quote)
+    > SeriesByCurrency { get; } =
         new Dictionary<string, (string, Quote)>(StringComparer.Ordinal)
         {
             ["AUD"] = ("DEXUSAL", Quote.DollarsPerUnit),
@@ -41,9 +44,7 @@ public static class UsdExchangeRates
 
     // Dollars per one unit of the currency, or null for a missing or non-positive observation.
     public static decimal? DollarsPerUnit(decimal? observation, Quote quote) =>
-        observation is not > 0m
-            ? null
-            : quote == Quote.DollarsPerUnit
-                ? observation
-                : 1m / observation;
+        observation is not > 0m ? null
+        : quote == Quote.DollarsPerUnit ? observation
+        : 1m / observation;
 }
