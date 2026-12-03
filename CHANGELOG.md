@@ -20,7 +20,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
-- Merging two records of one company works again where federal subcontract pairs are stored. `GovernmentSubcontract` names its prime and its subcontractor without foreign keys and had no merge rule, so `EquityIssuerMergeManager` refused every merge; both columns now follow the surviving issuer.
+- Merging two records of one company works again where federal subcontract pairs are stored. `GovernmentSubcontract`, `GovernmentSubcontractParty` and `GovernmentSubcontractOwnerList` name their issuers without foreign keys and had no merge rule, so `EquityIssuerMergeManager` refused every merge; pairs and parties now follow the surviving issuer, which keeps its own subsidiary-list state.
 
 ## [2.0.0] — 2026-12-01
 
