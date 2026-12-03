@@ -106,6 +106,8 @@ public static class CommonEquityReferenceRules
         new("StockQuarterlyHolderSignals") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderOverlap") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("HoldingsCusipRescan"),
+        // A subcontract pair names its prime and its subcontractor without foreign keys; each follows its company.
+        new("GovernmentSubcontract"),
         // A collision here means two records disagree about the same filing or listing; an operator decides.
         new("EquityListingRetirementEvidence"),
         new("IssuerSecurityRegistration"),
