@@ -66,6 +66,21 @@ public class CashDividend
 
     public CashDividendSource Source { get; set; }
 
+    /// <summary>
+    /// Set only where no source states the payment in <see cref="Currency"/>: the declared currency and amount, and the
+    /// official rate that converted it into <see cref="AmountPerShare"/>. A source that states the amount replaces a
+    /// converted one, and a converted amount never replaces a stated one.
+    /// </summary>
+    [MaxLength(3)]
+    public string ConvertedFromCurrency { get; set; }
+
+    public decimal? ConvertedFromAmountPerShare { get; set; }
+
+    /// <summary>Units of <see cref="Currency"/> per one unit of <see cref="ConvertedFromCurrency"/>.</summary>
+    public decimal? ConversionRate { get; set; }
+
+    public DateOnly? ConversionRateDate { get; set; }
+
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 
     /// <summary>

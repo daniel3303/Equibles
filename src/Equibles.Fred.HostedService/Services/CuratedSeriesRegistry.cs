@@ -1,3 +1,4 @@
+using Equibles.Fred.Data;
 using Equibles.Fred.Data.Models;
 
 namespace Equibles.Fred.HostedService.Services;
@@ -16,7 +17,7 @@ namespace Equibles.Fred.HostedService.Services;
 // same trap STLFSI2 sprang.
 public static class CuratedSeriesRegistry
 {
-    public static readonly IReadOnlyList<CuratedSeries> Series =
+    public static readonly IReadOnlyList<CuratedSeries> Series = WithDollarRates(
     [
         // Interest Rates
         new("FEDFUNDS", FredSeriesCategory.InterestRates),
@@ -315,7 +316,7 @@ public static class CuratedSeriesRegistry
             "SAAR",
             "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610010401"
         ),
-    ];
+    ]);
 
     private static CuratedSeries Canadian(
         string seriesId,
@@ -337,6 +338,16 @@ public static class CuratedSeriesRegistry
             SeasonalAdjustment = seasonalAdjustment,
             SourceUrl = sourceUrl,
         };
+
+    // Every rate UsdExchangeRates names is imported too, so a currency it converts never lacks observations.
+    private static IReadOnlyList<CuratedSeries> WithDollarRates(IReadOnlyList<CuratedSeries> listed) =>
+        [
+            .. listed,
+            .. UsdExchangeRates
+                .SeriesByCurrency.Values.Select(rate => rate.SeriesId)
+                .Except(listed.Select(series => series.SeriesId))
+                .Select(seriesId => new CuratedSeries(seriesId, FredSeriesCategory.ExchangeRates)),
+        ];
 }
 
 // A series outside FRED states its own title, frequency, units and page, since its publisher's

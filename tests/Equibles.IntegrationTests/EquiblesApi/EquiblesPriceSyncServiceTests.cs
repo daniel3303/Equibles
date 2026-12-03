@@ -542,6 +542,82 @@ public class EquiblesPriceSyncServiceTests(ParadeDbFixture fixture) : ParadeDbMc
             .Be((0.5m, CashDividendKinds.None, null));
     }
 
+    // A payment the account converted keeps its mark, so the install never stores it as a stated amount, and stays out
+    // of the applied adjustments the account's restated prices carry; one whose conversion the install cannot read is
+    // dropped rather than stored as stated. The stated payment beside it still records the line's dollar denomination.
+    [Fact]
+    public async Task A_converted_payment_keeps_its_mark_is_never_stamped_applied_and_an_unreadable_one_is_dropped()
+    {
+        var listing = await SeedListing("ENB");
+        _api.Bars["ENB"] = FakeEquiblesApi.Weekdays(new DateOnly(2026, 1, 5), Today.AddDays(-1));
+        _api.Dividends["ENB"] =
+        [
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-20),
+                AmountPerShare = 0.690931m,
+                Currency = "USD",
+                ConvertedFrom = new EquiblesDividendConversion
+                {
+                    Currency = "CAD",
+                    AmountPerShare = 0.97m,
+                    Rate = 0.7123m,
+                    RateDate = Today.AddDays(-5),
+                },
+            },
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-50),
+                AmountPerShare = 0.69m,
+                Currency = "USD",
+                ConvertedFrom = new EquiblesDividendConversion
+                {
+                    Currency = "CAD",
+                    AmountPerShare = 0.97m,
+                    Rate = 0.7123m,
+                },
+            },
+            new EquiblesDividend
+            {
+                ExDate = Today.AddDays(-110),
+                AmountPerShare = 0.68m,
+                Currency = "USD",
+            },
+        ];
+
+        await Import("ENB");
+
+        var stored = await DbContext
+            .Set<CashDividend>()
+            .AsNoTracking()
+            .OrderByDescending(row => row.ExDate)
+            .ToListAsync();
+        stored.Select(row => row.ExDate).Should().Equal(Today.AddDays(-20), Today.AddDays(-110));
+        (
+            stored[0].AmountPerShare,
+            stored[0].ConvertedFromCurrency,
+            stored[0].ConvertedFromAmountPerShare,
+            stored[0].ConversionRate,
+            stored[0].ConversionRateDate
+        )
+            .Should()
+            .Be((0.690931m, "CAD", 0.97m, 0.7123m, Today.AddDays(-5)));
+        stored[0]
+            .PriceAdjustmentAppliedTime.Should()
+            .BeNull("no restated price carries a converted payment");
+        stored[0].PriceAdjustmentUnservedTime.Should().NotBeNull();
+        stored[1].ConvertedFromCurrency.Should().BeNull();
+        stored[1].PriceAdjustmentAppliedTime.Should().NotBeNull();
+        (
+            await DbContext
+                .Set<EquityListing>()
+                .AsNoTracking()
+                .SingleAsync(row => row.Id == listing.Id)
+        )
+            .TradingCurrency.Should()
+            .Be("USD");
+    }
+
     // An unverified listing is not one the account prices.
     [Fact]
     public async Task An_unverified_listing_on_another_exchange_is_not_synced()

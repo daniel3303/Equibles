@@ -12,4 +12,7 @@ public class EquiblesDividend
     // the account's source classifies nothing.
     public List<string> Kinds { get; set; } = [];
     public decimal? ReturnOfCapitalPerShare { get; set; }
+
+    // Present only where no source states the payment in Currency and the account converted the declared amount.
+    public EquiblesDividendConversion ConvertedFrom { get; set; }
 }

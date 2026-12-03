@@ -978,4 +978,328 @@ public class CashDividendCaptureManagerTests
         (await db.Set<CashDividend>().AnyAsync()).Should().BeFalse();
         (await db.Set<EquityListing>().SingleAsync()).TradingCurrency.Should().BeNull();
     }
+
+    private static CapturedDividend Converted(DateOnly exDate, decimal declared, decimal rate)
+    {
+        var dividend = Dividend(
+            exDate,
+            Math.Round(declared * rate, 6),
+            CashDividendSource.External
+        );
+        dividend.Conversion = new CashDividendConversion
+        {
+            FromCurrency = "CAD",
+            FromAmountPerShare = declared,
+            Rate = rate,
+            RateDate = exDate.AddDays(14),
+        };
+        return dividend;
+    }
+
+    // A payment no source states in dollars is stored at its converted amount, marked with what it came from, and
+    // recorded as unserved: no price feed adjusted its history for it, so it never queues a price check.
+    [Fact]
+    public async Task Capture_AConvertedPayment_IsStoredMarkedAndQueuesNoPriceCheck()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db, "ENB");
+        var exDate = new DateOnly(2026, 11, 14);
+
+        var changes = await NewManager(db)
+            .Capture(stock.Id, "ENB", [Converted(exDate, 0.97m, 0.7123m)]);
+
+        changes.Should().Be(1);
+        db.ChangeTracker.Clear();
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.AmountPerShare.Should().Be(0.690931m);
+        stored.Currency.Should().Be("USD");
+        stored.ConvertedFromCurrency.Should().Be("CAD");
+        stored.ConvertedFromAmountPerShare.Should().Be(0.97m);
+        stored.ConversionRate.Should().Be(0.7123m);
+        stored.ConversionRateDate.Should().Be(exDate.AddDays(14));
+        stored.PriceAdjustmentUnservedTime.Should().NotBeNull();
+        (
+            await new CashDividendRepository(db)
+                .GetPendingPriceAdjustment()
+                .Where(row => row.PriceAdjustmentUnservedTime == null)
+                .AnyAsync()
+        )
+            .Should()
+            .BeFalse();
+    }
+
+    [Fact]
+    public async Task Capture_AStatedPaymentOnTheConvertedExDate_ReplacesItFromAnySource()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db, "ENB");
+        var exDate = new DateOnly(2026, 11, 14);
+        await NewManager(db).Capture(stock.Id, "ENB", [Converted(exDate, 0.97m, 0.7123m)]);
+
+        var changes = await NewManager(db)
+            .Capture(stock.Id, "ENB", [Dividend(exDate, 0.6912m, CashDividendSource.External)]);
+
+        changes.Should().Be(1);
+        db.ChangeTracker.Clear();
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.AmountPerShare.Should().Be(0.6912m);
+        stored.ConvertedFromCurrency.Should().BeNull();
+        stored.ConvertedFromAmountPerShare.Should().BeNull();
+        stored.ConversionRate.Should().BeNull();
+        stored.ConversionRateDate.Should().BeNull();
+        stored
+            .PriceAdjustmentUnservedTime.Should()
+            .BeNull("a stated payment may be in the feed's history");
+    }
+
+    [Fact]
+    public async Task Capture_AConvertedPayment_NeverReplacesOrSitsBesideAStatedOne()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db, "ENB");
+        var exDate = new DateOnly(2026, 11, 14);
+        await NewManager(db)
+            .Capture(stock.Id, "ENB", [Dividend(exDate, 0.6912m, CashDividendSource.ChartFeed)]);
+
+        var changes = await NewManager(db)
+            .Capture(
+                stock.Id,
+                "ENB",
+                [
+                    Converted(exDate, 0.97m, 0.7123m),
+                    Converted(
+                        exDate.AddDays(CashDividendCaptureManager.ConvertedPaymentWindowDays),
+                        0.97m,
+                        0.7123m
+                    ),
+                ]
+            );
+
+        changes.Should().Be(0);
+        db.ChangeTracker.Clear();
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.AmountPerShare.Should().Be(0.6912m);
+        stored.ConvertedFromCurrency.Should().BeNull();
+    }
+
+    // The 14 same payments the dry run found sat 4 to 7 days off the declared ex-date: the stated one takes the
+    // converted row over with its own ex-date and keeps the declared payment date it does not state.
+    [Fact]
+    public async Task Capture_AStatedPaymentDatedNearAConvertedOne_TakesItOverInPlace()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db, "ENB");
+        var exDate = new DateOnly(2026, 11, 14);
+        var converted = Converted(exDate, 0.97m, 0.7123m);
+        converted.PaymentDate = new DateOnly(2026, 12, 1);
+        await NewManager(db).Capture(stock.Id, "ENB", [converted]);
+        var id = (await db.Set<CashDividend>().SingleAsync()).Id;
+
+        var changes = await NewManager(db)
+            .Capture(
+                stock.Id,
+                "ENB",
+                [Dividend(exDate.AddDays(5), 0.6912m, CashDividendSource.ChartFeed)]
+            );
+
+        changes.Should().Be(1);
+        db.ChangeTracker.Clear();
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.Id.Should().Be(id);
+        stored.ExDate.Should().Be(exDate.AddDays(5));
+        stored.AmountPerShare.Should().Be(0.6912m);
+        stored.Source.Should().Be(CashDividendSource.ChartFeed);
+        stored.PaymentDate.Should().Be(new DateOnly(2026, 12, 1));
+        stored.ConvertedFromCurrency.Should().BeNull();
+        stored.PriceAdjustmentUnservedTime.Should().BeNull();
+    }
+
+    // A daily payer states a payment on each neighbouring day: the one on the converted ex-date replaces it there, and
+    // the others are new payments that never move it.
+    [Fact]
+    public async Task Capture_ADailyPayersNeighbouringPayments_LeaveTheConvertedRowOnItsExDate()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db, "ENB");
+        var exDate = new DateOnly(2026, 11, 16);
+        await NewManager(db).Capture(stock.Id, "ENB", [Converted(exDate, 0.01m, 0.7123m)]);
+
+        var changes = await NewManager(db)
+            .Capture(
+                stock.Id,
+                "ENB",
+                [
+                    Dividend(exDate.AddDays(-1), 0.0071m),
+                    Dividend(exDate, 0.0072m),
+                    Dividend(exDate.AddDays(1), 0.0073m),
+                ]
+            );
+
+        changes.Should().Be(3);
+        db.ChangeTracker.Clear();
+        var stored = await db.Set<CashDividend>().OrderBy(row => row.ExDate).ToListAsync();
+        stored
+            .Select(row => (row.ExDate, row.AmountPerShare, row.ConvertedFromCurrency))
+            .Should()
+            .Equal(
+                (exDate.AddDays(-1), 0.0071m, (string)null),
+                (exDate, 0.0072m, null),
+                (exDate.AddDays(1), 0.0073m, null)
+            );
+    }
+
+    [Fact]
+    public async Task Capture_TwoStatedPaymentsNearAConvertedOne_TheNearestTakesItOver()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db, "ENB");
+        var exDate = new DateOnly(2026, 11, 16);
+        await NewManager(db).Capture(stock.Id, "ENB", [Converted(exDate, 0.97m, 0.7123m)]);
+        var id = (await db.Set<CashDividend>().SingleAsync()).Id;
+
+        await NewManager(db)
+            .Capture(
+                stock.Id,
+                "ENB",
+                [Dividend(exDate.AddDays(-5), 0.68m), Dividend(exDate.AddDays(1), 0.69m)]
+            );
+
+        db.ChangeTracker.Clear();
+        var stored = await db.Set<CashDividend>().OrderBy(row => row.ExDate).ToListAsync();
+        stored.Select(row => row.ExDate).Should().Equal(exDate.AddDays(-5), exDate.AddDays(1));
+        stored.Single(row => row.Id == id).ExDate.Should().Be(exDate.AddDays(1));
+        stored.Should().OnlyContain(row => row.ConvertedFromCurrency == null);
+    }
+
+    [Fact]
+    public async Task Capture_ConvertedPartsOfOneDay_SumWithTheirDeclaredAmounts()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db, "ENB");
+        var exDate = new DateOnly(2026, 11, 14);
+
+        await NewManager(db)
+            .Capture(
+                stock.Id,
+                "ENB",
+                [Converted(exDate, 0.5m, 0.7m), Converted(exDate, 0.25m, 0.7m)]
+            );
+
+        db.ChangeTracker.Clear();
+        var stored = await db.Set<CashDividend>().SingleAsync();
+        stored.AmountPerShare.Should().Be(0.525m);
+        stored.ConvertedFromAmountPerShare.Should().Be(0.75m);
+        stored.ConversionRate.Should().Be(0.7m);
+    }
+
+    // A stated part summed with a converted one would pass the whole for stated, and two rates have no one rate.
+    [Fact]
+    public async Task Capture_ADayMixingStatedAndConvertedOrTwoRates_IsDropped()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db, "ENB");
+        var mixed = new DateOnly(2026, 11, 14);
+        var rates = new DateOnly(2026, 12, 14);
+        var stated = Converted(mixed, 0.5m, 0.7m);
+        stated.Conversion = null;
+
+        var changes = await NewManager(db)
+            .Capture(
+                stock.Id,
+                "ENB",
+                [
+                    stated,
+                    Converted(mixed, 0.25m, 0.7m),
+                    Converted(rates, 0.5m, 0.7m),
+                    Converted(rates, 0.25m, 0.71m),
+                ]
+            );
+
+        changes.Should().Be(0);
+        (await db.Set<CashDividend>().AnyAsync()).Should().BeFalse();
+    }
+
+    // A stated payment in the same capture is as near as a stored one: the converted payment beside it is left out, and
+    // the stated one takes over a stored converted row its converted restatement no longer protects.
+    [Fact]
+    public async Task Capture_AStatedPaymentInTheSameCapture_KeepsAConvertedOneNearItOut()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = await AddStock(db, "ENB");
+        var exDate = new DateOnly(2026, 3, 5);
+        await NewManager(db).Capture(stock.Id, "ENB", [Converted(exDate, 0.97m, 0.7123m)]);
+        var id = (await db.Set<CashDividend>().SingleAsync()).Id;
+
+        await NewManager(db)
+            .Capture(
+                stock.Id,
+                "ENB",
+                [
+                    Dividend(exDate.AddDays(-3), 0.69m),
+                    Converted(exDate, 0.97m, 0.7123m),
+                    Converted(exDate.AddDays(-12), 0.97m, 0.7123m),
+                ]
+            );
+
+        db.ChangeTracker.Clear();
+        var stored = await db.Set<CashDividend>().OrderBy(row => row.ExDate).ToListAsync();
+        stored
+            .Select(row => (row.ExDate, row.ConvertedFromCurrency))
+            .Should()
+            .Equal((exDate.AddDays(-12), "CAD"), (exDate.AddDays(-3), (string)null));
+        stored.Single(row => row.ExDate == exDate.AddDays(-3)).Id.Should().Be(id);
+    }
+
+    [Fact]
+    public async Task CaptureForListing_UsListingWithoutDenomination_AdoptsUsdFromTheStatedPaymentBesideAConvertedOne()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "ENB");
+        db.Add(stock);
+        await db.SaveChangesAsync();
+
+        (
+            await NewManager(db)
+                .CaptureForListing(
+                    stock.Id,
+                    stock.Presentation.EquityListingId,
+                    "ENB",
+                    [
+                        Converted(new DateOnly(2026, 11, 14), 0.97m, 0.7123m),
+                        Dividend(new DateOnly(2026, 8, 14), 0.68m),
+                    ]
+                )
+        )
+            .Should()
+            .Be(2);
+
+        db.ChangeTracker.Clear();
+        (await db.Set<EquityListing>().SingleAsync()).TradingCurrency.Should().Be("USD");
+    }
+
+    // A converted amount states no denomination: its converter chose dollars.
+    [Fact]
+    public async Task CaptureForListing_UsListingWithoutDenomination_DoesNotAdoptUsdFromAConvertedPayment()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "ENB");
+        db.Add(stock);
+        await db.SaveChangesAsync();
+
+        (
+            await NewManager(db)
+                .CaptureForListing(
+                    stock.Id,
+                    stock.Presentation.EquityListingId,
+                    "ENB",
+                    [Converted(new DateOnly(2026, 11, 14), 0.97m, 0.7123m)]
+                )
+        )
+            .Should()
+            .Be(0);
+
+        db.ChangeTracker.Clear();
+        (await db.Set<CashDividend>().AnyAsync()).Should().BeFalse();
+        (await db.Set<EquityListing>().SingleAsync()).TradingCurrency.Should().BeNull();
+    }
 }

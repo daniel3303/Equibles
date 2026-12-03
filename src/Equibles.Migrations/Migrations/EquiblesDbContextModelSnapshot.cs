@@ -1624,6 +1624,19 @@ namespace Equibles.Migrations.Migrations
                     b.Property<decimal>("AmountPerShare")
                         .HasColumnType("numeric");
 
+                    b.Property<decimal?>("ConversionRate")
+                        .HasColumnType("numeric");
+
+                    b.Property<DateOnly?>("ConversionRateDate")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("ConvertedFromAmountPerShare")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("ConvertedFromCurrency")
+                        .HasMaxLength(3)
+                        .HasColumnType("character varying(3)");
+
                     b.Property<DateTime>("CreationTime")
                         .HasColumnType("timestamp with time zone");
 

@@ -532,6 +532,42 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         unclassified.Should().NotContain("| Kind").And.NotContain("return of capital");
     }
 
+    // A payment no source states in dollars shows the declared amount and the official rate it was converted at, with
+    // the note that it is converted; a line with no converted payment shows neither.
+    [Fact]
+    public async Task GetDividendHistory_ConvertedPayments_ShowWhatTheyWereConvertedFrom()
+    {
+        EquityIssuer stock = await SeedStock("ENB", "Enbridge Inc.");
+        await SeedDividend(stock, new DateOnly(2026, 8, 14), 0.68m);
+        DbContext.Add(
+            new CashDividend
+            {
+                EquityIssuerId = stock.Id,
+                EquityListingId = stock.Presentation.Listing.Id,
+                Currency = "USD",
+                ExDate = new DateOnly(2026, 11, 14),
+                AmountPerShare = 0.690931m,
+                ConvertedFromCurrency = "CAD",
+                ConvertedFromAmountPerShare = 0.97m,
+                ConversionRate = 0.7123m,
+                ConversionRateDate = new DateOnly(2026, 12, 1),
+                Source = CashDividendSource.External,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        EquityIssuer plain = await SeedStock();
+        await SeedDividend(plain, new DateOnly(2025, 2, 10), 0.25m);
+
+        var result = await Sut().GetDividendHistory("ENB");
+
+        result.Should().Contain("Amount Per Share | Converted From");
+        result.Should().Contain("2026-11-14 | $0.690931 | 0.97 CAD at 0.7123 (2026-12-01)");
+        result.Should().Contain("2026-08-14 | $0.68 | -");
+        result.Should().Contain("A converted amount is the declared amount at the official exchange rate");
+        var stated = await Sut().GetDividendHistory("AAPL");
+        stated.Should().NotContain("Converted From").And.NotContain("converted amount");
+    }
+
     // A bare ticker only a listing abroad uses names that MIC:TICKER spelling to retry with.
     [Fact]
     public async Task GetDividendHistory_BareTickerListedOnlyAbroad_NamesItsMicTickerSpelling()
