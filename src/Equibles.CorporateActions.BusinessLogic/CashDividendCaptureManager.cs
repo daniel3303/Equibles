@@ -118,26 +118,29 @@ public class CashDividendCaptureManager
         );
         await _stockRepository.BeginDirectoryIdentityWrite(cancellationToken);
         EquityIssuer stock = await _stockRepository.GetForUpdate(commonStockId, cancellationToken);
+        if (stock == null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return 0;
+        }
         var requestedTicker = TickerNormalizer.NormalizeListed(listedTicker);
-        var candidates =
-            stock
-                ?.Securities.SelectMany(security => security.Listings)
-                .Where(listing =>
-                    (
-                        expectedDelistedOn.HasValue
-                            ? !listing.Active && listing.DelistedOn == expectedDelistedOn
-                            : listing.Active != retired
-                    )
-                    && listing.Ticker == requestedTicker
-                    && (
-                        listingId.HasValue
-                            ? listing.Id == listingId.Value
-                            : listing.MarketCountryCode == "US"
-                    )
+        var candidates = stock
+            .Securities.SelectMany(security => security.Listings)
+            .Where(listing =>
+                (
+                    expectedDelistedOn.HasValue
+                        ? !listing.Active && listing.DelistedOn == expectedDelistedOn
+                        : listing.Active != retired
                 )
-                .Take(2)
-                .ToList()
-            ?? [];
+                && listing.Ticker == requestedTicker
+                && (
+                    listingId.HasValue
+                        ? listing.Id == listingId.Value
+                        : listing.MarketCountryCode == "US"
+                )
+            )
+            .Take(2)
+            .ToList();
         var listing = candidates.Count == 1 ? candidates[0] : null;
         if (
             listing == null
