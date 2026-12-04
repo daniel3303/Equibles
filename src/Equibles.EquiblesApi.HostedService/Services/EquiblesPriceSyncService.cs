@@ -1284,6 +1284,17 @@ public class EquiblesPriceSyncService : IImporter
                     Kinds = kinds,
                     ReturnOfCapitalPerShare =
                         kinds == CashDividendKinds.None ? null : dividend.ReturnOfCapitalPerShare,
+                    // Kept as served: the capture drops a payment whose conversion it cannot read, so a converted
+                    // amount is never stored as a stated one.
+                    Conversion = dividend.ConvertedFrom is { } converted
+                        ? new CashDividendConversion
+                        {
+                            FromCurrency = converted.Currency,
+                            FromAmountPerShare = converted.AmountPerShare,
+                            Rate = converted.Rate,
+                            RateDate = converted.RateDate ?? default,
+                        }
+                        : null,
                 };
             })
             .ToList();

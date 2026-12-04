@@ -112,18 +112,25 @@ public class DividendTools
                 var classified = dividends.Any(dividend =>
                     dividend.Kinds != CashDividendKinds.None
                 );
+                // A payment no source states in the listing's currency shows the declared amount it was converted
+                // from, so a converted amount never reads as a stated one.
+                var converted = dividends.Any(dividend => dividend.ConvertedFromCurrency != null);
                 var result = MarkdownTable.Start(
                     $"Cash dividends for {label} by ex-dividend date, newest first:",
                     (
                         dated
                             ? "Ex-Date | Record Date | Payment Date | Amount Per Share"
                             : "Ex-Date | Amount Per Share"
-                    ) + (classified ? " | Kind | Of Which Return Of Capital" : ""),
+                    )
+                        + (classified ? " | Kind | Of Which Return Of Capital" : "")
+                        + (converted ? " | Converted From" : ""),
                     (
                         dated
                             ? "--------|-------------|--------------|-----------------"
                             : "--------|-----------------"
-                    ) + (classified ? "|------|---------------------------" : "")
+                    )
+                        + (classified ? "|------|---------------------------" : "")
+                        + (converted ? "|----------------" : "")
                 );
                 result.AppendRows(
                     dividends,
@@ -138,15 +145,27 @@ public class DividendTools
                         var row = dated
                             ? $"{exDate} | {Day(dividend.RecordDate)} | {Day(dividend.PaymentDate)} | {amount}"
                             : $"{exDate} | {amount}";
-                        if (!classified)
-                            return row;
-                        var kinds = string.Join(", ", CashDividendKindNames.Labels(dividend.Kinds));
-                        var capital = dividend.ReturnOfCapitalPerShare is > 0
-                            ? Amount(dividend.ReturnOfCapitalPerShare.Value)
-                            : "-";
-                        return $"{row} | {(kinds.Length == 0 ? "-" : kinds)} | {capital}";
+                        if (classified)
+                        {
+                            var kinds = string.Join(
+                                ", ",
+                                CashDividendKindNames.Labels(dividend.Kinds)
+                            );
+                            var capital = dividend.ReturnOfCapitalPerShare is > 0
+                                ? Amount(dividend.ReturnOfCapitalPerShare.Value)
+                                : "-";
+                            row = $"{row} | {(kinds.Length == 0 ? "-" : kinds)} | {capital}";
+                        }
+                        return converted ? $"{row} | {ConvertedFrom(dividend)}" : row;
                     }
                 );
+                if (converted)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        "A converted amount is the declared amount at the official exchange rate of the date shown, since no source states the payment in this currency; what a broker credited can differ by its exchange spread."
+                    );
+                }
                 if (dividends.Any(dividend => dividend.ReturnOfCapitalPerShare is > 0))
                 {
                     result.AppendLine();
@@ -168,6 +187,11 @@ public class DividendTools
             $"ticker: {ticker}"
         );
     }
+
+    private static string ConvertedFrom(CashDividend dividend) =>
+        dividend.ConvertedFromCurrency == null
+            ? "-"
+            : $"{McpFormat.PerShareAmount(dividend.ConvertedFromAmountPerShare ?? 0m)} {dividend.ConvertedFromCurrency} at {McpFormat.Invariant(dividend.ConversionRate ?? 0m, "0.######")} ({Day(dividend.ConversionRateDate)})";
 
     private static string Day(DateOnly? date) =>
         date.HasValue ? McpFormat.Invariant(date.Value, "yyyy-MM-dd") : "";

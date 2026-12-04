@@ -600,11 +600,14 @@ public class CorporateActionPriceReconciliationManager
         CancellationToken cancellationToken
     )
     {
-        if (priceSeriesDividends.Count == 0)
+        // A converted payment is in no provider's adjusted history, whatever a response lists beside its prices, so it
+        // is never stamped applied and stays unserved.
+        var stated = priceSeriesDividends.Where(dividend => dividend.Conversion == null).ToList();
+        if (stated.Count == 0)
             return [];
 
         var expectedByDate = CashDividendCaptureManager
-            .CombineSameDateDividends(priceSeriesDividends)
+            .CombineSameDateDividends(stated)
             .Where(dividend => dividend.ExDate < settledBefore)
             .ToDictionary(dividend => dividend.ExDate);
         if (expectedByDate.Count == 0)
@@ -625,6 +628,7 @@ public class CorporateActionPriceReconciliationManager
             )
             .Where(dividend =>
                 dividend.EquityListingId == selectedSeries.EquityListingId
+                && dividend.ConvertedFromCurrency == null
                 && expectedByDate.TryGetValue(dividend.ExDate, out var expected)
                 && dividend.AmountPerShare == expected.AmountPerShare
                 && dividend.Currency == expected.Currency

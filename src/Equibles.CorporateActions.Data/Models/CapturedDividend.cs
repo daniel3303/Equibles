@@ -19,4 +19,7 @@ public class CapturedDividend
     // capital back (zero for an income kind). A source that classifies nothing leaves both unset.
     public CashDividendKinds Kinds { get; set; }
     public decimal? ReturnOfCapitalPerShare { get; set; }
+
+    // Set only where no source states the payment in Currency and the amount was converted from the declared one.
+    public CashDividendConversion Conversion { get; set; }
 }

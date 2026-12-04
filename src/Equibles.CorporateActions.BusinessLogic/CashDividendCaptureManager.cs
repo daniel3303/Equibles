@@ -17,6 +17,12 @@ namespace Equibles.CorporateActions.BusinessLogic;
 [Service]
 public class CashDividendCaptureManager
 {
+    /// <summary>
+    /// A source can date one payment up to a week off the declared ex-date, so a stated payment this near a converted
+    /// one is the same payment and replaces it.
+    /// </summary>
+    public const int ConvertedPaymentWindowDays = 7;
+
     private readonly CashDividendRepository _dividendRepository;
     private readonly EquityIssuerRepository _stockRepository;
 
@@ -112,26 +118,29 @@ public class CashDividendCaptureManager
         );
         await _stockRepository.BeginDirectoryIdentityWrite(cancellationToken);
         EquityIssuer stock = await _stockRepository.GetForUpdate(commonStockId, cancellationToken);
+        if (stock == null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return 0;
+        }
         var requestedTicker = TickerNormalizer.NormalizeListed(listedTicker);
-        var candidates =
-            stock
-                ?.Securities.SelectMany(security => security.Listings)
-                .Where(listing =>
-                    (
-                        expectedDelistedOn.HasValue
-                            ? !listing.Active && listing.DelistedOn == expectedDelistedOn
-                            : listing.Active != retired
-                    )
-                    && listing.Ticker == requestedTicker
-                    && (
-                        listingId.HasValue
-                            ? listing.Id == listingId.Value
-                            : listing.MarketCountryCode == "US"
-                    )
+        var candidates = stock
+            .Securities.SelectMany(security => security.Listings)
+            .Where(listing =>
+                (
+                    expectedDelistedOn.HasValue
+                        ? !listing.Active && listing.DelistedOn == expectedDelistedOn
+                        : listing.Active != retired
                 )
-                .Take(2)
-                .ToList()
-            ?? [];
+                && listing.Ticker == requestedTicker
+                && (
+                    listingId.HasValue
+                        ? listing.Id == listingId.Value
+                        : listing.MarketCountryCode == "US"
+                )
+            )
+            .Take(2)
+            .ToList();
         var listing = candidates.Count == 1 ? candidates[0] : null;
         if (
             listing == null
@@ -181,44 +190,51 @@ public class CashDividendCaptureManager
         var existing = await _dividendRepository
             .GetByListing(listing.Id)
             .ToListAsync(cancellationToken);
+        var accepted = combinedDividends
+            .Where(dividend =>
+                dividend.Currency == listing.TradingCurrency
+                && (!expectedDelistedOn.HasValue || dividend.ExDate <= expectedDelistedOn.Value)
+            )
+            .ToList();
+        var replacedConversions = ConvertedRowsStatedNearby(existing, accepted);
         var changes = 0;
 
-        foreach (var dividend in combinedDividends)
+        foreach (var dividend in accepted)
         {
-            if (
-                dividend.Currency != listing.TradingCurrency
-                || expectedDelistedOn.HasValue && dividend.ExDate > expectedDelistedOn.Value
-            )
-                continue;
             var match = existing.SingleOrDefault(d => d.ExDate == dividend.ExDate);
+            if (dividend.Conversion != null && HasStatedPaymentNearby(existing, accepted, dividend))
+                continue;
             if (match == null && IsUndatedCopyOfDeclared(existing, dividend))
                 continue;
-            if (match == null)
+            if (match == null && replacedConversions.TryGetValue(dividend, out var converted))
             {
-                _dividendRepository.Add(
-                    new CashDividend
-                    {
-                        EquityIssuerId = stock.Id,
-                        EquityListingId = listing.Id,
-                        Currency = dividend.Currency,
-                        ExDate = dividend.ExDate,
-                        AmountPerShare = dividend.AmountPerShare,
-                        RecordDate = dividend.RecordDate,
-                        PaymentDate = dividend.PaymentDate,
-                        Source = dividend.Source,
-                        Kinds = dividend.Kinds,
-                        ReturnOfCapitalPerShare = dividend.ReturnOfCapitalPerShare,
-                    }
-                );
+                ReplaceConverted(converted, dividend);
                 changes++;
             }
-            else if (
-                match.Currency == dividend.Currency
-                && CanSupersede(match.Source, dividend.Source)
-            )
+            else if (match == null)
+            {
+                var row = new CashDividend
+                {
+                    EquityIssuerId = stock.Id,
+                    EquityListingId = listing.Id,
+                    Currency = dividend.Currency,
+                    ExDate = dividend.ExDate,
+                    AmountPerShare = dividend.AmountPerShare,
+                    RecordDate = dividend.RecordDate,
+                    PaymentDate = dividend.PaymentDate,
+                    Source = dividend.Source,
+                    Kinds = dividend.Kinds,
+                    ReturnOfCapitalPerShare = dividend.ReturnOfCapitalPerShare,
+                };
+                ApplyConversion(row, dividend.Conversion);
+                _dividendRepository.Add(row);
+                changes++;
+            }
+            else if (match.Currency == dividend.Currency && CanSupersede(match, dividend))
             {
                 var amountChanged = match.AmountPerShare != dividend.AmountPerShare;
                 var sourceChanged = match.Source != dividend.Source;
+                var conversionChanged = ApplyConversion(match, dividend.Conversion);
                 var datesChanged = ApplyDeclaredDates(match, dividend, replace: true);
                 var kindsChanged = ApplyStatedKinds(
                     match,
@@ -226,7 +242,7 @@ public class CashDividendCaptureManager
                     dividend.AmountPerShare,
                     amountChanged
                 );
-                if (!amountChanged && !sourceChanged)
+                if (!amountChanged && !sourceChanged && !conversionChanged)
                 {
                     if (datesChanged || kindsChanged)
                         changes++;
@@ -242,12 +258,15 @@ public class CashDividendCaptureManager
                 }
 
                 // A provider that now states the payment, or a new amount, may be served on the next
-                // full fetch, so an earlier unserved verdict no longer holds.
-                match.PriceAdjustmentUnservedTime = null;
+                // full fetch, so an earlier unserved verdict no longer holds; a converted one stays unserved.
+                match.PriceAdjustmentUnservedTime =
+                    match.ConvertedFromCurrency == null
+                        ? null
+                        : match.PriceAdjustmentUnservedTime ?? DateTime.UtcNow;
                 match.Source = dividend.Source;
                 changes++;
             }
-            else if (match.Currency == dividend.Currency)
+            else if (match.Currency == dividend.Currency && dividend.Conversion == null)
             {
                 var datesFilled = ApplyDeclaredDates(match, dividend, replace: false);
                 // A lower source classifies a row it may not restate only where both state one amount.
@@ -270,6 +289,105 @@ public class CashDividendCaptureManager
 
         await transaction.CommitAsync(cancellationToken);
         return changes;
+    }
+
+    // Each stated payment with no stored row on its ex-date takes the nearest converted row within the window that no
+    // payment of this capture states on its own ex-date; the closest pairs are settled first, so a daily payer's
+    // neighbouring payments never move a row a closer one owns.
+    private static Dictionary<CapturedDividend, CashDividend> ConvertedRowsStatedNearby(
+        IReadOnlyCollection<CashDividend> existing,
+        IReadOnlyCollection<CapturedDividend> dividends
+    )
+    {
+        var capturedDates = dividends
+            .Where(dividend => dividend.Conversion == null)
+            .Select(dividend => dividend.ExDate)
+            .ToHashSet();
+        var storedDates = existing.Select(row => row.ExDate).ToHashSet();
+        var pairs =
+            from dividend in dividends
+            where
+                dividend.Conversion == null
+                && !storedDates.Contains(dividend.ExDate)
+                && !IsUndatedCopyOfDeclared(existing, dividend)
+            from row in existing
+            where
+                row.ConvertedFromCurrency != null
+                && row.Currency == dividend.Currency
+                && !capturedDates.Contains(row.ExDate)
+            let distance = Math.Abs(row.ExDate.DayNumber - dividend.ExDate.DayNumber)
+            where distance <= ConvertedPaymentWindowDays
+            orderby distance, row.ExDate, dividend.ExDate
+            select (dividend, row);
+        var replaced = new Dictionary<CapturedDividend, CashDividend>();
+        var taken = new HashSet<CashDividend>();
+        // Filtered as it is read, so a pair settled earlier rules out both of its sides.
+        foreach (
+            var (dividend, row) in pairs.Where(pair =>
+                !replaced.ContainsKey(pair.dividend) && !taken.Contains(pair.row)
+            )
+        )
+        {
+            replaced[dividend] = row;
+            taken.Add(row);
+        }
+        return replaced;
+    }
+
+    // A converted amount fills only a payment no source states: never beside a stated one the window calls the same,
+    // stored or arriving in this capture.
+    private static bool HasStatedPaymentNearby(
+        IReadOnlyCollection<CashDividend> existing,
+        IReadOnlyCollection<CapturedDividend> captured,
+        CapturedDividend dividend
+    ) =>
+        existing
+            .Where(row => row.ConvertedFromCurrency == null)
+            .Select(row => (row.Currency, row.ExDate))
+            .Concat(
+                captured
+                    .Where(other => other.Conversion == null)
+                    .Select(other => (other.Currency, other.ExDate))
+            )
+            .Any(stated =>
+                stated.Currency == dividend.Currency
+                && Math.Abs(stated.ExDate.DayNumber - dividend.ExDate.DayNumber)
+                    <= ConvertedPaymentWindowDays
+            );
+
+    // The stated payment takes the converted row over in place, with its own ex-date, and queues the price check the
+    // converted amount never did.
+    private static void ReplaceConverted(CashDividend row, CapturedDividend dividend)
+    {
+        row.ExDate = dividend.ExDate;
+        row.AmountPerShare = dividend.AmountPerShare;
+        row.Source = dividend.Source;
+        ApplyConversion(row, null);
+        ApplyDeclaredDates(row, dividend, replace: true);
+        ApplyStatedKinds(row, dividend, dividend.AmountPerShare, amountChanged: true);
+        row.SupersededPriceExDate = null;
+        row.PriceAdjustmentAppliedAmountPerShare = null;
+        row.PriceAdjustmentAppliedTime = null;
+        row.PriceAdjustmentUnservedTime = null;
+    }
+
+    // A converted payment is one no price feed states, so it is recorded as unserved and never queues a price check.
+    private static bool ApplyConversion(CashDividend row, CashDividendConversion conversion)
+    {
+        if (
+            row.ConvertedFromCurrency == conversion?.FromCurrency
+            && row.ConvertedFromAmountPerShare == conversion?.FromAmountPerShare
+            && row.ConversionRate == conversion?.Rate
+            && row.ConversionRateDate == conversion?.RateDate
+        )
+            return false;
+        row.ConvertedFromCurrency = conversion?.FromCurrency;
+        row.ConvertedFromAmountPerShare = conversion?.FromAmountPerShare;
+        row.ConversionRate = conversion?.Rate;
+        row.ConversionRateDate = conversion?.RateDate;
+        if (conversion != null)
+            row.PriceAdjustmentUnservedTime ??= DateTime.UtcNow;
+        return true;
     }
 
     // A daily payer can declare the same amount on adjacent days. Only reconciliation's verified
@@ -346,7 +464,8 @@ public class CashDividendCaptureManager
     }
 
     // A current U.S. listing trades in dollars; an explicitly USD payment on that exact listing records
-    // the denomination its dividends need, while the unproven quotation scale stays unknown.
+    // the denomination its dividends need, while the unproven quotation scale stays unknown. A converted amount
+    // states no denomination, since its converter chose the currency, so it neither proves nor vetoes it.
     private static bool AdoptsUsDollarDenomination(
         EquityListing listing,
         Guid? listingId,
@@ -357,7 +476,17 @@ public class CashDividendCaptureManager
         && !expectedDelistedOn.HasValue
         && listing.MarketCountryCode == "US"
         && listing.QuoteUnitMultiplier is null or 1m
-        && dividends.All(dividend => dividend.Currency == "USD");
+        && dividends.All(dividend => dividend.Currency == "USD")
+        && dividends.Any(dividend => dividend.Conversion == null);
+
+    // A stated amount replaces a converted one from any source, and a converted amount never replaces a stated one.
+    private static bool CanSupersede(CashDividend match, CapturedDividend dividend) =>
+        (match.ConvertedFromCurrency == null, dividend.Conversion == null) switch
+        {
+            (false, true) => true,
+            (true, false) => false,
+            _ => CanSupersede(match.Source, dividend.Source),
+        };
 
     // Manual values are operator-owned. The chart feed supplies the adjusted price history, so its
     // dividend amount must remain stable against a later generic external-reference refresh.
@@ -395,6 +524,7 @@ public class CashDividendCaptureManager
                     .Select(dividend => dividend.Currency)
                     .Distinct(StringComparer.Ordinal)
                     .Count() == 1
+                && IsConsistentlyConverted(group.ToList())
             )
             .Select(CombineSameDateDividend)
             .ToList();
@@ -430,7 +560,39 @@ public class CashDividendCaptureManager
             ReturnOfCapitalPerShare = classified
                 ? dividends.Sum(dividend => dividend.ReturnOfCapitalPerShare ?? 0m)
                 : null,
+            Conversion = dividends.First().Conversion is { } conversion
+                ? new CashDividendConversion
+                {
+                    FromCurrency = conversion.FromCurrency,
+                    FromAmountPerShare = dividends.Sum(dividend =>
+                        dividend.Conversion.FromAmountPerShare
+                    ),
+                    Rate = conversion.Rate,
+                    RateDate = conversion.RateDate,
+                }
+                : null,
         };
+    }
+
+    // A day sums into one payment only when none of its parts is converted or all were converted at one rate from one
+    // other currency: a stated part beside a converted one would pass the sum for stated.
+    private static bool IsConsistentlyConverted(IReadOnlyList<CapturedDividend> dividends)
+    {
+        var first = dividends[0].Conversion;
+        if (first == null)
+            return dividends.All(dividend => dividend.Conversion == null);
+        return dividends.All(dividend =>
+            dividend.Conversion is { } conversion
+            && conversion.FromCurrency == first.FromCurrency
+            && conversion.FromCurrency is { Length: 3 }
+            && conversion.FromCurrency.All(character => character is >= 'A' and <= 'Z')
+            && conversion.FromCurrency != dividend.Currency
+            && conversion.FromAmountPerShare > 0
+            && conversion.Rate > 0
+            && conversion.Rate == first.Rate
+            && conversion.RateDate != default
+            && conversion.RateDate == first.RateDate
+        );
     }
 
     // The capital part is stated with the kinds and lies within the amount; a source that classifies nothing states
