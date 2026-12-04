@@ -618,6 +618,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
 
     [Theory]
     [InlineData("keep-survivor")]
+    [InlineData("prefer-retired")]
     [InlineData("no-rule")]
     [InlineData("no-dependent-rekey")]
     [InlineData("unruled-column")]
@@ -669,6 +670,9 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                         OnCollision = EquityReferenceCollision.KeepSurvivor,
                         RekeyDependents = variant != "no-dependent-rekey",
                         SoftReferences = [new EquityColumnReference("MergeProbeSoft", "ParentKey")],
+                        // Only the retired row meets it, so the survivor's row gives way.
+                        PreferRetiredWhere =
+                            variant == "prefer-retired" ? $"\"Id\" = '{duplicate}'" : null,
                     },
                     new EquityReferenceRule("MergeProbeSoft")
                     {
@@ -704,6 +708,29 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 parents.Should().Equal(survivor.Id, survivor.Id);
                 childParent.Should().Be(kept);
                 softRows.Should().Equal(keptSoft);
+            }
+            else if (variant == "prefer-retired")
+            {
+                // The survivor's row and its soft row go; the retired row, its child and its soft row move.
+                report.Refusals.Should().BeEmpty();
+                report
+                    .Remaps.Should()
+                    .Equal(
+                        new EquityKeyRemap("MergeProbeSoft", keptSoft, retiredSoft),
+                        new EquityKeyRemap("MergeProbeParent", kept, duplicate)
+                    );
+                parents.Should().Equal(survivor.Id, survivor.Id);
+                childParent.Should().Be(duplicate);
+                softRows.Should().Equal(retiredSoft);
+                (
+                    await DbContext
+                        .Database.SqlQueryRaw<Guid>(
+                            "SELECT \"Id\" AS \"Value\" FROM \"MergeProbeParent\" WHERE \"Url\" = 'a'"
+                        )
+                        .SingleAsync()
+                )
+                    .Should()
+                    .Be(duplicate);
             }
             else
             {

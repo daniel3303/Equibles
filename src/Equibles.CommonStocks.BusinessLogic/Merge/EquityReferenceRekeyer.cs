@@ -173,6 +173,7 @@ public sealed class EquityReferenceRekeyer
         }
 
         var key = _catalog.PrimaryKey(table);
+        var keptRetired = 0;
         var duplicates = await Duplicates(table, column, key, from, to, cancellationToken);
         if (duplicates == null)
             return;
@@ -187,25 +188,36 @@ public sealed class EquityReferenceRekeyer
             }
             foreach (var (retired, survivor) in duplicates)
             {
+                var keepRetired = await PrefersRetired(
+                    table,
+                    key,
+                    rule,
+                    retired,
+                    survivor,
+                    cancellationToken
+                );
                 if (
                     !await DropDuplicate(
                         table,
                         key,
                         rule,
-                        retired,
-                        survivor,
+                        keepRetired ? survivor : retired,
+                        keepRetired ? retired : survivor,
                         depth,
                         cancellationToken
                     )
                 )
                     return;
+                if (keepRetired)
+                    keptRetired++;
             }
         }
 
+        var droppedRetired = duplicates.Count - keptRetired;
         var change = _report.Change(table, column);
         change.DroppedDuplicates += duplicates.Count;
-        change.Moved += count - duplicates.Count;
-        if (count == duplicates.Count)
+        change.Moved += count - droppedRetired;
+        if (count == droppedRetired)
             return;
         if (rule?.Reinsert == true && depth == 0)
         {
@@ -291,6 +303,30 @@ public sealed class EquityReferenceRekeyer
             }
         }
         return result;
+    }
+
+    // Whether the rule keeps the retired row over the survivor's: it meets the rule's condition and the survivor's row does
+    // not. Rows without a uuid key always keep the survivor's.
+    private async Task<bool> PrefersRetired(
+        string table,
+        string key,
+        EquityReferenceRule rule,
+        string retired,
+        string survivor,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            rule.PreferRetiredWhere == null
+            || survivor == null
+            || key == null
+            || _catalog.ColumnType(table, key) != "uuid"
+        )
+            return false;
+        var sql =
+            $"SELECT count(*) FROM {Quote(table)} WHERE {Quote(key)}::text = @row AND ({rule.PreferRetiredWhere})";
+        return await Scalar(sql, cancellationToken, ("row", retired)) == 1
+            && await Scalar(sql, cancellationToken, ("row", survivor)) == 0;
     }
 
     private async Task<bool> DropDuplicate(
