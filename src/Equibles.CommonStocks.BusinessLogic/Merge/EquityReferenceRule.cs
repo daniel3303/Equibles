@@ -21,6 +21,10 @@ public sealed record EquityReferenceRule(string Table)
     // A dropped duplicate's restrict-bound children move to the survivor's row only when allowed.
     public bool RekeyDependents { get; init; }
 
+    // Under KeepSurvivor, a SQL condition on the table's own columns: when the retired row meets it and the survivor's
+    // row does not, the survivor's row is the one dropped (its dependents follow the retired row, which then moves).
+    public string PreferRetiredWhere { get; init; }
+
     // Columns that hold this table's key without a foreign key; they follow a dropped duplicate.
     public IReadOnlyList<EquityColumnReference> SoftReferences { get; init; } = [];
 
