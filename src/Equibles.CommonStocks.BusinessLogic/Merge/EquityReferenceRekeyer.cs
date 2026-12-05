@@ -186,6 +186,19 @@ public sealed class EquityReferenceRekeyer
                 );
                 return;
             }
+            // Two retired rows on one survivor row (two unique indexes): keeping the first retired row drops the
+            // survivor's, so the second would follow a row already gone.
+            if (
+                rule.PreferRetiredWhere != null
+                && duplicates
+                    .Values.Where(survivor => survivor != null)
+                    .GroupBy(survivor => survivor)
+                    .Any(group => group.Count() > 1)
+            )
+            {
+                Refuse($"{table}: two retired rows duplicate one survivor row.");
+                return;
+            }
             foreach (var (retired, survivor) in duplicates)
             {
                 var keepRetired = await PrefersRetired(

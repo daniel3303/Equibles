@@ -619,6 +619,7 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     [Theory]
     [InlineData("keep-survivor")]
     [InlineData("prefer-retired")]
+    [InlineData("prefer-retired-two-matches")]
     [InlineData("no-rule")]
     [InlineData("no-dependent-rekey")]
     [InlineData("unruled-column")]
@@ -660,6 +661,17 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 await DbContext.Database.ExecuteSqlInterpolatedAsync(
                     $"INSERT INTO \"MergeProbeLoose\" VALUES ({Guid.NewGuid()}, {retired.Id})"
                 );
+            // A second unique index puts both retired rows on the survivor's one row.
+            if (variant == "prefer-retired-two-matches")
+            {
+                await DbContext.Database.ExecuteSqlRawAsync(
+                    "ALTER TABLE \"MergeProbeParent\" ADD COLUMN \"Code\" text; "
+                        + "CREATE UNIQUE INDEX \"IX_MergeProbeParent_Code\" ON \"MergeProbeParent\" (\"EquityIssuerId\", \"Code\");"
+                );
+                await DbContext.Database.ExecuteSqlInterpolatedAsync(
+                    $"UPDATE \"MergeProbeParent\" SET \"Code\" = 'x' WHERE \"Id\" IN ({kept}, {unique})"
+                );
+            }
             var rules = variant switch
             {
                 "no-rule" => [],
@@ -671,8 +683,9 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                         RekeyDependents = variant != "no-dependent-rekey",
                         SoftReferences = [new EquityColumnReference("MergeProbeSoft", "ParentKey")],
                         // Only the retired row meets it, so the survivor's row gives way.
-                        PreferRetiredWhere =
-                            variant == "prefer-retired" ? $"\"Id\" = '{duplicate}'" : null,
+                        PreferRetiredWhere = variant.StartsWith("prefer-retired")
+                            ? $"\"Id\" = '{duplicate}'"
+                            : null,
                     },
                     new EquityReferenceRule("MergeProbeSoft")
                     {
@@ -738,7 +751,15 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                     .Refusals.Should()
                     .ContainSingle()
                     .Which.Should()
-                    .Contain(variant == "unruled-column" ? "MergeProbeLoose" : "MergeProbeParent");
+                    .Contain(
+                        variant switch
+                        {
+                            "unruled-column" => "MergeProbeLoose",
+                            "prefer-retired-two-matches" =>
+                                "two retired rows duplicate one survivor row",
+                            _ => "MergeProbeParent",
+                        }
+                    );
                 report.Executed.Should().BeFalse();
                 parents.Should().HaveCount(3);
                 childParent.Should().Be(duplicate);
