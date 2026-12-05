@@ -23,6 +23,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- `docs/equity-identity.md`: an unattributed split becomes the listing row of every line whose own bars step by its ratio once at its date while the provider reports none near it, instead of bounding the issuer's series for ever.
 - `docs/equity-identity.md`: an unattributed split another US line crosses may also go when that line's own series, fetched then, reports no split near the date and does not jump by its ratio; its stored bars never decide.
 - Merging two records of one company works again where federal subcontract pairs are stored. `GovernmentSubcontract`, `GovernmentSubcontractParty` and `GovernmentSubcontractOwnerList` name their issuers without foreign keys and had no merge rule, so `EquityIssuerMergeManager` refused every merge; pairs and parties now follow the surviving issuer, which keeps its own subsidiary-list state.
 
