@@ -2097,7 +2097,8 @@ public class HoldingsImportService
     }
 
     // A duplicated or swapped share-count column is a property of the filing, never of one row,
-    // so both repairs read the whole buffered table before any row merges.
+    // so both repairs read the whole buffered table before any row merges; a zeroed count is
+    // repaired per row, before a merge can add it to a filed count of the same position.
     internal static List<SplitBasisCorrection> RepairFiling(
         string accession,
         List<BufferedHoldingRow> bufferedRows,
@@ -2137,6 +2138,22 @@ public class HoldingsImportService
                 "Filing {Accession} swaps its share-count and value columns; swapped {Repaired} row(s) back",
                 accession,
                 repaired
+            );
+        }
+
+        // Rows the corrupt and swapped repairs never touch: their share column holds zero.
+        var zeroedRepaired = Zeroed13FShareCountRepairer.Repair(
+            bufferedRows,
+            holding => FilingBasisPrice(holding, context),
+            row => Revalue(row, context)
+        );
+        if (zeroedRepaired > 0)
+        {
+            logger.LogWarning(
+                "Filing {Accession} leaves the share count at zero and states it in voting "
+                    + "authority; recovered {Repaired} row(s) from the voting total",
+                accession,
+                zeroedRepaired
             );
         }
 

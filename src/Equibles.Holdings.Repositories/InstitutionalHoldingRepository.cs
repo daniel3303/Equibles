@@ -68,6 +68,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     /// <summary>
     /// Every filer's 13F common-share positions in these issuers at a quarter end, summed per
     /// listing, without put/call or principal legs: the peer holdings shareholder targeting reads.
+    /// A row without a share count is left out, as the filer's book (<c>EquityAum</c>) these
+    /// values are weighed against leaves it out.
     /// </summary>
     public IQueryable<HolderListingValue> Get13FListingValuesAt(
         IReadOnlyCollection<Guid> issuerIds,
@@ -80,6 +82,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 && h.ReportDate == reportDate
                 && h.ShareType == ShareType.Shares
                 && h.OptionType == null
+                && h.Shares > 0
             )
             .GroupBy(h => new
             {
