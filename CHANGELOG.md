@@ -22,6 +22,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- A 13F row filed with a zero share count beside a positive value now takes its count from its voting-authority columns, where some filers' software states it, when that total at the quarter's price reproduces the filed value within the band the other repairs use (`Zeroed13FShareCountRepairer`). Stored as filed, such positions held no shares, left the filer's book and read as sold. Holder conviction and peer-target weights now skip a filer whose book is smaller than the position they would divide, and `Get13FListingValuesAt` leaves out a row without a share count, as the book does. `ProcessedDataSet.CurrentParserVersion` is 11, so every data set re-imports.
 - `docs/equity-identity.md`: an unattributed split another US line crosses may also go when that line's own series, fetched then, reports no split near the date and does not jump by its ratio; its stored bars never decide.
 - Merging two records of one company works again where federal subcontract pairs are stored. `GovernmentSubcontract`, `GovernmentSubcontractParty` and `GovernmentSubcontractOwnerList` name their issuers without foreign keys and had no merge rule, so `EquityIssuerMergeManager` refused every merge; pairs and parties now follow the surviving issuer, which keeps its own subsidiary-list state.
 

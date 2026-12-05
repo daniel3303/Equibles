@@ -27,17 +27,18 @@ internal static class Zeroed13FShareCountRepairer
         Action<BufferedHoldingRow> revalue
     )
     {
-        var repaired = 0;
-        foreach (var row in rows)
+        var recovered = rows.Select(row =>
+                (Row: row, Shares: RecoveredShares(row, filingBasisPrice))
+            )
+            .Where(candidate => candidate.Shares != null)
+            .ToList();
+        foreach (var (row, shares) in recovered)
         {
-            if (RecoveredShares(row, filingBasisPrice) is not { } shares)
-                continue;
-            row.Holding.Shares = shares;
-            row.ManagerEntry.Shares = shares;
+            row.Holding.Shares = shares.Value;
+            row.ManagerEntry.Shares = shares.Value;
             revalue(row);
-            repaired++;
         }
-        return repaired;
+        return recovered.Count;
     }
 
     private static long? RecoveredShares(
@@ -56,9 +57,7 @@ internal static class Zeroed13FShareCountRepairer
 
         // Filer-controlled columns: summed as decimals so three large figures cannot wrap.
         var votingTotal =
-            (decimal)holding.VotingAuthSole
-            + holding.VotingAuthShared
-            + holding.VotingAuthNone;
+            (decimal)holding.VotingAuthSole + holding.VotingAuthShared + holding.VotingAuthNone;
         if (
             votingTotal <= 0
             || votingTotal > long.MaxValue
