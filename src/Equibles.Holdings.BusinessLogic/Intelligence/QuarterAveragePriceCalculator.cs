@@ -45,7 +45,11 @@ public static class QuarterAveragePriceCalculator
         return series.AverageClose * factor;
     }
 
-    private static bool AgreesWithFiledPrice(decimal price, decimal filed)
+    /// <summary>
+    /// True when a series price and a filer's value per share are the same price, within
+    /// <see cref="MaximumFiledPriceRatio"/> either way.
+    /// </summary>
+    public static bool AgreesWithFiledPrice(decimal price, decimal filed)
     {
         var ratio = price / filed;
         return ratio <= MaximumFiledPriceRatio && ratio * MaximumFiledPriceRatio >= 1;

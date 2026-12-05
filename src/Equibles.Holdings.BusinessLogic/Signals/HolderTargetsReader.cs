@@ -250,8 +250,14 @@ public class HolderTargetsReader
                 metrics.StyleBand,
             })
             .ToDictionaryAsync(metrics => metrics.InstitutionalHolderId, cancellationToken);
+        // A book smaller than the peers it holds is incomplete; clamping its share to 100% would
+        // rank it first, so it is left out.
         var scored = byHolder
-            .Where(group => books.TryGetValue(group.Key, out var book) && book.EquityAum > 0)
+            .Where(group =>
+                books.TryGetValue(group.Key, out var book)
+                && book.EquityAum > 0
+                && group.Sum(row => row.Value) <= book.EquityAum
+            )
             .Select(group =>
             {
                 var book = books[group.Key];
@@ -263,7 +269,7 @@ public class HolderTargetsReader
                 return (
                     HolderId: group.Key,
                     PeerValue: peerValue,
-                    PeerWeight: Math.Min(1m, (decimal)peerValue / book.EquityAum),
+                    PeerWeight: (decimal)peerValue / book.EquityAum,
                     book.EquityAum,
                     book.StyleBand,
                     PeersHeld: byPeer.Count,

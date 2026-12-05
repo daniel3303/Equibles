@@ -294,11 +294,14 @@ public class HolderSignalsReader
                 metrics.StyleBand,
             })
             .ToDictionaryAsync(metrics => metrics.InstitutionalHolderId, cancellationToken);
+        // A book smaller than one of its own positions is incomplete, and a weight above 100% would
+        // rank first; such a holder has no weight to rank by.
         var ranked = positions
             .Where(row =>
                 row.Value > 0
                 && books.TryGetValue(row.InstitutionalHolderId, out var book)
                 && book.EquityAum > 0
+                && row.Value <= book.EquityAum
             )
             .Select(row =>
                 (Row: row, Weight: (decimal)row.Value / books[row.InstitutionalHolderId].EquityAum)
