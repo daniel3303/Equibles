@@ -39,9 +39,10 @@ public class FinancialConceptAliasesIfrsReadTests
     }
 
     [Fact]
-    public void TryResolve_IfrsTradePayablesBesideTradeAndOtherPayables_ReadsTradePayables()
+    public void TryResolve_IfrsTradePayablesBesideTradeAndOtherPayables_ReadsTradePayablesNotTheTotal()
     {
-        // A 40-F balance sheet stating trade payables inside the larger trade-and-other line.
+        // A 40-F balance sheet stating trade payables inside the larger trade-and-other line, which
+        // also holds accruals and so is not accounts payable.
         const string accession = "0001628280-26-022512";
         var filed = new DateOnly(2026, 4, 1);
         var date = new DateOnly(2024, 12, 31);
