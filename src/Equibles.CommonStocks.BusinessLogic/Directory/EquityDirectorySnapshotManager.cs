@@ -83,6 +83,7 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
                 token
             )
             : null;
+        var withdrawn = new List<Guid>();
         foreach (var listing in existing)
         {
             if (
@@ -96,7 +97,9 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             // Absence withdraws current capture eligibility; it supplies no effective delisting date.
             listing.Active = false;
             listing.IsDirectoryListed = false;
+            withdrawn.Add(listing.Id);
         }
+        await RepresentWithdrawnPresentations(issuers, withdrawn, input, token);
         if (state == null)
         {
             state = new EquityDirectorySnapshotState
@@ -111,5 +114,33 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         await issuers.SaveChanges();
         await transaction.CommitAsync(token);
         return recordId;
+    }
+
+    // A company whose presented line this capture withdrew moves to another line that can present it, or the live
+    // directory would drop it. The withdrawal is not saved yet, so the rule reads the tracked graph, never the database.
+    private static async Task RepresentWithdrawnPresentations(
+        EquityIssuerRepository issuers,
+        IReadOnlyCollection<Guid> withdrawn,
+        EquityDirectorySnapshotInput input,
+        CancellationToken token
+    )
+    {
+        if (withdrawn.Count == 0)
+            return;
+        var issuerIds = await issuers
+            .GetAll()
+            .Where(issuer =>
+                issuer.Presentation != null
+                && withdrawn.Contains(issuer.Presentation.EquityListingId)
+            )
+            .Select(issuer => issuer.Id)
+            .ToListAsync(token);
+        if (issuerIds.Count == 0)
+            return;
+        await issuers.LockIssuersForNoKeyUpdate(issuerIds, token);
+        EquityPresentationRule.Apply(
+            await issuers.GetByIds(issuerIds).ToListAsync(token),
+            input.ExtendedSessionMarketIdentifierCodes
+        );
     }
 }
