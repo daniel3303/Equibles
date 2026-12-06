@@ -332,7 +332,9 @@ public class FredTools
                 var leftOut = inCountry.Count - allSeries.Count;
 
                 if (allSeries.Count == 0)
-                    return "No economic indicator series found in the database.";
+                    return leftOut > 0
+                        ? $"No series in this scope is still updated: {leftOut} series their publisher no longer updates are left out; GetEconomicIndicator reads their history."
+                        : "No economic indicator series found in the database.";
 
                 var latestObservations = await _observationRepository
                     .GetLatestPerSeries()

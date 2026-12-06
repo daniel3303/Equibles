@@ -253,6 +253,57 @@ public class EcbExchangeRateImportServiceTests : IDisposable
         zloty.ObservationEnd.Should().Be(new DateOnly(2000, 1, 7));
     }
 
+    // The lev stopped on 2025-12-31, within the window the zloty still needs; the ECB then states that last day without
+    // a rate, so the stored one is cleared and the lev's last day becomes the day before.
+    [Fact]
+    public async Task Import_ARateStoppedWithinTheWindowTakesAWithdrawalOfItsLastDay()
+    {
+        var cancellationToken = CancellationToken.None;
+        var zloty = StoredRate("PLN", new DateOnly(2026, 1, 9));
+        zloty.Discontinued = false;
+        var lev = StoredRate("BGN", new DateOnly(2025, 12, 31));
+        lev.ObservationStart = new DateOnly(2025, 12, 30);
+        _dbContext.Set<FredSeries>().AddRange(zloty, lev);
+        _dbContext
+            .Set<FredObservation>()
+            .AddRange(
+                new FredObservation
+                {
+                    FredSeriesId = lev.Id,
+                    Date = new DateOnly(2025, 12, 30),
+                    Value = 1.9558m,
+                },
+                new FredObservation
+                {
+                    FredSeriesId = lev.Id,
+                    Date = new DateOnly(2025, 12, 31),
+                    Value = 1.9558m,
+                }
+            );
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        _window = """
+            {"dataSets":[{"series":{"0:0:0:0:0":{"observations":{"0":[1.9558],"1":[null]}}}}],
+             "structure":{"dimensions":{
+               "series":[{"id":"FREQ","values":[{"id":"D"}]},{"id":"CURRENCY","values":[{"id":"BGN"}]},
+                 {"id":"CURRENCY_DENOM","values":[{"id":"EUR"}]},{"id":"EXR_TYPE","values":[{"id":"SP00"}]},
+                 {"id":"EXR_SUFFIX","values":[{"id":"A"}]}],
+               "observation":[{"id":"TIME_PERIOD","values":[{"id":"2025-12-30"},{"id":"2025-12-31"}]}]}}}
+            """;
+
+        await _sut.Import(cancellationToken);
+
+        var lastDay = await _observationRepo
+            .GetBySeries(lev)
+            .SingleAsync(o => o.Date == new DateOnly(2025, 12, 31), cancellationToken);
+        lastDay.Value.Should().BeNull();
+        lev.ObservationEnd.Should().Be(new DateOnly(2025, 12, 30));
+        _requested
+            .Should()
+            .NotContain(uri =>
+                uri.AbsolutePath.EndsWith("/D.BGN.EUR.SP00.A", StringComparison.Ordinal)
+            );
+    }
+
     private static FredSeries StoredRate(string currency, DateOnly observationEnd) =>
         new()
         {

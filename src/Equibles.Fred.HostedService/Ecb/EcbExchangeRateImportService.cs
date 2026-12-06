@@ -154,13 +154,18 @@ public class EcbExchangeRateImportService : IImporter
         var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
         var observationRepo = scope.ServiceProvider.GetRequiredService<FredObservationRepository>();
         var row = await seriesRepo.Get(series.Id);
-        var (added, revised) = await Store(
+        var (added, revised, cleared) = await Store(
             observationRepo,
             row,
             answer.GetValueOrDefault(series.SourceKey) ?? [],
             cancellationToken
         );
         await seriesRepo.SaveChanges();
+        if (cleared)
+        {
+            await ReadBounds(observationRepo, row, cancellationToken);
+            await seriesRepo.SaveChanges();
+        }
         _logger.LogInformation(
             "ECB rate {SeriesId}: {Added} observations stored from {From}, {Revised} revised",
             series.SeriesId,
@@ -176,17 +181,21 @@ public class EcbExchangeRateImportService : IImporter
         using var scope = _scopeFactory.CreateScope();
         var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
         var observationRepo = scope.ServiceProvider.GetRequiredService<FredObservationRepository>();
-        var current = await seriesRepo
+        var stored = await seriesRepo
             .GetAll()
-            .Where(series =>
-                series.Source == IndicatorSource.Ecb
-                && !series.Discontinued
-                && series.ObservationEnd != null
-            )
+            .Where(series => series.Source == IndicatorSource.Ecb && series.ObservationEnd != null)
             .ToListAsync(cancellationToken);
-        if (current.Count == 0)
+        var stillSet = stored.Where(series => !series.Discontinued).ToList();
+        if (stillSet.Count == 0)
             return;
-        var from = current.Min(series => series.ObservationEnd!.Value).AddDays(-RevisionWindowDays);
+        var from = stillSet
+            .Min(series => series.ObservationEnd!.Value)
+            .AddDays(-RevisionWindowDays);
+        // A rate stopped within the window still takes a correction to its last days, which no catch-up read sees
+        // while its stored end is the ECB's.
+        var current = stored
+            .Where(series => !series.Discontinued || series.ObservationEnd >= from)
+            .ToList();
         var answer = EcbExchangeRateSources.ParseObservations(
             await Get(
                 client,
@@ -196,11 +205,12 @@ public class EcbExchangeRateImportService : IImporter
         );
         int added = 0,
             revised = 0;
+        var clearedSeries = new List<FredSeries>();
         foreach (var series in current)
         {
             if (!answer.TryGetValue(series.SourceKey, out var points))
                 continue;
-            var (seriesAdded, seriesRevised) = await Store(
+            var (seriesAdded, seriesRevised, cleared) = await Store(
                 observationRepo,
                 series,
                 points,
@@ -208,8 +218,16 @@ public class EcbExchangeRateImportService : IImporter
             );
             added += seriesAdded;
             revised += seriesRevised;
+            if (cleared)
+                clearedSeries.Add(series);
         }
         await seriesRepo.SaveChanges();
+        if (clearedSeries.Count > 0)
+        {
+            foreach (var series in clearedSeries)
+                await ReadBounds(observationRepo, series, cancellationToken);
+            await seriesRepo.SaveChanges();
+        }
         _logger.LogInformation(
             "ECB rates: {Added} observations added, {Revised} revised across {Count} rates from {From}",
             added,
@@ -219,7 +237,8 @@ public class EcbExchangeRateImportService : IImporter
         );
     }
 
-    private static async Task<(int Added, int Revised)> Store(
+    // Cleared is true when a stored rate was emptied, which can leave the series' first or last day naming it.
+    private static async Task<(int Added, int Revised, bool Cleared)> Store(
         FredObservationRepository observationRepo,
         FredSeries series,
         IReadOnlyList<IndicatorPoint> points,
@@ -228,12 +247,13 @@ public class EcbExchangeRateImportService : IImporter
     {
         series.LastUpdated = DateTime.UtcNow;
         if (points.Count == 0)
-            return (0, 0);
+            return (0, 0, false);
         var stored = await observationRepo
             .GetBySeries(series, points.Min(point => point.Date), points.Max(point => point.Date))
             .ToDictionaryAsync(observation => observation.Date, cancellationToken);
         int added = 0,
             revised = 0;
+        var cleared = false;
         foreach (var point in points)
         {
             // A day the ECB states without a rate clears a rate stored for it, and is never added on its own.
@@ -241,6 +261,7 @@ public class EcbExchangeRateImportService : IImporter
             {
                 if (observation.Value == point.Value)
                     continue;
+                cleared |= point.Value == null;
                 observation.Value = point.Value;
                 revised++;
                 continue;
@@ -259,7 +280,7 @@ public class EcbExchangeRateImportService : IImporter
         }
         var valued = points.Where(point => point.Value != null).ToList();
         if (valued.Count == 0)
-            return (added, revised);
+            return (added, revised, cleared);
         var first = valued.Min(point => point.Date);
         var last = valued.Max(point => point.Date);
         series.ObservationStart =
@@ -270,7 +291,27 @@ public class EcbExchangeRateImportService : IImporter
             series.ObservationEnd == null || last > series.ObservationEnd
                 ? last
                 : series.ObservationEnd;
-        return (added, revised);
+        return (added, revised, cleared);
+    }
+
+    // The first and last days that still hold a rate, read once the cleared rows are saved.
+    private static async Task ReadBounds(
+        FredObservationRepository observationRepo,
+        FredSeries series,
+        CancellationToken cancellationToken
+    )
+    {
+        var valued = observationRepo
+            .GetBySeries(series)
+            .Where(observation => observation.Value != null);
+        series.ObservationStart = await valued.MinAsync(
+            observation => (DateOnly?)observation.Date,
+            cancellationToken
+        );
+        series.ObservationEnd = await valued.MaxAsync(
+            observation => (DateOnly?)observation.Date,
+            cancellationToken
+        );
     }
 
     private static async Task<string> Get(

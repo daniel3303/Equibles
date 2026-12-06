@@ -485,6 +485,34 @@ public class FredToolsTests : ParadeDbMcpTestBase
         search.Should().Contain("2022-03-01 (no longer updated)");
     }
 
+    // Every euro-area rate here has stopped, so the empty snapshot says why instead of reading as no data at all.
+    [Fact]
+    public async Task GetLatestEconomicIndicators_SaysWhenEveryRateInScopeHasStopped()
+    {
+        DbContext
+            .Set<FredSeries>()
+            .Add(
+                new FredSeries
+                {
+                    SeriesId = "ECB-EXR.D.RUB.EUR.SP00.A",
+                    Title = "Russian rouble per euro (ECB reference exchange rate)",
+                    Category = FredSeriesCategory.ExchangeRates,
+                    CountryCode = "EZ",
+                    Source = IndicatorSource.Ecb,
+                    SourceKey = "EXR.D.RUB.EUR.SP00.A",
+                    Discontinued = true,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var euroArea = await Sut().GetLatestEconomicIndicators(country: "ez");
+
+        euroArea
+            .Should()
+            .Contain("1 series their publisher no longer updates are left out")
+            .And.NotContain("No economic indicator series found");
+    }
+
     [Fact]
     public async Task GetLatestEconomicIndicators_EmptyDatabase_ReturnsNoSeriesMessage()
     {
