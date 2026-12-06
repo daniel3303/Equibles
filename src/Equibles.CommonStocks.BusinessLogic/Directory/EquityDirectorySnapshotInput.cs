@@ -15,4 +15,8 @@ public class EquityDirectorySnapshotInput
     // Which half of the market the capture states: a venue's share list and its exchange-traded product list are
     // separate captures, and each withdraws only its own absentees, never the other's listings.
     public bool ExchangeTradedProducts { get; set; }
+
+    // Every extended-session venue code in the catalog, so a company whose presented line the capture withdraws never
+    // moves onto one; a host directory with no such sessions leaves it empty.
+    public IReadOnlyList<string> ExtendedSessionMarketIdentifierCodes { get; set; } = [];
 }

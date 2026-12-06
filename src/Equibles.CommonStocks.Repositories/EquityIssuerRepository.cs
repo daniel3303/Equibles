@@ -169,6 +169,61 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             );
     }
 
+    /// <summary>
+    /// Companies whose presented line the directory's presentation rule would move, in Id order: a withdrawn or
+    /// unverified non-US line of a company with no CIK beside a line that can present it, or an extended-session line
+    /// beside a regular line of its own share. It only nominates; the caller re-reads each company under the directory
+    /// lock before moving anything.
+    /// </summary>
+    public IQueryable<Guid> GetReplaceablePresentationIssuerIds(
+        IReadOnlyCollection<string> extendedSessionCodes
+    )
+    {
+        var codes = extendedSessionCodes.ToArray();
+        return DbContext
+            .Set<EquityIssuer>()
+            .Where(issuer =>
+                issuer.Presentation != null
+                && issuer.Presentation.Listing.MarketCountryCode != null
+                && issuer.Presentation.Listing.MarketCountryCode != "US"
+                && (
+                    issuer.Cik == null
+                        && !(
+                            issuer.Presentation.Listing.Active
+                            && issuer.Presentation.Listing.IsDirectoryListed
+                            && issuer.Presentation.Listing.IdentityState
+                                == EquityIdentityState.Verified
+                        )
+                        && issuer.Securities.Any(security =>
+                            security.SecurityType != EquitySecurityKind.ExchangeTradedFund
+                            && security.SecurityType != EquitySecurityKind.ExchangeTradedNote
+                            && security.Listings.Any(listing =>
+                                listing.Active
+                                && listing.IsDirectoryListed
+                                && listing.IdentityState == EquityIdentityState.Verified
+                                && !codes.Contains(listing.MarketIdentifierCode)
+                            )
+                        )
+                    || issuer.Presentation.Listing.Active
+                        && issuer.Presentation.Listing.IsDirectoryListed
+                        && issuer.Presentation.Listing.IdentityState == EquityIdentityState.Verified
+                        && codes.Contains(issuer.Presentation.Listing.MarketIdentifierCode)
+                        && issuer.Presentation.Listing.Security.SecurityType
+                            != EquitySecurityKind.ExchangeTradedFund
+                        && issuer.Presentation.Listing.Security.SecurityType
+                            != EquitySecurityKind.ExchangeTradedNote
+                        && issuer.Presentation.Listing.Security.Listings.Any(listing =>
+                            listing.Active
+                            && listing.IsDirectoryListed
+                            && listing.IdentityState == EquityIdentityState.Verified
+                            && !codes.Contains(listing.MarketIdentifierCode)
+                        )
+                )
+            )
+            .OrderBy(issuer => issuer.Id)
+            .Select(issuer => issuer.Id);
+    }
+
     public virtual IQueryable<EquityIssuer> GetCurrentDirectoryByIds(IEnumerable<Guid> ids) =>
         GetCurrentDirectory().Where(issuer => ids.Contains(issuer.Id));
 

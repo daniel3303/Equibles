@@ -350,6 +350,134 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await DbContext.Set<EquityDirectorySourceRecord>().CountAsync()).Should().Be(1);
     }
 
+    // One company's two Xetra shares, as Commerzbank's old and new ISINs are: both carry its source identifier and LEI.
+    private static EquityDirectoryListingInput CompanyLine(string isin, string ticker)
+    {
+        var line = XetraLine(isin, ticker);
+        line.SourceIssuerIdentifier = "company";
+        line.IssuerName = "Source company";
+        line.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        line.RelatedIsins = ["DE000A41YE64", "DE000CBK1001"];
+        return line;
+    }
+
+    private async Task<Guid?> CurrentPresentation(Guid listingId)
+    {
+        DbContext.ChangeTracker.Clear();
+        var issuerId = await DbContext
+            .Set<EquityListing>()
+            .Where(row => row.Id == listingId)
+            .Select(row => row.Security.EquityIssuerId)
+            .SingleAsync();
+        return await new EquityIssuerRepository(DbContext)
+            .GetCurrentDirectory()
+            .Where(issuer => issuer.Id == issuerId)
+            .Select(issuer => (Guid?)issuer.Presentation.EquityListingId)
+            .SingleOrDefaultAsync();
+    }
+
+    [Fact]
+    public async Task ACaptureThatWithdrawsThePresentedLine_KeepsTheCompanyUnderItsRemainingLine()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var old = CompanyLine("DE000A41YE64", "CBK0");
+        old.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(0, false, old));
+        var oldId = await importer.ImportListing(old);
+        var current = CompanyLine("DE000CBK1001", "CBK");
+        current.DirectorySnapshotId = await snapshots.Reconcile(
+            XetraSnapshot(1, false, old, current)
+        );
+        var currentId = await importer.ImportListing(current);
+        (await CurrentPresentation(oldId))
+            .Should()
+            .Be(oldId, "a healthy presented line is never displaced");
+
+        await snapshots.Reconcile(XetraSnapshot(2, false, current));
+
+        (await Active(oldId)).Should().BeFalse();
+        (await CurrentPresentation(oldId)).Should().Be(currentId);
+    }
+
+    [Fact]
+    public async Task ALineImportedAfterThePresentedLineWasWithdrawn_TakesThePresentation()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var old = CompanyLine("DE000A41YE64", "CBK");
+        old.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(0, false, old));
+        var oldId = await importer.ImportListing(old);
+        // The venue renumbers the share: the same ticker now trades under a new ISIN.
+        var reissued = CompanyLine("DE000CBK1001", "CBK");
+        reissued.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(1, false, reissued));
+        (await CurrentPresentation(oldId))
+            .Should()
+            .BeNull("nothing can present the company until its new line is written");
+
+        var reissuedId = await importer.ImportListing(reissued);
+
+        (await CurrentPresentation(oldId)).Should().Be(reissuedId);
+    }
+
+    [Fact]
+    public async Task TheRecurringReconcile_MovesAStrandedPresentationOnce()
+    {
+        var stranded = StrandedIssuer(cik: null, out var strandedLive);
+        var filer = StrandedIssuer(cik: "0009990001", out _);
+        DbContext.AddRange(stranded, filer);
+        await DbContext.SaveChangesAsync();
+        await using var services = Services();
+        var reconciler = new EquityPresentationReconciler(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+
+        (await reconciler.Reconcile(["MTAH"])).Should().Be(1);
+        (await reconciler.Reconcile(["MTAH"])).Should().Be(0);
+
+        DbContext.ChangeTracker.Clear();
+        var presentations = await DbContext
+            .Set<EquityIssuerPresentation>()
+            .ToDictionaryAsync(row => row.EquityIssuerId, row => row.EquityListingId);
+        presentations[stranded.Id].Should().Be(strandedLive.Id);
+        presentations[filer.Id]
+            .Should()
+            .Be(filer.Presentation.EquityListingId, "the SEC sync owns a filer's presentation");
+    }
+
+    private static EquityIssuer StrandedIssuer(string cik, out EquityListing live)
+    {
+        var issuer = new EquityIssuer { Name = "Stranded " + (cik ?? "company"), Cik = cik };
+        EquityListing Line(string isin, string ticker, bool active)
+        {
+            var security = new EquitySecurity { Issuer = issuer, Isin = isin };
+            var listing = new EquityListing
+            {
+                Security = security,
+                Ticker = ticker,
+                MarketIdentifierCode = "XETR",
+                MarketCountryCode = "DE",
+                TradingCurrency = "EUR",
+                QuoteUnitMultiplier = 1m,
+                IdentityState = EquityIdentityState.Verified,
+                IdentitySourceUrl = "https://www.xetra.com/instruments.csv",
+                Active = active,
+                IsDirectoryListed = active,
+            };
+            security.Listings.Add(listing);
+            issuer.Securities.Add(security);
+            return listing;
+        }
+        var withdrawn =
+            cik == null ? Line("DE000A41YE64", "CBK0", false) : Line("DE0007164600", "SAP0", false);
+        live = cik == null ? Line("DE000CBK1001", "CBK", true) : Line("DE0007236101", "SIE", true);
+        issuer.Presentation = new EquityIssuerPresentation { Issuer = issuer, Listing = withdrawn };
+        return issuer;
+    }
+
     [Fact]
     public async Task EmptySnapshotCannotWithdrawEveryListing()
     {

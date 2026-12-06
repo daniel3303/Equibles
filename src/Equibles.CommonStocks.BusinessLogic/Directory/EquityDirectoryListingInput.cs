@@ -40,7 +40,8 @@ public class EquityDirectoryListingInput
     public string MarketIdentifierCode { get; set; }
     public string MarketCountryCode { get; set; }
 
-    // The market's extended-session venue codes; a line on one never keeps the presentation from its regular line.
+    // Every extended-session venue code in the catalog; a line on one never keeps the presentation from a regular line of
+    // its share, and never takes it from a broken line.
     public List<string> ExtendedSessionMarketIdentifierCodes { get; set; } = [];
     public string TradingCurrency { get; set; }
     public decimal? QuoteUnitMultiplier { get; set; }
