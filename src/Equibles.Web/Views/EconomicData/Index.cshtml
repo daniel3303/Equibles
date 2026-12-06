@@ -2,15 +2,16 @@
 
 @{
     ViewData["Title"] = "Economic Data";
-    ViewData["Description"] = "Browse US and Canadian economic indicators from FRED, the Bank of Canada and Statistics Canada: interest rates, inflation, employment, GDP, and more.";
+    ViewData["Description"] = "Browse US and Canadian economic indicators from FRED, the Bank of Canada and Statistics Canada, and the European Central Bank's euro reference rates: interest rates, inflation, employment, GDP, exchange rates, and more.";
 }
 
 <div class="max-w-6xl mx-auto px-6 py-12">
     <page-header title="Economic Data">
             @Model.Categories.Sum(c => c.Series.Count) indicators from
             <a href="https://fred.stlouisfed.org" target="_blank" rel="noopener" class="link link-primary">FRED</a>,
-            the <a href="https://www.bankofcanada.ca/valet/docs" target="_blank" rel="noopener" class="link link-primary">Bank of Canada</a>
-            and <a href="https://www.statcan.gc.ca/en/developers/wds" target="_blank" rel="noopener" class="link link-primary">Statistics Canada</a>
+            the <a href="https://www.bankofcanada.ca/valet/docs" target="_blank" rel="noopener" class="link link-primary">Bank of Canada</a>,
+            <a href="https://www.statcan.gc.ca/en/developers/wds" target="_blank" rel="noopener" class="link link-primary">Statistics Canada</a>
+            and the <a href="https://data.ecb.europa.eu/" target="_blank" rel="noopener" class="link link-primary">European Central Bank</a>
             across @Model.Categories.Count categories.
             Click any indicator to explore charts, statistics, and historical data.
         </page-header>
@@ -66,6 +67,9 @@
                                         <td class="text-right text-sm text-base-content/60 hidden sm:table-cell">
                                             @if (series.LatestDate.HasValue) {
                                                 @series.LatestDate.Value.ToString("yyyy-MM-dd")
+                                            }
+                                            @if (series.Discontinued) {
+                                                <span class="badge badge-ghost badge-sm ml-1">No longer updated</span>
                                             }
                                         </td>
                                         <td class="text-base-content/30">

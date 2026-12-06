@@ -1,0 +1,278 @@
+using Equibles.Core.AutoWiring;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Data.Models;
+using Equibles.Fred.Data;
+using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService.Configuration;
+using Equibles.Fred.Repositories;
+using Equibles.Worker;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Equibles.Fred.HostedService.Ecb;
+
+// Imports every euro reference rate the ECB lists: its full history once, then a trailing window each cycle so a
+// corrected rate is rewritten. A rate the ECB stops publishing keeps its history and is marked Discontinued.
+[Service]
+public class EcbExchangeRateImportService : IImporter
+{
+    public const string ClientName = "EcbExchangeRates";
+
+    // The euro area, by the code ISO 3166 reserves for it.
+    public const string CountryCode = "EZ";
+
+    // Rates are set once a day and seldom corrected; a month of re-reads lets a correction land.
+    private const int RevisionWindowDays = 31;
+
+    // The ECB sets every rate on each TARGET business day, so a rate a month behind its newest one is no longer set.
+    private const int DiscontinuedAfterDays = 31;
+
+    private readonly IServiceScopeFactory _scopeFactory;
+    private readonly IHttpClientFactory _httpFactory;
+    private readonly ILogger<EcbExchangeRateImportService> _logger;
+    private readonly ErrorReporter _errorReporter;
+    private readonly DateOnly? _historyStart;
+
+    public EcbExchangeRateImportService(
+        IServiceScopeFactory scopeFactory,
+        IHttpClientFactory httpFactory,
+        ILogger<EcbExchangeRateImportService> logger,
+        ErrorReporter errorReporter,
+        IOptions<FredScraperOptions> scraperOptions = null
+    )
+    {
+        _scopeFactory = scopeFactory;
+        _httpFactory = httpFactory;
+        _logger = logger;
+        _errorReporter = errorReporter;
+        _historyStart = scraperOptions?.Value.HistoryStart is { } historyStart
+            ? DateOnly.FromDateTime(historyStart)
+            : null;
+    }
+
+    // A failed or refused list read fails the cycle, so the worker retries it and reports a lasting outage once.
+    public async Task Import(CancellationToken cancellationToken)
+    {
+        var client = _httpFactory.CreateClient(ClientName);
+        var listed = EcbExchangeRateSources.ParseList(
+            await Get(client, EcbExchangeRateSources.ListAddress(), cancellationToken)
+        );
+        var unread = await StoreList(listed, cancellationToken);
+
+        foreach (var series in unread)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                await ImportHistory(client, series, cancellationToken);
+            }
+            catch (HttpRequestException ex)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Failed to fetch the history of ECB rate {SeriesId}, skipping",
+                    series.SeriesId
+                );
+            }
+            // An HttpClient timeout is a TaskCanceledException too; only shutdown may end the cycle,
+            // so a rate that timed out skips itself, not every rate after it.
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogError(ex, "Error importing ECB rate {SeriesId}", series.SeriesId);
+                await _errorReporter.Report(
+                    ErrorSource.FredScraper,
+                    "EcbExchangeRateImport.ImportHistory",
+                    ex,
+                    $"seriesId: {series.SeriesId}"
+                );
+            }
+        }
+
+        await ImportWindow(client, cancellationToken);
+    }
+
+    // Writes each listed rate's description from the ECB's metadata and returns the rates whose history was never read.
+    private async Task<List<FredSeries>> StoreList(
+        IReadOnlyList<EcbListedSeries> listed,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
+        var stored = await seriesRepo
+            .GetAll()
+            .Where(series => series.Source == IndicatorSource.Ecb)
+            .ToDictionaryAsync(series => series.SeriesId, cancellationToken);
+        var newest = listed.Max(series => series.LastObservation);
+        var listedIds = new HashSet<string>();
+        foreach (var rate in listed)
+        {
+            var seriesId = EuroExchangeRates.SeriesId(rate.Currency);
+            listedIds.Add(seriesId);
+            if (!stored.TryGetValue(seriesId, out var series))
+            {
+                series = seriesRepo.Add(new FredSeries { SeriesId = seriesId });
+                stored[seriesId] = series;
+            }
+            series.Title = rate.Title;
+            series.Units = rate.Units;
+            series.Frequency = rate.Frequency;
+            series.Category = FredSeriesCategory.ExchangeRates;
+            series.CountryCode = CountryCode;
+            series.Source = IndicatorSource.Ecb;
+            series.SourceKey = rate.Key;
+            series.SourceUrl =
+                $"https://data.ecb.europa.eu/data/datasets/{EuroExchangeRates.Dataflow}/{rate.Key}";
+            series.SeasonalAdjustment = "NSA";
+            series.Discontinued = rate.LastObservation < newest.AddDays(-DiscontinuedAfterDays);
+        }
+        // A rate the ECB no longer lists at all keeps its history, like one it lists but stopped setting.
+        foreach (var series in stored.Values.Where(series => !listedIds.Contains(series.SeriesId)))
+            series.Discontinued = true;
+        await seriesRepo.SaveChanges();
+        return stored.Values.Where(series => series.ObservationEnd == null).ToList();
+    }
+
+    // Back to the rate's first day, or FredScraper:HistoryStart when that is later.
+    private async Task ImportHistory(
+        HttpClient client,
+        FredSeries series,
+        CancellationToken cancellationToken
+    )
+    {
+        var answer = EcbExchangeRateSources.ParseObservations(
+            await Get(
+                client,
+                EcbExchangeRateSources.ObservationsAddress(series.SourceKey, _historyStart),
+                cancellationToken
+            )
+        );
+        using var scope = _scopeFactory.CreateScope();
+        var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
+        var observationRepo = scope.ServiceProvider.GetRequiredService<FredObservationRepository>();
+        var row = await seriesRepo.Get(series.Id);
+        var (added, revised) = await Store(
+            observationRepo,
+            row,
+            answer.GetValueOrDefault(series.SourceKey) ?? [],
+            cancellationToken
+        );
+        await seriesRepo.SaveChanges();
+        _logger.LogInformation(
+            "ECB rate {SeriesId}: history of {Added} observations stored, {Revised} revised",
+            series.SeriesId,
+            added,
+            revised
+        );
+    }
+
+    // One read of every listed rate from a month before the oldest newest-day among the rates still set.
+    private async Task ImportWindow(HttpClient client, CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
+        var observationRepo = scope.ServiceProvider.GetRequiredService<FredObservationRepository>();
+        var current = await seriesRepo
+            .GetAll()
+            .Where(series =>
+                series.Source == IndicatorSource.Ecb
+                && !series.Discontinued
+                && series.ObservationEnd != null
+            )
+            .ToListAsync(cancellationToken);
+        if (current.Count == 0)
+            return;
+        var from = current.Min(series => series.ObservationEnd!.Value).AddDays(-RevisionWindowDays);
+        var answer = EcbExchangeRateSources.ParseObservations(
+            await Get(
+                client,
+                EcbExchangeRateSources.ObservationsAddress(EuroExchangeRates.ListKey, from),
+                cancellationToken
+            )
+        );
+        int added = 0,
+            revised = 0;
+        foreach (var series in current)
+        {
+            if (!answer.TryGetValue(series.SourceKey, out var points))
+                continue;
+            var (seriesAdded, seriesRevised) = await Store(
+                observationRepo,
+                series,
+                points,
+                cancellationToken
+            );
+            added += seriesAdded;
+            revised += seriesRevised;
+        }
+        await seriesRepo.SaveChanges();
+        _logger.LogInformation(
+            "ECB rates: {Added} observations added, {Revised} revised across {Count} rates from {From}",
+            added,
+            revised,
+            current.Count,
+            from
+        );
+    }
+
+    private static async Task<(int Added, int Revised)> Store(
+        FredObservationRepository observationRepo,
+        FredSeries series,
+        IReadOnlyList<IndicatorPoint> points,
+        CancellationToken cancellationToken
+    )
+    {
+        series.LastUpdated = DateTime.UtcNow;
+        if (points.Count == 0)
+            return (0, 0);
+        var first = points.Min(point => point.Date);
+        var last = points.Max(point => point.Date);
+        var stored = await observationRepo
+            .GetBySeries(series, first, last)
+            .ToDictionaryAsync(observation => observation.Date, cancellationToken);
+        int added = 0,
+            revised = 0;
+        foreach (var point in points)
+        {
+            if (stored.TryGetValue(point.Date, out var observation))
+            {
+                if (observation.Value == point.Value)
+                    continue;
+                observation.Value = point.Value;
+                revised++;
+                continue;
+            }
+            observationRepo.Add(
+                new FredObservation
+                {
+                    FredSeriesId = series.Id,
+                    Date = point.Date,
+                    Value = point.Value,
+                }
+            );
+            added++;
+        }
+        series.ObservationStart =
+            series.ObservationStart == null || first < series.ObservationStart
+                ? first
+                : series.ObservationStart;
+        series.ObservationEnd =
+            series.ObservationEnd == null || last > series.ObservationEnd
+                ? last
+                : series.ObservationEnd;
+        return (added, revised);
+    }
+
+    private static async Task<string> Get(
+        HttpClient client,
+        Uri address,
+        CancellationToken cancellationToken
+    )
+    {
+        using var response = await client.GetAsync(address, cancellationToken);
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync(cancellationToken);
+    }
+}

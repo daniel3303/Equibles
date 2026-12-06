@@ -36,6 +36,11 @@
       Link="TestAssets/Congress/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
+    <Content
+      Include="../Equibles.UnitTests/Fred/Fixtures/ecb-exr-*.json"
+      Link="Fred/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 

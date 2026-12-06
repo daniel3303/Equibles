@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
@@ -42,11 +43,11 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get time series data for a FRED economic indicator. Returns historical observations for indicators like FEDFUNDS (fed funds rate), DFF (the daily effective federal funds rate, EFFR), DFEDTARU and DFEDTARL (the Federal Reserve's FOMC policy rate target range, upper and lower bound), SOFR, IORB (interest rate on reserve balances), CPIAUCSL (CPI inflation), UNRATE (unemployment), GDP, T10Y2Y (yield spread), VIXCLS (VIX), SP500, MORTGAGE30US, M2SL (money supply), and more. Covers the curated set Equibles tracks, not the full FRED catalog, including Canadian series from the Bank of Canada (BOC-V39079 policy rate, CORRA, 2- and 10-year bond yields) and Statistics Canada (STATCAN-V41690973 CPI, CPI-trim and CPI-median, unemployment, employment, real GDP) — use SearchEconomicIndicators to find available series."
+        "Get time series data for a FRED economic indicator. Returns historical observations for indicators like FEDFUNDS (fed funds rate), DFF (the daily effective federal funds rate, EFFR), DFEDTARU and DFEDTARL (the Federal Reserve's FOMC policy rate target range, upper and lower bound), SOFR, IORB (interest rate on reserve balances), CPIAUCSL (CPI inflation), UNRATE (unemployment), GDP, T10Y2Y (yield spread), VIXCLS (VIX), SP500, MORTGAGE30US, M2SL (money supply), and more. Covers the curated set Equibles tracks, not the full FRED catalog, including Canadian series from the Bank of Canada (BOC-V39079 policy rate, CORRA, 2- and 10-year bond yields) Statistics Canada (STATCAN-V41690973 CPI, CPI-trim and CPI-median, unemployment, employment, real GDP), and the European Central Bank's daily euro reference rates (ECB-EXR.D.USD.EUR.SP00.A; units of the currency per euro) — use SearchEconomicIndicators to find available series."
     )]
     public Task<string> GetEconomicIndicator(
         [Description(
-            "FRED series ID or standard indicator name (e.g., FEDFUNDS, fed funds rate, core CPI, jobless claims)"
+            "Series ID or standard indicator name (e.g., FEDFUNDS, BOC-V39079, ECB-EXR.D.PLN.EUR.SP00.A, fed funds rate, core CPI, jobless claims)"
         )]
             string seriesId,
         [Description("Start date in YYYY-MM-DD format (defaults to 1 year before the end date)")]
@@ -195,6 +196,10 @@ public class FredTools
                 if (projectionNote.Length > 0)
                     table += Environment.NewLine + $"_{projectionNote}_" + Environment.NewLine;
 
+                var discontinuedNote = DiscontinuedNote(series);
+                if (discontinuedNote.Length > 0)
+                    table += Environment.NewLine + $"_{discontinuedNote}_" + Environment.NewLine;
+
                 // The kept rows are the NEWEST maxResults of the range (rendered
                 // ascending), so the shared "first N" truncation note would mislabel
                 // them — spell the newest-kept semantics out instead. Without a note a
@@ -222,6 +227,8 @@ public class FredTools
                         notes.Add(baseNote);
                     if (projectionNote.Length > 0)
                         notes.Add(projectionNote);
+                    if (discontinuedNote.Length > 0)
+                        notes.Add(discontinuedNote);
                     var kept = observations.OrderBy(o => o.Date).ToList();
                     McpResultCapture.Record(
                         new EconomicIndicatorCapture(
@@ -250,7 +257,7 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the latest values for key economic indicators across categories: interest rates, yield spreads, inflation, employment, GDP, money supply, sentiment, housing, exchange rates, market indicators, and government debt and deficits. Each row shows a series' latest stored observation with its date, plus the previous observation and the change between them for direction — check the Latest Date column for freshness. Returns a snapshot of current macro conditions for one country: the United States by default, or Canada with country=CA."
+        "Get the latest values for key economic indicators across categories: interest rates, yield spreads, inflation, employment, GDP, money supply, sentiment, housing, exchange rates, market indicators, and government debt and deficits. Each row shows a series' latest stored observation with its date, plus the previous observation and the change between them for direction — check the Latest Date column for freshness. Returns a snapshot of current macro conditions for one country: the United States by default, Canada with country=CA, or the euro area with country=EZ. Series their publisher no longer updates are left out."
     )]
     public Task<string> GetLatestEconomicIndicators(
         [Description(
@@ -258,7 +265,7 @@ public class FredTools
         )]
             string category = null,
         [Description(
-            "Country as an ISO code: US (default) or CA. A snapshot never mixes two countries' series."
+            "Country as an ISO code: US (default), CA, or EZ (euro area). A snapshot never mixes two countries' series."
         )]
             string country = "US"
     )
@@ -315,11 +322,14 @@ public class FredTools
                     seriesQuery = _seriesRepository.GetAll();
                 }
 
-                var allSeries = await seriesQuery
+                var inCountry = await seriesQuery
                     .Where(s => s.CountryCode == countryCode)
                     .OrderBy(s => s.Category)
                     .ThenBy(s => s.SeriesId)
                     .ToListAsync();
+                // A series its publisher stopped updating would read as a current value.
+                var allSeries = inCountry.Where(s => !s.Discontinued).ToList();
+                var leftOut = inCountry.Count - allSeries.Count;
 
                 if (allSeries.Count == 0)
                     return "No economic indicator series found in the database.";
@@ -371,6 +381,13 @@ public class FredTools
                     );
                 }
 
+                if (leftOut > 0)
+                    result
+                        .AppendLine()
+                        .AppendLine(
+                            $"_{leftOut} series their publisher no longer updates are left out; GetEconomicIndicator reads their history._"
+                        );
+
                 return result.ToString();
             },
             "GetLatestEconomicIndicators",
@@ -384,7 +401,7 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Search the curated set of US macro series from FRED and Canadian series from FRED, the Bank of Canada and Statistics Canada that Equibles tracks (rates, inflation, employment, GDP, housing, market indicators) — not the full FRED catalog. Search first requires every punctuation-independent query word anywhere across the series ID, title, or category, then broadens to any word only when that strict search has no rows. Standard names such as fed funds rate, jobless claims, payrolls, yield curve, and core CPI are recognized; the tracked interest rates include the effective federal funds rate (EFFR), the Federal Reserve's FOMC target range upper and lower bounds, SOFR and IORB. An empty query lists every tracked series. Results include seasonal adjustment, the latest observation date, and the UTC time Equibles last synced the series."
+        "Search the curated set of US macro series from FRED, Canadian series from FRED, the Bank of Canada and Statistics Canada, and the European Central Bank's euro reference rates that Equibles tracks (rates, inflation, employment, GDP, housing, exchange rates, market indicators) — not the full FRED catalog. Search first requires every punctuation-independent query word anywhere across the series ID, title, or category, then broadens to any word only when that strict search has no rows. Standard names such as fed funds rate, jobless claims, payrolls, yield curve, and core CPI are recognized; the tracked interest rates include the effective federal funds rate (EFFR), the Federal Reserve's FOMC target range upper and lower bounds, SOFR and IORB. An empty query lists every tracked series. Results include seasonal adjustment, the latest observation date (marked when the publisher no longer updates the series), and the UTC time Equibles last synced the series."
     )]
     public Task<string> SearchEconomicIndicators(
         [Description(
@@ -417,7 +434,7 @@ public class FredTools
 
                 var table = MarkdownTable.Render(
                     series,
-                    $"No match for '{query}' in the tracked, curated US and Canadian macro set. This result describes only the tracked set, not whether FRED publishes such a series. Try fewer words, a category name, or an empty query to list every tracked series.",
+                    $"No match for '{query}' in the tracked, curated US, Canadian and euro-area macro set. This result describes only the tracked set, not whether FRED publishes such a series. Try fewer words, a category name, or an empty query to list every tracked series.",
                     title,
                     // Seasonal adjustment decides whether two series are even comparable. The
                     // ObservationEnd dates the newest data point; LastUpdated is the separate
@@ -428,7 +445,7 @@ public class FredTools
                     s =>
                         $"| {MarkdownTable.EscapeCell(s.SeriesId, "-")} | {MarkdownTable.EscapeCell(s.Title, "-")} | {MarkdownTable.EscapeCell(s.Category.ToString(), "-")} | {MarkdownTable.EscapeCell(s.Frequency, "-")} | {MarkdownTable.EscapeCell(s.Units, "-")} "
                         + $"| {MarkdownTable.EscapeCell(s.SeasonalAdjustment, "-")} "
-                        + $"| {(s.ObservationEnd == null ? "-" : McpFormat.Invariant(s.ObservationEnd.Value, "yyyy-MM-dd"))} "
+                        + $"| {(s.ObservationEnd == null ? "-" : McpFormat.Invariant(s.ObservationEnd.Value, "yyyy-MM-dd"))}{(s.Discontinued ? " (no longer updated)" : "")} "
                         + $"| {McpFormat.OrDash(s.LastUpdated?.ToUniversalTime(), "O")} |"
                 );
 
@@ -646,11 +663,16 @@ public class FredTools
             ? ""
             : $" | Country: {series.CountryCode} | Source: {SourceName(series.Source)}";
 
-    public static string SourceName(IndicatorSource source) =>
-        source switch
-        {
-            IndicatorSource.BankOfCanada => "Bank of Canada",
-            IndicatorSource.StatisticsCanada => "Statistics Canada",
-            _ => "FRED",
-        };
+    public static string SourceName(IndicatorSource source) => source.NameForHumans();
+
+    // A rate the publisher stopped setting still reads its history, but never as a current value.
+    private static string DiscontinuedNote(FredSeries series) =>
+        series.Discontinued
+            ? $"{SourceName(series.Source)} no longer updates {series.SeriesId}"
+                + (
+                    series.ObservationEnd is { } end
+                        ? $"; its last observation is {McpFormat.Invariant(end, "yyyy-MM-dd")}."
+                        : "."
+                )
+            : "";
 }

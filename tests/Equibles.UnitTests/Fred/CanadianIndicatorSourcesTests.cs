@@ -1,4 +1,5 @@
 using System.Globalization;
+using Equibles.Fred.HostedService;
 using Equibles.Fred.HostedService.Canada;
 
 namespace Equibles.UnitTests.Fred;

@@ -21,6 +21,15 @@ public static class ServiceCollectionExtensions
             }
         );
         services.AddHostedService<Canada.CanadianIndicatorWorker>();
+        services.AddHttpClient(
+            Ecb.EcbExchangeRateImportService.ClientName,
+            client =>
+            {
+                client.Timeout = TimeSpan.FromMinutes(2);
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("Equibles/1.0");
+            }
+        );
+        services.AddHostedService<Ecb.EcbExchangeRateWorker>();
 
         return services;
     }

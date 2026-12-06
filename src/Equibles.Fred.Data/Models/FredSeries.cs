@@ -27,7 +27,7 @@ public class FredSeries
 
     public IndicatorSource Source { get; set; } = IndicatorSource.Fred;
 
-    // The publisher's own id when it is not FRED: a Valet series name or a Statistics Canada vector id.
+    // The publisher's own id when it is not FRED: a Valet series name, a Statistics Canada vector id or an ECB series key.
     [MaxLength(64)]
     public string SourceKey { get; set; }
 
@@ -48,6 +48,10 @@ public class FredSeries
     public DateOnly? ObservationEnd { get; set; }
 
     public DateTime? LastUpdated { get; set; }
+
+    // The publisher no longer extends the series (the ECB suspended or retired the rate): its history stays, ending at
+    // ObservationEnd, and a latest-value reading leaves it out.
+    public bool Discontinued { get; set; }
 
     public Guid? FredReleaseId { get; set; }
     public virtual FredRelease FredRelease { get; set; }

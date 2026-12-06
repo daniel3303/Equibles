@@ -430,6 +430,61 @@ public class FredToolsTests : ParadeDbMcpTestBase
         (await Sut().GetLatestEconomicIndicators(country: "XX")).Should().Contain("country");
     }
 
+    // The euro area reads the ECB's rates; one the ECB stopped setting keeps its history but never reads as current.
+    [Fact]
+    public async Task GetLatestEconomicIndicators_LeavesOutASeriesItsPublisherNoLongerUpdates()
+    {
+        FredSeries EuroRate(string currency, bool discontinued, DateOnly end, decimal value)
+        {
+            var series = new FredSeries
+            {
+                SeriesId = $"ECB-EXR.D.{currency}.EUR.SP00.A",
+                Title = $"{currency} per euro (ECB reference exchange rate)",
+                Category = FredSeriesCategory.ExchangeRates,
+                Frequency = "D",
+                Units = $"{currency} per euro",
+                CountryCode = "EZ",
+                Source = IndicatorSource.Ecb,
+                SourceKey = $"EXR.D.{currency}.EUR.SP00.A",
+                ObservationEnd = end,
+                Discontinued = discontinued,
+            };
+            DbContext.Set<FredSeries>().Add(series);
+            DbContext
+                .Set<FredObservation>()
+                .Add(
+                    new FredObservation
+                    {
+                        FredSeriesId = series.Id,
+                        Date = end,
+                        Value = value,
+                    }
+                );
+            return series;
+        }
+        EuroRate("PLN", false, new DateOnly(2026, 12, 4), 4.449m);
+        EuroRate("RUB", true, new DateOnly(2022, 3, 1), 117.201m);
+        await DbContext.SaveChangesAsync();
+
+        var euroArea = await Sut().GetLatestEconomicIndicators(country: "ez");
+        var history = await Sut()
+            .GetEconomicIndicator("ECB-EXR.D.RUB.EUR.SP00.A", "2022-02-01", "2022-03-31");
+        var search = await Sut().SearchEconomicIndicators("RUB");
+
+        euroArea
+            .Should()
+            .Contain("ECB-EXR.D.PLN.EUR.SP00.A")
+            .And.NotContain("ECB-EXR.D.RUB.EUR.SP00.A")
+            .And.Contain("1 series their publisher no longer updates are left out");
+        history
+            .Should()
+            .Contain("Country: EZ | Source: European Central Bank")
+            .And.Contain(
+                "European Central Bank no longer updates ECB-EXR.D.RUB.EUR.SP00.A; its last observation is 2022-03-01."
+            );
+        search.Should().Contain("2022-03-01 (no longer updated)");
+    }
+
     [Fact]
     public async Task GetLatestEconomicIndicators_EmptyDatabase_ReturnsNoSeriesMessage()
     {
@@ -584,7 +639,7 @@ public class FredToolsTests : ParadeDbMcpTestBase
         result
             .Should()
             .Contain(
-                "No match for 'zzzznonexistent' in the tracked, curated US and Canadian macro set"
+                "No match for 'zzzznonexistent' in the tracked, curated US, Canadian and euro-area macro set"
             );
         result.Should().Contain("zzzznonexistent");
         result
