@@ -149,11 +149,6 @@ public static class FinancialConceptAliases
             G("InterestExpenseNonoperating"),
             G("InterestExpenseOperating"),
             I("FinanceCosts"),
-            // Filers that state interest with the amortisation of debt costs as one line, and IFRS
-            // filers whose total interest line is InterestExpense. InterestExpenseDebt stays out: a
-            // bank tags it beside its total as the borrowings part.
-            G("InterestAndDebtExpense"),
-            I("InterestExpense"),
         ],
         // Banks report the income statement's gross interest-income line under the
         // operating tag while ALSO tagging the narrow investment-interest sub-item
@@ -195,20 +190,8 @@ public static class FinancialConceptAliases
             G("ComprehensiveIncomeNetOfTax"),
             G("ComprehensiveIncomeNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"),
         ],
-        // Filers with no dilutive securities state one combined figure; it fills both series where
-        // the split-out tag is absent, like the combined weighted share count below.
-        ["eps-basic"] =
-        [
-            G("EarningsPerShareBasic"),
-            I("BasicEarningsLossPerShare"),
-            G("EarningsPerShareBasicAndDiluted"),
-        ],
-        ["eps-diluted"] =
-        [
-            G("EarningsPerShareDiluted"),
-            I("DilutedEarningsLossPerShare"),
-            G("EarningsPerShareBasicAndDiluted"),
-        ],
+        ["eps-basic"] = [G("EarningsPerShareBasic"), I("BasicEarningsLossPerShare")],
+        ["eps-diluted"] = [G("EarningsPerShareDiluted"), I("DilutedEarningsLossPerShare")],
         // A registered fund's headline per-share figure; its shareholder reports tag no EPS.
         ["nav-per-share"] = [G("NetAssetValuePerShare")],
         ["weighted-average-shares-basic"] =
@@ -237,21 +220,8 @@ public static class FinancialConceptAliases
             // inclusive total; it fills periods the pure tag lacks.
             G("CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"),
             I("CashAndCashEquivalents"),
-            // A filer whose whole cash line is currency on hand, and one carrying a disposal group that
-            // tags only the total including it.
-            G("Cash"),
-            G(
-                "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalentsIncludingDisposalGroupAndDiscontinuedOperations"
-            ),
         ],
-        // The current available-for-sale and held-to-maturity lines stay out: an insurer or a bank tags its
-        // whole investment portfolio with them on a sheet with no current-assets total.
-        ["short-term-investments"] =
-        [
-            G("ShortTermInvestments"),
-            G("MarketableSecuritiesCurrent"),
-            G("DebtSecuritiesCurrent"),
-        ],
+        ["short-term-investments"] = [G("ShortTermInvestments"), G("MarketableSecuritiesCurrent")],
         // IFRS filers may report the current investment balance as three additive
         // measurement-category siblings. Keep them separate here; consumers must sum an exact
         // same-statement column and must never treat these aliases as alternatives.
@@ -270,7 +240,6 @@ public static class FinancialConceptAliases
             G("ReceivablesNetCurrent"),
             I("CurrentTradeReceivables"),
             I("TradeAndOtherCurrentReceivables"),
-            G("AccountsAndOtherReceivablesNetCurrent"),
         ],
         ["inventory"] = [G("InventoryNet"), I("Inventories")],
         ["current-assets"] = [G("AssetsCurrent"), I("CurrentAssets")],
@@ -291,12 +260,11 @@ public static class FinancialConceptAliases
         ],
         ["long-term-investments"] = [G("LongTermInvestments"), G("MarketableSecuritiesNoncurrent")],
         ["total-assets"] = [G("Assets"), I("Assets")],
-        // IFRS trade payables ahead of the trade-and-other line, which includes them.
+        // The IFRS trade payables ahead of the trade-and-other line that includes them, as for receivables.
         ["accounts-payable"] =
         [
             G("AccountsPayableCurrent"),
             G("AccountsPayableTradeCurrent"),
-            G("AccountsPayableCurrentAndNoncurrent"),
             I("TradeAndOtherCurrentPayablesToTradeSuppliers"),
             I("TradeAndOtherCurrentPayables"),
         ],
@@ -318,10 +286,6 @@ public static class FinancialConceptAliases
             I("CurrentBorrowings"),
             I("CurrentPortionOfLongtermBorrowings"),
             I("ShorttermBorrowings"),
-            // The current portion including finance leases, like LongTermDebtCurrent. Instrument lines (notes,
-            // convertibles, credit lines) stay out: a filer tagging them side by side states no one figure for
-            // the whole, and any one of them would understate it.
-            G("LongTermDebtAndCapitalLeaseObligationsCurrent"),
         ],
         ["current-liabilities"] = [G("LiabilitiesCurrent"), I("CurrentLiabilities")],
         // LongTermDebt (the total including the current portion) last: it only
@@ -332,8 +296,6 @@ public static class FinancialConceptAliases
             G("LongTermDebt"),
             I("LongtermBorrowings"),
             I("NoncurrentPortionOfNoncurrentLoansReceived"),
-            // The noncurrent total including finance leases; instrument lines stay out, as for short-term-debt.
-            G("LongTermDebtAndCapitalLeaseObligations"),
         ],
         ["operating-lease-liabilities"] =
         [
@@ -351,11 +313,7 @@ public static class FinancialConceptAliases
             G("CommonStockValue"),
             G("CommonStocksIncludingAdditionalPaidInCapital"),
         ],
-        ["additional-paid-in-capital"] =
-        [
-            G("AdditionalPaidInCapital"),
-            G("AdditionalPaidInCapitalCommonStock"),
-        ],
+        ["additional-paid-in-capital"] = [G("AdditionalPaidInCapital")],
         ["retained-earnings"] = [G("RetainedEarningsAccumulatedDeficit"), I("RetainedEarnings")],
         ["accumulated-oci"] = [G("AccumulatedOtherComprehensiveIncomeLossNetOfTax")],
         ["treasury-stock"] = [G("TreasuryStockValue"), G("TreasuryStockCommonValue")],
@@ -403,7 +361,6 @@ public static class FinancialConceptAliases
                 "ExpenseFromSharebasedPaymentTransactionsInWhichGoodsOrServicesReceivedDidNotQualifyForRecognitionAsAssets"
             ),
             I("AdjustmentsForSharebasedPayments"),
-            I("ExpenseFromSharebasedPaymentTransactionsWithEmployees"),
         ],
         ["deferred-income-taxes"] =
         [
@@ -445,21 +402,12 @@ public static class FinancialConceptAliases
             G("PaymentsOfDividendsCommonStock"),
             I("DividendsPaidClassifiedAsFinancingActivities"),
             I("DividendsPaid"),
-            G("PaymentsOfOrdinaryDividends"),
-            I("DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities"),
-            I("DividendsPaidOrdinaryShares"),
         ],
         ["debt-issued"] =
         [
             G("ProceedsFromIssuanceOfLongTermDebt"),
             I("ProceedsFromCurrentBorrowings"),
             I("ProceedsFromNoncurrentBorrowings"),
-            // Totals only; senior, secured, unsecured and convertible proceeds are parts a filer often
-            // states side by side, so any one of them understates the whole.
-            G("ProceedsFromIssuanceOfDebt"),
-            G("ProceedsFromDebtNetOfIssuanceCosts"),
-            G("ProceedsFromIssuanceOfLongTermDebtAndCapitalSecuritiesNet"),
-            I("ProceedsFromBorrowingsClassifiedAsFinancingActivities"),
         ],
         ["debt-repaid"] =
         [
@@ -467,10 +415,6 @@ public static class FinancialConceptAliases
             G("RepaymentsOfDebt"),
             I("RepaymentsOfNoncurrentBorrowings"),
             I("RepaymentsOfBondsNotesAndDebentures"),
-            // Totals only, as for debt-issued.
-            G("RepaymentsOfDebtAndCapitalLeaseObligations"),
-            G("RepaymentsOfLongTermDebtAndCapitalSecurities"),
-            I("RepaymentsOfBorrowingsClassifiedAsFinancingActivities"),
         ],
         ["stock-issued"] = [G("ProceedsFromIssuanceOfCommonStock"), I("ProceedsFromIssuingShares")],
         ["financing-cash-flow"] =

@@ -71,12 +71,7 @@ public class FinancialConceptAliasesIfrsTests
         var ifrs = refs.Where(reference => reference.Taxonomy == FactTaxonomy.IfrsFull).ToList();
         ifrs.Select(reference => reference.Tag)
             .Should()
-            .Equal(
-                "DividendsPaidClassifiedAsFinancingActivities",
-                "DividendsPaid",
-                "DividendsPaidToEquityHoldersOfParentClassifiedAsFinancingActivities",
-                "DividendsPaidOrdinaryShares"
-            );
+            .Equal("DividendsPaidClassifiedAsFinancingActivities", "DividendsPaid");
     }
 
     [Fact]
