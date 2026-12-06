@@ -214,14 +214,12 @@ public class EcbExchangeRateImportService : IImporter
         );
         int added = 0,
             revised = 0;
-        foreach (var series in current)
+        foreach (var series in current.Where(series => answer.ContainsKey(series.SourceKey)))
         {
-            if (!answer.TryGetValue(series.SourceKey, out var points))
-                continue;
             var (seriesAdded, seriesRevised) = await Store(
                 observationRepo,
                 series,
-                points,
+                answer[series.SourceKey],
                 cancellationToken
             );
             added += seriesAdded;

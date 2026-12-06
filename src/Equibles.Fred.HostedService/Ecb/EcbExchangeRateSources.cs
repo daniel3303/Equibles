@@ -124,8 +124,11 @@ public static class EcbExchangeRateSources
         var dimensions =
             structure["dimensions"]?["series"] as JArray
             ?? throw new InvalidDataException("The ECB answered no series dimensions.");
-        var time = structure["dimensions"]?["observation"]?.FirstOrDefault();
-        if ((string)time?["id"] != "TIME_PERIOD" || time["values"] is not JArray periods)
+        if (
+            structure["dimensions"]?["observation"]?.FirstOrDefault() is not JObject time
+            || (string)time["id"] != "TIME_PERIOD"
+            || time["values"] is not JArray periods
+        )
             throw new InvalidDataException("The ECB answered observations without their dates.");
         var attributes = structure["attributes"]?["series"] as JArray ?? [];
         if (root["dataSets"]?.FirstOrDefault()?["series"] is not JObject series)
