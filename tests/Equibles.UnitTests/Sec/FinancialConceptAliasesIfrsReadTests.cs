@@ -38,29 +38,6 @@ public class FinancialConceptAliasesIfrsReadTests
             .Be(4_061_344_000m);
     }
 
-    [Fact]
-    public void TryResolve_IfrsTradePayablesBesideTradeAndOtherPayables_ReadsTradePayablesNotTheTotal()
-    {
-        // A 40-F balance sheet stating trade payables inside the larger trade-and-other line, which
-        // also holds accruals and so is not accounts payable.
-        const string accession = "0001628280-26-022512";
-        var filed = new DateOnly(2026, 4, 1);
-        var date = new DateOnly(2024, 12, 31);
-        Fact[] facts =
-        [
-            new(
-                I("TradeAndOtherCurrentPayables"),
-                Row(247_708_000m, "USD", date, date, 2024, DocumentType.FortyF, accession, filed)
-            ),
-            new(
-                I("TradeAndOtherCurrentPayablesToTradeSuppliers"),
-                Row(132_266_000m, "USD", date, date, 2024, DocumentType.FortyF, accession, filed)
-            ),
-        ];
-
-        ReadBalance("accounts-payable", facts, date).Should().Be(132_266_000m);
-    }
-
     private sealed record Fact(FinancialConceptAliases.ConceptRef Concept, FinancialFact Row);
 
     private static FinancialConceptAliases.ConceptRef I(string tag) =>

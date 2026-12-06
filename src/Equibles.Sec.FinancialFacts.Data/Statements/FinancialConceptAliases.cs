@@ -260,14 +260,7 @@ public static class FinancialConceptAliases
         ],
         ["long-term-investments"] = [G("LongTermInvestments"), G("MarketableSecuritiesNoncurrent")],
         ["total-assets"] = [G("Assets"), I("Assets")],
-        // IFRS trade payables only: the trade-and-other line adds accruals, payroll and interest payable,
-        // and exceeds trade payables in nine of ten filings that state both.
-        ["accounts-payable"] =
-        [
-            G("AccountsPayableCurrent"),
-            G("AccountsPayableTradeCurrent"),
-            I("TradeAndOtherCurrentPayablesToTradeSuppliers"),
-        ],
+        ["accounts-payable"] = [G("AccountsPayableCurrent"), G("AccountsPayableTradeCurrent")],
         ["accrued-liabilities"] = [G("AccruedLiabilitiesCurrent")],
         ["deferred-revenue"] =
         [
