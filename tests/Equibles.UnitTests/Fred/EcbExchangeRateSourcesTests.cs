@@ -81,15 +81,20 @@ public class EcbExchangeRateSourcesTests
         }
     }
 
+    // 1999-12-31 was a TARGET holiday: the ECB states the day without a rate.
     [Fact]
-    public void ADayWithoutARateIsLeftOut()
+    public void ADayWithoutARateIsKeptWithoutAValue()
     {
         var zloty = EcbExchangeRateSources.ParseObservations(Fixture("ecb-exr-pln-1999-12.json"))[
             "EXR.D.PLN.EUR.SP00.A"
         ];
 
-        zloty.Should().HaveCount(9);
-        zloty.Should().NotContain(point => point.Date == new DateOnly(1999, 12, 31));
+        zloty.Should().HaveCount(10);
+        zloty
+            .Should()
+            .ContainSingle(point => point.Value == null)
+            .Which.Date.Should()
+            .Be(new DateOnly(1999, 12, 31));
         zloty[^1].Should().Be(new IndicatorPoint(new DateOnly(2000, 1, 7), 4.1897m));
     }
 

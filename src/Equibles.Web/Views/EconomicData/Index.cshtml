@@ -63,13 +63,13 @@
                                             } else {
                                                 <span class="text-base-content/30">&mdash;</span>
                                             }
+                                            @if (series.Discontinued) {
+                                                <div class="mt-1"><span class="badge badge-ghost badge-sm whitespace-nowrap font-normal">No longer updated</span></div>
+                                            }
                                         </td>
                                         <td class="text-right text-sm text-base-content/60 hidden sm:table-cell">
                                             @if (series.LatestDate.HasValue) {
                                                 @series.LatestDate.Value.ToString("yyyy-MM-dd")
-                                            }
-                                            @if (series.Discontinued) {
-                                                <span class="badge badge-ghost badge-sm ml-1">No longer updated</span>
                                             }
                                         </td>
                                         <td class="text-base-content/30">

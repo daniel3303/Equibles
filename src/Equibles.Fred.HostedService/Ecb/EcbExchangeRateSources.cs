@@ -76,19 +76,13 @@ public static class EcbExchangeRateSources
     }
 
     // The ECB answers an empty body when the window holds no observation for the key; a day it did not set a rate
-    // (a TARGET holiday) is stated without a value and left out.
+    // (a TARGET holiday) is kept without a value, so a rate stored for that day can be cleared.
     public static IReadOnlyDictionary<string, IReadOnlyList<IndicatorPoint>> ParseObservations(
         string json
     ) =>
         string.IsNullOrWhiteSpace(json)
             ? new Dictionary<string, IReadOnlyList<IndicatorPoint>>()
-            : Read(json)
-                .ToDictionary(
-                    series => series.Key,
-                    series =>
-                        (IReadOnlyList<IndicatorPoint>)
-                            series.Points.Where(point => point.Value != null).ToList()
-                );
+            : Read(json).ToDictionary(series => series.Key, series => series.Points);
 
     // "ECB reference exchange rate, Polish zloty/Euro, 2.15 pm (C.E.T.)": the ECB's own words for what the rate is,
     // which tell its reference rates from the indicative rates it once published.

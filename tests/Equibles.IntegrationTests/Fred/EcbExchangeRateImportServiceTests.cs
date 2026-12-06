@@ -27,6 +27,7 @@ public class EcbExchangeRateImportServiceTests : IDisposable
     private readonly EcbExchangeRateImportService _sut;
     private readonly List<Uri> _requested = [];
     private string _list = Fixture("ecb-exr-list-2026-12-06.json");
+    private string _window = Fixture("ecb-exr-window-2026-11-23.json");
 
     public EcbExchangeRateImportServiceTests()
     {
@@ -65,7 +66,7 @@ public class EcbExchangeRateImportServiceTests : IDisposable
         if (query.Contains("lastNObservations", StringComparison.Ordinal))
             return _list;
         if (query.Contains("/D..EUR.SP00.A", StringComparison.Ordinal))
-            return Fixture("ecb-exr-window-2026-11-23.json");
+            return _window;
         return query.Contains("/D.PLN.EUR.SP00.A", StringComparison.Ordinal)
             ? Fixture("ecb-exr-pln-1999-12.json")
             : "";
@@ -196,6 +197,73 @@ public class EcbExchangeRateImportServiceTests : IDisposable
         retired.Discontinued.Should().BeTrue();
         (await _observationRepo.GetBySeries(retired).CountAsync(cancellationToken)).Should().Be(1);
     }
+
+    // The rouble's stored history stops a month before the last rate the ECB lists for it, and the window reads only
+    // the rates still set, so the rouble's last days are read on their own; the lev's history is complete.
+    [Fact]
+    public async Task Import_CatchesUpTheLastDaysOfARateTheEcbStoppedSetting()
+    {
+        var cancellationToken = CancellationToken.None;
+        _dbContext
+            .Set<FredSeries>()
+            .AddRange(
+                StoredRate("RUB", new DateOnly(2022, 2, 1)),
+                StoredRate("BGN", new DateOnly(2025, 12, 31))
+            );
+        await _dbContext.SaveChangesAsync(cancellationToken);
+
+        await _sut.Import(cancellationToken);
+
+        _requested
+            .Should()
+            .ContainSingle(uri =>
+                uri.AbsolutePath.EndsWith("/D.RUB.EUR.SP00.A", StringComparison.Ordinal)
+            )
+            .Which.Query.Should()
+            .Contain("startPeriod=2022-01-01");
+        _requested
+            .Should()
+            .NotContain(uri =>
+                uri.AbsolutePath.EndsWith("/D.BGN.EUR.SP00.A", StringComparison.Ordinal)
+            );
+    }
+
+    // 1999-12-31 was a TARGET holiday: a rate stored for it is cleared when the ECB states the day without one.
+    [Fact]
+    public async Task Import_ClearsARateStoredForADayTheEcbSetNone()
+    {
+        var cancellationToken = CancellationToken.None;
+        var zloty = StoredRate("PLN", new DateOnly(2000, 1, 7));
+        zloty.Discontinued = false;
+        _dbContext.Set<FredSeries>().Add(zloty);
+        var holiday = new FredObservation
+        {
+            FredSeriesId = zloty.Id,
+            Date = new DateOnly(1999, 12, 31),
+            Value = 4.17m,
+        };
+        _dbContext.Set<FredObservation>().Add(holiday);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        _window = Fixture("ecb-exr-pln-1999-12.json");
+
+        await _sut.Import(cancellationToken);
+
+        holiday.Value.Should().BeNull();
+        (await _observationRepo.GetBySeries(zloty).CountAsync(cancellationToken)).Should().Be(10);
+        zloty.ObservationEnd.Should().Be(new DateOnly(2000, 1, 7));
+    }
+
+    private static FredSeries StoredRate(string currency, DateOnly observationEnd) =>
+        new()
+        {
+            SeriesId = EuroExchangeRates.SeriesId(currency),
+            Title = $"{currency} per euro",
+            Source = IndicatorSource.Ecb,
+            SourceKey = $"EXR.D.{currency}.EUR.SP00.A",
+            CountryCode = "EZ",
+            Discontinued = true,
+            ObservationEnd = observationEnd,
+        };
 
     // A list read that is not the ECB's answer fails the cycle and stores nothing, so the worker retries it.
     [Fact]
