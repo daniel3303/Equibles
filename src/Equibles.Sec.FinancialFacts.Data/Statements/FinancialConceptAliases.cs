@@ -109,7 +109,11 @@ public static class FinancialConceptAliases
             G("ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"),
             I("ResearchAndDevelopmentExpense"),
         ],
-        ["selling-general-and-administrative"] = [G("SellingGeneralAndAdministrativeExpense")],
+        ["selling-general-and-administrative"] =
+        [
+            G("SellingGeneralAndAdministrativeExpense"),
+            I("SellingGeneralAndAdministrativeExpense"),
+        ],
         ["selling-and-marketing"] =
         [
             G("SellingAndMarketingExpense"),
@@ -197,6 +201,7 @@ public static class FinancialConceptAliases
             // securities) report only the combined tag; it fills the basic series
             // where the split-out basic tag is absent.
             G("WeightedAverageNumberOfShareOutstandingBasicAndDiluted"),
+            I("WeightedAverageShares"),
         ],
         ["weighted-average-shares-diluted"] =
         [
@@ -204,6 +209,7 @@ public static class FinancialConceptAliases
             // The same combined tag fills the diluted series for those filers, so
             // the basic-and-diluted vintage never lists as its own picker entry.
             G("WeightedAverageNumberOfShareOutstandingBasicAndDiluted"),
+            I("AdjustedWeightedAverageShares"),
         ],
 
         // ── Balance sheet ───────────────────────────────────────────────────
@@ -260,6 +266,7 @@ public static class FinancialConceptAliases
         [
             G("ContractWithCustomerLiabilityCurrent"),
             G("DeferredRevenueCurrent"),
+            I("CurrentContractLiabilities"),
         ],
         ["short-term-debt"] =
         [
