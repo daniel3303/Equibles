@@ -21,7 +21,9 @@ public class FinancialConceptAliasesShareCountMergeTests
             .BeTrue();
 
         refs[0].Tag.Should().Be("WeightedAverageNumberOfSharesOutstandingBasic");
-        refs[^1].Tag.Should().Be("WeightedAverageNumberOfShareOutstandingBasicAndDiluted");
+        refs.Last(r => r.Taxonomy == FactTaxonomy.UsGaap)
+            .Tag.Should()
+            .Be("WeightedAverageNumberOfShareOutstandingBasicAndDiluted");
     }
 
     [Fact]
@@ -33,7 +35,9 @@ public class FinancialConceptAliasesShareCountMergeTests
             .BeTrue();
 
         refs[0].Tag.Should().Be("WeightedAverageNumberOfDilutedSharesOutstanding");
-        refs[^1].Tag.Should().Be("WeightedAverageNumberOfShareOutstandingBasicAndDiluted");
+        refs.Last(r => r.Taxonomy == FactTaxonomy.UsGaap)
+            .Tag.Should()
+            .Be("WeightedAverageNumberOfShareOutstandingBasicAndDiluted");
     }
 
     [Fact]
