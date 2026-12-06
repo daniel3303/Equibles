@@ -304,6 +304,43 @@ public class EcbExchangeRateImportServiceTests : IDisposable
             );
     }
 
+    // The ECB lists the lev's newest day without a rate, the day it withdrew; the stored lev ends the day before, so
+    // there is no day left to fetch and no read of the lev each cycle.
+    [Fact]
+    public async Task Import_NeverChasesARateTheEcbListsWithoutAValue()
+    {
+        var cancellationToken = CancellationToken.None;
+        var lev = StoredRate("BGN", new DateOnly(2025, 12, 30));
+        _dbContext.Set<FredSeries>().Add(lev);
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        _list = """
+            {"dataSets":[{"series":{
+               "0:0:0:0:0":{"attributes":[0,0],"observations":{"1":[4.449]}},
+               "0:1:0:0:0":{"attributes":[1,0],"observations":{"0":[null]}}}}],
+             "structure":{
+               "dimensions":{
+                 "series":[{"id":"FREQ","values":[{"id":"D","name":"Daily"}]},
+                   {"id":"CURRENCY","values":[{"id":"PLN","name":"Polish zloty"},{"id":"BGN","name":"Bulgarian lev"}]},
+                   {"id":"CURRENCY_DENOM","values":[{"id":"EUR","name":"Euro"}]},
+                   {"id":"EXR_TYPE","values":[{"id":"SP00","name":"Spot"}]},
+                   {"id":"EXR_SUFFIX","values":[{"id":"A","name":"Average"}]}],
+                 "observation":[{"id":"TIME_PERIOD","values":[{"id":"2025-12-31"},{"id":"2026-12-04"}]}]},
+               "attributes":{"series":[
+                 {"id":"UNIT","values":[{"id":"PLN","name":"Polish zloty"},{"id":"BGN","name":"Bulgarian lev"}]},
+                 {"id":"UNIT_MULT","values":[{"id":"0"}]}]}}}
+            """;
+
+        await _sut.Import(cancellationToken);
+
+        lev.Discontinued.Should().BeTrue();
+        lev.ObservationEnd.Should().Be(new DateOnly(2025, 12, 30));
+        _requested
+            .Should()
+            .NotContain(uri =>
+                uri.AbsolutePath.EndsWith("/D.BGN.EUR.SP00.A", StringComparison.Ordinal)
+            );
+    }
+
     private static FredSeries StoredRate(string currency, DateOnly observationEnd) =>
         new()
         {
