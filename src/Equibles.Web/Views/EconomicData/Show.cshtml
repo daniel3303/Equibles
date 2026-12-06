@@ -49,6 +49,11 @@
                         <a href="@Model.SourceUrl" target="_blank" rel="noopener"
                            class="text-sm link link-primary">View on @Model.SourceName</a>
                     </div>
+                    @if (Model.Discontinued) {
+                        <div class="col-span-2">
+                            <span class="badge badge-ghost badge-sm">No longer updated by @Model.SourceName</span>
+                        </div>
+                    }
                 </div>
             </div>
         </div>

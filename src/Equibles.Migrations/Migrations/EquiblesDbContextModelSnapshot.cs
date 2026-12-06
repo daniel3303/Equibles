@@ -2737,6 +2737,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime>("CreationTime")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<bool>("Discontinued")
+                        .HasColumnType("boolean");
+
                     b.Property<Guid?>("FredReleaseId")
                         .HasColumnType("uuid");
 

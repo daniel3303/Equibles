@@ -56,6 +56,7 @@ public class EconomicDataController : BaseController
                             Frequency = ExpandFrequency(s.Frequency),
                             LatestValue = latest?.Value,
                             LatestDate = latest?.Date,
+                            Discontinued = s.Discontinued,
                         };
                     })
                     .ToList(),
@@ -93,12 +94,8 @@ public class EconomicDataController : BaseController
             Frequency = ExpandFrequency(series.Frequency),
             Units = series.Units,
             SeasonalAdjustment = series.SeasonalAdjustment,
-            SourceName = series.Source switch
-            {
-                IndicatorSource.BankOfCanada => "Bank of Canada",
-                IndicatorSource.StatisticsCanada => "Statistics Canada",
-                _ => "FRED",
-            },
+            SourceName = series.Source.NameForHumans(),
+            Discontinued = series.Discontinued,
             SourceUrl = series.SourceUrl ?? $"https://fred.stlouisfed.org/series/{series.SeriesId}",
             Observations = observations,
         };
