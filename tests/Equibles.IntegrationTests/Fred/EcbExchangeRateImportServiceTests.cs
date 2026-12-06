@@ -380,6 +380,56 @@ public class EcbExchangeRateImportServiceTests : IDisposable
             );
     }
 
+    // The lev's last stored day, 2025-12-31, was stated without a rate and its last rate is 2025-12-29; the ECB then
+    // states a rate for 2025-12-31 inside the window the zloty still needs, so the lev takes it.
+    [Fact]
+    public async Task Import_AStoppedRateTakesARateForADayStoredWithoutOne()
+    {
+        var cancellationToken = CancellationToken.None;
+        var zloty = StoredRate("PLN", new DateOnly(2026, 1, 30));
+        zloty.Discontinued = false;
+        var lev = StoredRate("BGN", new DateOnly(2025, 12, 29));
+        lev.ObservationStart = new DateOnly(2025, 12, 29);
+        _dbContext.Set<FredSeries>().AddRange(zloty, lev);
+        var lastDay = new FredObservation
+        {
+            FredSeriesId = lev.Id,
+            Date = new DateOnly(2025, 12, 31),
+        };
+        _dbContext
+            .Set<FredObservation>()
+            .AddRange(
+                new FredObservation
+                {
+                    FredSeriesId = lev.Id,
+                    Date = new DateOnly(2025, 12, 29),
+                    Value = 1.9558m,
+                },
+                lastDay
+            );
+        await _dbContext.SaveChangesAsync(cancellationToken);
+        _window = """
+            {"dataSets":[{"series":{"0:0:0:0:0":{"observations":{"0":[1.9558]}}}}],
+             "structure":{"dimensions":{
+               "series":[{"id":"FREQ","values":[{"id":"D"}]},{"id":"CURRENCY","values":[{"id":"BGN"}]},
+                 {"id":"CURRENCY_DENOM","values":[{"id":"EUR"}]},{"id":"EXR_TYPE","values":[{"id":"SP00"}]},
+                 {"id":"EXR_SUFFIX","values":[{"id":"A"}]}],
+               "observation":[{"id":"TIME_PERIOD","values":[{"id":"2025-12-31"}]}]}}}
+            """;
+
+        await _sut.Import(cancellationToken);
+
+        lastDay.Value.Should().Be(1.9558m);
+        lev.ObservationEnd.Should().Be(new DateOnly(2025, 12, 31));
+        _requested
+            .Should()
+            .ContainSingle(uri =>
+                uri.Query.Contains("startPeriod=2025-12-30", StringComparison.Ordinal)
+            )
+            .Which.AbsolutePath.Should()
+            .EndWith("/D..EUR.SP00.A");
+    }
+
     private static FredSeries StoredRate(string currency, DateOnly observationEnd) =>
         new()
         {

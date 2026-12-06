@@ -102,17 +102,11 @@ public class EcbExchangeRateImportService : IImporter
             .GetAll()
             .Where(series => series.Source == IndicatorSource.Ecb)
             .ToDictionaryAsync(series => series.SeriesId, cancellationToken);
-        var storedIds = stored.Values.Select(series => series.Id).ToList();
-        var lastStoredDays = await observationRepo
-            .GetAll()
-            .Where(observation => storedIds.Contains(observation.FredSeriesId))
-            .GroupBy(observation => observation.FredSeriesId)
-            .Select(days => new
-            {
-                SeriesId = days.Key,
-                Last = days.Max(observation => observation.Date),
-            })
-            .ToDictionaryAsync(day => day.SeriesId, day => day.Last, cancellationToken);
+        var lastStoredDays = await LastStoredDays(
+            observationRepo,
+            stored.Values,
+            cancellationToken
+        );
         var newest = listed.Max(series => series.LastObservation);
         var listedIds = new HashSet<string>();
         var reads = new List<(FredSeries Series, DateOnly? From)>();
@@ -202,10 +196,14 @@ public class EcbExchangeRateImportService : IImporter
         var from = stillSet
             .Min(series => series.ObservationEnd!.Value)
             .AddDays(-RevisionWindowDays);
-        // A rate stopped within the window still takes a correction to its last days, which no catch-up read sees
-        // while its stored end is the ECB's.
+        // A rate stopped within the window still takes a correction to its last days, a day stored without a rate
+        // included, which no catch-up read sees once that day is stored.
+        var lastStoredDays = await LastStoredDays(observationRepo, stored, cancellationToken);
         var current = stored
-            .Where(series => !series.Discontinued || series.ObservationEnd >= from)
+            .Where(series =>
+                !series.Discontinued
+                || lastStoredDays.GetValueOrDefault(series.Id, series.ObservationEnd!.Value) >= from
+            )
             .ToList();
         var answer = EcbExchangeRateSources.ParseObservations(
             await Get(
@@ -237,6 +235,26 @@ public class EcbExchangeRateImportService : IImporter
             current.Count,
             from
         );
+    }
+
+    // The last day each series has a row for, with or without a rate.
+    private static Task<Dictionary<Guid, DateOnly>> LastStoredDays(
+        FredObservationRepository observationRepo,
+        IEnumerable<FredSeries> series,
+        CancellationToken cancellationToken
+    )
+    {
+        var ids = series.Select(row => row.Id).ToList();
+        return observationRepo
+            .GetAll()
+            .Where(observation => ids.Contains(observation.FredSeriesId))
+            .GroupBy(observation => observation.FredSeriesId)
+            .Select(days => new
+            {
+                SeriesId = days.Key,
+                Last = days.Max(observation => observation.Date),
+            })
+            .ToDictionaryAsync(day => day.SeriesId, day => day.Last, cancellationToken);
     }
 
     // Applies the points and the series' first and last days with a rate in the caller's one save, so a stop between
