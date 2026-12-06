@@ -138,14 +138,9 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         if (issuerIds.Count == 0)
             return;
         await issuers.LockIssuersForNoKeyUpdate(issuerIds, token);
-        foreach (var issuer in await issuers.GetByIds(issuerIds).ToListAsync(token))
-            if (
-                EquityPresentationRule.Replacement(
-                    issuer,
-                    input.ExtendedSessionMarketIdentifierCodes
-                ) is
-                { } replacement
-            )
-                issuer.Presentation.Listing = replacement;
+        EquityPresentationRule.Apply(
+            await issuers.GetByIds(issuerIds).ToListAsync(token),
+            input.ExtendedSessionMarketIdentifierCodes
+        );
     }
 }

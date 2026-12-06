@@ -35,19 +35,12 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
                 "Presentation reconciliation requires an independent relational transaction."
             );
         await issuers.LockIssuersForNoKeyUpdate(nominated, token);
-        var moves = (await issuers.GetByIds(nominated).ToListAsync(token))
-            .Select(issuer =>
-                (
-                    Issuer: issuer,
-                    Line: EquityPresentationRule.Replacement(issuer, extendedSessionCodes)
-                )
-            )
-            .Where(move => move.Line != null)
-            .ToList();
-        foreach (var (issuer, line) in moves)
-            issuer.Presentation.Listing = line;
+        var moved = EquityPresentationRule.Apply(
+            await issuers.GetByIds(nominated).ToListAsync(token),
+            extendedSessionCodes
+        );
         await issuers.SaveChanges();
         await transaction.CommitAsync(token);
-        return moves.Count;
+        return moved;
     }
 }

@@ -33,6 +33,21 @@ public static class EquityPresentationRule
                 IdentityState: EquityIdentityState.Verified
             };
 
+    /// <summary>Moves each company the rule gives a replacement line, and returns how many moved.</summary>
+    public static int Apply(
+        IEnumerable<EquityIssuer> issuers,
+        IReadOnlyCollection<string> extendedSessionCodes
+    )
+    {
+        var moves = issuers
+            .Select(issuer => (Issuer: issuer, Line: Replacement(issuer, extendedSessionCodes)))
+            .Where(move => move.Line != null)
+            .ToList();
+        foreach (var (issuer, line) in moves)
+            issuer.Presentation.Listing = line;
+        return moves.Count;
+    }
+
     /// <summary>
     /// The listing that replaces the issuer's presented one, or null to keep it. Among several, the presented line's
     /// own share wins, then a line on its ISIN's home market, then the earliest admitted, then MIC and ticker: the
