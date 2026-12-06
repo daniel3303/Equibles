@@ -88,7 +88,8 @@ public class EcbExchangeRateImportService : IImporter
     }
 
     // Writes each listed rate's description from the ECB's metadata and returns the rates to read on their own: a whole
-    // history when none is stored, and the missing last days of a stopped rate, which the trailing window never reads.
+    // history when none is stored, and the days of a stopped rate after the last one stored, which the trailing window
+    // never reads. A day stated without a rate is stored too, so a stopped rate whose newest day holds none is read once.
     private async Task<List<(FredSeries Series, DateOnly? From)>> StoreList(
         IReadOnlyList<EcbListedSeries> listed,
         CancellationToken cancellationToken
@@ -96,11 +97,23 @@ public class EcbExchangeRateImportService : IImporter
     {
         using var scope = _scopeFactory.CreateScope();
         var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
+        var observationRepo = scope.ServiceProvider.GetRequiredService<FredObservationRepository>();
         var stored = await seriesRepo
             .GetAll()
             .Where(series => series.Source == IndicatorSource.Ecb)
             .ToDictionaryAsync(series => series.SeriesId, cancellationToken);
-        var newest = listed.Max(series => series.LastObservation)!.Value;
+        var storedIds = stored.Values.Select(series => series.Id).ToList();
+        var lastStoredDays = await observationRepo
+            .GetAll()
+            .Where(observation => storedIds.Contains(observation.FredSeriesId))
+            .GroupBy(observation => observation.FredSeriesId)
+            .Select(days => new
+            {
+                SeriesId = days.Key,
+                Last = days.Max(observation => observation.Date),
+            })
+            .ToDictionaryAsync(day => day.SeriesId, day => day.Last, cancellationToken);
+        var newest = listed.Max(series => series.LastObservation);
         var listedIds = new HashSet<string>();
         var reads = new List<(FredSeries Series, DateOnly? From)>();
         foreach (var rate in listed)
@@ -122,14 +135,12 @@ public class EcbExchangeRateImportService : IImporter
             series.SourceUrl =
                 $"https://data.ecb.europa.eu/data/datasets/{EuroExchangeRates.Dataflow}/{rate.Key}";
             series.SeasonalAdjustment = "NSA";
-            var last = rate.LastObservation ?? series.ObservationEnd;
-            series.Discontinued = last == null || last < newest.AddDays(-DiscontinuedAfterDays);
+            series.Discontinued = rate.LastObservation < newest.AddDays(-DiscontinuedAfterDays);
             if (series.ObservationEnd is not { } end)
                 reads.Add((series, null));
             else if (
                 series.Discontinued
-                && rate.LastObservation is { } listedEnd
-                && end < listedEnd
+                && lastStoredDays.GetValueOrDefault(series.Id, end) < rate.LastObservation
             )
                 reads.Add((series, end.AddDays(-RevisionWindowDays)));
         }
@@ -248,7 +259,8 @@ public class EcbExchangeRateImportService : IImporter
         var cleared = new List<DateOnly>();
         foreach (var point in points)
         {
-            // A day the ECB states without a rate clears a rate stored for it, and is never added on its own.
+            // A day the ECB states without a rate is stored without a value, as FRED's missing days are, and clears a
+            // rate stored for it.
             if (stored.TryGetValue(point.Date, out var observation))
             {
                 if (observation.Value == point.Value)
@@ -259,8 +271,6 @@ public class EcbExchangeRateImportService : IImporter
                 revised++;
                 continue;
             }
-            if (point.Value == null)
-                continue;
             observationRepo.Add(
                 new FredObservation
                 {

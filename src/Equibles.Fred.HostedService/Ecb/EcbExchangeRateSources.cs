@@ -5,15 +5,15 @@ using Newtonsoft.Json.Linq;
 
 namespace Equibles.Fred.HostedService.Ecb;
 
-// A rate the ECB lists, with the title and units composed from its own codelist names and the newest day it states a
-// rate for; that day is null when the newest day it states holds none, so it never reads as a day still to fetch.
+// A rate the ECB lists, with the title and units composed from its own codelist names and the newest day it states,
+// with or without a rate.
 public sealed record EcbListedSeries(
     string Key,
     string Currency,
     string Frequency,
     string Title,
     string Units,
-    DateOnly? LastObservation
+    DateOnly LastObservation
 );
 
 // The ECB Data Portal's SDMX-JSON answers for its euro reference rates. Every series must be a daily euro spot rate
@@ -63,23 +63,21 @@ public static class EcbExchangeRateSources
                     series.Dimension("FREQ").Id,
                     kind == null ? per : $"{per} ({kind})",
                     per,
-                    series.Points.Count == 0
-                        ? throw new InvalidDataException(
+                    series.Points.Count > 0
+                        ? series.Points.Max(point => point.Date)
+                        : throw new InvalidDataException(
                             $"The ECB lists {series.Key} without its newest observation."
                         )
-                        : series
-                            .Points.Where(point => point.Value != null)
-                            .Max(point => (DateOnly?)point.Date)
                 );
             })
             .ToList();
-        return listed.Any(series => series.LastObservation != null)
+        return listed.Count > 0
             ? listed
             : throw new InvalidDataException("The ECB listed no euro reference rate.");
     }
 
     // The ECB answers an empty body when the window holds no observation for the key; a day it did not set a rate
-    // (a TARGET holiday) is kept without a value, so a rate stored for that day can be cleared.
+    // (a TARGET holiday) is kept without a value.
     public static IReadOnlyDictionary<string, IReadOnlyList<IndicatorPoint>> ParseObservations(
         string json
     ) =>

@@ -28,6 +28,7 @@ public class EcbExchangeRateImportServiceTests : IDisposable
     private readonly List<Uri> _requested = [];
     private string _list = Fixture("ecb-exr-list-2026-12-06.json");
     private string _window = Fixture("ecb-exr-window-2026-11-23.json");
+    private string _lev = "";
 
     public EcbExchangeRateImportServiceTests()
     {
@@ -67,6 +68,8 @@ public class EcbExchangeRateImportServiceTests : IDisposable
             return _list;
         if (query.Contains("/D..EUR.SP00.A", StringComparison.Ordinal))
             return _window;
+        if (query.Contains("/D.BGN.EUR.SP00.A", StringComparison.Ordinal))
+            return _lev;
         return query.Contains("/D.PLN.EUR.SP00.A", StringComparison.Ordinal)
             ? Fixture("ecb-exr-pln-1999-12.json")
             : "";
@@ -129,8 +132,8 @@ public class EcbExchangeRateImportServiceTests : IDisposable
             .GetBySeries(zloty)
             .OrderBy(o => o.Date)
             .ToListAsync(cancellationToken);
-        observations.Should().HaveCount(19);
-        observations.Should().NotContain(o => o.Date == new DateOnly(1999, 12, 31));
+        observations.Should().HaveCount(20);
+        observations.Single(o => o.Date == new DateOnly(1999, 12, 31)).Value.Should().BeNull();
         observations[^1].Value.Should().Be(4.449m);
         zloty.ObservationStart.Should().Be(new DateOnly(1999, 12, 27));
         zloty.ObservationEnd.Should().Be(new DateOnly(2026, 12, 4));
@@ -304,14 +307,25 @@ public class EcbExchangeRateImportServiceTests : IDisposable
             );
     }
 
-    // The ECB lists the lev's newest day without a rate, the day it withdrew; the stored lev ends the day before, so
-    // there is no day left to fetch and no read of the lev each cycle.
+    // The ECB lists the lev's newest day, 2025-12-31, without a rate, and the stored lev ends on 2025-12-29. The lev's
+    // days after it are read once: 2025-12-30 holds a rate, 2025-12-31 is stored without one, and nothing is left to
+    // read the next cycle.
     [Fact]
-    public async Task Import_NeverChasesARateTheEcbListsWithoutAValue()
+    public async Task Import_ReadsTheDaysAfterAStoppedRatesLastStoredDayOnce()
     {
         var cancellationToken = CancellationToken.None;
-        var lev = StoredRate("BGN", new DateOnly(2025, 12, 30));
+        var lev = StoredRate("BGN", new DateOnly(2025, 12, 29));
         _dbContext.Set<FredSeries>().Add(lev);
+        _dbContext
+            .Set<FredObservation>()
+            .Add(
+                new FredObservation
+                {
+                    FredSeriesId = lev.Id,
+                    Date = new DateOnly(2025, 12, 29),
+                    Value = 1.9558m,
+                }
+            );
         await _dbContext.SaveChangesAsync(cancellationToken);
         _list = """
             {"dataSets":[{"series":{
@@ -329,11 +343,36 @@ public class EcbExchangeRateImportServiceTests : IDisposable
                  {"id":"UNIT","values":[{"id":"PLN","name":"Polish zloty"},{"id":"BGN","name":"Bulgarian lev"}]},
                  {"id":"UNIT_MULT","values":[{"id":"0"}]}]}}}
             """;
+        _lev = """
+            {"dataSets":[{"series":{"0:0:0:0:0":{"observations":{"0":[1.9558],"1":[1.9558],"2":[null]}}}}],
+             "structure":{"dimensions":{
+               "series":[{"id":"FREQ","values":[{"id":"D"}]},{"id":"CURRENCY","values":[{"id":"BGN"}]},
+                 {"id":"CURRENCY_DENOM","values":[{"id":"EUR"}]},{"id":"EXR_TYPE","values":[{"id":"SP00"}]},
+                 {"id":"EXR_SUFFIX","values":[{"id":"A"}]}],
+               "observation":[{"id":"TIME_PERIOD","values":[{"id":"2025-12-29"},{"id":"2025-12-30"},{"id":"2025-12-31"}]}]}}}
+            """;
 
+        await _sut.Import(cancellationToken);
+        var firstRun = _requested.ToList();
+        _requested.Clear();
         await _sut.Import(cancellationToken);
 
         lev.Discontinued.Should().BeTrue();
         lev.ObservationEnd.Should().Be(new DateOnly(2025, 12, 30));
+        (
+            await _observationRepo
+                .GetBySeries(lev)
+                .SingleAsync(o => o.Date == new DateOnly(2025, 12, 31), cancellationToken)
+        )
+            .Value.Should()
+            .BeNull();
+        firstRun
+            .Should()
+            .ContainSingle(uri =>
+                uri.AbsolutePath.EndsWith("/D.BGN.EUR.SP00.A", StringComparison.Ordinal)
+            )
+            .Which.Query.Should()
+            .Contain("startPeriod=2025-11-28");
         _requested
             .Should()
             .NotContain(uri =>
