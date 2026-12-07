@@ -4324,6 +4324,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime>("RequestedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("ScanRuleVersion")
+                        .HasColumnType("integer");
+
                     b.Property<DateOnly?>("ScannedThrough")
                         .HasColumnType("date");
 

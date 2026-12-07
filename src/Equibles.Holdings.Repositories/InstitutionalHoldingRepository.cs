@@ -2256,6 +2256,21 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     .Select(f => f.AccessionNumber)
             );
 
+    /// <summary>
+    /// The stored 13F positions of the given accessions filed under one of the given CUSIPs.
+    /// A row keeps the filer's spelling of the CUSIP, so pass the CUSIPs uppercase.
+    /// </summary>
+    public IQueryable<InstitutionalHolding> Get13FByAccessionsAndCusips(
+        IReadOnlyCollection<string> accessions,
+        IReadOnlyCollection<string> uppercaseCusips
+    ) =>
+        GetAll()
+            .Where(h =>
+                h.FilingType == FilingType.Form13F
+                && accessions.Contains(h.AccessionNumber)
+                && uppercaseCusips.Contains(h.Cusip.ToUpper())
+            );
+
     public IQueryable<InstitutionalFiling> GetFilingsByHolder(
         InstitutionalHolder holder,
         DateOnly reportDate
