@@ -66,6 +66,38 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     ) => Get13FByListing(stock, listedTicker, reportDate).Include(h => h.InstitutionalHolder);
 
     /// <summary>
+    /// One listed security's 13F common-share rows at the given quarter ends, each with its filer.
+    /// The row key is read on purpose: no index carries it, so the planner seeks each label in the
+    /// listing index, where a covered read of a fund trust's own listing walks every sibling series.
+    /// </summary>
+    public IQueryable<ListingSharePosition> Get13FSharePositionsByListing(
+        EquityIssuer stock,
+        string listedTicker,
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        Get13FHistoryByListing(stock, listedTicker)
+            .Where(h =>
+                reportDates.Contains(h.ReportDate)
+                && h.ShareType == ShareType.Shares
+                && h.OptionType == null
+            )
+            .Select(h => new ListingSharePosition
+            {
+                HoldingId = h.Id,
+                InstitutionalHolderId = h.InstitutionalHolderId,
+                ReportDate = h.ReportDate,
+                ListedTicker = h.ListedTicker,
+                Shares = h.Shares,
+                Value = h.Value,
+                Unvalued = h.ValuePending || h.ValueUnavailable,
+                FilingDate = h.FilingDate,
+                AccessionNumber = h.AccessionNumber,
+                HolderCik = h.InstitutionalHolder.Cik,
+                HolderName = h.InstitutionalHolder.Name,
+                HolderStateOrCountry = h.InstitutionalHolder.StateOrCountry,
+            });
+
+    /// <summary>
     /// Every filer's 13F common-share positions in these issuers at a quarter end, summed per
     /// listing, without put/call or principal legs: the peer holdings shareholder targeting reads.
     /// A row without a share count is left out, as the filer's book (<c>EquityAum</c>) these
@@ -721,10 +753,10 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     // index. Rows with no ticker are sorted by the ticker before the quarter: a null test fixes no
     // value the planner can drop from the index order, so a sort by quarter alone walked the
     // issuer's quarters instead, through every sibling series of a trust.
-    private async Task<DateOnly?> GetLatest13FReportDateByListing(
+    public async Task<DateOnly?> GetLatest13FReportDateByListing(
         EquityIssuer stock,
         string listedTicker,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken = default
     )
     {
         var presentationTicker = stock.Presentation.Listing.Ticker;
