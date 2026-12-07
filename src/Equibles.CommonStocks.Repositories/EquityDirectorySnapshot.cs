@@ -77,6 +77,11 @@ public sealed class EquityDirectorySnapshot
                 EquitySecurity security => security.EquityIssuerId == _issuer.Id,
                 EquityListing listing => listing.Security?.EquityIssuerId == _issuer.Id,
                 EquityIssuerPresentation presentation => presentation.EquityIssuerId == _issuer.Id,
+                // A CUSIP retired or a succession recorded during the rolled-back write never reached the database.
+                EquityIssuerCusipAlias alias => entry.State == EntityState.Added
+                    && alias.EquityIssuerId == _issuer.Id,
+                EquityIssuerSuccession succession => entry.State == EntityState.Added
+                    && succession.EquityIssuerId == _issuer.Id,
                 _ => false,
             };
             if (belongs && !retained.Contains(entry.Entity))

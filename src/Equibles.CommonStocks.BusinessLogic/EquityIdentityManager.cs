@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -521,7 +522,8 @@ public class EquityIdentityManager
         EquityIssuer commonStock,
         string cusip,
         string displacedListedTicker = null,
-        string releasedSiblingTicker = null
+        string releasedSiblingTicker = null,
+        DateOnly? evidenceSettledOn = null
     )
     {
         ArgumentNullException.ThrowIfNull(commonStock);
@@ -551,6 +553,18 @@ public class EquityIdentityManager
                 observedTicker,
                 StringComparison.OrdinalIgnoreCase
             )
+        )
+            return false;
+        // Evidence settled before a successor registrant took the ticker over names the predecessor's
+        // share. Read under the lock, so an adoption committed after the caller loaded the issuer still
+        // refuses it.
+        if (
+            evidenceSettledOn is { } settledOn
+            && await _commonStockRepository
+                .GetSuccessions()
+                .AnyAsync(succession =>
+                    succession.EquityIssuerId == commonStock.Id && succession.HandoverOn > settledOn
+                )
         )
             return false;
         if (
@@ -912,8 +926,18 @@ public class EquityIdentityManager
         IReadOnlyCollection<EquityListingCusipEvidence> promotedListings
     )
     {
+        // A security holding no CUSIP (a successor adoption released it) displaces nothing: its
+        // presentation ticker's own listed claim simply becomes its CUSIP.
+        if (previousCusip == null)
+        {
+            foreach (var alias in promotedAliases)
+                _commonStockRepository.DeleteCusipAlias(alias);
+            foreach (var listing in promotedListings)
+                _commonStockRepository.DeleteListedCusip(listing);
+            return true;
+        }
         var displacedTicker = displacedListedTicker?.Trim().ToUpperInvariant();
-        if (previousCusip == null || displacedTicker == null)
+        if (displacedTicker == null)
             return false;
         var retiredTickers = await _commonStockRepository
             .GetDelistedListings()
@@ -1010,6 +1034,86 @@ public class EquityIdentityManager
                 StringComparison.OrdinalIgnoreCase
             )
         );
+
+    /// <summary>
+    /// Stages, without saving, the release of the identity the presentation security carried across
+    /// a successor registrant's handover, and returns the CUSIP and ISIN it released. A new registrant's
+    /// shares usually carry a new CUSIP, so the predecessor's becomes an alias (its filings keep
+    /// resolving here), the ISIN numbered after a retired CUSIP clears, and so does the venue-stated
+    /// kind, which would otherwise refuse the successor's share as a type conflict once re-proven.
+    /// The caller holds the directory identity lock, the CUSIP identity lock and the issuer row, in
+    /// that order, and saves.
+    /// </summary>
+    public async Task<(string Cusip, string Isin)> StagePredecessorIdentityRelease(
+        EquityIssuer issuer,
+        DateOnly handoverOn
+    )
+    {
+        ArgumentNullException.ThrowIfNull(issuer);
+        var security = issuer.Presentation?.Listing?.Security;
+        if (security == null)
+            return (null, null);
+        var held = security.Cusip?.Trim().ToUpperInvariant();
+        var since = handoverOn.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var aliases = await _commonStockRepository
+            .GetCusipAliases()
+            .Where(alias => alias.EquityIssuerId == issuer.Id)
+            .Select(alias => new { alias.Cusip, alias.CreationTime })
+            .ToListAsync();
+        // A CUSIP retired on or after the handover was replaced by one the lanes proved from the
+        // successor's own evidence, so the held CUSIP stays. The historical fails sweep also adds
+        // aliases, but only ones sharing the held CUSIP's issuer number, so those prove no replacement.
+        var replacedSince =
+            held != null
+            && aliases.Any(alias =>
+                alias.CreationTime >= since && !CusipIdentity.SameIssuer(alias.Cusip, held)
+            );
+        if (held != null && !replacedSince && !await IsReleasable(security, held))
+            return (null, null);
+        var releasedCusip = held != null && !replacedSince ? held : null;
+        var kept = releasedCusip == null ? held : null;
+
+        // ISO 6166 numbers the ISIN of a North American or CINS-numbered share after its CUSIP: one
+        // embedding a CUSIP this issuer retired is the predecessor's; one embedding another number was
+        // proven by its own lane and is left to it.
+        var retired = aliases
+            .Select(alias => alias.Cusip.ToUpperInvariant())
+            .Append(releasedCusip)
+            .Where(cusip => cusip != null && cusip != kept)
+            .ToHashSet(StringComparer.Ordinal);
+        var releasedIsin =
+            security.Isin is { Length: 12 } isin
+            && retired.Contains(isin.Substring(2, 9).ToUpperInvariant())
+                ? security.Isin
+                : null;
+        if (releasedCusip == null && releasedIsin == null)
+            return (null, null);
+
+        await StageRetiredCusip(issuer, releasedCusip);
+        if (releasedCusip != null)
+            security.Cusip = null;
+        if (releasedIsin != null)
+            security.Isin = null;
+        security.SecurityType = EquitySecurityKind.Unknown;
+        return (releasedCusip, releasedIsin);
+    }
+
+    // Resolution drops a CUSIP two securities claim, and lets a listing or another issuer's alias win
+    // once the security lets go of it; releasing a contested CUSIP would hand its holdings to that claim.
+    private async Task<bool> IsReleasable(EquitySecurity security, string cusip) =>
+        !await _commonStockRepository
+            .GetSecurities()
+            .AnyAsync(other =>
+                other.Id != security.Id && other.Cusip != null && other.Cusip.ToUpper() == cusip
+            )
+        && !await _commonStockRepository
+            .GetListedCusips()
+            .AnyAsync(listing => listing.Cusip.ToUpper() == cusip)
+        && !await _commonStockRepository
+            .GetCusipAliases()
+            .AnyAsync(alias =>
+                alias.EquityIssuerId != security.EquityIssuerId && alias.Cusip.ToUpper() == cusip
+            );
 
     private async Task StageRetiredCusip(EquityIssuer commonStock, string previousCusip)
     {
