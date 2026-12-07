@@ -154,11 +154,12 @@ public class HoldingsCusipRescanService(
             signal.RequestRescan();
     }
 
-    // A request naming the CUSIPs whose security changed is scanned for those, each with every
-    // CUSIP that resolves to the same issuer and listing now: the importer stores them as one
-    // merged row, which can be judged only whole. One that does not say is scanned for every CUSIP
-    // its issuer claims, and those of whichever issuer now owns a CUSIP it names: an alias or a
-    // sibling listing is announced under the presentation CUSIP, which did not change.
+    // A request naming the CUSIPs whose security changed, with those of the listings they left or
+    // joined, is scanned for them and for every CUSIP that resolves to the same issuer and listing
+    // now: the importer stores a listing's CUSIPs as one merged row, which can be judged only
+    // whole. One that does not say is scanned for every CUSIP its issuer claims, and those of
+    // whichever issuer now owns a CUSIP it names: an alias or a sibling listing is announced under
+    // the presentation CUSIP, which did not change.
     private static IEnumerable<string> ScannedCusips(HoldingsCusipRescan row, ClaimedCusips claimed)
     {
         if (row.ChangedCusips is { Count: > 0 } changed)

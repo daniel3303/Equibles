@@ -8,8 +8,9 @@ public record StockCusipChanged(
     string Ticker,
     string PreviousCusip,
     string Cusip,
-    // Every CUSIP this change made resolve to another security, or newly to one or to none: an
-    // alias or a sibling listing is announced under the presentation CUSIP above, which did not
-    // change. Null or empty when the publisher does not say, which reads as any CUSIP of the issuer.
+    // Every CUSIP this change made resolve to another security, or newly to one or to none, with
+    // the other CUSIPs of the listings those left or joined: an alias or a sibling listing is
+    // announced under the presentation CUSIP above, which did not change. Null or empty when the
+    // publisher does not say, which reads as any CUSIP of the issuer.
     IReadOnlyList<string> ChangedCusips = null
 );

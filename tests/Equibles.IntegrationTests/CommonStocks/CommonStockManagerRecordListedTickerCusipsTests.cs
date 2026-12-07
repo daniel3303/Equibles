@@ -95,7 +95,7 @@ public class CommonStockManagerRecordListedTickerCusipsTests
     }
 
     [Fact]
-    public async Task RecordRetiredCusipAliases_NewAlias_NamesItAsTheChangedCusip()
+    public async Task RecordRetiredCusipAliases_NewAlias_NamesItWithThePrimaryCusipOfItsListing()
     {
         EquityIssuer stock = await SeedStock("LIVE", "0000000002", cusip: "222222222");
 
@@ -107,7 +107,7 @@ public class CommonStockManagerRecordListedTickerCusipsTests
                 Arg.Is<StockCusipChanged>(e =>
                     e.CommonStockId == stock.Id
                     && e.Cusip == "222222222"
-                    && e.ChangedCusips.SequenceEqual(new[] { "222222107" })
+                    && e.ChangedCusips.SequenceEqual(new[] { "222222107", "222222222" })
                 ),
                 Arg.Any<CancellationToken>()
             );

@@ -679,36 +679,72 @@ public class EquityIdentityManager
         return true;
     }
 
-    // What each CUSIP the issuer claims resolves to, as stored: read before a write is saved and
-    // again after it, the difference is what a published change names. Both reads run before the
-    // commit, under the identity lock, so a failed read rolls the write back with its event.
-    private async Task<Dictionary<string, CusipTarget>> ResolveCusips(Guid issuerId) =>
-        CusipResolution.Resolve(
-            await CusipResolution.Load(
-                _commonStockRepository,
-                _commonStockRepository.GetAll().Where(issuer => issuer.Id == issuerId),
-                cusips: null,
-                CancellationToken.None
-            ),
-            contested: []
+    // The CUSIPs the issuer claims, each resolved as the importer resolves it, against every
+    // issuer's claims: read before a write is saved and again after it, the difference is what a
+    // published change names. Both reads run before the commit, under the identity lock, so a
+    // failed read rolls the write back with its event.
+    private async Task<CusipSnapshot> ResolveCusips(Guid issuerId, CusipSnapshot earlier = null)
+    {
+        var own = await CusipResolution.Load(
+            _commonStockRepository,
+            _commonStockRepository.GetAll().Where(issuer => issuer.Id == issuerId),
+            cusips: null,
+            CancellationToken.None
         );
+        var cusips = own
+            .Securities.Select(claim => claim.Cusip)
+            .Concat(own.Aliases.Select(claim => claim.Cusip))
+            .Concat(own.Listed.Select(claim => claim.Cusip))
+            .Concat(earlier?.Cusips ?? [])
+            .Where(cusip => !string.IsNullOrWhiteSpace(cusip))
+            .Select(cusip => cusip.Trim().ToUpperInvariant())
+            .ToHashSet(StringComparer.Ordinal);
+        var resolved =
+            cusips.Count == 0
+                ? []
+                : CusipResolution.Resolve(
+                    await CusipResolution.Load(
+                        _commonStockRepository,
+                        _commonStockRepository.GetAll(),
+                        cusips.ToList(),
+                        CancellationToken.None
+                    ),
+                    contested: []
+                );
+        return new CusipSnapshot(cusips, resolved);
+    }
 
-    // Every CUSIP that resolves to another security, or newly to one or to none, since
-    // resolvedBefore was read.
-    private async Task<List<string>> ChangedCusips(
-        Guid issuerId,
-        Dictionary<string, CusipTarget> resolvedBefore
+    private sealed record CusipSnapshot(
+        HashSet<string> Cusips,
+        Dictionary<string, CusipTarget> Resolved
     )
     {
-        var resolvedNow = await ResolveCusips(issuerId);
-        return resolvedBefore
-            .Keys.Union(resolvedNow.Keys, StringComparer.OrdinalIgnoreCase)
-            .Where(cusip =>
-                !resolvedBefore.TryGetValue(cusip, out var before)
-                || !resolvedNow.TryGetValue(cusip, out var now)
-                || before != now
+        public CusipTarget? Target(string cusip) =>
+            Resolved.TryGetValue(cusip, out var target) ? target : null;
+    }
+
+    // Every CUSIP that resolves to another security, or newly to one or to none, since the earlier
+    // snapshot, with every other CUSIP of the listings those left or joined: the importer stores a
+    // listing's CUSIPs as one row, so a change to one changes what its row should hold. A CUSIP
+    // the issuer did not claim before counts as changed, whatever it resolved to.
+    private async Task<List<string>> ChangedCusips(Guid issuerId, CusipSnapshot earlier)
+    {
+        var now = await ResolveCusips(issuerId, earlier);
+        var changed = now
+            .Cusips.Where(cusip =>
+                !earlier.Cusips.Contains(cusip) || earlier.Target(cusip) != now.Target(cusip)
             )
-            .Select(cusip => cusip.ToUpperInvariant())
+            .ToHashSet(StringComparer.Ordinal);
+        var listings = changed
+            .SelectMany(cusip => new[] { earlier.Target(cusip), now.Target(cusip) })
+            .Where(target => target != null)
+            .ToHashSet();
+        return now
+            .Cusips.Where(cusip =>
+                changed.Contains(cusip)
+                || listings.Contains(earlier.Target(cusip))
+                || listings.Contains(now.Target(cusip))
+            )
             .Order(StringComparer.Ordinal)
             .ToList();
     }

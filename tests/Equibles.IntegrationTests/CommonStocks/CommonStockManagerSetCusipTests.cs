@@ -60,10 +60,10 @@ public class CommonStockManagerSetCusipTests
             );
     }
 
-    // The CUSIP it replaces stays an alias of the same security, so only the new one is named as
-    // changed: positions stored under the old one are still right.
+    // The CUSIP it replaces stays an alias of the same security, so it is named beside the new
+    // one: the importer stores both in one row, which the new CUSIP changes.
     [Fact]
-    public async Task SetCusip_CusipReplaced_NamesOnlyTheNewCusipAsChanged()
+    public async Task SetCusip_CusipReplaced_NamesTheNewCusipAndTheAliasOfItsListing()
     {
         EquityIssuer stock = await SeedStock("037833100");
 
@@ -74,8 +74,35 @@ public class CommonStockManagerSetCusipTests
             .Publish(
                 Arg.Is<StockCusipChanged>(e =>
                     e.PreviousCusip == "037833100"
-                    && e.ChangedCusips.SequenceEqual(new[] { "594918104" })
+                    && e.ChangedCusips.SequenceEqual(new[] { "037833100", "594918104" })
                 ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    // Two issuers holding one CUSIP make it resolve to neither. Once this issuer moves on and
+    // keeps it only as an alias, it resolves to the other issuer, whose missed positions are
+    // filed under it.
+    [Fact]
+    public async Task SetCusip_CusipAnotherIssuerAlsoHolds_NamesItOnceItResolvesToThatIssuer()
+    {
+        EquityIssuer stock = await SeedStock("037833100");
+        _repository.Add(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "TWIN",
+                Name: "Twin Inc",
+                Cik: "0000999999",
+                Cusip: "037833100"
+            )
+        );
+        await _repository.SaveChanges();
+
+        await _sut.SetCusip(stock, "594918104");
+
+        await _publishEndpoint
+            .Received(1)
+            .Publish(
+                Arg.Is<StockCusipChanged>(e => e.ChangedCusips.Contains("037833100")),
                 Arg.Any<CancellationToken>()
             );
     }
