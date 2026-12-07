@@ -41,6 +41,7 @@ public class Holdings13FRealtimeWorker : BaseScraperWorker
 
     private readonly WorkerOptions _workerOptions;
     private readonly IConfiguration _configuration;
+    private readonly HoldingsSweepVacuum _sweepVacuum = new();
     private DateTime? _nextRecoveryAt;
     private bool _hasMoreFilings;
     private bool _storedReplaysRestated;
@@ -164,6 +165,7 @@ public class Holdings13FRealtimeWorker : BaseScraperWorker
             Logger.LogInformation("13F due recovery remains; deferring daily-index catch-up");
             // A sweep that yielded mid-window still owes its remainder after this recovery.
             _hasMoreFilings = sweepContinues;
+            await _sweepVacuum.RunIfDue(true, now, scope.ServiceProvider, stoppingToken);
             return;
         }
         // A replay backlog wakes this worker every few seconds, a queued filing at once and a
@@ -177,6 +179,7 @@ public class Holdings13FRealtimeWorker : BaseScraperWorker
         )
         {
             _sweepDueAt = state.UpdatedAt + SleepInterval;
+            await _sweepVacuum.RunIfDue(false, now, scope.ServiceProvider, stoppingToken);
             return;
         }
 
@@ -219,6 +222,9 @@ public class Holdings13FRealtimeWorker : BaseScraperWorker
             FilingsPerCycle
         );
 
+        if (result.HoldingsMayHaveChanged)
+            _sweepVacuum.RecordWrites(DateTime.UtcNow);
+
         // Advance the watermark only past days that swept cleanly: a throttled or
         // failed day holds it back so the gap is re-swept next cycle.
         var newWatermark = ComputeNextWatermark(windowEnd, result.EarliestFailedDate);
@@ -250,15 +256,12 @@ public class Holdings13FRealtimeWorker : BaseScraperWorker
             newWatermark
         );
 
-        // A productive sweep bulk-inserted rows, leaving their heap pages out of the visibility
-        // map. Vacuum so the holdings dashboards' index-only scans don't fall back to a heap
-        // fetch per new row (a cold read was measured at ~66s before the visibility map was set).
-        if (result.FilingsImported > 0)
-        {
-            var maintenance =
-                scope.ServiceProvider.GetRequiredService<HoldingsTableMaintenanceService>();
-            await maintenance.VacuumInstitutionalHoldings(stoppingToken);
-        }
+        await _sweepVacuum.RunIfDue(
+            _hasMoreFilings,
+            DateTime.UtcNow,
+            scope.ServiceProvider,
+            stoppingToken
+        );
     }
 
     /// <summary>
