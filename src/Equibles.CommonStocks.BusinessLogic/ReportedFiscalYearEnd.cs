@@ -97,8 +97,9 @@ public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPer
             .Where(end => end > newestEnd && !transitionQuarterlyPeriodEnds.Contains(end))
             .Select(end => FiscalCalendar.YearEndOnMonthGrid(end.Month, end.Day).Month)
             .Any(month => month == recordGridMonth || (month - recordGridMonth) % 3 != 0);
+        // A year end read from a full date always carries its day.
         return refutesRecord
-            ? new ReportedFiscalYearEnd(newest.Month, newest.Day.Value, newestEnd)
+            ? new ReportedFiscalYearEnd(newest.Month, newest.Day ?? newestEnd.Day, newestEnd)
             : null;
     }
 
