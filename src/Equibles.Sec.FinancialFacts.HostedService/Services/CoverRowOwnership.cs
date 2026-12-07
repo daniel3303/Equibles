@@ -9,8 +9,9 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// registrants state a file number on their periodic covers; it never reads which copy was read
 /// first, so under the same inputs at most one copy keeps an open row. A copy read under older
 /// inputs (a file number not yet resolved, an earlier directory) can disagree with a later one, so
-/// each read sends such copies back to the worker and the copies settle on the owner the latest
-/// inputs give.
+/// each read sends back the copies that disagree with it, and the copies settle on the owner the
+/// inputs of the last read give. An input that changes after that read, such as a directory move,
+/// is picked up only when one of the filing's copies is read again.
 /// </summary>
 internal static class CoverRowOwnership
 {

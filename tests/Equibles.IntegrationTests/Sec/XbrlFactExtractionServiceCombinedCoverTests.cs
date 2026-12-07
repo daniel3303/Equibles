@@ -549,7 +549,8 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
     }
 
     // A cover whose contexts name no usable CIK leaves every copy its member-less row, as before
-    // contexts were read. Each copy keeps the row by the rule, so none sends another back for ever.
+    // contexts were read. The row is not open, so no read sends a copy back over it, and the copies
+    // settle with every one keeping it.
     [Fact]
     public async Task Extract_EveryCopyKeepingTheRow_Settles()
     {
@@ -616,6 +617,130 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         }
     }
 
+    // The parent's 10-Q names two subsidiaries by file number only, and the first subsidiary's own
+    // covers state both numbers. One company is never two of a cover's registrants, so neither number
+    // resolves, and the directory's holder of the second subsidiary's preferred keeps it in both
+    // orders. Resolved, both numbers named the first subsidiary, and the row went to the parent
+    // through the periodic-report fallback.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_TwoFileNumbersStatedByOneRegistrant_StayUnresolved(bool secondFirst)
+    {
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer first = SeedStock("FRST", "0000000102");
+        EquityIssuer second = SeedStock("SCND", "0000000103");
+        SeedDirectory(("103", "SCNDP"));
+        await SeedFileNumberStatement(first, "001-99990");
+        await SeedFileNumberStatement(first, "001-99991", filing: 2);
+        var envelope = CombinedCoverEnvelope(
+            "0000000101",
+            [("x:FirstMember", null), ("x:SecondMember", null)],
+            ("Common", "Common Stock", "PRNT", null),
+            ("Preferred", "Series A Preferred Stock", "SCNDP", null)
+        );
+        var copies = await SeedCopies(envelope, parent, first, second);
+
+        var sut = BuildSut();
+        foreach (var copy in secondFirst ? new[] { copies[2], copies[0] } : [copies[0], copies[2]])
+            await Read(sut, copy);
+        await Settle(sut);
+
+        (await Owners("SCNDP")).Should().Equal(second.Id);
+        (await Owners("PRNT")).Should().Equal(parent.Id);
+    }
+
+    // The worker reads a batch on one context and stamps each document there after its own read,
+    // while every read runs on a context of its own. The third company's copy is read and stamped
+    // before the subsidiary's statement lands, and a copy read later in the same batch sends it back:
+    // the worker's stamp must not overwrite that mark, so the parent alone keeps the row.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadAsTheWorker_FileNumberResolvedMidBatch_SettlesOnOneOwner(bool thirdFirst)
+    {
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        EquityIssuer third = SeedStock("THRD", "0000000105");
+        SeedDirectory(("105", "SUBSP"));
+        var copies = await SeedCopies(FileNumberOnlyCover, parent, subsidiary, third);
+        var order = thirdFirst ? new[] { copies[2], copies[1], copies[0] } : copies;
+
+        var reads = await ReadAsTheWorker(
+            order,
+            async read =>
+            {
+                if (read == 0)
+                    await SeedFileNumberStatement(subsidiary, "001-99990");
+            }
+        );
+
+        (await Owners("SUBSP")).Should().Equal(parent.Id);
+        (await Owners("PRNT")).Should().Equal(parent.Id);
+        reads.Should().BeGreaterThan(copies.Length, "a copy stamped earlier in the batch goes back");
+    }
+
+    // A copy holds rows written under an earlier attribution, and every copy is due in one batch
+    // with no input changing. Whichever copy the batch reads first, the copies settle on the rule's
+    // owner of each row.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadAsTheWorker_StaleRowsOnACopy_SettleOnOneOwner(bool parentFirst)
+    {
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        EquityIssuer third = SeedStock("THRD", "0000000105");
+        SeedDirectory(("102", "SUBSP"));
+        var envelope = CombinedCoverEnvelope(
+            "0000000101",
+            [("x:SubsidiaryMember", "0000000102")],
+            ("Common", "Common Stock", "PRNT", null),
+            ("Preferred", "Series A Preferred Stock", "SUBSP", null)
+        );
+        var copies = await SeedCopies(envelope, parent, subsidiary, third);
+        await SeedStaleRows(third, copies[2], "SUBSP", "PRNT");
+
+        await ReadAsTheWorker(
+            parentFirst
+                ? new[] { copies[0], copies[2], copies[1] }
+                : [copies[2], copies[1], copies[0]]
+        );
+
+        (await Owners("SUBSP")).Should().Equal(subsidiary.Id);
+        (await Owners("PRNT")).Should().Equal(parent.Id);
+    }
+
+    // Each copy keeps its own open row: the directory lists the parent's common under the parent and
+    // the subsidiary's preferred under the subsidiary. Every read reaches the re-arm and finds the
+    // other copy agreeing, so no copy goes back and each is read once.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadAsTheWorker_EveryCopyKeepingItsOpenRow_ReadsEachCopyOnce(
+        bool subsidiaryFirst
+    )
+    {
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        SeedDirectory(("101", "PRNT"), ("102", "SUBSP"));
+        var envelope = CombinedCoverEnvelope(
+            "0000000101",
+            [("x:SubsidiaryMember", "0000000102")],
+            ("Common", "Common Stock", "PRNT", null),
+            ("Preferred", "Series A Preferred Stock", "SUBSP", null)
+        );
+        var copies = await SeedCopies(envelope, parent, subsidiary);
+
+        var reads = await ReadAsTheWorker(
+            subsidiaryFirst ? new[] { copies[1], copies[0] } : copies
+        );
+
+        reads.Should().Be(copies.Length);
+        (await Owners("PRNT")).Should().Equal(parent.Id);
+        (await Owners("SUBSP")).Should().Equal(subsidiary.Id);
+    }
+
     // A 10-Q the parent files with its subsidiary, which the cover names by file number 001-99990
     // and no CIK, listing the parent's common and the subsidiary's preferred without a member.
     private static readonly string FileNumberOnlyCover = CombinedCoverEnvelope(
@@ -639,11 +764,15 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
     }
 
     // What an issuer's own 10-K cover states as its file number.
-    private async Task SeedFileNumberStatement(EquityIssuer issuer, string fileNumber)
+    private async Task SeedFileNumberStatement(
+        EquityIssuer issuer,
+        string fileNumber,
+        int filing = 1
+    )
     {
         var tenK = await SeedDocument(
             issuer,
-            $"{issuer.Cik}-26-000001",
+            $"{issuer.Cik}-26-{filing:D6}",
             new DateOnly(2026, 3, 2),
             DocumentType.TenK
         );
@@ -674,6 +803,61 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
                 envelope
             );
         return copies;
+    }
+
+    // Reads the copies as XbrlFactsExtractionWorker does: one context per batch loads the documents
+    // and stamps each after its own read, while every read runs on a fresh context of its own. The
+    // first batch reads the copies in the order given (afterRead runs after each of those reads);
+    // later batches read whatever copy of the filing went back below the replay floor, until none
+    // does. Returns the number of reads; a filing whose copies keep going back fails the cap.
+    private async Task<int> ReadAsTheWorker(
+        IReadOnlyList<Document> firstBatch,
+        Func<int, Task> afterRead = null
+    )
+    {
+        var accession = firstBatch[0].AccessionNumber;
+        var reads = 0;
+        for (var batch = 0; batch < 6; batch++)
+        {
+            await using var workerContext = Fixture.CreateDbContext();
+            var documents = workerContext
+                .Set<Document>()
+                .Include(document => document.XbrlContent)
+                .ThenInclude(file => file.FileContent)
+                .Include(document => document.Issuer);
+            var due = new List<Document>();
+            if (batch == 0)
+            {
+                var ids = firstBatch.Select(document => document.Id).ToList();
+                var loaded = await documents
+                    .Where(document => ids.Contains(document.Id))
+                    .ToListAsync(CancellationToken.None);
+                due.AddRange(ids.Select(id => loaded.Single(document => document.Id == id)));
+            }
+            else
+                due.AddRange(
+                    await documents
+                        .Where(document =>
+                            document.AccessionNumber == accession
+                            && document.XbrlFactsVersion
+                                < XbrlFactExtractionService.TargetedReplayFloor
+                        )
+                        .ToListAsync(CancellationToken.None)
+                );
+            if (due.Count == 0)
+                return reads;
+            foreach (var document in due)
+            {
+                await using (var readContext = Fixture.CreateDbContext())
+                    await BuildSut(readContext).Extract(document, CancellationToken.None);
+                document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+                await workerContext.SaveChangesAsync(CancellationToken.None);
+                if (batch == 0 && afterRead != null)
+                    await afterRead(reads);
+                reads++;
+            }
+        }
+        throw new InvalidOperationException("The filing's copies kept going back to the worker.");
     }
 
     // The worker rereads whatever was sent back below its floor until nothing is; a copy that keeps
