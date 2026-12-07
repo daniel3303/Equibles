@@ -37,6 +37,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     private const string EarlierSecurityCusip = "550424105";
     private const string SponsorCusip = "857477103";
     private const string LaterFundCusip = "26923V431";
+    private const string LetteredCusip = "81369YAB7";
     private const string TrustCik = "1064641";
     private const string OtherCik = "1100663";
     private const string TrustLei = "549300SECTORTRUST001";
@@ -937,6 +938,37 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         result.Should().Be(new ListedCusipTransferService.Result(moved, moved, moved, 0));
         (await ClaimOwner(_claimId)).Should().Be(givenTheTrust ? _trustId : _sponsorId);
         (await Reload(fund)).EquityIssuerId.Should().Be(givenTheTrust ? _trustId : _sponsorId);
+    }
+
+    [Theory]
+    [InlineData("81369yAb7")]
+    [InlineData("81369YaB7")]
+    public async Task Transfer_ClaimReportedAsAnotherIssuersInMixedCase_StaysWhileTheFundMoves(
+        string asFiled
+    )
+    {
+        // Holdings keep the CUSIP as the filer typed it. A spelling that is neither all upper
+        // nor all lower case still names the claim, so the report that gives it to the earlier
+        // issuer keeps it there.
+        await Seed(Doubt.None);
+        var lettered = await SeedClaim(_sponsorId, FundTicker, LetteredCusip);
+        await SeedAnnualReport("93751", "S000001111", "OTHF", registrantLei: SponsorLei);
+        await SeedPortfolioReport("1500001", holdings: (asFiled, SponsorLei));
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+        var other = await SeedHolding(
+            _sponsorId,
+            LetteredCusip,
+            FundTicker,
+            reportDate: Quarter.AddMonths(-12)
+        );
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_trustId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_trustId);
+        (await ClaimOwner(lettered)).Should().Be(_sponsorId);
+        (await Reload(other)).EquityIssuerId.Should().Be(_sponsorId);
     }
 
     [Fact]

@@ -92,9 +92,10 @@ public class ListedCusipTransferService
     /// leading zeros: the directory may store them padded and the SEC data sets do not. A
     /// filing collected for a tracked issuer carries no registrant CIK, so where that issuer
     /// has several CIKs its filer is unknown: it counts as no reporter and its series LEI as one
-    /// nobody states. Holdings keep the CUSIP as filed and are matched in either case. N-PORT
-    /// holdings are read inside a grouped lateral, one index read per CUSIP: joined flat, the
-    /// planner may prefer one scan of the whole holdings table.
+    /// nobody states. Holdings keep the CUSIP as filed, so each claimed CUSIP is looked up in
+    /// every spelling of its letters' case, which the CUSIP index serves. N-PORT holdings are
+    /// read inside a grouped lateral, one index read per CUSIP: joined flat, the planner may
+    /// prefer one scan of the whole holdings table.
     /// </remarks>
     internal static IQueryable<ListedCusipTransferCandidate> BuildCandidateQuery(
         EquiblesFinancialDbContext dbContext,
@@ -204,6 +205,25 @@ public class ListedCusipTransferService
                 SELECT peer."IssuerNumber", peer."Cusip", named."Lei", named."Reporter"
                 FROM peer
                 CROSS JOIN LATERAL (
+                    SELECT array_agg(c.at ORDER BY c.at) AS "At"
+                    FROM unnest(string_to_array(peer."Cusip", NULL)) WITH ORDINALITY AS c(ch, at)
+                    WHERE c.ch <> lower(c.ch)
+                ) AS letters
+                CROSS JOIN LATERAL (
+                    SELECT array_agg(spelled."Cusip") AS "Cusips"
+                    FROM generate_series(
+                        0, (1 << least(coalesce(cardinality(letters."At"), 0), 10)) - 1
+                    ) AS mask
+                    CROSS JOIN LATERAL (
+                        SELECT string_agg(
+                                   CASE WHEN (mask >> (array_position(letters."At", c.at) - 1)) & 1 = 1
+                                        THEN lower(c.ch) ELSE c.ch END,
+                                   '' ORDER BY c.at) AS "Cusip"
+                        FROM unnest(string_to_array(peer."Cusip", NULL))
+                             WITH ORDINALITY AS c(ch, at)
+                    ) AS spelled
+                ) AS cased
+                CROSS JOIN LATERAL (
                     SELECT upper(h."Lei") AS "Lei",
                            coalesce(
                                nullif(ltrim(f."RegistrantCik", '0'), ''),
@@ -214,7 +234,7 @@ public class ListedCusipTransferService
                     FROM "NportHolding" AS h
                     JOIN "NportFiling" AS f ON f."Id" = h."NportFilingId"
                     LEFT JOIN "EquityIssuer" AS filer ON filer."Id" = f."EquityIssuerId"
-                    WHERE h."Cusip" = ANY (ARRAY[peer."Cusip", lower(peer."Cusip")])
+                    WHERE h."Cusip" = ANY (cased."Cusips")
                       AND length(h."Lei") = 20
                     GROUP BY 1, 2
                 ) AS named
@@ -429,6 +449,9 @@ public class ListedCusipTransferService
             """,
             cancellationToken
         );
+        // The planner prices the staged query by its unknown stage sizes and compiles it, which
+        // costs ten times the read itself; the locks are held meanwhile.
+        await dbContext.Database.ExecuteSqlRawAsync("SET LOCAL jit = off", cancellationToken);
         // The directory or the claims may have changed since the pass listed this fund.
         var current = await BuildCandidateQuery(dbContext, listedTicker)
             .ToListAsync(cancellationToken);
