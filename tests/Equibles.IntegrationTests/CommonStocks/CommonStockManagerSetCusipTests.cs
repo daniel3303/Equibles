@@ -54,6 +54,27 @@ public class CommonStockManagerSetCusipTests
                     && e.Ticker == "AAPL"
                     && e.PreviousCusip == null
                     && e.Cusip == "037833100"
+                    && e.ChangedCusips.SequenceEqual(new[] { "037833100" })
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    // The CUSIP it replaces stays an alias of the same security, so only the new one is named as
+    // changed: positions stored under the old one are still right.
+    [Fact]
+    public async Task SetCusip_CusipReplaced_NamesOnlyTheNewCusipAsChanged()
+    {
+        EquityIssuer stock = await SeedStock("037833100");
+
+        await _sut.SetCusip(stock, "594918104");
+
+        await _publishEndpoint
+            .Received(1)
+            .Publish(
+                Arg.Is<StockCusipChanged>(e =>
+                    e.PreviousCusip == "037833100"
+                    && e.ChangedCusips.SequenceEqual(new[] { "594918104" })
                 ),
                 Arg.Any<CancellationToken>()
             );

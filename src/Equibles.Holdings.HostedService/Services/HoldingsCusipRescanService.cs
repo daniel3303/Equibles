@@ -53,8 +53,6 @@ public class HoldingsCusipRescanService(
             }
             await requests.SaveChanges();
         }
-        // An alias or a sibling listing is announced under its issuer's presentation CUSIP, so a
-        // request does not name the CUSIP that became resolvable. Scan every CUSIP its issuer claims.
         var claimed = await LoadClaimedCusips(pending, cancellationToken);
         var names = await processed
             .GetAll()
@@ -77,19 +75,7 @@ public class HoldingsCusipRescanService(
             if (batch.Count == 0)
                 continue;
             var cusips = batch
-                .SelectMany(row =>
-                    new[] { row.PreviousCusip, row.Cusip }
-                        .Concat(claimed.ByIssuer.GetValueOrDefault(row.EquityIssuerId) ?? [])
-                        .Concat(
-                            new[] { row.PreviousCusip, row.Cusip }
-                                .Where(value => !string.IsNullOrWhiteSpace(value))
-                                .SelectMany(value =>
-                                    claimed.Owner.TryGetValue(value.Trim(), out var owner)
-                                        ? claimed.ByIssuer.GetValueOrDefault(owner) ?? []
-                                        : []
-                                )
-                        )
-                )
+                .SelectMany(row => ScannedCusips(row, claimed))
                 .Where(value => !string.IsNullOrWhiteSpace(value))
                 .Select(value => value.Trim())
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -168,16 +154,48 @@ public class HoldingsCusipRescanService(
             signal.RequestRescan();
     }
 
-    // Every CUSIP claimed by a request's issuer, and by whichever issuer now owns a CUSIP the
-    // request names: the importer merges an owner's CUSIPs at one listing into one stored row, so
-    // a filing's stored total can be judged only with all of them scanned.
+    // A request naming the CUSIPs whose security changed is scanned for those, each with every
+    // CUSIP that resolves to the same issuer and listing now: the importer stores them as one
+    // merged row, which can be judged only whole. One that does not say is scanned for every CUSIP
+    // its issuer claims, and those of whichever issuer now owns a CUSIP it names: an alias or a
+    // sibling listing is announced under the presentation CUSIP, which did not change.
+    private static IEnumerable<string> ScannedCusips(HoldingsCusipRescan row, ClaimedCusips claimed)
+    {
+        if (row.ChangedCusips is { Count: > 0 } changed)
+            return changed.Concat(
+                changed
+                    .Where(value => !string.IsNullOrWhiteSpace(value))
+                    .SelectMany(value =>
+                        claimed.Owner.TryGetValue(value.Trim(), out var owner)
+                            ? claimed.ByListing.GetValueOrDefault(owner) ?? []
+                            : []
+                    )
+            );
+        var named = new[] { row.PreviousCusip, row.Cusip };
+        return named
+            .Concat(claimed.ByIssuer.GetValueOrDefault(row.EquityIssuerId) ?? [])
+            .Concat(
+                named
+                    .Where(value => !string.IsNullOrWhiteSpace(value))
+                    .SelectMany(value =>
+                        claimed.Owner.TryGetValue(value.Trim(), out var owner)
+                            ? claimed.ByIssuer.GetValueOrDefault(owner.CommonStockId) ?? []
+                            : []
+                    )
+            );
+    }
+
+    // Every CUSIP claimed by a request's issuer and by whichever issuer now owns a CUSIP the
+    // request names, by issuer and by the listing each resolves to.
     private async Task<ClaimedCusips> LoadClaimedCusips(
         List<HoldingsCusipRescan> pending,
         CancellationToken cancellationToken
     )
     {
         var named = pending
-            .SelectMany(row => new[] { row.PreviousCusip, row.Cusip })
+            .SelectMany(row =>
+                new[] { row.PreviousCusip, row.Cusip }.Concat(row.ChangedCusips ?? [])
+            )
             .Where(value => !string.IsNullOrWhiteSpace(value))
             .Select(value => value.Trim())
             .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -187,14 +205,10 @@ public class HoldingsCusipRescanService(
                 await CusipResolution.Load(issuers, issuers.GetAll(), named, cancellationToken),
                 contested: []
             )
-            .ToDictionary(
-                pair => pair.Key,
-                pair => pair.Value.CommonStockId,
-                StringComparer.OrdinalIgnoreCase
-            );
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
         var issuerIds = pending
             .Select(row => row.EquityIssuerId)
-            .Concat(owner.Values)
+            .Concat(owner.Values.Select(target => target.CommonStockId))
             .Distinct()
             .ToList();
         // Retired issuers included, as the importer resolves them: history names their CUSIPs.
@@ -211,13 +225,18 @@ public class HoldingsCusipRescanService(
                 .Concat(claims.Listed.Select(claim => (claim.EquityIssuerId, claim.Cusip)))
                 .GroupBy(claim => claim.EquityIssuerId, claim => claim.Cusip)
                 .ToDictionary(group => group.Key, group => group.Distinct().ToList()),
+            CusipResolution
+                .Resolve(claims, contested: [])
+                .GroupBy(pair => pair.Value, pair => pair.Key)
+                .ToDictionary(group => group.Key, group => group.ToList()),
             owner
         );
     }
 
     private sealed record ClaimedCusips(
         Dictionary<Guid, List<string>> ByIssuer,
-        Dictionary<string, Guid> Owner
+        Dictionary<CusipTarget, List<string>> ByListing,
+        Dictionary<string, CusipTarget> Owner
     );
 
     // A queued filing re-applies its filer's later ones, so a filing a replay cannot change is left

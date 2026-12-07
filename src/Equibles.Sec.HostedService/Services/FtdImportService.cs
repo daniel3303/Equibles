@@ -309,8 +309,8 @@ public class FtdImportService
     /// <para>
     /// Bounded per cycle (<see cref="AliasSweepFilesPerCycle"/>) with the frontier in
     /// <see cref="BackfillState"/>, so it never blocks the daily import; one
-    /// <see cref="StockCusipChanged"/> per cycle that recorded anything invalidates the
-    /// processed-data-set ledger, and the Holdings worker re-imports the history that can
+    /// <see cref="StockCusipChanged"/> per stock that recorded anything names the recorded
+    /// CUSIPs, and the Holdings worker rescans its processed archives for the history that can
     /// now resolve.
     /// </para>
     /// </summary>

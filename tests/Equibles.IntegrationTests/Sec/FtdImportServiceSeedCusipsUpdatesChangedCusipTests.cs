@@ -1471,7 +1471,11 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
         await bus.Received(1)
             .Publish(
                 Arg.Is<StockCusipChanged>(e =>
-                    e.CommonStockId == stock.Id && e.PreviousCusip == "G03456129" && e.Cusip == null
+                    e.CommonStockId == stock.Id
+                    && e.PreviousCusip == "G03456129"
+                    && e.Cusip == null
+                    // It still resolves to the issuer, at the units' listing now.
+                    && e.ChangedCusips.SequenceEqual(new[] { "G03456129" })
                 ),
                 Arg.Any<CancellationToken>()
             );

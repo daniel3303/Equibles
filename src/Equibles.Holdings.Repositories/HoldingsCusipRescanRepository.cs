@@ -11,9 +11,11 @@ public class HoldingsCusipRescanRepository(EquiblesFinancialDbContext dbContext)
         DbContext.Database.ExecuteSqlInterpolatedAsync(
             $"""
             INSERT INTO "HoldingsCusipRescan"
-                ("Id", "EquityIssuerId", "Ticker", "PreviousCusip", "Cusip", "RequestedAt")
+                ("Id", "EquityIssuerId", "Ticker", "PreviousCusip", "Cusip", "ChangedCusips",
+                    "RequestedAt")
             VALUES ({request.Id}, {request.EquityIssuerId}, {request.Ticker},
-                {request.PreviousCusip}, {request.Cusip}, {request.RequestedAt})
+                {request.PreviousCusip}, {request.Cusip}, {request.ChangedCusips?.ToArray()},
+                {request.RequestedAt})
             ON CONFLICT ("Id") DO NOTHING
             """,
             cancellationToken

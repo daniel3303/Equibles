@@ -487,6 +487,91 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Be("later");
     }
 
+    // A request that names the CUSIPs whose security changed is scanned for those alone; one that
+    // does not say is scanned for every CUSIP its issuer claims.
+    [Theory]
+    [InlineData(null, new[] { "later", "unrelated", "other" })]
+    [InlineData("30303m201", new[] { "later", "unrelated" })]
+    public async Task RequestNamingItsChangedCusips_LeavesTheIssuersOtherCusipsUnscanned(
+        string changedCusip,
+        string[] queued
+    )
+    {
+        var stock = await SeedIssuerRequest(
+            Stored("later", "30303M102"),
+            changedCusips: changedCusip == null ? null : [changedCusip]
+        );
+        await using (var db = fixture.CreateDbContext())
+        {
+            db.Add(
+                new EquityListingCusipEvidence
+                {
+                    EquityIssuerId = stock,
+                    ListedTicker = "SIBL",
+                    Cusip = "30303M201",
+                }
+            );
+            await db.SaveChangesAsync();
+        }
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                        + "later\t30303M102\tSH\t\t100\t5000\nlater\t30303M201\tSH\t\t100\t5000\n"
+                        + "unrelated\t30303M201\tSH\t\t100\t5000\nother\t30303M102\tSH\t\t100\t5000\n",
+                    "other\t0000789\t01-FEB-2023\t31-DEC-2022\t13F-HR\n"
+                )
+            );
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().Select(row => row.AccessionNumber).ToListAsync())
+            .Should()
+            .BeEquivalentTo(queued);
+    }
+
+    // The importer stores a listing's CUSIPs as one summed row, so a changed CUSIP is judged with
+    // every other CUSIP of its listing: alone, its stored leg would read as a settled position.
+    [Fact]
+    public async Task ChangedCusipSharingAListing_IsScannedWithTheListingsOtherCusips()
+    {
+        var stock = await SeedIssuerRequest(
+            Stored("later", "30303M102"),
+            changedCusips: ["30303M995"]
+        );
+        await using (var db = fixture.CreateDbContext())
+        {
+            var second = new InstitutionalHolder { Cik = "456", Name = "Second filer" };
+            db.Add(second);
+            db.Add(new EquityIssuerCusipAlias { EquityIssuerId = stock, Cusip = "30303M995" });
+            db.Add(Holding(stock, second.Id, "later", "30303M995", shares: 50));
+            await db.SaveChangesAsync();
+        }
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                        + "later\t30303M102\tSH\t\t100\t5000\nlater\t30303M995\tSH\t\t50\t2500\n"
+                )
+            );
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("later");
+    }
+
     // A cursor or a completion written by a scan that read fewer CUSIPs says nothing about the
     // ones this scan adds: an older release still running can write either after the upgrade.
     [Theory]
@@ -845,7 +930,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
     private async Task<Guid> SeedIssuerRequest(
         StoredPosition stored = null,
         string previousCusip = null,
-        StoredPosition alsoStored = null
+        StoredPosition alsoStored = null,
+        List<string> changedCusips = null
     )
     {
         await using var db = fixture.CreateDbContext();
@@ -868,6 +954,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                 Ticker = "HELD",
                 PreviousCusip = previousCusip,
                 Cusip = "30303M102",
+                ChangedCusips = changedCusips,
             }
         );
         if (stored != null)

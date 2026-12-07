@@ -191,7 +191,9 @@ public class EquityIdentityManager
         }
 
         listing.Cusip = normalizedCusip;
+        var resolvedBefore = await ResolveCusips(stock.Id);
         await _commonStockRepository.SaveChanges();
+        var changedCusips = await ChangedCusips(stock.Id, resolvedBefore);
         if (transaction != null)
         {
             await transaction.CommitAsync(cancellationToken);
@@ -204,7 +206,8 @@ public class EquityIdentityManager
                     stock.Id,
                     stock.Presentation?.Listing?.Ticker,
                     null,
-                    stock.Presentation?.Listing?.Security?.Cusip
+                    stock.Presentation?.Listing?.Security?.Cusip,
+                    changedCusips
                 ),
                 cancellationToken
             );
@@ -234,9 +237,8 @@ public class EquityIdentityManager
     /// <para>
     /// Recording one publishes <see cref="StockCusipChanged"/> for the same reason
     /// <see cref="SetCusip"/> does: quarterly 13F data sets already marked processed hold
-    /// no holdings for lines filed under the newly-mapped CUSIP, and the consumer clears
-    /// that ledger so the Holdings worker re-imports them. A burst collapses to a no-op
-    /// once cleared, so a sweep recording many aliases costs one invalidation.
+    /// no holdings for lines filed under the newly-mapped CUSIP, and the consumer queues a
+    /// rescan of those archives for the CUSIPs the event names.
     /// </para>
     /// </summary>
     public async Task<int> RecordRetiredCusipAliases(
@@ -305,7 +307,9 @@ public class EquityIdentityManager
             return 0;
         }
 
+        var resolvedBefore = await ResolveCusips(commonStock.Id);
         await _commonStockRepository.SaveChanges();
+        var changedCusips = await ChangedCusips(commonStock.Id, resolvedBefore);
         if (transaction != null)
         {
             await transaction.CommitAsync();
@@ -319,7 +323,8 @@ public class EquityIdentityManager
                 commonStock.Id,
                 commonStock.Presentation.Listing.Ticker,
                 null,
-                commonStock.Presentation.Listing.Security.Cusip
+                commonStock.Presentation.Listing.Security.Cusip,
+                changedCusips
             )
         );
 
@@ -348,8 +353,8 @@ public class EquityIdentityManager
     /// <para>
     /// Recording anything publishes <see cref="StockCusipChanged"/> for the same reason
     /// the alias recorder does: data sets already marked processed hold no rows for
-    /// lines filed under the newly-resolvable CUSIP, and the consumer clears that ledger
-    /// so the Holdings worker re-imports them. A burst collapses to a no-op once cleared.
+    /// lines filed under the newly-resolvable CUSIP, and the consumer queues a rescan of
+    /// those archives for the CUSIPs the event names.
     /// </para>
     /// </summary>
     public async Task<int> RecordListedTickerCusips(
@@ -457,7 +462,9 @@ public class EquityIdentityManager
             return 0;
         }
 
+        var resolvedBefore = await ResolveCusips(commonStock.Id);
         await _commonStockRepository.SaveChanges();
+        var changedCusips = await ChangedCusips(commonStock.Id, resolvedBefore);
         if (transaction != null)
         {
             await transaction.CommitAsync();
@@ -471,7 +478,8 @@ public class EquityIdentityManager
                 commonStock.Id,
                 commonStock.Presentation.Listing.Ticker,
                 null,
-                commonStock.Presentation.Listing.Security.Cusip
+                commonStock.Presentation.Listing.Security.Cusip,
+                changedCusips
             )
         );
 
@@ -512,10 +520,9 @@ public class EquityIdentityManager
     /// customer database) would otherwise capture this publish into that context
     /// and never deliver it, since this flow only saves the financial context.
     /// The consumer is idempotent; a publish lost after the save committed is
-    /// not retried here (the next resolve sees the stored value and no-ops), but
-    /// the consumer's ledger clear is global, so any later
-    /// <see cref="StockCusipChanged"/> from any stock re-imports the missed
-    /// data sets and heals the gap.
+    /// not retried here (the next resolve sees the stored value and no-ops), and
+    /// a later <see cref="StockCusipChanged"/> names only the CUSIPs its own write
+    /// changed, so the missed positions wait for the next full 13F re-import.
     /// </para>
     /// </summary>
     public async Task<bool> SetCusip(
@@ -651,7 +658,9 @@ public class EquityIdentityManager
             releasedHolder.Cusip = null;
         commonStock.Presentation.Listing.Security.Cusip = normalizedCusip;
 
+        var resolvedBefore = await ResolveCusips(commonStock.Id);
         await _commonStockRepository.SaveChanges();
+        var changedCusips = await ChangedCusips(commonStock.Id, resolvedBefore);
         if (transaction != null)
         {
             await transaction.CommitAsync();
@@ -663,10 +672,45 @@ public class EquityIdentityManager
                 commonStock.Id,
                 commonStock.Presentation.Listing.Ticker,
                 previousCusip,
-                normalizedCusip
+                normalizedCusip,
+                changedCusips
             )
         );
         return true;
+    }
+
+    // What each CUSIP the issuer claims resolves to, as stored: read before a write is saved and
+    // again after it, the difference is what a published change names. Both reads run before the
+    // commit, under the identity lock, so a failed read rolls the write back with its event.
+    private async Task<Dictionary<string, CusipTarget>> ResolveCusips(Guid issuerId) =>
+        CusipResolution.Resolve(
+            await CusipResolution.Load(
+                _commonStockRepository,
+                _commonStockRepository.GetAll().Where(issuer => issuer.Id == issuerId),
+                cusips: null,
+                CancellationToken.None
+            ),
+            contested: []
+        );
+
+    // Every CUSIP that resolves to another security, or newly to one or to none, since
+    // resolvedBefore was read.
+    private async Task<List<string>> ChangedCusips(
+        Guid issuerId,
+        Dictionary<string, CusipTarget> resolvedBefore
+    )
+    {
+        var resolvedNow = await ResolveCusips(issuerId);
+        return resolvedBefore
+            .Keys.Union(resolvedNow.Keys, StringComparer.OrdinalIgnoreCase)
+            .Where(cusip =>
+                !resolvedBefore.TryGetValue(cusip, out var before)
+                || !resolvedNow.TryGetValue(cusip, out var now)
+                || before != now
+            )
+            .Select(cusip => cusip.ToUpperInvariant())
+            .Order(StringComparer.Ordinal)
+            .ToList();
     }
 
     private async Task<(
@@ -810,7 +854,9 @@ public class EquityIdentityManager
                 }
             );
 
+        var resolvedBefore = await ResolveCusips(stock.Id);
         await _commonStockRepository.SaveChanges();
+        var changedCusips = await ChangedCusips(stock.Id, resolvedBefore);
         if (transaction != null)
             await transaction.CommitAsync(cancellationToken);
 
@@ -819,7 +865,8 @@ public class EquityIdentityManager
                 stock.Id,
                 stock.Presentation.Listing.Ticker,
                 previousPresentationCusip,
-                stock.Presentation.Listing.Security.Cusip
+                stock.Presentation.Listing.Security.Cusip,
+                changedCusips
             ),
             cancellationToken
         );

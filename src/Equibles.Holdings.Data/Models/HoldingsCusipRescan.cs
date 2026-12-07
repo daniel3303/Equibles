@@ -19,6 +19,9 @@ public class HoldingsCusipRescan
 
     [MaxLength(32)]
     public string Cusip { get; set; }
+
+    /// <summary>The CUSIPs whose resolved security the change altered; null or empty on a request that does not say, which is scanned for every CUSIP its issuer claims.</summary>
+    public List<string> ChangedCusips { get; set; } = [];
     public DateTime RequestedAt { get; set; } = DateTime.UtcNow;
     public DateOnly? ScannedThrough { get; set; }
 
