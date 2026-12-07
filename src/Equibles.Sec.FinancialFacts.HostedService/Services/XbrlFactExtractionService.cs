@@ -984,7 +984,12 @@ public class XbrlFactExtractionService
             await issuerRepository.Get(document.EquityIssuerId)
             ?? throw new InvalidOperationException("The filing's native issuer is missing.");
         if (titled.Any(CoverRowOwnership.NeedsDirectory))
-            coverRegistrants = await MapFileNumbers(scope, coverRegistrants, cancellationToken);
+            coverRegistrants = await MapFileNumbers(
+                scope,
+                document,
+                coverRegistrants,
+                cancellationToken
+            );
         var directoryHolders = await LatestDirectoryHolders(
             scope,
             titled
@@ -1104,10 +1109,14 @@ public class XbrlFactExtractionService
         await listedRepository.SaveChanges();
     }
 
-    // A co-registrant the cover names by file number only is the issuer whose own periodic covers state
-    // that file number (IssuerCoverStatement); several issuers stating it leave its CIK unknown.
+    // A co-registrant the cover names by file number only is the one issuer that stores its own copy
+    // of this filing and whose own periodic covers state that file number (IssuerCoverStatement).
+    // Only a registrant of the filing stores a copy, so an issuer that misstates another company's
+    // file number, or types a placeholder, never names a co-registrant it does not file with; two
+    // copies' issuers stating the number leave its CIK unknown.
     private static async Task<CoverRegistrantSet> MapFileNumbers(
         IServiceScope scope,
+        Document document,
         CoverRegistrantSet coverRegistrants,
         CancellationToken cancellationToken
     )
@@ -1115,10 +1124,20 @@ public class XbrlFactExtractionService
         var fileNumbers = coverRegistrants.FileNumbersWithoutCik;
         if (fileNumbers.Count == 0)
             return coverRegistrants;
+        var copyIssuerIds = await scope
+            .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+            .Set<Document>()
+            .Where(copy => copy.AccessionNumber == document.AccessionNumber)
+            .Select(copy => copy.EquityIssuerId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
         var statements = await scope
             .ServiceProvider.GetRequiredService<IssuerCoverStatementRepository>()
             .GetAll()
-            .Where(statement => fileNumbers.Contains(statement.FileNumber))
+            .Where(statement =>
+                fileNumbers.Contains(statement.FileNumber)
+                && copyIssuerIds.Contains(statement.EquityIssuerId)
+            )
             .Select(statement => new
             {
                 statement.FileNumber,

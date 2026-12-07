@@ -349,9 +349,10 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
     }
 
     // The parent's 10-Q names its subsidiary by file number only and lists the subsidiary's
-    // preferred without a member; the directory lists that symbol under one holder. When only the
-    // subsidiary's own covers state that file number, its CIK is the co-registrant's; when another
-    // issuer's covers state it too, the co-registrant's CIK stays unknown.
+    // preferred without a member; the directory lists that symbol under one holder. A third
+    // registrant stores its own copy of the filing too. When only the subsidiary's own covers state
+    // that file number, its CIK is the co-registrant's; when the third registrant's covers state it
+    // too, the co-registrant's CIK stays unknown.
     [Theory]
     // The holder is the subsidiary: its copy alone keeps the row, mapped or not.
     [InlineData("102", 1, "SUBS", false)]
@@ -378,41 +379,14 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         EquityIssuer other = SeedStock("OTHR", "0000000103");
         SeedDirectory((holder, "SUBSP"));
         foreach (var stating in new[] { subsidiary, other }.Take(issuersStatingTheFileNumber))
-        {
-            var tenK = await SeedDocument(
-                stating,
-                $"{stating.Cik}-26-000001",
-                new DateOnly(2026, 3, 2),
-                DocumentType.TenK
-            );
-            DbContext.Add(
-                new IssuerCoverStatement
-                {
-                    EquityIssuerId = stating.Id,
-                    DocumentId = tenK.Id,
-                    AccessionNumber = tenK.AccessionNumber,
-                    Form = DocumentType.TenK,
-                    FiledDate = tenK.ReportingDate,
-                    FileNumber = "001-99990",
-                }
-            );
-        }
-        // The co-registrant states file number 001-99990 and no CIK.
-        var envelope = CombinedCoverEnvelope(
-            "0000000101",
-            [("x:SubsidiaryMember", null)],
-            ("Common", "Common Stock", "PRNT", null),
-            ("Preferred", "Series A Preferred Stock", "SUBSP", null)
-        );
-        const string Accession = "0000000101-26-000010";
-        var filed = new DateOnly(2026, 5, 8);
-        var parentCopy = await SeedDocument(parent, Accession, filed, DocumentType.TenQ, envelope);
-        var subsidiaryCopy = await SeedDocument(
-            subsidiary,
-            Accession,
-            filed,
+            await SeedFileNumberStatement(stating, "001-99990");
+        var (parentCopy, subsidiaryCopy) = await SeedFileNumberOnlyCover(parent, subsidiary);
+        await SeedDocument(
+            other,
+            parentCopy.AccessionNumber,
+            parentCopy.ReportingDate,
             DocumentType.TenQ,
-            envelope
+            FileNumberOnlyCover
         );
 
         var sut = BuildSut();
@@ -423,26 +397,105 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         )
             await sut.Extract(document, CancellationToken.None);
 
-        var preferredOwners = await DbContext
-            .Set<IssuerSecurityRegistration>()
-            .Where(row => row.TradingSymbol == "SUBSP")
-            .Select(row => row.EquityIssuerId)
-            .ToListAsync(CancellationToken.None);
         var expected = owner switch
         {
             "SUBS" => new[] { subsidiary.Id },
             "PRNT" => new[] { parent.Id },
             _ => Array.Empty<Guid>(),
         };
-        preferredOwners.Should().Equal(expected);
-        (
-            await DbContext
-                .Set<IssuerSecurityRegistration>()
-                .SingleAsync(row => row.TradingSymbol == "PRNT", CancellationToken.None)
-        )
-            .EquityIssuerId.Should()
-            .Be(parent.Id);
+        (await Owners("SUBSP")).Should().Equal(expected);
+        (await Owners("PRNT")).Should().Equal(parent.Id);
     }
+
+    // The same cover, but the subsidiary files no periodic report of its own, so none of its own
+    // statements names the file number, and the directory lists the preferred under the subsidiary.
+    // An issuer that stores no copy of the filing misstates that file number on its own 10-K,
+    // before both copies are read or between them. It is no registrant of the filing, so the number
+    // stays unresolved and the subsidiary alone keeps the row in every order. Mapped to the
+    // misstating issuer, the parent's copy took the row through the periodic-report fallback, beside
+    // the subsidiary's copy when that was read first.
+    [Theory]
+    [InlineData("statement,parent,subsidiary")]
+    [InlineData("statement,subsidiary,parent")]
+    [InlineData("subsidiary,statement,parent")]
+    [InlineData("parent,statement,subsidiary")]
+    public async Task Extract_FileNumberMisstatedByAnIssuerOffTheFiling_LeavesTheRowWithItsHolder(
+        string order
+    )
+    {
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        EquityIssuer misstating = SeedStock("MSST", "0000000104");
+        SeedDirectory(("102", "SUBSP"));
+        var (parentCopy, subsidiaryCopy) = await SeedFileNumberOnlyCover(parent, subsidiary);
+
+        var sut = BuildSut();
+        foreach (var step in order.Split(','))
+        {
+            if (step == "statement")
+                await SeedFileNumberStatement(misstating, "001-99990");
+            else
+                await sut.Extract(
+                    step == "parent" ? parentCopy : subsidiaryCopy,
+                    CancellationToken.None
+                );
+        }
+
+        (await Owners("SUBSP")).Should().Equal(subsidiary.Id);
+        (await Owners("PRNT")).Should().Equal(parent.Id);
+    }
+
+    // A 10-Q the parent files with its subsidiary, which the cover names by file number 001-99990
+    // and no CIK, listing the parent's common and the subsidiary's preferred without a member.
+    private static readonly string FileNumberOnlyCover = CombinedCoverEnvelope(
+        "0000000101",
+        [("x:SubsidiaryMember", null)],
+        ("Common", "Common Stock", "PRNT", null),
+        ("Preferred", "Series A Preferred Stock", "SUBSP", null)
+    );
+
+    private async Task<(Document Parent, Document Subsidiary)> SeedFileNumberOnlyCover(
+        EquityIssuer parent,
+        EquityIssuer subsidiary
+    )
+    {
+        const string Accession = "0000000101-26-000010";
+        var filed = new DateOnly(2026, 5, 8);
+        return (
+            await SeedDocument(parent, Accession, filed, DocumentType.TenQ, FileNumberOnlyCover),
+            await SeedDocument(subsidiary, Accession, filed, DocumentType.TenQ, FileNumberOnlyCover)
+        );
+    }
+
+    // What an issuer's own 10-K cover states as its file number.
+    private async Task SeedFileNumberStatement(EquityIssuer issuer, string fileNumber)
+    {
+        var tenK = await SeedDocument(
+            issuer,
+            $"{issuer.Cik}-26-000001",
+            new DateOnly(2026, 3, 2),
+            DocumentType.TenK
+        );
+        DbContext.Add(
+            new IssuerCoverStatement
+            {
+                EquityIssuerId = issuer.Id,
+                DocumentId = tenK.Id,
+                AccessionNumber = tenK.AccessionNumber,
+                Form = DocumentType.TenK,
+                FiledDate = tenK.ReportingDate,
+                FileNumber = fileNumber,
+            }
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+    }
+
+    private Task<List<Guid>> Owners(string symbol) =>
+        DbContext
+            .Set<IssuerSecurityRegistration>()
+            .Where(row => row.TradingSymbol == symbol)
+            .Select(row => row.EquityIssuerId)
+            .ToListAsync(CancellationToken.None);
 
     [Theory]
     [InlineData(false)]

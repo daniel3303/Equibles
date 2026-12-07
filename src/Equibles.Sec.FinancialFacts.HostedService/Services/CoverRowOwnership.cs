@@ -5,11 +5,14 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
 /// <summary>
 /// Decides whether one copy of a filing's cover 12(b) row belongs to the issuer that stores the
-/// copy. Each answer depends only on the cover itself, SEC's ticker directory and the file numbers
-/// issuers' own covers state, never on which copy of the filing was read first, so no two copies
-/// of a combined filing keep one row. A cover read before any issuer stated a co-registrant's file
-/// number answers as if that co-registrant's CIK were unknown, so its rows go to the directory's
-/// holder or to no one until the filing is read again; never to two issuers.
+/// copy. Each answer depends only on the cover itself, SEC's ticker directory and which of the
+/// filing's own registrants state a file number on their periodic covers, never on which copy of
+/// the filing was read first, so no two copies of a combined filing keep one row. A cover read
+/// before a file-number-only co-registrant's copy or own statement was stored answers as if that
+/// co-registrant's CIK were unknown, so its rows go to the directory's holder or to no one until
+/// the filing is read again. Such a read splits a row between two copies only when the directory
+/// lists it under a copy's own issuer that neither a CIK on the cover nor a resolved file number
+/// names, read while a file number was unresolved, and the filer's copy is read after it resolved.
 /// </summary>
 internal static class CoverRowOwnership
 {
@@ -68,12 +71,12 @@ internal static class CoverRowOwnership
     }
 
     /// <summary>
-    /// Gives each co-registrant the cover names by file number only the CIKs of the one issuer whose
-    /// own periodic covers state that file number; a file number no issuer, or several, state keeps
-    /// its CIK unknown.
+    /// Gives each co-registrant the cover names by file number only the CIKs the caller resolved for
+    /// that file number; a file number it could not resolve keeps its CIK unknown.
     /// </summary>
     /// <param name="ciksByFileNumber">
-    /// For each file number one issuer's own covers state, that issuer's CIKs.
+    /// For each file number exactly one of the filing's registrants states on its own periodic
+    /// covers, that registrant's CIKs.
     /// </param>
     public static CoverRegistrantSet WithFileNumberCiks(
         CoverRegistrantSet cover,
