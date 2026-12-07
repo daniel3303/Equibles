@@ -817,9 +817,33 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
                 filing.FilingDate
             )
             .IgnoreQueryFilters()
-            .Select(t => new { t.AccessionNumber, t.FilingDate })
+            .Select(t => new
+            {
+                t.AccessionNumber,
+                t.FilingDate,
+                t.TransactionCode,
+                t.RepeatOfAccessionNumber,
+            })
             .Distinct()
             .ToListAsync();
+
+        // A Form the owner submitted twice is one original. Every trade of the second submission
+        // names the first as its anchor, so the amendment supersedes the anchor, the copy readers
+        // count; the marked copy stays hidden.
+        var candidateAccessions = candidates.Select(c => c.AccessionNumber).ToHashSet();
+        var resubmissions = candidates
+            .Where(c => c.TransactionCode != TransactionCode.Holding)
+            .GroupBy(c => c.AccessionNumber)
+            .Where(trades =>
+                trades.All(c =>
+                    c.RepeatOfAccessionNumber != null
+                    && c.RepeatOfAccessionNumber != trades.Key
+                    && candidateAccessions.Contains(c.RepeatOfAccessionNumber)
+                )
+            )
+            .Select(trades => trades.Key)
+            .ToHashSet();
+        candidates = candidates.Where(c => !resubmissions.Contains(c.AccessionNumber)).ToList();
 
         var exactAccessions = candidates
             .Where(c => c.FilingDate == originalFilingDate)

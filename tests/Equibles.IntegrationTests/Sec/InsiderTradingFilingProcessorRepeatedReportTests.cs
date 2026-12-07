@@ -129,6 +129,25 @@ public class InsiderTradingFilingProcessorRepeatedReportTests
         string accession,
         string form,
         DateOnly filed
+    ) =>
+        await IngestContent(
+            processor,
+            secClient,
+            company,
+            Fixture(fixture),
+            accession,
+            form,
+            filed
+        );
+
+    private static async Task IngestContent(
+        InsiderTradingFilingProcessor processor,
+        ISecEdgarClient secClient,
+        EquityIssuer company,
+        string content,
+        string accession,
+        string form,
+        DateOnly filed
     )
     {
         var filing = new FilingData
@@ -140,7 +159,7 @@ public class InsiderTradingFilingProcessorRepeatedReportTests
         };
         secClient
             .GetDocumentContent(Arg.Is<FilingData>(f => f.AccessionNumber == accession))
-            .Returns(Fixture(fixture));
+            .Returns(content);
         await processor.Process(filing, company);
     }
 
@@ -216,6 +235,123 @@ public class InsiderTradingFilingProcessorRepeatedReportTests
             .Where(t => t.SupersededAccessionNumber == "0001976408-26-000856")
             .Should()
             .BeEmpty("an amendment never supersedes a filing submitted after it");
+    }
+
+    // The same 4/A with its first sale corrected from 52,900 to 52,800 shares.
+    private static string CorrectingAmendment() =>
+        Fixture("double-submission-0001976408-26-000852.xml")
+            .Replace("<value>52900</value>", "<value>52800</value>")
+            .Replace("<value>4280191</value>", "<value>4280291</value>");
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Process_AmendmentCorrectingAFormSubmittedTwice_CountsTheCorrectedTradesOnce(
+        bool secondSubmissionArrivesFirst
+    )
+    {
+        var (processor, txRepo, secClient) = CreateProcessor();
+        var company = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "OFFR",
+            Name: "Issuer",
+            Cik: IssuerCik
+        );
+        var submissions = new[] { "0001976408-26-000849", "0001976408-26-000850" };
+        if (secondSubmissionArrivesFirst)
+            Array.Reverse(submissions);
+
+        foreach (var accession in submissions)
+            await Ingest(
+                processor,
+                secClient,
+                company,
+                $"double-submission-{accession}.xml",
+                accession,
+                "4",
+                FirstDay
+            );
+        await IngestContent(
+            processor,
+            secClient,
+            company,
+            CorrectingAmendment(),
+            "0001976408-26-000852",
+            "4/A",
+            FirstDay
+        );
+
+        CountedTrades(txRepo)
+            .Select(t => (t.AccessionNumber, t.TransactionDate, t.Shares))
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    ("0001976408-26-000852", new DateOnly(2026, 9, 14), 52_800L),
+                    ("0001976408-26-000852", new DateOnly(2026, 9, 15), 26_691L),
+                },
+                "the amendment replaces the Form it corrects, and the second submission stays hidden"
+            );
+    }
+
+    [Fact]
+    public async Task Process_LaterFormUnderAnEarlierAmendmentsClaim_ReleasesTheClaimAndKeepsItsSales()
+    {
+        var (processor, txRepo, secClient) = CreateProcessor();
+        var company = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "OFFR",
+            Name: "Issuer",
+            Cik: IssuerCik
+        );
+        foreach (var (accession, form, filed) in Sequence)
+            await Ingest(
+                processor,
+                secClient,
+                company,
+                $"double-submission-{accession}.xml",
+                accession,
+                form,
+                filed
+            );
+        // What older pairing stored: the 4/A claims the later Form 4, whose rows are gone.
+        var amendment = txRepo
+            .GetAll()
+            .IgnoreQueryFilters()
+            .Where(t => t.AccessionNumber == "0001976408-26-000852")
+            .ToList();
+        foreach (var row in amendment)
+            row.SupersededAccessionNumber = "0001976408-26-000856";
+        txRepo.Delete(
+            txRepo
+                .GetAll()
+                .IgnoreQueryFilters()
+                .Where(t => t.AccessionNumber == "0001976408-26-000856")
+                .ToList()
+        );
+        await txRepo.SaveChanges();
+
+        await Ingest(
+            processor,
+            secClient,
+            company,
+            "double-submission-0001976408-26-000856.xml",
+            "0001976408-26-000856",
+            "4",
+            LaterDay
+        );
+
+        CountedTrades(txRepo)
+            .Where(t => t.AccessionNumber == "0001976408-26-000856")
+            .Select(t => (t.TransactionDate, t.Shares))
+            .Should()
+            .BeEquivalentTo(
+                new[] { (new DateOnly(2026, 9, 16), 45_719L), (new DateOnly(2026, 9, 17), 30_400L) }
+            );
+        txRepo
+            .GetAll()
+            .IgnoreQueryFilters()
+            .Where(t => t.SupersededAccessionNumber == "0001976408-26-000856")
+            .Should()
+            .BeEmpty("the amendment was filed before this Form and cannot amend it");
     }
 
     [Theory]
