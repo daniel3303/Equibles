@@ -744,6 +744,30 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         DbContext.Set<EquityIssuerCusipAlias>().Remove(alias);
     }
 
+    public IQueryable<EquityIssuerSuccession> GetSuccessions() =>
+        DbContext.Set<EquityIssuerSuccession>().AsQueryable();
+
+    public void AddSuccession(EquityIssuerSuccession succession) =>
+        DbContext.Set<EquityIssuerSuccession>().Add(succession);
+
+    /// <summary>
+    /// The day each issuer's latest successor registrant took its ticker over; evidence settled
+    /// before it describes a predecessor's share.
+    /// </summary>
+    public async Task<Dictionary<Guid, DateOnly>> GetHandovers(
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    ) =>
+        await GetSuccessions()
+            .Where(succession => issuerIds.Contains(succession.EquityIssuerId))
+            .GroupBy(succession => succession.EquityIssuerId)
+            .Select(group => new
+            {
+                group.Key,
+                HandoverOn = group.Max(succession => succession.HandoverOn),
+            })
+            .ToDictionaryAsync(row => row.Key, row => row.HandoverOn, cancellationToken);
+
     /// <summary>
     /// CUSIPs of a filer's OTHER listed securities (sibling share classes, units),
     /// keyed to the exact secondary ticker they identify. Same aggregate reasoning
