@@ -17,6 +17,9 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
 
     [Theory]
     [InlineData(0, "EightK", "2020-01-01", true)]
+    // A filing a combined copy's withdrawal sent back rejoins whatever its form or date.
+    [InlineData(XbrlFactExtractionService.CoverRestatementVersion, "EightK", "2020-01-01", true)]
+    [InlineData(XbrlFactExtractionService.CoverRestatementVersion, "TenQ", "2020-01-01", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2026-07-29", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenKa", "2026-02-24", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2025-10-29", false)]
