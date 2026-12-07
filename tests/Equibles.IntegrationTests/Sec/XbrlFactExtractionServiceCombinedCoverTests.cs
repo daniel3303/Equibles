@@ -445,6 +445,177 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         (await Owners("PRNT")).Should().Equal(parent.Id);
     }
 
+    // The parent's 10-Q names its subsidiary by file number only and a trust by CIK. The subsidiary
+    // files no periodic report of its own, but the trust's own 10-K states the subsidiary's number.
+    // The trust is already one of the cover's registrants, so the number cannot be its own: it stays
+    // unresolved, and the directory's holder, the subsidiary, keeps its preferred in both orders.
+    // Resolved to the trust, the row went to the parent through the periodic-report fallback.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_FileNumberStatedByARegistrantTheCoverNamesByCik_StaysUnresolved(
+        bool subsidiaryFirst
+    )
+    {
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        EquityIssuer trust = SeedStock("TRST", "0000000103");
+        SeedDirectory(("102", "SUBSP"));
+        await SeedFileNumberStatement(trust, "001-99990");
+        var envelope = CombinedCoverEnvelope(
+            "0000000101",
+            [("x:SubsidiaryMember", null), ("x:TrustMember", "0000000103")],
+            ("Common", "Common Stock", "PRNT", null),
+            ("Preferred", "Series A Preferred Stock", "SUBSP", null)
+        );
+        var copies = await SeedCopies(envelope, parent, subsidiary, trust);
+
+        var sut = BuildSut();
+        foreach (var copy in subsidiaryFirst ? new[] { copies[1], copies[0] } : copies[..2])
+            await Read(sut, copy);
+        await Settle(sut);
+
+        (await Owners("SUBSP")).Should().Equal(subsidiary.Id);
+        (await Owners("PRNT")).Should().Equal(parent.Id);
+    }
+
+    // The parent's 10-Q names its subsidiary by file number only. A third company stores its own
+    // copy of the filing but the cover does not name it, and the directory lists the preferred under
+    // that company. The subsidiary's own 10-K states the number between the two copies' reads. Read
+    // before, a copy takes the third company for possibly that co-registrant; read after, the third
+    // company is another holder and the parent keeps its row through the periodic-report fallback.
+    // The later copy sends the earlier one back, so the parent alone keeps the row in both orders,
+    // where before the parent and the third company both kept it, or neither did.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_FileNumberResolvedBetweenCopies_SettlesOnOneOwner(bool thirdFirst)
+    {
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        EquityIssuer third = SeedStock("THRD", "0000000105");
+        SeedDirectory(("105", "SUBSP"));
+        var copies = await SeedCopies(FileNumberOnlyCover, parent, subsidiary, third);
+
+        var sut = BuildSut();
+        await Read(sut, thirdFirst ? copies[2] : copies[0]);
+        await SeedFileNumberStatement(subsidiary, "001-99990");
+        await Read(sut, thirdFirst ? copies[0] : copies[2]);
+        await Settle(sut);
+
+        (await Owners("SUBSP")).Should().Equal(parent.Id);
+        (await Owners("PRNT")).Should().Equal(parent.Id);
+    }
+
+    // The parent's 10-Q names its subsidiary by CIK and lists the subsidiary's preferred without a
+    // member. Between the two copies' reads the directory moves the preferred from the subsidiary to
+    // an unrelated company. Read before the move, a copy gives the row to the subsidiary; read after,
+    // to the parent through the periodic-report fallback. The later copy sends the earlier one back,
+    // so the parent alone keeps the row in both orders.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_DirectoryMovedBetweenCopies_SettlesOnOneOwner(bool subsidiaryFirst)
+    {
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        SeedDirectory(("102", "SUBSP"));
+        var envelope = CombinedCoverEnvelope(
+            "0000000101",
+            [("x:SubsidiaryMember", "0000000102")],
+            ("Common", "Common Stock", "PRNT", null),
+            ("Preferred", "Series A Preferred Stock", "SUBSP", null)
+        );
+        var copies = await SeedCopies(envelope, parent, subsidiary);
+
+        var sut = BuildSut();
+        await Read(sut, subsidiaryFirst ? copies[1] : copies[0]);
+        DbContext.Add(
+            new SecTickerDirectoryObservation
+            {
+                Cik = "999",
+                Ticker = "SUBSP",
+                Exchange = "NYSE",
+                FirstObservedOn = new DateOnly(2026, 12, 8),
+                LastObservedOn = new DateOnly(2026, 12, 8),
+            }
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+        await Read(sut, subsidiaryFirst ? copies[0] : copies[1]);
+        await Settle(sut);
+
+        (await Owners("SUBSP")).Should().Equal(parent.Id);
+        (await Owners("PRNT")).Should().Equal(parent.Id);
+    }
+
+    // A cover whose contexts name no usable CIK leaves every copy its member-less row, as before
+    // contexts were read. Each copy keeps the row by the rule, so none sends another back for ever.
+    [Fact]
+    public async Task Extract_EveryCopyKeepingTheRow_Settles()
+    {
+        EquityIssuer first = SeedStock("FRST", "0000000101");
+        EquityIssuer second = SeedStock("SCND", "0000000102");
+        var envelope = CombinedCoverEnvelope(
+            "0000000000",
+            [("x:SecondMember", "0000000102")],
+            ("Common", "Common Stock", "SHRD", null)
+        );
+        var copies = await SeedCopies(envelope, first, second);
+
+        var sut = BuildSut();
+        foreach (var copy in copies)
+            await Read(sut, copy);
+        await Settle(sut);
+
+        (await Owners("SHRD")).Should().BeEquivalentTo([first.Id, second.Id]);
+    }
+
+    // Invesco DB's 8-K names five funds by file number only; each fund stores its own copy, its own
+    // 10-K states its number, and the directory lists its symbol under it (as read on 2026-12-07).
+    // Every number resolves to its fund, so each fund alone keeps its own row whichever copy is read
+    // first, and the five copies settle without sending one another back for ever.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_InvescoFundCopies_SettleOnOneOwnerPerFund(bool reversed)
+    {
+        (string Symbol, string Cik, string FileNumber)[] funds =
+        [
+            ("DBA", "0001383082", "001-33238"),
+            ("DBB", "0001383084", "001-33236"),
+            ("DBE", "0001383062", "001-33240"),
+            ("DBO", "0001383058", "001-33242"),
+            ("DBP", "0001383057", "001-33244"),
+        ];
+        var issuers = funds.Select(fund => SeedStock($"{fund.Symbol}F", fund.Cik)).ToArray();
+        SeedDirectory(funds.Select(fund => (fund.Cik.TrimStart('0'), fund.Symbol)).ToArray());
+        foreach (var (issuer, fund) in issuers.Zip(funds))
+            await SeedFileNumberStatement(issuer, fund.FileNumber);
+        var copies = new List<Document>();
+        foreach (var issuer in issuers)
+            copies.Add(
+                await SeedDocument(
+                    issuer,
+                    "0001193125-26-427828",
+                    new DateOnly(2026, 10, 21),
+                    DocumentType.EightK,
+                    FixtureEnvelope("invesco-db-8k-2026-10-21.htm.gz")
+                )
+            );
+        if (reversed)
+            copies.Reverse();
+
+        var sut = BuildSut();
+        foreach (var copy in copies)
+            await Read(sut, copy);
+        await Settle(sut);
+
+        foreach (var (issuer, fund) in issuers.Zip(funds))
+        {
+            (await Owners(fund.Symbol)).Should().Equal(issuer.Id);
+        }
+    }
+
     // A 10-Q the parent files with its subsidiary, which the cover names by file number 001-99990
     // and no CIK, listing the parent's common and the subsidiary's preferred without a member.
     private static readonly string FileNumberOnlyCover = CombinedCoverEnvelope(
@@ -488,6 +659,41 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
             }
         );
         await DbContext.SaveChangesAsync(CancellationToken.None);
+    }
+
+    // One copy of a filing per issuer, in the order given.
+    private async Task<Document[]> SeedCopies(string envelope, params EquityIssuer[] issuers)
+    {
+        var copies = new Document[issuers.Length];
+        for (var i = 0; i < issuers.Length; i++)
+            copies[i] = await SeedDocument(
+                issuers[i],
+                "0000000101-26-000020",
+                new DateOnly(2026, 5, 8),
+                DocumentType.TenQ,
+                envelope
+            );
+        return copies;
+    }
+
+    // The worker rereads whatever was sent back below its floor until nothing is; a copy that keeps
+    // being sent back fails the cap.
+    private async Task Settle(XbrlFactExtractionService sut)
+    {
+        for (var pass = 1; ; pass++)
+        {
+            var due = await DbContext
+                .Set<Document>()
+                .Where(row =>
+                    row.XbrlFactsVersion == XbrlFactExtractionService.CoverRestatementVersion
+                )
+                .ToListAsync(CancellationToken.None);
+            if (due.Count == 0)
+                return;
+            pass.Should().BeLessThanOrEqualTo(5, "every copy sent back settles");
+            foreach (var document in due)
+                await Read(sut, document);
+        }
     }
 
     private Task<List<Guid>> Owners(string symbol) =>
@@ -718,12 +924,13 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
     }
 
     private static InlineXbrlParseResult ParseFixture(string fixture) =>
-        new InlineXbrlParser().ParseEnvelope(
-            Encoding.UTF8.GetString(
-                GzipCompressor.Decompress(
-                    System.IO.File.ReadAllBytes(
-                        Path.Combine("TestAssets", "Sec", "CombinedCovers", fixture)
-                    )
+        new InlineXbrlParser().ParseEnvelope(FixtureEnvelope(fixture));
+
+    private static string FixtureEnvelope(string fixture) =>
+        Encoding.UTF8.GetString(
+            GzipCompressor.Decompress(
+                System.IO.File.ReadAllBytes(
+                    Path.Combine("TestAssets", "Sec", "CombinedCovers", fixture)
                 )
             )
         );

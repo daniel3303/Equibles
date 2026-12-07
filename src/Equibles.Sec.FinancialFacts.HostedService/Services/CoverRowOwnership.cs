@@ -5,14 +5,12 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
 /// <summary>
 /// Decides whether one copy of a filing's cover 12(b) row belongs to the issuer that stores the
-/// copy. Each answer depends only on the cover itself, SEC's ticker directory and which of the
-/// filing's own registrants state a file number on their periodic covers, never on which copy of
-/// the filing was read first, so no two copies of a combined filing keep one row. A cover read
-/// before a file-number-only co-registrant's copy or own statement was stored answers as if that
-/// co-registrant's CIK were unknown, so its rows go to the directory's holder or to no one until
-/// the filing is read again. Such a read splits a row between two copies only when the directory
-/// lists it under a copy's own issuer that neither a CIK on the cover nor a resolved file number
-/// names, read while a file number was unresolved, and the filer's copy is read after it resolved.
+/// copy. The answer reads the cover, SEC's ticker directory and which of the filing's own
+/// registrants state a file number on their periodic covers; it never reads which copy was read
+/// first, so under the same inputs at most one copy keeps an open row. A copy read under older
+/// inputs (a file number not yet resolved, an earlier directory) can disagree with a later one, so
+/// each read sends such copies back to the worker and the copies settle on the owner the latest
+/// inputs give.
 /// </summary>
 internal static class CoverRowOwnership
 {
@@ -72,7 +70,10 @@ internal static class CoverRowOwnership
 
     /// <summary>
     /// Gives each co-registrant the cover names by file number only the CIKs the caller resolved for
-    /// that file number; a file number it could not resolve keeps its CIK unknown.
+    /// that file number. A number stays unresolved when the caller could not resolve it, when it
+    /// resolves to a CIK the cover already states, or when another number on the cover resolves to
+    /// the same CIK: one company is never two of a cover's registrants, so either reading means a
+    /// misstated number.
     /// </summary>
     /// <param name="ciksByFileNumber">
     /// For each file number exactly one of the filing's registrants states on its own periodic
@@ -81,23 +82,50 @@ internal static class CoverRowOwnership
     public static CoverRegistrantSet WithFileNumberCiks(
         CoverRegistrantSet cover,
         IReadOnlyDictionary<string, IReadOnlyCollection<string>> ciksByFileNumber
-    ) =>
-        new()
-        {
-            Ciks = cover
-                .Ciks.Concat(
-                    cover.FileNumbersWithoutCik.SelectMany(number =>
-                        ciksByFileNumber.GetValueOrDefault(number) ?? []
-                    )
+    )
+    {
+        var stated = cover
+            .Ciks.Where(IsUsableCik)
+            .Select(cik => cik.TrimStart('0'))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        var candidates = cover
+            .FileNumbersWithoutCik.Where(ciksByFileNumber.ContainsKey)
+            .Distinct(StringComparer.Ordinal)
+            .ToDictionary(
+                number => number,
+                number =>
+                    ciksByFileNumber[number]
+                        .Where(IsUsableCik)
+                        .Select(cik => cik.TrimStart('0'))
+                        .Distinct(StringComparer.Ordinal)
+                        .ToList(),
+                StringComparer.Ordinal
+            );
+        var resolved = candidates
+            .Where(candidate =>
+                candidate.Value.Count > 0
+                && !candidate.Value.Any(stated.Contains)
+                && !candidates.Any(other =>
+                    other.Key != candidate.Key && other.Value.Any(candidate.Value.Contains)
                 )
-                .Where(IsUsableCik)
-                .Select(cik => cik.TrimStart('0'))
+            )
+            .ToDictionary(
+                candidate => candidate.Key,
+                candidate => candidate.Value,
+                StringComparer.Ordinal
+            );
+        return new()
+        {
+            Ciks = stated
+                .Concat(resolved.Values.SelectMany(ciks => ciks))
                 .Distinct(StringComparer.Ordinal)
                 .ToList(),
             FileNumbersWithoutCik = cover
-                .FileNumbersWithoutCik.Where(number => !ciksByFileNumber.ContainsKey(number))
+                .FileNumbersWithoutCik.Where(number => !resolved.ContainsKey(number))
                 .ToList(),
         };
+    }
 
     /// <summary>True for an open row, the only kind <see cref="IsIssuersRow"/> asks SEC's directory about.</summary>
     public static bool NeedsDirectory(ParsedSecurityListing listing) =>

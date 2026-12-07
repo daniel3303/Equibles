@@ -241,6 +241,51 @@ public class CoverRowOwnershipTests
         cover.FileNumbersWithoutCik.Should().Equal("001-00003");
     }
 
+    // One company is never two of a cover's registrants, so a number that resolves to a CIK the cover
+    // already states was misstated and stays unresolved.
+    [Fact]
+    public void WithFileNumberCiks_NumberResolvingToAStatedCik_StaysUnresolved()
+    {
+        var parsed = new CoverRegistrantSet
+        {
+            Ciks = ["1", "3"],
+            FileNumbersWithoutCik = ["001-00002"],
+        };
+
+        var cover = CoverRowOwnership.WithFileNumberCiks(
+            parsed,
+            new Dictionary<string, IReadOnlyCollection<string>> { ["001-00002"] = ["0000000003"] }
+        );
+
+        cover.Ciks.Should().Equal("1", "3");
+        cover.FileNumbersWithoutCik.Should().Equal("001-00002");
+    }
+
+    // Two numbers on one cover resolving to the same CIK cannot both be that company's, so neither
+    // resolves; a third number resolving elsewhere still does.
+    [Fact]
+    public void WithFileNumberCiks_TwoNumbersResolvingToOneCik_BothStayUnresolved()
+    {
+        var parsed = new CoverRegistrantSet
+        {
+            Ciks = ["1"],
+            FileNumbersWithoutCik = ["001-00002", "001-00003", "001-00004"],
+        };
+
+        var cover = CoverRowOwnership.WithFileNumberCiks(
+            parsed,
+            new Dictionary<string, IReadOnlyCollection<string>>
+            {
+                ["001-00002"] = ["0000000002"],
+                ["001-00003"] = ["0000000002"],
+                ["001-00004"] = ["0000000004"],
+            }
+        );
+
+        cover.Ciks.Should().Equal("1", "4");
+        cover.FileNumbersWithoutCik.Should().Equal("001-00002", "001-00003");
+    }
+
     private static List<string> Kept(
         InlineXbrlParseResult cover,
         string cik,

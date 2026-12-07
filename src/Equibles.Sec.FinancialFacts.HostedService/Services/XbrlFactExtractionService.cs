@@ -955,7 +955,9 @@ public class XbrlFactExtractionService
     /// cover), and delisted symbols keep their last authoritative statement.
     /// A combined filing is stored once per co-registrant, but each row is one registrant's
     /// (<see cref="CoverRowOwnership"/>). A copy removes the rows it wrote under an earlier
-    /// attribution, and the result never depends on the order the copies and filings are read in.
+    /// attribution and sends back the issuer's older filings stating them, and any other copy whose
+    /// open rows disagree with the rule under the inputs it read, so the copies and filings settle
+    /// on the same rows whatever order they are read in.
     /// </summary>
     internal async Task PersistCoverListings(
         Document document,
@@ -1036,13 +1038,22 @@ public class XbrlFactExtractionService
             )
             .ToListAsync(cancellationToken);
         listedRepository.Delete(withdrawn);
-        // The withdrawal and the re-arm commit together: had the withdrawal been saved alone, a stop
+        // The withdrawal and both re-arms commit together: had the withdrawal been saved alone, a stop
         // before the re-arm lost the row for good, since a retry finds nothing left to withdraw and so
         // never sends the older statements back.
         await RearmOtherStatements(
             scope,
             document,
             withdrawn.Select(row => row.TradingSymbol).ToList(),
+            cancellationToken
+        );
+        await RearmDisagreeingCopies(
+            scope,
+            document,
+            titled,
+            coverRegistrants,
+            directoryHolders,
+            carriesFinancialStatements,
             cancellationToken
         );
         await listedRepository.SaveChanges();
@@ -1113,7 +1124,8 @@ public class XbrlFactExtractionService
     // of this filing and whose own periodic covers state that file number (IssuerCoverStatement).
     // Only a registrant of the filing stores a copy, so an issuer that misstates another company's
     // file number, or types a placeholder, never names a co-registrant it does not file with; two
-    // copies' issuers stating the number leave its CIK unknown.
+    // copies' issuers stating the number leave its CIK unknown, as do the checks in
+    // CoverRowOwnership.WithFileNumberCiks.
     private static async Task<CoverRegistrantSet> MapFileNumbers(
         IServiceScope scope,
         Document document,
@@ -1162,6 +1174,105 @@ public class XbrlFactExtractionService
                 StringComparer.Ordinal
             );
         return CoverRowOwnership.WithFileNumberCiks(coverRegistrants, ciksByFileNumber);
+    }
+
+    // A copy read under older inputs (a file number not yet resolved, an earlier directory) may
+    // disagree with the rule as this read applies it to an open row: it holds the row from this
+    // filing while the rule gives it the row no longer, or the rule gives it the row while it holds
+    // none from this filing or a later one. Such a copy goes back to the worker, so the copies settle
+    // on one owner whatever order they are read in. A copy whose holding already agrees is left
+    // alone, so under unchanged inputs each copy goes back at most once, and only open rows count,
+    // since the rule never asks the directory or the file numbers about any other row. It only marks
+    // the copies; the caller saves them with the withdrawal.
+    private static async Task RearmDisagreeingCopies(
+        IServiceScope scope,
+        Document document,
+        List<ParsedSecurityListing> titled,
+        CoverRegistrantSet coverRegistrants,
+        Dictionary<string, List<string>> directoryHolders,
+        bool carriesFinancialStatements,
+        CancellationToken cancellationToken
+    )
+    {
+        var openSymbols = titled
+            .Where(CoverRowOwnership.NeedsDirectory)
+            .Select(listing => NormalizeTradingSymbol(listing.TradingSymbol))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (openSymbols.Count == 0)
+            return;
+        var copies = await scope
+            .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
+            .Set<Document>()
+            .Where(copy =>
+                copy.AccessionNumber == document.AccessionNumber
+                && copy.EquityIssuerId != document.EquityIssuerId
+            )
+            .ToListAsync(cancellationToken);
+        if (copies.Count == 0)
+            return;
+        var issuerIds = copies.Select(copy => copy.EquityIssuerId).Distinct().ToList();
+        var issuers = await scope
+            .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+            .GetAll()
+            .Where(issuer => issuerIds.Contains(issuer.Id))
+            .ToListAsync(cancellationToken);
+        var held = await scope
+            .ServiceProvider.GetRequiredService<IssuerSecurityRegistrationRepository>()
+            .GetAll()
+            .Where(row =>
+                issuerIds.Contains(row.EquityIssuerId) && openSymbols.Contains(row.TradingSymbol)
+            )
+            .Select(row => new
+            {
+                row.EquityIssuerId,
+                row.TradingSymbol,
+                row.AccessionNumber,
+                row.FiledDate,
+            })
+            .ToListAsync(cancellationToken);
+
+        bool Disagrees(EquityIssuer issuer, string symbol)
+        {
+            var given = titled.Any(listing =>
+                NormalizeTradingSymbol(listing.TradingSymbol) == symbol
+                && CoverRowOwnership.IsIssuersRow(
+                    listing,
+                    issuer,
+                    coverRegistrants,
+                    directoryHolders.GetValueOrDefault(symbol) ?? [],
+                    carriesFinancialStatements
+                )
+            );
+            var row = held.FirstOrDefault(candidate =>
+                candidate.EquityIssuerId == issuer.Id && candidate.TradingSymbol == symbol
+            );
+            if (!given)
+                return row?.AccessionNumber == document.AccessionNumber;
+            // A row from a later filing, or a same-day greater accession, is one this filing's copy
+            // would not overwrite either, so the copy already agrees.
+            return row == null
+                || row.FiledDate < document.ReportingDate
+                || (
+                    row.FiledDate == document.ReportingDate
+                    && string.CompareOrdinal(row.AccessionNumber, document.AccessionNumber) < 0
+                );
+        }
+
+        var disagreeing = issuers
+            .Where(issuer => openSymbols.Any(symbol => Disagrees(issuer, symbol)))
+            .Select(issuer => issuer.Id)
+            .ToHashSet();
+        foreach (
+            var copy in copies.Where(copy =>
+                disagreeing.Contains(copy.EquityIssuerId)
+                && copy.XbrlFactsVersion > CoverRestatementVersion
+            )
+        )
+        {
+            copy.XbrlFactsVersion = CoverRestatementVersion;
+            copy.XbrlFactsAttempts = 0;
+        }
     }
 
     // SEC's ticker directory keeps dated spans; the CIKs on the latest day each symbol appears are
