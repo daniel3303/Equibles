@@ -198,6 +198,10 @@ public class InsiderTradingTools
                     filtered = true;
                 }
 
+                // A fund and its general partner each report one trade; it is listed once. The
+                // filters come first, so asking for the fund by name still finds its report.
+                query = query.ExcludeRelatedOwnerDuplicates();
+
                 var total = await query.CountAsync();
                 var page = await InsiderTransactionPages.Read(query, offset, maxResults);
                 var transactions = page.Rows;

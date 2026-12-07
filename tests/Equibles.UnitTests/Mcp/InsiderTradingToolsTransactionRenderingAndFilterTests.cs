@@ -319,6 +319,73 @@ public class InsiderTradingToolsTransactionRenderingAndFilterTests
     }
 
     [Fact]
+    public async Task GetInsiderTransactions_RelatedOwnersReportingOneTrade_ListItOnce()
+    {
+        // A fund (Indirect, through its general partner) and the partner (Direct) each file the
+        // same purchase, so it is one trade. A day later two unrelated directors buy identical
+        // lots directly; those are two trades.
+        await using var db = NewDb();
+        EquityIssuer stock = NewStock();
+        var fund = NewOwner("Value Fund LP", "0000000001");
+        var partner = NewOwner("Value Partners GP LLC", "0000000002");
+        var first = NewOwner("Ann Director", "0000000003");
+        var second = NewOwner("Bob Director", "0000000004");
+        db.AddRange(stock, fund, partner, first, second);
+        var fundCopy = NewTransaction(
+            stock,
+            fund,
+            TransactionCode.Purchase,
+            AcquiredDisposed.Acquired,
+            "acc-2",
+            transactionDate: new DateOnly(2026, 9, 21)
+        );
+        fundCopy.OwnershipNature = OwnershipNature.Indirect;
+        fundCopy.NatureOfOwnership = "By Value Partners GP LLC";
+        db.AddRange(
+            fundCopy,
+            NewTransaction(
+                stock,
+                partner,
+                TransactionCode.Purchase,
+                AcquiredDisposed.Acquired,
+                "acc-1",
+                transactionDate: new DateOnly(2026, 9, 21)
+            ),
+            NewTransaction(
+                stock,
+                first,
+                TransactionCode.Purchase,
+                AcquiredDisposed.Acquired,
+                "acc-3",
+                transactionDate: new DateOnly(2026, 9, 22)
+            ),
+            NewTransaction(
+                stock,
+                second,
+                TransactionCode.Purchase,
+                AcquiredDisposed.Acquired,
+                "acc-4",
+                transactionDate: new DateOnly(2026, 9, 22)
+            )
+        );
+        await db.SaveChangesAsync();
+
+        using var scope = McpResultCapture.Begin();
+        var output = await Sut(db).GetInsiderTransactions("AAPL");
+
+        output.Should().Contain("Showing transactions 1-3 of 3");
+        scope
+            .Get<InsiderTransactionsCapture>()
+            .Rows.Select(row => (row.Date, row.Insider, row.Ownership))
+            .Should()
+            .BeEquivalentTo([
+                (new DateOnly(2026, 9, 21), "Value Partners GP LLC", "Direct"),
+                (new DateOnly(2026, 9, 22), "Ann Director", "Direct"),
+                (new DateOnly(2026, 9, 22), "Bob Director", "Direct"),
+            ]);
+    }
+
+    [Fact]
     public async Task GetInsiderTransactions_TaxPaymentRow_RendersTaxPaymentNotSell()
     {
         await using var db = NewDb();
