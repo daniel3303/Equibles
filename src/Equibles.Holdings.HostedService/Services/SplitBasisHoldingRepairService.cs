@@ -8,6 +8,7 @@ using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Extensions;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -597,17 +598,7 @@ public class SplitBasisHoldingRepairService
             var positions = await dbContext
                 .Set<InstitutionalHolding>()
                 .AsNoTracking()
-                .Where(h =>
-                    h.EquityIssuerId == issuerId
-                    && h.ReportDate == reportDate
-                    && h.ListedTicker == listedTicker
-                    && h.FilingType == FilingType.Form13F
-                    && h.ShareType == ShareType.Shares
-                    && h.OptionType == null
-                    && h.Shares > 0
-                    && h.FiledValue > 0
-                )
-                .Select(h => new { h.Shares, h.FiledValue })
+                .ValuedSharePositionsOfListedSeries(issuerId, listedTicker, reportDate)
                 .ToListAsync(cancellationToken);
             var (_, factor, price) = quarter.First();
             if (
