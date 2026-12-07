@@ -1471,7 +1471,11 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
         await bus.Received(1)
             .Publish(
                 Arg.Is<StockCusipChanged>(e =>
-                    e.CommonStockId == stock.Id && e.PreviousCusip == "G03456129" && e.Cusip == null
+                    e.CommonStockId == stock.Id
+                    && e.PreviousCusip == "G03456129"
+                    && e.Cusip == null
+                    // It still resolves to the issuer, at the units' listing now.
+                    && e.ChangedCusips.SequenceEqual(new[] { "G03456129" })
                 ),
                 Arg.Any<CancellationToken>()
             );
@@ -1502,10 +1506,8 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
             await seed.SaveChangesAsync();
         }
         var ctx = FreshContext();
-        var manager = new EquityIdentityManager(
-            new EquityIssuerRepository(ctx),
-            Substitute.For<IBus>()
-        );
+        var bus = Substitute.For<IBus>();
+        var manager = new EquityIdentityManager(new EquityIssuerRepository(ctx), bus);
 
         (await manager.ReassignSiblingCusip(stock.Id, "32043P205", "FGBI", "FGBIP"))
             .Should()
@@ -1517,6 +1519,15 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
             .Be("32043P106");
         var evidence = await verify.Set<EquityListingCusipEvidence>().SingleAsync();
         (evidence.ListedTicker, evidence.Cusip).Should().Be(("FGBIP", "32043P205"));
+        // The CUSIP that moved to the preferred, with the one left behind at the listing it came
+        // from: both were stored as one row there.
+        await bus.Received(1)
+            .Publish(
+                Arg.Is<StockCusipChanged>(e =>
+                    e.ChangedCusips.SequenceEqual(new[] { "32043P106", "32043P205" })
+                ),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
