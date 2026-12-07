@@ -4841,6 +4841,13 @@ namespace Equibles.Migrations.Migrations
                         .HasFilter("\"ShareType\" = 0 AND NOT \"ValueUnavailable\" AND \"Shares\" > 1000000")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
+                    b.HasIndex(new[] { "EquityIssuerId", "ListedTicker", "FilingDate" }, "IX_InstitutionalHolding_ListingFilingActivity")
+                        .HasDatabaseName("IX_InstitutionalHolding_ListingFilingActivity")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "EquityIssuerId", "ListedTicker", "FilingDate" }, "IX_InstitutionalHolding_ListingFilingActivity"), new[] { "AccessionNumber", "InstitutionalHolderId", "FilingType" });
+                    NpgsqlIndexBuilderExtensions.UseCollation(b.HasIndex(new[] { "EquityIssuerId", "ListedTicker", "FilingDate" }, "IX_InstitutionalHolding_ListingFilingActivity"), new[] { null, "C", null });
+
                     b.HasIndex(new[] { "EquityIssuerId", "ListedTicker", "FilingType", "ReportDate" }, "IX_InstitutionalHolding_ListingQuarter")
                         .HasDatabaseName("IX_InstitutionalHolding_ListingQuarter")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
