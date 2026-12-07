@@ -1,4 +1,5 @@
 using System.Data;
+using System.Linq.Expressions;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories.Models;
@@ -168,6 +169,68 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 )
             );
     }
+
+    /// <summary>
+    /// Companies whose presented line the directory's presentation rule would move, in Id order: a withdrawn or
+    /// unverified non-US line of a company with no CIK beside a line that can present it, or an extended-session line
+    /// beside a regular line of its own share. It only nominates; the caller re-reads each company under the directory
+    /// lock before moving anything.
+    /// </summary>
+    public IQueryable<Guid> GetReplaceablePresentationIssuerIds(
+        IReadOnlyCollection<string> extendedSessionCodes
+    )
+    {
+        var codes = extendedSessionCodes.ToArray();
+        var presentedAbroad = DbContext
+            .Set<EquityIssuer>()
+            .Where(issuer =>
+                issuer.Presentation != null
+                && issuer.Presentation.Listing.MarketCountryCode != null
+                && issuer.Presentation.Listing.MarketCountryCode != "US"
+            );
+        var healthy = presentedAbroad.Where(issuer =>
+            issuer.Presentation.Listing.Active
+            && issuer.Presentation.Listing.IsDirectoryListed
+            && issuer.Presentation.Listing.IdentityState == EquityIdentityState.Verified
+        );
+        var broken = presentedAbroad
+            .Where(issuer =>
+                !issuer.Presentation.Listing.Active
+                || !issuer.Presentation.Listing.IsDirectoryListed
+                || issuer.Presentation.Listing.IdentityState != EquityIdentityState.Verified
+            )
+            .Where(issuer => issuer.Cik == null)
+            .Where(issuer =>
+                issuer.Securities.Any(security =>
+                    security.SecurityType != EquitySecurityKind.ExchangeTradedFund
+                    && security.SecurityType != EquitySecurityKind.ExchangeTradedNote
+                    && security.Listings.AsQueryable().Any(CanPresent(codes))
+                )
+            );
+        var extendedSession = healthy
+            .Where(issuer => codes.Contains(issuer.Presentation.Listing.MarketIdentifierCode))
+            .Where(issuer =>
+                issuer.Presentation.Listing.Security.SecurityType
+                    != EquitySecurityKind.ExchangeTradedFund
+                && issuer.Presentation.Listing.Security.SecurityType
+                    != EquitySecurityKind.ExchangeTradedNote
+            )
+            .Where(issuer =>
+                issuer.Presentation.Listing.Security.Listings.AsQueryable().Any(CanPresent(codes))
+            );
+        return broken
+            .Select(issuer => issuer.Id)
+            .Union(extendedSession.Select(issuer => issuer.Id))
+            .OrderBy(id => id);
+    }
+
+    // Active, directory-listed, verified and on a regular session; the security's kind is the caller's check.
+    private static Expression<Func<EquityListing, bool>> CanPresent(string[] codes) =>
+        listing =>
+            listing.Active
+            && listing.IsDirectoryListed
+            && listing.IdentityState == EquityIdentityState.Verified
+            && !codes.Contains(listing.MarketIdentifierCode);
 
     public virtual IQueryable<EquityIssuer> GetCurrentDirectoryByIds(IEnumerable<Guid> ids) =>
         GetCurrentDirectory().Where(issuer => ids.Contains(issuer.Id));
