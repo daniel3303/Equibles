@@ -16,6 +16,7 @@ using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Mcp.Captures;
 using Equibles.InsiderTrading.Mcp.Models;
+using Equibles.InsiderTrading.Mcp.Paging;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.InsiderTrading.Repositories.Models;
 using Equibles.Mcp;
@@ -92,12 +93,12 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get recent insider trading transactions for a stock from SEC Forms 4 and 5, newest first. Form 3 supplies initial ownership rather than a transaction. Type is the SEC transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (SEC code M: a derivative exercised or converted into shares, typically a stock-option exercise; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are compensation or derivative mechanics, not conviction trades. 10b5-1 marks trades under a pre-arranged Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Date is the transaction day; Filed is the day its Form 4 or 5 reached the SEC, when the trade became public. Shares/Price/Value are as filed; Owned After is the post-transaction balance on today's split basis, per security kind and ownership form. Optional date-range, transaction-type and insider-name filters reach history beyond the newest rows."
+        "Get insider transactions for a stock from SEC Forms 4 and 5, newest first; Form 3 supplies initial ownership, not a transaction. Type is the SEC transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M: a derivative exercised or converted into shares, typically an option exercise; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a pre-arranged Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Date is the trade day; Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through, as filed). Pages hold whole trade days; continue at the offset each answer states. Filters reach older history."
     )]
     public Task<string> GetInsiderTransactions(
         [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
         [Description(
-            "Maximum number of transactions to return (default: 50, max: 500; values outside 1-500 are clamped)"
+            "Transactions per page (default: 50, max: 500; values outside 1-500 are clamped). A page ends on a whole trade day, so it can run up to 200 rows past this to finish its last day"
         )]
             int maxResults = 50,
         [Description(
@@ -116,7 +117,9 @@ public class InsiderTradingTools
             "Only include transactions by insiders whose SEC-filed name contains every word of this value, case-insensitive (e.g. 'Huang') (optional)"
         )]
             string insiderName = null,
-        [Description("Number of matching transactions to skip before returning rows (default: 0)")]
+        [Description(
+            "Matching transactions to skip (default: 0). Pass the offset the previous answer states; a page asked inside a trade day an earlier page finished starts after that day"
+        )]
             int offset = 0
     )
     {
@@ -195,22 +198,19 @@ public class InsiderTradingTools
                 }
 
                 var total = await query.CountAsync();
-                // One row past each end of the page tells a card whether the trade day at that end
-                // continues beyond it; the answer prints only the page.
-                var before = offset > 0 ? 1 : 0;
-                var window = await query
-                    .OrderNewestFirst()
-                    .Skip(offset - before)
-                    .Take(maxResults + before + 1)
-                    .ToListAsync();
-                var transactions = window.Skip(before).Take(maxResults).ToList();
-                var dayBefore =
-                    before == 1 && window.Count > 0 ? window[0].TransactionDate : (DateOnly?)null;
-                var dayAfter =
-                    window.Count > before + maxResults
-                        ? window[^1].TransactionDate
-                        : (DateOnly?)null;
+                var page = await InsiderTransactionPages.Read(query, offset, maxResults);
+                var transactions = page.Rows;
 
+                // An offset inside a day an earlier page finished owns no day of its own; the
+                // next page starts after that day, never at a lower offset.
+                if (transactions.Count == 0 && page.FinishedDay is { } passedDay)
+                    return $"Recent insider transactions for {stock.Name} ({stock.Presentation.Listing.Ticker}):\n"
+                        + $"_Rows {offset + 1}-{Math.Min(offset + maxResults, total)} fall inside {passedDay:yyyy-MM-dd}, a trade day an earlier page shows whole; "
+                        + (
+                            page.Start < total
+                                ? $"pass offset={page.Start} to continue._"
+                                : "no later transactions match._"
+                        );
                 if (transactions.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {total} insider transactions match; lower offset.";
                 if (transactions.Count == 0)
@@ -238,17 +238,34 @@ public class InsiderTradingTools
                     $"Recent insider transactions for {stock.Name} ({stock.Presentation.Listing.Ticker}):"
                 );
                 sb.AppendLine(
-                    $"Showing transactions {offset + 1}-{offset + transactions.Count} of {total}"
+                    $"Showing transactions {page.Start + 1}-{page.Start + transactions.Count} of {total}"
                 );
                 sb.AppendLine(
-                    "_Shares/Price/Value are as filed; Owned After is the post-transaction balance restated onto today's split basis. Security is the filed security title (kind when the filing names none) — balances are tracked per security and ownership form (see Security/Ownership), not as one running total per insider, so an issuer with several listed securities (e.g. ordinary shares and ADS) shows separate balances. 10b5-1 '-' means the filing predates the 2023 checkbox._"
+                    "_Shares/Price/Value are as filed; Owned After is the post-transaction balance restated onto today's split basis. Security is the filed security title (kind when the filing names none) — balances are tracked per security, ownership form and holding (see Security/Ownership/Holding), not as one running total per insider, so an issuer with several listed securities (e.g. ordinary shares and ADS) shows separate balances. Holding is the vehicle an indirect row is held through as filed, such as a trust, with the footnotes or place telling apart balances filed under one name; '-' when none is named. 10b5-1 '-' means the filing predates the 2023 checkbox. A page holds whole trade days._"
                 );
+                if (page.FinishedDay is { } finishedDay)
+                    sb.AppendLine(
+                        $"_Rows {offset + 1}-{page.Start} finish {finishedDay:yyyy-MM-dd}, a trade day an earlier page shows whole._"
+                    );
+                var running = new List<string>();
+                if (page.StartsMidDay)
+                    running.Add(
+                        $"{transactions[0].TransactionDate:yyyy-MM-dd} began on an earlier page"
+                    );
+                if (page.EndsMidDay)
+                    running.Add(
+                        $"{transactions[^1].TransactionDate:yyyy-MM-dd} continues on the next"
+                    );
+                if (running.Count > 0)
+                    sb.AppendLine(
+                        $"_{string.Join(" and ", running)}: a trade day longer than {InsiderTransactionPages.WholeDayRows} rows runs across pages._"
+                    );
                 sb.AppendLine();
                 sb.AppendLine(
-                    "| Date | Filed | Insider | Role | Type | Shares | Price | Value | Owned After | Security | Ownership | 10b5-1 |"
+                    "| Date | Filed | Insider | Role | Type | Shares | Price | Value | Owned After | Security | Ownership | Holding | 10b5-1 |"
                 );
                 sb.AppendLine(
-                    "|------|-------|---------|------|------|--------|-------|-------|-------------|----------|-----------|--------|"
+                    "|------|-------|---------|------|------|--------|-------|-------|-------------|----------|-----------|---------|--------|"
                 );
                 var holdings = await Holdings(stock.Id, transactions);
                 var rows = transactions
@@ -262,12 +279,19 @@ public class InsiderTradingTools
                         t.SecurityTitle,
                         t.SecurityKind.NameForHumans()
                     );
+                    var holding = MarkdownTable.EscapeCell(row.Holding, "-");
                     sb.AppendLine(
-                        $"| {row.Date:yyyy-MM-dd} | {row.Filed:yyyy-MM-dd} | {row.Insider} | {row.Role} | {row.Type} | {row.SharesText} | {row.PriceText} | {row.ValueText} | {row.OwnedAfterText} | {security} | {row.Ownership} | {row.Plan} |"
+                        $"| {row.Date:yyyy-MM-dd} | {row.Filed:yyyy-MM-dd} | {row.Insider} | {row.Role} | {row.Type} | {row.SharesText} | {row.PriceText} | {row.ValueText} | {row.OwnedAfterText} | {security} | {row.Ownership} | {holding} | {row.Plan} |"
                     );
                 }
 
-                var truncation = McpOutput.PagedTruncationNote(transactions.Count, total, offset);
+                // The next offset is the row after this page's last whole day, which a fixed step
+                // would cut through.
+                var truncation = McpOutput.PagedTruncationNote(
+                    transactions.Count,
+                    total,
+                    page.Start
+                );
                 if (truncation.Length > 0)
                 {
                     sb.AppendLine();
@@ -279,10 +303,10 @@ public class InsiderTradingTools
                         stock.Name,
                         stock.Presentation.Listing.Ticker,
                         rows,
-                        offset,
+                        page.Start,
                         total,
-                        dayBefore,
-                        dayAfter
+                        page.StartsMidDay,
+                        page.EndsMidDay
                     )
                 );
                 return sb.ToString();
