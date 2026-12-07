@@ -12,11 +12,12 @@ internal static class CoverRowOwnership
 {
     /// <summary>
     /// A row the cover names keeps that registrant. An open row (several registrants, no member
-    /// naming one) goes to whichever of the cover's registrants and this issuer SEC's directory last
-    /// listed its symbol under; a directory CIK outside them is another company's reuse, not
-    /// evidence. When the directory is silent, a report carrying the filer's financial statements
-    /// gives a member-less row to its filer CIK, the registrant those statements present; any
-    /// other filing's filer CIK is only the first registrant listed, so the row goes to no one.
+    /// naming one) goes to the cover registrant SEC's directory last listed its symbol under; a
+    /// directory CIK the cover does not state is another company's reuse, not evidence, unless the
+    /// cover names a co-registrant by file number only, which that CIK may be. When the directory
+    /// names none of them, a report carrying the filer's financial statements gives a member-less
+    /// row to its filer CIK, the registrant those statements present; any other filing's filer CIK
+    /// is only the first registrant listed, so the row goes to no one.
     /// </summary>
     /// <param name="directoryHolders">
     /// The CIKs SEC's directory listed the row's symbol under on its latest day showing it.
@@ -24,7 +25,7 @@ internal static class CoverRowOwnership
     public static bool IsIssuersRow(
         ParsedSecurityListing listing,
         EquityIssuer issuer,
-        IReadOnlyCollection<string> coverRegistrantCiks,
+        CoverRegistrantSet coverRegistrants,
         IReadOnlyCollection<string> directoryHolders,
         bool carriesFinancialStatements
     )
@@ -38,10 +39,13 @@ internal static class CoverRowOwnership
         if (!IsUsableCik(listing.FilerCik))
             return true;
 
+        // Which holders are the cover's registrants is read from the cover alone, never from the
+        // copy's own issuer: a copy that counted its own CIK while the filer's copy could not see it
+        // would keep the row beside the filer's fallback.
         var named = directoryHolders
             .Where(holder =>
-                XbrlFactExtractionService.FilesForIssuer(holder, issuer)
-                || coverRegistrantCiks.Any(cik => SameCik(cik, holder))
+                coverRegistrants.NamesRegistrantWithoutCik
+                || coverRegistrants.Ciks.Any(cik => SameCik(cik, holder))
             )
             .ToList();
         var issuers = named.Count(holder =>

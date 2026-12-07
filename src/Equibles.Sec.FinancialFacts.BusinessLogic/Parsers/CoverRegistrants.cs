@@ -1,3 +1,5 @@
+using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 
 /// <summary>
@@ -15,10 +17,20 @@ internal sealed class CoverRegistrants
     /// <summary>Every co-registrant member, whether or not the cover states a usable CIK for it.</summary>
     public HashSet<string> Members { get; init; } = new(StringComparer.Ordinal);
 
-    public List<string> Ciks =>
-        new[] { FilerCik }
-            .Concat(CiksByMember.Values)
-            .Where(cik => cik != null)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+    /// <summary>Every CIK a co-registrant member states, whether or not it names that member alone.</summary>
+    public HashSet<string> CoRegistrantCiks { get; init; } = new(StringComparer.Ordinal);
+
+    /// <summary>The co-registrant members the cover names by file number only.</summary>
+    public HashSet<string> MembersWithoutCik { get; init; } = new(StringComparer.Ordinal);
+
+    public CoverRegistrantSet ToSet() =>
+        new()
+        {
+            Ciks = new[] { FilerCik }
+                .Concat(CoRegistrantCiks)
+                .Where(cik => cik != null)
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
+            NamesRegistrantWithoutCik = MembersWithoutCik.Count > 0,
+        };
 }

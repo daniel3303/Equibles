@@ -129,7 +129,7 @@ public class InlineXbrlParser
         {
             Facts = facts,
             CoverListings = ExtractCoverListings(document, contexts, namespaces, registrants),
-            CoverRegistrantCiks = registrants.Ciks,
+            CoverRegistrants = registrants.ToSet(),
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
         };
@@ -448,7 +448,9 @@ public class InlineXbrlParser
     /// <c>dei:EntityFileNumber</c> facts of its dimensionless context and of every context whose
     /// only dimension is a <c>dei:LegalEntityAxis</c> member. A member context that states only the
     /// filer's own CIK restates the filer; one stating a CIK another member also states, or several
-    /// CIKs, is a co-registrant whose CIK stays unknown.
+    /// CIKs, is a co-registrant no member CIK is mapped for, though its CIKs still count among the
+    /// cover's registrants. A member stating only a file number the filer does not state is a
+    /// co-registrant whose CIK the cover never gives.
     /// </summary>
     private static CoverRegistrants ReadCoverRegistrants(
         IDocument document,
@@ -520,6 +522,7 @@ public class InlineXbrlParser
                 if (ciks.All(cik => cik == filerCik || contextCiks.Contains(cik)))
                     continue;
                 registrants.Members.Add(member);
+                registrants.CoRegistrantCiks.UnionWith(ciks);
                 if (ciks.Count == 1 && statedByMembers[ciks.Single()] == 1)
                     registrants.CiksByMember[member] = ciks.Single();
             }
@@ -528,7 +531,10 @@ public class InlineXbrlParser
                     !filerFileNumbers.Contains(number)
                 )
             )
+            {
                 registrants.Members.Add(member);
+                registrants.MembersWithoutCik.Add(member);
+            }
         }
         return registrants;
     }

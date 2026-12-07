@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Text;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -11,6 +12,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
@@ -265,6 +267,136 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         row.FiledDate.Should().Be(new DateOnly(2025, 11, 10));
     }
 
+    [Fact]
+    public async Task PersistCoverListings_StopBetweenWithdrawalAndRearm_LosesNoRow()
+    {
+        // A stop (a deploy, a dropped connection) while the REIT's 8-K copy withdraws SOHO must
+        // leave the row where it was. Saved alone, the withdrawal left the retry nothing to
+        // withdraw, so the 10-Q that states SOHO, already read at the current version, was never
+        // sent back and the row was gone for good.
+        EquityIssuer reit = SeedStock("SOHO", "1301236");
+        var tenQ = await SeedDocument(
+            reit,
+            "0001193125-25-250001",
+            new DateOnly(2025, 11, 10),
+            DocumentType.TenQ,
+            CombinedCoverEnvelope(
+                "0001301236",
+                [("soho:SotherlyHotelsLpMember", "0001313536")],
+                ("Common", "Common Stock", "SOHO", null)
+            )
+        );
+        var eightKEnvelope = CombinedCoverEnvelope(
+            "0001313536",
+            [("soho:SotherlyHotelsIncMember", "0001301236")],
+            ("Common", "Common Stock", "SOHO", null)
+        );
+        var eightK = await SeedDocument(
+            reit,
+            "0001193125-26-019327",
+            new DateOnly(2026, 1, 22),
+            DocumentType.EightK,
+            eightKEnvelope
+        );
+        await SeedStaleRows(reit, eightK, "SOHO");
+        DbContext.Add(Evidence(reit, tenQ, "SOHO"));
+        tenQ.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+
+        await using (
+            var stopping = Fixture.CreateDbContext(options =>
+                options.AddInterceptors(new StopWhenAFilingIsSentBack())
+            )
+        )
+        {
+            var stopped = () =>
+                Persist(
+                    BuildSut(stopping),
+                    eightK,
+                    new InlineXbrlParser().ParseEnvelope(eightKEnvelope)
+                );
+            await stopped.Should().ThrowAsync<OperationCanceledException>();
+        }
+        await using (var verify = Fixture.CreateDbContext())
+        {
+            (await verify.Set<IssuerSecurityRegistration>().SingleAsync(CancellationToken.None))
+                .AccessionNumber.Should()
+                .Be(eightK.AccessionNumber);
+            (await verify.Set<EquityIssuerTickerEvidence>().CountAsync(CancellationToken.None))
+                .Should()
+                .Be(2);
+        }
+
+        // The worker retries the 8-K, then rereads what the retry sent back.
+        var sut = BuildSut();
+        await Read(sut, eightK);
+        foreach (
+            var document in await DbContext
+                .Set<Document>()
+                .Where(row =>
+                    row.XbrlFactsVersion == XbrlFactExtractionService.CoverRestatementVersion
+                )
+                .ToListAsync(CancellationToken.None)
+        )
+            await Read(sut, document);
+
+        var row = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .SingleAsync(CancellationToken.None);
+        row.AccessionNumber.Should().Be(tenQ.AccessionNumber);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_CoRegistrantNamedByFileNumberOnly_KeepsTheRowTheDirectoryListsUnderIt(
+        bool subsidiaryFirst
+    )
+    {
+        // The parent's 10-Q names its subsidiary by file number only and lists the subsidiary's
+        // preferred without a member. The directory lists that symbol under the subsidiary, so the
+        // parent's copy must not also keep it through the periodic-report fallback.
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        SeedDirectory(("102", "SUBSP"));
+        var envelope = CombinedCoverEnvelope(
+            "0000000101",
+            [("x:SubsidiaryMember", null)],
+            ("Common", "Common Stock", "PRNT", null),
+            ("Preferred", "Series A Preferred Stock", "SUBSP", null)
+        );
+        const string Accession = "0000000101-26-000010";
+        var filed = new DateOnly(2026, 5, 8);
+        var parentCopy = await SeedDocument(parent, Accession, filed, DocumentType.TenQ, envelope);
+        var subsidiaryCopy = await SeedDocument(
+            subsidiary,
+            Accession,
+            filed,
+            DocumentType.TenQ,
+            envelope
+        );
+
+        var sut = BuildSut();
+        foreach (
+            var document in subsidiaryFirst
+                ? new[] { subsidiaryCopy, parentCopy }
+                : [parentCopy, subsidiaryCopy]
+        )
+            await sut.Extract(document, CancellationToken.None);
+
+        var registrations = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .OrderBy(row => row.TradingSymbol)
+            .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
+            .ToListAsync(CancellationToken.None);
+        registrations
+            .Should()
+            .Equal(
+                new { EquityIssuerId = parent.Id, TradingSymbol = "PRNT" },
+                new { EquityIssuerId = subsidiary.Id, TradingSymbol = "SUBSP" }
+            );
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -315,7 +447,7 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         sut.PersistCoverListings(
             document,
             cover.CoverListings,
-            cover.CoverRegistrantCiks,
+            cover.CoverRegistrants,
             CancellationToken.None
         );
 
@@ -367,23 +499,57 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
             );
     }
 
-    private XbrlFactExtractionService BuildSut()
+    // Fails the save that sends a filing back to the worker, as a deploy's shutdown would.
+    private sealed class StopWhenAFilingIsSentBack : DbCommandInterceptor
+    {
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Stop(command);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        public override ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Stop(command);
+            return base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+
+        private static void Stop(DbCommand command)
+        {
+            if (command.CommandText.Contains("UPDATE \"Document\"", StringComparison.Ordinal))
+                throw new OperationCanceledException("The worker stopped.");
+        }
+    }
+
+    private XbrlFactExtractionService BuildSut() => BuildSut(DbContext);
+
+    private XbrlFactExtractionService BuildSut(EquiblesFinancialDbContext context)
     {
         var scopeFactory = ServiceScopeSubstitute.Create(
-            (typeof(EquiblesFinancialDbContext), DbContext),
-            (typeof(FinancialConceptRepository), new FinancialConceptRepository(DbContext)),
-            (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
+            (typeof(EquiblesFinancialDbContext), context),
+            (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
+            (typeof(EquityIssuerRepository), new EquityIssuerRepository(context)),
             (
                 typeof(EquityIssuerTickerEvidenceRepository),
-                new EquityIssuerTickerEvidenceRepository(DbContext)
+                new EquityIssuerTickerEvidenceRepository(context)
             ),
             (
                 typeof(IssuerSecurityRegistrationRepository),
-                new IssuerSecurityRegistrationRepository(DbContext)
+                new IssuerSecurityRegistrationRepository(context)
             ),
             (
                 typeof(SecTickerDirectoryObservationRepository),
-                new SecTickerDirectoryObservationRepository(DbContext)
+                new SecTickerDirectoryObservationRepository(context)
             )
         );
         var fileManager = Substitute.For<IFileManager>();
@@ -461,8 +627,9 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
             )
         );
 
-    // A combined cover: every context names the filer CIK, each co-registrant states its CIK on a
-    // context carrying only its legal-entity member, and a row may add a member to its class axis.
+    // A combined cover: every context names the filer CIK, each co-registrant states its CIK (or, given
+    // none, a file number) on a context carrying only its legal-entity member, and a row may add a
+    // member to its class axis.
     private static string CombinedCoverEnvelope(
         string filerCik,
         (string Member, string Cik)[] coRegistrants,
@@ -498,7 +665,10 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
             Fact("EntityCentralIndexKey", "Filer", filerCik)
             + string.Concat(
                 coRegistrants.Select(
-                    (r, i) => Fact("EntityCentralIndexKey", $"Registrant{i}", r.Cik)
+                    (r, i) =>
+                        r.Cik == null
+                            ? Fact("EntityFileNumber", $"Registrant{i}", $"001-9999{i}")
+                            : Fact("EntityCentralIndexKey", $"Registrant{i}", r.Cik)
                 )
             )
             + string.Concat(

@@ -11,7 +11,7 @@ public class InlineXbrlParseResult
     public List<ParsedXbrlFact> Facts { get; set; } = [];
     public List<ParsedSecurityListing> CoverListings { get; set; } = [];
 
-    /// <summary>The CIKs the cover names as registrants: the filer's and each co-registrant's it states.</summary>
-    public List<string> CoverRegistrantCiks { get; set; } = [];
+    /// <summary>The registrants the cover names.</summary>
+    public CoverRegistrantSet CoverRegistrants { get; set; } = new();
     public List<ParsedRegistrantCover> RegistrantCovers { get; set; } = [];
 }

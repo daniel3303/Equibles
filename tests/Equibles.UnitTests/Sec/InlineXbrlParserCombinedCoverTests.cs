@@ -28,7 +28,8 @@ public class InlineXbrlParserCombinedCoverTests
     {
         var cover = Parse("sotherly-8k-2026-02-27.htm.gz");
 
-        cover.CoverRegistrantCiks.Should().BeEquivalentTo("1313536", "1301236");
+        cover.CoverRegistrants.Ciks.Should().BeEquivalentTo("1313536", "1301236");
+        cover.CoverRegistrants.NamesRegistrantWithoutCik.Should().BeFalse();
         cover
             .CoverListings.Select(l => (l.TradingSymbol, l.RegistrantCik, l.IsSoleCoRegistrantRow))
             .Should()
@@ -41,7 +42,7 @@ public class InlineXbrlParserCombinedCoverTests
         // The 10-K's partnership member context states the REIT's CIK, so it names no other registrant.
         var cover = Parse("sotherly-10k-2025.htm.gz");
 
-        cover.CoverRegistrantCiks.Should().Equal("1301236");
+        cover.CoverRegistrants.Ciks.Should().Equal("1301236");
         cover
             .CoverListings.Select(l => (l.TradingSymbol, l.RegistrantCik))
             .Should()
@@ -54,8 +55,9 @@ public class InlineXbrlParserCombinedCoverTests
         var cover = Parse("entergy-8k-2026-11-02.htm.gz");
 
         cover
-            .CoverRegistrantCiks.Should()
+            .CoverRegistrants.Ciks.Should()
             .BeEquivalentTo("65984", "7323", "1348952", "66901", "71508", "1427437", "202584");
+        cover.CoverRegistrants.NamesRegistrantWithoutCik.Should().BeFalse();
         cover
             .CoverListings.Select(l => (l.TradingSymbol, l.RegistrantCik))
             .Should()
@@ -76,7 +78,8 @@ public class InlineXbrlParserCombinedCoverTests
     {
         var cover = Parse("invesco-db-8k-2026-10-21.htm.gz");
 
-        cover.CoverRegistrantCiks.Should().Equal("1367306");
+        cover.CoverRegistrants.Ciks.Should().Equal("1367306");
+        cover.CoverRegistrants.NamesRegistrantWithoutCik.Should().BeTrue();
         cover.CoverListings.Should().HaveCount(5);
         cover
             .CoverListings.Should()
@@ -89,7 +92,8 @@ public class InlineXbrlParserCombinedCoverTests
         // The subsidiary is a registrant, but its notes carry security members, not its own.
         var cover = Parse("centurylink-8k-2020-12-14.htm.gz");
 
-        cover.CoverRegistrantCiks.Should().BeEquivalentTo("18926", "68622");
+        cover.CoverRegistrants.Ciks.Should().BeEquivalentTo("18926", "68622");
+        cover.CoverRegistrants.NamesRegistrantWithoutCik.Should().BeFalse();
         cover.CoverListings.Should().OnlyContain(l => l.RegistrantCik == null);
     }
 
@@ -115,6 +119,8 @@ public class InlineXbrlParserCombinedCoverTests
 
         var cover = new InlineXbrlParser().ParseEnvelope(html);
 
+        cover.CoverRegistrants.Ciks.Should().Equal("1");
+        cover.CoverRegistrants.NamesRegistrantWithoutCik.Should().BeTrue();
         cover
             .CoverListings.Select(l => (l.TradingSymbol, l.RegistrantCik, l.IsSoleCoRegistrantRow))
             .Should()
@@ -122,7 +128,7 @@ public class InlineXbrlParserCombinedCoverTests
     }
 
     [Fact]
-    public void ParseEnvelope_TwoMembersStatingOneCik_NameNeither()
+    public void ParseEnvelope_TwoMembersStatingOneCik_NameNeitherButCountItsRegistrant()
     {
         var html =
             DocOpen
@@ -141,7 +147,8 @@ public class InlineXbrlParserCombinedCoverTests
 
         var cover = new InlineXbrlParser().ParseEnvelope(html);
 
-        cover.CoverRegistrantCiks.Should().Equal("1");
+        cover.CoverRegistrants.Ciks.Should().BeEquivalentTo("1", "2");
+        cover.CoverRegistrants.NamesRegistrantWithoutCik.Should().BeFalse();
         var row = cover.CoverListings.Should().ContainSingle().Subject;
         row.RegistrantCik.Should().BeNull();
         row.IsSoleCoRegistrantRow.Should().BeFalse("two registrants share that member's CIK");

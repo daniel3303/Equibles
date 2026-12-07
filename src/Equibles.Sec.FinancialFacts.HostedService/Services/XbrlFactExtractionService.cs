@@ -298,7 +298,7 @@ public class XbrlFactExtractionService
                 await PersistCoverListings(
                     document,
                     result.CoverListings,
-                    result.CoverRegistrantCiks,
+                    result.CoverRegistrants,
                     cancellationToken
                 );
                 await PersistRegistrantCover(document, result.RegistrantCovers, cancellationToken);
@@ -960,7 +960,7 @@ public class XbrlFactExtractionService
     internal async Task PersistCoverListings(
         Document document,
         List<ParsedSecurityListing> listings,
-        IReadOnlyCollection<string> coverRegistrantCiks,
+        CoverRegistrantSet coverRegistrants,
         CancellationToken cancellationToken
     )
     {
@@ -1002,7 +1002,7 @@ public class XbrlFactExtractionService
                 CoverRowOwnership.IsIssuersRow(
                     listing,
                     issuer,
-                    coverRegistrantCiks,
+                    coverRegistrants,
                     directoryHolders.GetValueOrDefault(
                         NormalizeTradingSymbol(listing.TradingSymbol)
                     ) ?? [],
@@ -1029,13 +1029,16 @@ public class XbrlFactExtractionService
             )
             .ToListAsync(cancellationToken);
         listedRepository.Delete(withdrawn);
-        await listedRepository.SaveChanges();
+        // The withdrawal and the re-arm commit together: had the withdrawal been saved alone, a stop
+        // before the re-arm lost the row for good, since a retry finds nothing left to withdraw and so
+        // never sends the older statements back.
         await RearmOtherStatements(
             scope,
             document,
             withdrawn.Select(row => row.TradingSymbol).ToList(),
             cancellationToken
         );
+        await listedRepository.SaveChanges();
         if (incoming.Count == 0)
             return;
 
@@ -1138,7 +1141,8 @@ public class XbrlFactExtractionService
 
     // A withdrawn row may be the newest of several statements: the issuer's older filings that state the symbol
     // skipped it while the newer row stood. Sending them back through the worker lets the newest remaining
-    // statement take the row, so a replay settles the same rows whichever filing it reads first.
+    // statement take the row, so a replay settles the same rows whichever filing it reads first. It only marks
+    // the filings; the caller saves them with the withdrawal.
     private static async Task RearmOtherStatements(
         IServiceScope scope,
         Document document,
@@ -1172,7 +1176,6 @@ public class XbrlFactExtractionService
             statement.XbrlFactsVersion = CoverRestatementVersion;
             statement.XbrlFactsAttempts = 0;
         }
-        await dbContext.SaveChangesAsync(cancellationToken);
     }
 
     /// <summary>

@@ -163,20 +163,56 @@ public class CoverRowOwnershipTests
         };
         var issuer = EquityIssuerSeed.Create(Ticker: "PRF", Cik: "0000000001");
 
+        var cover = new CoverRegistrantSet { Ciks = ["1", "2"] };
+
         CoverRowOwnership
-            .IsIssuersRow(
-                listing,
-                issuer,
-                ["1", "2"],
-                ["1", "2"],
-                carriesFinancialStatements: false
-            )
+            .IsIssuersRow(listing, issuer, cover, ["1", "2"], carriesFinancialStatements: false)
             .Should()
             .BeFalse();
         CoverRowOwnership
-            .IsIssuersRow(listing, issuer, ["1", "2"], ["1", "2"], carriesFinancialStatements: true)
+            .IsIssuersRow(listing, issuer, cover, ["1", "2"], carriesFinancialStatements: true)
             .Should()
             .BeTrue();
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void IsIssuersRow_CoRegistrantNamedByFileNumberOnly_LeavesTheDirectorysRowToItAlone(
+        bool namedByFileNumberOnly
+    )
+    {
+        // A 10-Q filed by CIK 1 names a co-registrant by file number only; the directory lists the
+        // member-less row's symbol under CIK 2. The filer's copy cannot see that CIK 2 is that
+        // co-registrant, so it must not keep the row through the periodic-report fallback while the
+        // co-registrant's copy keeps it through the directory. Without that registrant on the cover,
+        // CIK 2 is another company's reuse and the filer keeps its row.
+        var listing = new ParsedSecurityListing
+        {
+            Title = "Series A Preferred Units",
+            TradingSymbol = "SUBP",
+            FilerCik = "0000000001",
+        };
+        var cover = new CoverRegistrantSet
+        {
+            Ciks = ["1"],
+            NamesRegistrantWithoutCik = namedByFileNumberOnly,
+        };
+        string[] holders = ["2"];
+
+        var keptBy = new[] { "0000000001", "0000000002" }
+            .Where(cik =>
+                CoverRowOwnership.IsIssuersRow(
+                    listing,
+                    EquityIssuerSeed.Create(Ticker: $"T{cik}", Cik: cik),
+                    cover,
+                    holders,
+                    carriesFinancialStatements: true
+                )
+            )
+            .ToList();
+
+        keptBy.Should().Equal(namedByFileNumberOnly ? "0000000002" : "0000000001");
     }
 
     private static List<string> Kept(
@@ -193,7 +229,7 @@ public class CoverRowOwnershipTests
                 && CoverRowOwnership.IsIssuersRow(
                     listing,
                     issuer,
-                    cover.CoverRegistrantCiks,
+                    cover.CoverRegistrants,
                     directory.GetValueOrDefault(
                         XbrlFactExtractionService.NormalizeTradingSymbol(listing.TradingSymbol)
                     ) ?? [],
