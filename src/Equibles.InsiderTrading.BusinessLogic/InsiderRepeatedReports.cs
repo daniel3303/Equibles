@@ -103,14 +103,14 @@ public static class InsiderRepeatedReports
                         && row.OwnershipNature == OwnershipNature.Direct
                     )
                     .OrderBy(row => row.TransactionOrder)
+                    // Checked as each row is reached, after the rows before it took their matches.
+                    .Where(row =>
+                        available.TryGetValue(TradeKey(row), out var accessions)
+                        && accessions.Count > 0
+                    )
             )
             {
-                if (
-                    !available.TryGetValue(TradeKey(row), out var accessions)
-                    || accessions.Count == 0
-                )
-                    continue;
-                row.RepeatOfAccessionNumber = accessions.Dequeue();
+                row.RepeatOfAccessionNumber = available[TradeKey(row)].Dequeue();
                 marked.Add(row);
             }
         }

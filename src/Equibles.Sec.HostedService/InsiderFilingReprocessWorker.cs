@@ -119,11 +119,8 @@ public class InsiderFilingReprocessWorker : BaseScraperWorker
                 await backfillStateRepo.SaveChanges();
             }
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            throw;
-        }
         catch (Exception ex)
+            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
         {
             Logger.LogError(ex, "Repeated-report sweep failed; continuing with reprocess");
         }

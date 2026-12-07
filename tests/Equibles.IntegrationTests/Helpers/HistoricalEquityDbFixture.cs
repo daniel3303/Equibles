@@ -13,7 +13,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // Added by 20261029100726_AddCashDividendPriceAdjustmentUnservedTime (the reconcile selection
     // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds and AddCashDividendConversion (current
     // dividend inserts write them), by AddGovernmentContractCountry (every contract insert writes it) and by
-    // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL).
+    // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL) and by
+    // MarkRepeatedInsiderReports (every insider trade insert writes it).
     protected override string PostMigrationSql =>
         "ALTER TABLE \"CashDividend\" ADD COLUMN \"PriceAdjustmentUnservedTime\" timestamp with time zone NULL;"
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"SupersededPriceExDate\" date NULL;"
@@ -24,7 +25,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConversionRate\" numeric NULL;"
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConversionRateDate\" date NULL;"
         + "ALTER TABLE \"GovernmentContract\" ADD COLUMN \"CountryCode\" character varying(2) NOT NULL DEFAULT 'US';"
-        + "ALTER TABLE \"EquityListing\" ADD COLUMN \"WasReferenceListed\" boolean NOT NULL DEFAULT false";
+        + "ALTER TABLE \"EquityListing\" ADD COLUMN \"WasReferenceListed\" boolean NOT NULL DEFAULT false;"
+        + "ALTER TABLE \"InsiderTransaction\" ADD COLUMN \"RepeatOfAccessionNumber\" character varying(32) NULL";
 }
 
 [CollectionDefinition(Name)]
