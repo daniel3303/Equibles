@@ -11,7 +11,10 @@ namespace Equibles.InsiderTrading.Repositories;
 /// plus those disposed); a holding row is a separate balance unless it repeats one. Footnote ids
 /// only break ties: filers attach one-off footnotes to single trades of one vehicle. A holding
 /// line whose balance footnotes share nothing with the footnotes on the balance it equals names
-/// another vehicle; trades never split on balance footnotes, which often explain a jump instead.
+/// another vehicle. A trade that continues a balance stays on it whatever its balance footnotes
+/// say, since they often explain a jump; one that continues none starts its own balance when it
+/// opens a position, or when its balance footnotes share none with the newest balance's and a
+/// later trade continues that balance.
 /// </summary>
 public static class InsiderPositionBalances
 {
@@ -132,8 +135,9 @@ public static class InsiderPositionBalances
     {
         guessed = false;
         var chains = new List<List<InsiderTransaction>>();
-        foreach (var row in rows)
+        for (var index = 0; index < rows.Count; index++)
         {
+            var row = rows[index];
             var key = FootnoteKey(row);
             List<InsiderTransaction> target;
             if (row.TransactionCode == TransactionCode.Holding)
@@ -154,9 +158,25 @@ public static class InsiderPositionBalances
                     ) ?? continued.LastOrDefault();
                 if (target == null)
                 {
+                    // A trade no balance continues joins its vehicle's newest balance, since a
+                    // filer's jump is usually one vehicle's (footnoted plan purchases between
+                    // trades). It is another vehicle when it opens a position from nothing, or
+                    // when its balance footnotes share none with that balance's and a later trade
+                    // still continues that balance (three trusts each given shares twice).
                     target = chains.LastOrDefault(chain =>
                         chain.Any(member => FootnoteKey(member) == key)
                     );
+                    if (
+                        target != null
+                        && (
+                            Opens(row)
+                            || (
+                                NamesAnotherBalance(row, target[^1])
+                                && StillHeld(target[^1], rows.Skip(index + 1))
+                            )
+                        )
+                    )
+                        target = null;
                     guessed |= target != null;
                 }
             }
@@ -181,6 +201,22 @@ public static class InsiderPositionBalances
 
     private static bool Continues(List<InsiderTransaction> chain, long balance) =>
         Math.Abs(chain[^1].SharesOwnedAfter - balance) <= RoundingTolerance;
+
+    // A later trade starts from this balance, so it lived on beside the trade that jumped from it.
+    // A new balance note alone is no proof: filers footnote one vehicle's jumps (plan accruals,
+    // reinvested dividends) and print one closing balance under each row's own note.
+    private static bool StillHeld(
+        InsiderTransaction balance,
+        IEnumerable<InsiderTransaction> later
+    ) =>
+        later.Any(trade =>
+            trade.TransactionCode != TransactionCode.Holding
+            && Math.Abs(BalanceBefore(trade) - balance.SharesOwnedAfter) <= RoundingTolerance
+        );
+
+    // The trade starts from no shares; a balance still holding some cannot be the one it opened.
+    private static bool Opens(InsiderTransaction trade) =>
+        Math.Abs(BalanceBefore(trade)) <= RoundingTolerance;
 
     private static long BalanceBefore(InsiderTransaction row) =>
         row.AcquiredDisposed == AcquiredDisposed.Acquired
