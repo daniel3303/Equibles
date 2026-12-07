@@ -36,8 +36,9 @@ namespace Equibles.Holdings.HostedService.Services;
 /// CUSIP yet to compare with.
 /// </para>
 /// <para>
-/// The claims and their positions move in one transaction under the CUSIP identity lock and both
-/// issuer locks, so an import between the two can never split one filer across both issuers.
+/// A fund is every admitted claim for one symbol, on however many earlier issuers. Its claims and
+/// their positions move in one transaction under the CUSIP identity lock and every involved
+/// issuer's lock, so an import between the two can never split one filer across issuers.
 /// </para>
 /// </remarks>
 [Service]
@@ -59,8 +60,8 @@ public class ListedCusipTransferService
     }
 
     /// <summary>
-    /// The claims the rule admits. The two filters narrow it to one issuer's claims for one symbol,
-    /// which is how a transfer re-reads its own fund once it holds the locks.
+    /// The claims the rule admits. The filter narrows it to one symbol's claims, which is how a
+    /// transfer re-reads its own fund once it holds the locks.
     /// </summary>
     /// <remarks>
     /// Staged so the retired-listing test, which only reads listings by symbol, cuts the claims
@@ -68,7 +69,6 @@ public class ListedCusipTransferService
     /// </remarks>
     internal static IQueryable<ListedCusipTransferCandidate> BuildCandidateQuery(
         EquiblesFinancialDbContext dbContext,
-        Guid? fromIssuerId,
         string listedTicker
     ) =>
         dbContext.Database.SqlQuery<ListedCusipTransferCandidate>(
@@ -76,8 +76,7 @@ public class ListedCusipTransferService
             WITH own AS MATERIALIZED (
                 SELECT e."Id", e."EquityIssuerId", e."ListedTicker", e."Cusip"
                 FROM "EquityListingCusipEvidence" AS e
-                WHERE ({fromIssuerId}::uuid IS NULL OR e."EquityIssuerId" = {fromIssuerId}::uuid)
-                  AND ({listedTicker}::text IS NULL OR e."ListedTicker" = {listedTicker}::text)
+                WHERE ({listedTicker}::text IS NULL OR e."ListedTicker" = {listedTicker}::text)
                   AND EXISTS (
                       SELECT 1 FROM "EquityListing" AS l
                       JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
@@ -147,22 +146,27 @@ public class ListedCusipTransferService
             var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             if (dbContext.Database.IsRelational())
                 dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(2));
-            candidates = await BuildCandidateQuery(dbContext, null, null)
-                .ToListAsync(cancellationToken);
+            candidates = await BuildCandidateQuery(dbContext, null).ToListAsync(cancellationToken);
         }
+        var strays = await CountStrayLabels(candidates, cancellationToken);
 
         var funds = 0;
         var claims = 0;
         var positions = 0;
         var occupied = 0;
         var failed = 0;
-        foreach (
-            var fund in candidates.GroupBy(candidate =>
-                (candidate.FromIssuerId, candidate.ListedTicker)
-            )
-        )
+        foreach (var fund in candidates.GroupBy(candidate => candidate.ListedTicker))
         {
             cancellationToken.ThrowIfCancellationRequested();
+            var stray = fund.Sum(claim =>
+                strays.GetValueOrDefault((claim.FromIssuerId, claim.Cusip.ToUpperInvariant()))
+            );
+            if (stray > 0)
+            {
+                occupied += stray;
+                LogHeldBack(fund.Key, stray);
+                continue;
+            }
             // One scope per fund: a failed transfer leaves no tracked state for the next.
             await using var scope = _scopeFactory.CreateAsyncScope();
             var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
@@ -183,9 +187,8 @@ public class ListedCusipTransferService
                 failed++;
                 _logger.LogWarning(
                     exception,
-                    "Listed-CUSIP transfer: {ListedTicker} of issuer {FromIssuerId} was not moved",
-                    fund.Key.ListedTicker,
-                    fund.Key.FromIssuerId
+                    "Listed-CUSIP transfer: {ListedTicker} was not moved",
+                    fund.Key
                 );
                 continue;
             }
@@ -194,12 +197,7 @@ public class ListedCusipTransferService
             if (moved.Value.Occupied > 0)
             {
                 occupied += moved.Value.Occupied;
-                _logger.LogWarning(
-                    "Listed-CUSIP transfer: {ListedTicker} of issuer {FromIssuerId} stays, {Occupied} of its stored position(s) could not move with it",
-                    fund.Key.ListedTicker,
-                    fund.Key.FromIssuerId,
-                    moved.Value.Occupied
-                );
+                LogHeldBack(fund.Key, moved.Value.Occupied);
                 continue;
             }
             funds++;
@@ -224,59 +222,75 @@ public class ListedCusipTransferService
         CancellationToken cancellationToken
     )
     {
-        var fromIssuerId = claims[0].FromIssuerId;
         var toIssuerId = claims[0].ToIssuerId;
         var listedTicker = claims[0].ListedTicker;
+        var issuerIds = claims
+            .Select(claim => claim.FromIssuerId)
+            .Append(toIssuerId)
+            .Distinct()
+            .ToArray();
 
         // The CUSIP identity lock comes before the issuer locks, the order every identity writer
-        // takes them in. The two issuers are locked in id order, as an import locks its batch, so
-        // the pass and an import wait for each other and never deadlock on these rows.
+        // takes them in. The issuers are locked in id order, as an import locks its batch, so the
+        // pass and an import wait for each other and never deadlock on these rows.
         await using var transaction = await stockRepo.BeginCusipIdentityWrite(cancellationToken);
         await dbContext.Database.ExecuteSqlInterpolatedAsync(
             $"""
-            SELECT "Id" FROM "EquityIssuer" WHERE "Id" IN ({fromIssuerId}, {toIssuerId})
+            SELECT "Id" FROM "EquityIssuer" WHERE "Id" = ANY ({issuerIds})
             ORDER BY "Id" FOR NO KEY UPDATE
             """,
             cancellationToken
         );
         // The directory or the claims may have changed since the pass listed this fund.
-        var current = await BuildCandidateQuery(dbContext, fromIssuerId, listedTicker)
+        var current = await BuildCandidateQuery(dbContext, listedTicker)
             .ToListAsync(cancellationToken);
         if (
             current.Count != claims.Count
             || current.Any(claim => claim.ToIssuerId != toIssuerId)
             || !current
-                .Select(claim => claim.EvidenceId)
+                .Select(claim => (claim.EvidenceId, claim.FromIssuerId))
                 .ToHashSet()
-                .SetEquals(claims.Select(claim => claim.EvidenceId))
+                .SetEquals(claims.Select(claim => (claim.EvidenceId, claim.FromIssuerId)))
         )
             return null;
 
         var evidenceIds = claims.Select(claim => claim.EvidenceId).ToArray();
-        var cusips = claims.Select(claim => claim.Cusip.ToUpperInvariant()).ToArray();
+        var sources = claims
+            .GroupBy(claim => claim.FromIssuerId)
+            .Select(source =>
+                (
+                    FromIssuerId: source.Key,
+                    Cusips: source.Select(claim => claim.Cusip.ToUpperInvariant()).ToArray()
+                )
+            )
+            .ToList();
         // A fund moves whole or not at all: a position that cannot follow, because the listing
         // issuer already holds its key or it was stored with no label while the symbol was the
         // earlier issuer's presentation, would split its filer across two issuers and be filed
         // again under the listing issuer on replay. Checked before any write, so a fund held back
         // costs two indexed counts per cycle, not a rewrite that rolls back. Label and no label
         // are read separately so the index serves each.
-        var blocked =
-            await CountBlocked(
-                dbContext,
-                fromIssuerId,
-                toIssuerId,
-                listedTicker,
-                cusips,
-                cancellationToken
-            )
-            + await CountBlocked(
-                dbContext,
-                fromIssuerId,
-                toIssuerId,
-                null,
-                cusips,
-                cancellationToken
-            );
+        var blocked = 0;
+        foreach (var (fromIssuerId, cusips) in sources)
+        {
+            blocked +=
+                await CountBlocked(
+                    dbContext,
+                    fromIssuerId,
+                    toIssuerId,
+                    listedTicker,
+                    cusips,
+                    cancellationToken
+                )
+                + await CountBlocked(
+                    dbContext,
+                    fromIssuerId,
+                    toIssuerId,
+                    null,
+                    cusips,
+                    cancellationToken
+                );
+        }
         if (blocked > 0)
             return (0, blocked);
         await dbContext.Database.ExecuteSqlInterpolatedAsync(
@@ -289,34 +303,32 @@ public class ListedCusipTransferService
         // Every filing type: a Schedule 13D/G row filed under the CUSIP names the same security.
         // A position keeps the CUSIP as its filer spelled it, so the match ignores case; a row
         // left behind for its spelling would be filed a second time under the listing issuer.
-        // The label is matched with '=' so the unique index serves it. Under the locks no blocked
-        // row can appear after the check; the NOT EXISTS keeps a merge of two stored rows
-        // impossible regardless. Manager legs hang on the position's id and travel with it.
+        // The label is matched with '=' so an index serves it. Nothing but the unique index guards
+        // the write itself: a key the check above could not see, such as one two earlier issuers
+        // both hold, fails the statement and rolls the whole fund back, where a filter would leave
+        // that row behind. Manager legs hang on the position's id and travel with it.
         // A position still waiting for a price waited on the retired listing, which has none; its
         // retry ladder restarts so the repricing lane reads the listing issuer's series on its
         // next pass instead of sitting out a rung that could never have priced it.
-        var dates = await dbContext
-            .Database.SqlQuery<DateOnly>(
-                $"""
-                UPDATE "InstitutionalHolding" AS h SET "EquityIssuerId" = {toIssuerId},
-                    "ValueRetryCount" = CASE WHEN h."ValuePending" THEN 0 ELSE h."ValueRetryCount" END,
-                    "ValueLastRetryAt" = CASE WHEN h."ValuePending" THEN NULL ELSE h."ValueLastRetryAt" END
-                WHERE h."EquityIssuerId" = {fromIssuerId}
-                  AND h."ListedTicker" = {listedTicker}
-                  AND upper(h."Cusip") = ANY ({cusips})
-                  AND NOT EXISTS (
-                      SELECT 1 FROM "InstitutionalHolding" AS o
-                      WHERE o."EquityIssuerId" = {toIssuerId}
-                        AND o."InstitutionalHolderId" = h."InstitutionalHolderId"
-                        AND o."ReportDate" = h."ReportDate"
-                        AND o."ShareType" = h."ShareType"
-                        AND o."OptionType" IS NOT DISTINCT FROM h."OptionType"
-                        AND o."FilingType" = h."FilingType"
-                        AND o."ListedTicker" = h."ListedTicker")
-                RETURNING h."ReportDate" AS "Value"
-                """
-            )
-            .ToListAsync(cancellationToken);
+        var dates = new List<DateOnly>();
+        foreach (var (fromIssuerId, cusips) in sources)
+        {
+            dates.AddRange(
+                await dbContext
+                    .Database.SqlQuery<DateOnly>(
+                        $"""
+                        UPDATE "InstitutionalHolding" AS h SET "EquityIssuerId" = {toIssuerId},
+                            "ValueRetryCount" = CASE WHEN h."ValuePending" THEN 0 ELSE h."ValueRetryCount" END,
+                            "ValueLastRetryAt" = CASE WHEN h."ValuePending" THEN NULL ELSE h."ValueLastRetryAt" END
+                        WHERE h."EquityIssuerId" = {fromIssuerId}
+                          AND h."ListedTicker" = {listedTicker}
+                          AND upper(h."Cusip") = ANY ({cusips})
+                        RETURNING h."ReportDate" AS "Value"
+                        """
+                    )
+                    .ToListAsync(cancellationToken)
+            );
+        }
         // The move and its rebuild intent commit together: once the positions sit under the
         // listing issuer, a retry cannot tell which quarters they left.
         await HoldingsRollupRefresher.MarkAumSnapshotsDirty(
@@ -329,8 +341,57 @@ public class ListedCusipTransferService
         return (dates.Count, 0);
     }
 
-    // Rows with the ticker's label block only where the listing issuer holds the same key; rows
-    // with no label always block, since the move carries the ticker's label only.
+    private void LogHeldBack(string listedTicker, int positions) =>
+        _logger.LogWarning(
+            "Listed-CUSIP transfer: {ListedTicker} stays, {Occupied} of its stored position(s) could not move with it",
+            listedTicker,
+            positions
+        );
+
+    // Positions filed under a claim's CUSIP that carry any label but the claim's symbol, per
+    // earlier issuer and CUSIP. Such a row would stay behind and a replay would file it a second
+    // time under the listing issuer, so its fund is held back. No index reaches a CUSIP under an
+    // unknown label, so each earlier issuer is read once, outside the locks: an import writes
+    // the claim's label or the one a stored row already carries, never a new stray one.
+    private async Task<Dictionary<(Guid FromIssuerId, string Cusip), int>> CountStrayLabels(
+        List<ListedCusipTransferCandidate> candidates,
+        CancellationToken cancellationToken
+    )
+    {
+        var strays = new Dictionary<(Guid, string), int>();
+        if (candidates.Count == 0)
+            return strays;
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        if (dbContext.Database.IsRelational())
+            dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
+        foreach (var issuer in candidates.GroupBy(candidate => candidate.FromIssuerId))
+        {
+            var fromIssuerId = issuer.Key;
+            var cusips = issuer.Select(claim => claim.Cusip.ToUpperInvariant()).ToArray();
+            var tickers = issuer.Select(claim => claim.ListedTicker).ToArray();
+            var found = await dbContext
+                .Database.SqlQuery<string>(
+                    $"""
+                    SELECT c.cusip AS "Value" FROM "InstitutionalHolding" AS h
+                    JOIN unnest({cusips}::text[], {tickers}::text[]) AS c(cusip, ticker)
+                      ON upper(h."Cusip") = c.cusip
+                    WHERE h."EquityIssuerId" = {fromIssuerId}
+                      AND h."ListedTicker" IS DISTINCT FROM c.ticker
+                    """
+                )
+                .ToListAsync(cancellationToken);
+            foreach (var cusip in found.GroupBy(cusip => cusip))
+            {
+                strays[(fromIssuerId, cusip.Key)] = cusip.Count();
+            }
+        }
+        return strays;
+    }
+
+    // Under the locks: rows with the ticker's label block only where the listing issuer holds
+    // the same key; rows with no label always block, since the move carries the ticker's label
+    // only.
     private static Task<int> CountBlocked(
         EquiblesFinancialDbContext dbContext,
         Guid fromIssuerId,

@@ -199,6 +199,70 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Transfer_PositionStoredUnderAnotherLabel_KeepsTheWholeFundWithTheEarlierIssuer()
+    {
+        await Seed(Doubt.None);
+        // A label a replay kept from before the claim named this symbol: left behind, the next
+        // replay would file the position a second time under the listing issuer.
+        var relabelled = await SeedHolding(_sponsorId, FundCusip, "XLFW");
+        var labelled = await SeedHolding(
+            _sponsorId,
+            FundCusip,
+            FundTicker,
+            reportDate: Quarter.AddMonths(-3)
+        );
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 1));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(relabelled)).EquityIssuerId.Should().Be(_sponsorId);
+        (await Reload(labelled)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Fact]
+    public async Task Transfer_SymbolClaimedOnTwoEarlierIssuers_MovesBothTogether()
+    {
+        await Seed(Doubt.None);
+        var adviserId = await SeedSecondEarlierIssuer();
+        var adviserClaim = await SeedClaim(adviserId, FundTicker, EarlierFundCusip);
+        var current = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+        var earlier = await SeedHolding(
+            adviserId,
+            EarlierFundCusip,
+            FundTicker,
+            reportDate: Quarter.AddMonths(-3)
+        );
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(1, 2, 2, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_trustId);
+        (await ClaimOwner(adviserClaim)).Should().Be(_trustId);
+        (await Reload(current)).EquityIssuerId.Should().Be(_trustId);
+        (await Reload(earlier)).EquityIssuerId.Should().Be(_trustId);
+    }
+
+    [Fact]
+    public async Task Transfer_TwoEarlierIssuersHoldTheSamePosition_MovesNeither()
+    {
+        await Seed(Doubt.None);
+        var adviserId = await SeedSecondEarlierIssuer();
+        var adviserClaim = await SeedClaim(adviserId, FundTicker, EarlierFundCusip);
+        // One filer, one quarter, the fund under both CUSIPs: only one row can hold that key.
+        var atSponsor = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+        var atAdviser = await SeedHolding(adviserId, EarlierFundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0, Failed: 1));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await ClaimOwner(adviserClaim)).Should().Be(adviserId);
+        (await Reload(atSponsor)).EquityIssuerId.Should().Be(_sponsorId);
+        (await Reload(atAdviser)).EquityIssuerId.Should().Be(adviserId);
+    }
+
+    [Fact]
     public async Task Transfer_PositionWhoseFilerSpelledTheCusipInLowerCase_MovesToo()
     {
         await Seed(Doubt.None);
@@ -437,6 +501,22 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         // The trust's correctly filed sibling fund: its CUSIP states the trust's issuer number.
         if (doubt != Doubt.ListerCarriesNoSuchIssuerNumber)
             await SeedClaim(_trustId, SiblingTicker, SiblingCusip);
+    }
+
+    // A second issuer the directory once parked the symbol on, with the same leftover listing.
+    private async Task<Guid> SeedSecondEarlierIssuer()
+    {
+        var adviser = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ADVR",
+            Name: "Adviser Corp",
+            Cik: "1000002"
+        );
+        var leftover = UsEquityDirectory.GetOrAddListing(adviser, FundTicker);
+        leftover.Active = false;
+        await using var seed = FreshContext();
+        seed.Set<EquityIssuer>().Add(adviser);
+        await seed.SaveChangesAsync();
+        return adviser.Id;
     }
 
     private static FundSeries Series(Guid issuerId, string seriesId) =>
