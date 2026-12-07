@@ -89,7 +89,10 @@ public class ListedCusipTransferService
     /// for the claimed CUSIPs of issuer numbers the listing issuer does not hold. The N-PORT
     /// tests depend on the claim, its number and the issuer alone, never on another candidate,
     /// so a fund's re-read under the locks answers as the pass did. CIKs are compared without
-    /// leading zeros: the directory may store them padded and the SEC data sets do not. N-PORT
+    /// leading zeros: the directory may store them padded and the SEC data sets do not. A
+    /// filing collected for a tracked issuer carries no registrant CIK, so where that issuer
+    /// has several CIKs its filer is unknown: it counts as no reporter and its series LEI as one
+    /// nobody states. Holdings keep the CUSIP as filed and are matched in either case. N-PORT
     /// holdings are read inside a grouped lateral, one index read per CUSIP: joined flat, the
     /// planner may prefer one scan of the whole holdings table.
     /// </remarks>
@@ -204,12 +207,15 @@ public class ListedCusipTransferService
                     SELECT upper(h."Lei") AS "Lei",
                            coalesce(
                                nullif(ltrim(f."RegistrantCik", '0'), ''),
-                               nullif(ltrim(filer."Cik", '0'), ''),
-                               f."EquityIssuerId"::text) AS "Reporter"
+                               CASE WHEN coalesce(cardinality(filer."SecondaryCiks"), 0) = 0
+                                    THEN coalesce(
+                                        nullif(ltrim(filer."Cik", '0'), ''),
+                                        f."EquityIssuerId"::text) END) AS "Reporter"
                     FROM "NportHolding" AS h
                     JOIN "NportFiling" AS f ON f."Id" = h."NportFilingId"
                     LEFT JOIN "EquityIssuer" AS filer ON filer."Id" = f."EquityIssuerId"
-                    WHERE h."Cusip" = peer."Cusip" AND length(h."Lei") = 20
+                    WHERE h."Cusip" = ANY (ARRAY[peer."Cusip", lower(peer."Cusip")])
+                      AND length(h."Lei") = 20
                     GROUP BY 1, 2
                 ) AS named
             ), lei AS MATERIALIZED (
@@ -223,7 +229,11 @@ public class ListedCusipTransferService
                 FROM "NCenRegistrantReport" AS r
                 WHERE upper(r."RegistrantLei") IN (SELECT "Lei" FROM lei)
                 UNION
-                SELECT upper(n."SeriesLei"), ltrim(coalesce(n."RegistrantCik", i."Cik"), '0')
+                SELECT upper(n."SeriesLei"),
+                       coalesce(
+                           nullif(ltrim(n."RegistrantCik", '0'), ''),
+                           CASE WHEN coalesce(cardinality(i."SecondaryCiks"), 0) = 0
+                                THEN nullif(ltrim(i."Cik", '0'), '') END)
                 FROM "NportFiling" AS n
                 LEFT JOIN "EquityIssuer" AS i ON i."Id" = n."EquityIssuerId"
                 WHERE upper(n."SeriesLei") IN (SELECT "Lei" FROM lei)

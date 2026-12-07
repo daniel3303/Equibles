@@ -589,6 +589,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         AnnualReportOfTheFund,
         AnnualReportOfTheRegistrant,
         OwnPortfolioReport,
+        OwnPortfolioReportFiledAsATrackedIssuer,
     }
 
     /// <summary>The ways other funds' reports can fail to place an issuer number with the lister.</summary>
@@ -600,6 +601,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         LeiTwoRegistrantsReportAsTheirOwn,
         CusipAlsoGivenAnotherIssuersLei,
         IssuerNumberGivenToTwoRegistrants,
+        OwnReportFiledByAnIssuerOfSeveralCiks,
         LeiNotTwentyCharacters,
     }
 
@@ -685,6 +687,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     [InlineData(LeiSource.AnnualReportOfTheFund)]
     [InlineData(LeiSource.AnnualReportOfTheRegistrant)]
     [InlineData(LeiSource.OwnPortfolioReport)]
+    [InlineData(LeiSource.OwnPortfolioReportFiledAsATrackedIssuer)]
     public async Task Transfer_TrustWhoseEveryClaimSitsElsewhere_MovesOnItsLeiInOtherFundsReports(
         LeiSource source
     )
@@ -698,8 +701,11 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
             case LeiSource.AnnualReportOfTheRegistrant:
                 await SeedAnnualReport(TrustCik, "S000006411", FundTicker, registrantLei: TrustLei);
                 break;
-            default:
+            case LeiSource.OwnPortfolioReport:
                 await SeedPortfolioReport(TrustCik, seriesLei: TrustLei);
+                break;
+            default:
+                await SeedPortfolioReport(null, issuerId: _trustId, seriesLei: TrustLei);
                 break;
         }
         await SeedPortfolioReport("1500001", holdings: (FundCusip, TrustLei));
@@ -748,14 +754,23 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     [InlineData(LeiDoubt.LeiTwoRegistrantsReportAsTheirOwn)]
     [InlineData(LeiDoubt.CusipAlsoGivenAnotherIssuersLei)]
     [InlineData(LeiDoubt.IssuerNumberGivenToTwoRegistrants)]
+    [InlineData(LeiDoubt.OwnReportFiledByAnIssuerOfSeveralCiks)]
     [InlineData(LeiDoubt.LeiNotTwentyCharacters)]
     public async Task Transfer_OtherFundsReportsLeaveTheIssuerNumberInDoubt_LeaveTheClaimAndItsPositions(
         LeiDoubt doubt
     )
     {
-        await Seed(Doubt.ListerCarriesNoSuchIssuerNumber);
+        var severalCiks = doubt == LeiDoubt.OwnReportFiledByAnIssuerOfSeveralCiks;
+        await Seed(
+            Doubt.ListerCarriesNoSuchIssuerNumber,
+            trustSecondaryCiks: severalCiks ? ["1064699"] : null
+        );
         var lei = doubt == LeiDoubt.LeiNotTwentyCharacters ? "TRUST" : TrustLei;
-        if (doubt != LeiDoubt.LeiNobodyReportsAsItsOwn)
+        if (severalCiks)
+            // A filing collected for a tracked issuer names no registrant; with two CIKs behind
+            // the issuer, which of them stated the LEI is unknown.
+            await SeedPortfolioReport(null, issuerId: _trustId, seriesLei: lei);
+        else if (doubt != LeiDoubt.LeiNobodyReportsAsItsOwn)
             await SeedAnnualReport(TrustCik, "S000006411", FundTicker, fundLei: lei);
         if (doubt == LeiDoubt.LeiTwoRegistrantsReportAsTheirOwn)
             // A fund reorganised into another trust keeps its LEI, and its old CUSIPs with it.
@@ -909,9 +924,10 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         await Seed(Doubt.None);
         await SeedAnnualReport(TrustCik, "S000006411", FundTicker, fundLei: TrustLei);
         await SeedAnnualReport("93751", "S000001111", "OTHF", registrantLei: SponsorLei);
+        // A filer may spell the CUSIP in lower case; the report counts all the same.
         await SeedPortfolioReport(
             "1500001",
-            holdings: (FundCusip, givenTheTrust ? TrustLei : SponsorLei)
+            holdings: (FundCusip.ToLowerInvariant(), givenTheTrust ? TrustLei : SponsorLei)
         );
         var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
 
@@ -955,7 +971,12 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         (await Reload(fund)).EquityIssuerId.Should().Be(_sponsorId);
     }
 
-    private async Task Seed(Doubt doubt, bool siblingParkedToo = false, bool claim = true)
+    private async Task Seed(
+        Doubt doubt,
+        bool siblingParkedToo = false,
+        bool claim = true,
+        List<string> trustSecondaryCiks = null
+    )
     {
         var sponsor = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: doubt == Doubt.SymbolIsTheEarlierIssuersPresentation ? FundTicker : "STT",
@@ -980,6 +1001,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
             Ticker: listsAsPresentation ? FundTicker : "XLBI",
             Name: "Sector Trust",
             Cik: TrustCik,
+            SecondaryCiks: trustSecondaryCiks,
             ReferenceTickers: doubt == Doubt.LiveListingIsNotAReferenceListing
                 ? [SiblingTicker]
                 : [FundTicker, SiblingTicker]
