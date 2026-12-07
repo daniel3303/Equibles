@@ -47,6 +47,7 @@ public class InsiderFilingReprocessWorkerOneShotTests : ParadeDbMcpTestBase
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<BackfillStateRepository>();
         services.AddScoped<InsiderMisrepairedPriceSweep>();
+        services.AddScoped<InsiderRepeatedReportSweep>();
         services.AddScoped<InsiderFilingReprocessManager>();
         services.AddScoped<InsiderTransactionPriceBackfillManager>();
         services.AddSingleton<InsiderTransactionPriceValidator>();
