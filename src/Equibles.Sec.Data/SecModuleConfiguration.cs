@@ -5,6 +5,10 @@ namespace Equibles.Sec.Data;
 
 public class SecModuleConfiguration : Equibles.Data.IFinancialModule
 {
+    // A security's share positions across fund reports; named here for the migration that builds it
+    // and the plan test that proves the planner reads it.
+    public const string ShareLinesByCusipIndex = "IX_NportHolding_ShareLinesByCusip";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
         var docTypeConversion =
@@ -139,6 +143,22 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             // a key column: as a payload, each join probe walked the CUSIP's whole entry range.
             b.HasIndex(h => new { h.Cusip, h.NportFilingId })
                 .HasDatabaseName("IX_NportHolding_CusipFiling")
+                .IsCreatedConcurrently();
+            // The funds holding one security read its share lines across every report on record
+            // and keep the few in each series' latest, so a heap visit per line cost seconds on a
+            // widely held stock. It carries what that read selects, so the read stays inside the
+            // index, and its filter is that read's own unit and CUSIP clauses, which the planner
+            // must match to use it.
+            b.HasIndex(h => new { h.Cusip, h.NportFilingId }, ShareLinesByCusipIndex)
+                .HasDatabaseName(ShareLinesByCusipIndex)
+                .IncludeProperties(h => new
+                {
+                    h.PayoffProfile,
+                    h.Balance,
+                    h.ValueUsd,
+                    h.PercentValue,
+                })
+                .HasFilter("\"Units\" = 'NS' AND \"Cusip\" IS NOT NULL")
                 .IsCreatedConcurrently();
             // Foreign securities carry no CUSIP, so a fund's position in them is found by ISIN.
             b.HasIndex(h => h.Isin)
