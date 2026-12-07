@@ -286,7 +286,12 @@ public class HoldingsCusipRescanService(
                 // Nor two CUSIPs of one listing, which the importer stores as one merged row.
                 || positions
                     .Select(row =>
-                        (row.IssuerId, row.ListedTicker, row.Position.ShareType, row.Position.OptionType)
+                        (
+                            row.IssuerId,
+                            row.ListedTicker,
+                            row.Position.ShareType,
+                            row.Position.OptionType
+                        )
                     )
                     .Distinct()
                     .Count() != positions.Count
