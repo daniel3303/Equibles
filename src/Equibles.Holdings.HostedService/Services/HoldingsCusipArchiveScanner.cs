@@ -1,5 +1,7 @@
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService.Extensions;
 using static Equibles.Holdings.HostedService.Services.HoldingsParsingHelper;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -48,13 +50,12 @@ internal static class HoldingsCusipArchiveScanner
         )
         {
             var accession = GetValue(row, "ACCESSION_NUMBER");
-            if (!accessions.Contains(accession))
+            if (!accessions.Remove(accession))
                 continue;
-            var form = GetValue(row, "SUBMISSIONTYPE");
-            if (form is not ("13F-HR" or "13F-HR/A"))
-                throw new InvalidDataException(
-                    $"Unsupported matched submission {accession}: {form}."
-                );
+            // The importer stores positions only from a form its filing-type map reads as a 13F
+            // report. A notice (13F-NT) can carry info-table rows, and recovery has none to replay.
+            if (GetValue(row, "SUBMISSIONTYPE").ToHoldingsFilingType() != FilingType.Form13F)
+                continue;
             var cik = NormalizeCik(GetValue(row, "CIK"));
             if (
                 cik == null
@@ -62,7 +63,6 @@ internal static class HoldingsCusipArchiveScanner
                 || !TryParseDateOnly(GetValue(row, "PERIODOFREPORT"), out var report)
             )
                 throw new InvalidDataException($"Incomplete matched submission {accession}.");
-            accessions.Remove(accession);
             if (report < minReportDate)
                 continue;
             found.Add(new Filing(accession, cik, filed));

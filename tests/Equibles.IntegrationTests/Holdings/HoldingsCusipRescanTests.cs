@@ -281,12 +281,37 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Be("original");
     }
 
+    // 2021q3_form13f.zip: a 13F-NT/A (0000765207-21-000059) carries info-table rows under a
+    // rescanned CUSIP. The importer stores no position of a notice, so no recovery is owed.
+    [Fact]
+    public async Task NoticeCarryingAMatchedCusip_DoesNotHoldTheArchiveCursor()
+    {
+        await Seed();
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "NEW",
+                    "ACCESSION_NUMBER\tCUSIP\noriginal\tNEW\nnotice\tNEW\n",
+                    "notice\t0000765207\t13-AUG-2021\t30-JUN-2021\t13F-NT/A\n"
+                )
+            );
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsCusipRescan>().SingleAsync()).CompletedAt.Should().NotBeNull();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("original");
+    }
+
     private sealed class FailSave(EquiblesFinancialDbContext db) : HoldingsCusipRescanRepository(db)
     {
         public override Task SaveChanges() => throw new IOException("checkpoint write failed");
     }
 
-    private static Stream Source(string cusip, string info = null)
+    private static Stream Source(string cusip, string info = null, string moreSubmissions = null)
     {
         var stream = new MemoryStream();
         using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
@@ -302,6 +327,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                         + "original\t0000123\t01-FEB-2023\t31-DEC-2022\t13F-HR\n"
                         + "later\t0000123\t15-FEB-2023\t31-DEC-2022\t13F-HR/A\n"
                         + "unrelated\t0000456\t01-FEB-2023\t31-DEC-2022\t13F-HR\n"
+                        + moreSubmissions
                 );
         }
         stream.Position = 0;
