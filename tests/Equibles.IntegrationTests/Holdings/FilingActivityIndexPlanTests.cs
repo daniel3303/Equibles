@@ -99,6 +99,41 @@ public class FilingActivityIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifet
             );
     }
 
+    // The whole issuer's badge counts every label at once, so it keeps the index that orders the
+    // issuer's rows by filing date alone: one range, where the label-keyed index is one per label.
+    [Fact]
+    public async Task Badge_OfTheWholeIssuer_ReadsTheFilingActivityIndexOnly()
+    {
+        var stock = await Seed(10);
+        var capture = new CommandCapture();
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(capture)
+        );
+        var issuer = await context.Set<EquityIssuer>().SingleAsync(row => row.Id == stock);
+        var repository = new InstitutionalHoldingRepository(context);
+
+        var summary = await repository
+            .GetFilingActivitySummary(issuer, Since)
+            .FirstOrDefaultAsync();
+
+        summary.FilingCount.Should().Be(Holders);
+        summary.FilerCount.Should().Be(Holders);
+        var command = capture
+            .Commands.Should()
+            .ContainSingle(c => c.Text.Contains("count(DISTINCT"))
+            .Subject;
+        var plan = await Explain(command);
+        plan.Split('\n')
+            .Where(line => line.Contains(" on \"InstitutionalHolding\""))
+            .Should()
+            .ContainSingle(plan)
+            .Which.Should()
+            .Contain(
+                $"Index Only Scan using \"{HoldingsModuleConfiguration.FilingActivityIndex}\"",
+                plan
+            );
+    }
+
     // One issuer whose sibling listing has eight years of quarterly positions from every holder,
     // beside the same history on the primary line; inside the badge's window the given number of
     // holders filed the sibling and the rest the primary, the last three of them under the

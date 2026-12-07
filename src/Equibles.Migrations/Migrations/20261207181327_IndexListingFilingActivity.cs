@@ -8,9 +8,9 @@ namespace Equibles.Migrations.Migrations
     /// <summary>
     /// Indexes holdings by the listed security and its filing date inside an issuer, so the
     /// recent-filing badge of one fund series, or of a trust's own listing, reads that label's
-    /// window instead of the recent rows of every sibling series. The label key is collated so
-    /// only the badge seeks it by label. Built concurrently, setting an invalid leftover aside
-    /// first.
+    /// window instead of the recent rows of every sibling series. The label key is collated, so
+    /// a read naming a ticker seeks it by label only when it names that collation. Built
+    /// concurrently, setting an invalid leftover aside first.
     /// </summary>
     public partial class IndexListingFilingActivity : Migration
     {

@@ -145,9 +145,10 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         // by filing date only, so the badge of one fund series, or of a trust's own listing, walked
         // the recent rows of every sibling series: tens of thousands of entries to count a few
         // hundred. Here the label leads the date, so each label's window is one range. The label
-        // key is collated on purpose, so only a read naming that collation seeks it by label: left
-        // plain it matched every listing read too, and at an estimate of one row the planner chose
-        // it over the listing index and read a label's whole history to find one quarter.
+        // key is collated on purpose, so a read naming a ticker seeks it by label only when it names
+        // that collation, as the badge does: left plain it matched every listing read by ticker,
+        // and at an estimate of one row the planner chose it over the listing index and read a
+        // label's whole history to find one quarter. Rows with no ticker match under any collation.
         builder
             .Entity<InstitutionalHolding>()
             .HasIndex(
