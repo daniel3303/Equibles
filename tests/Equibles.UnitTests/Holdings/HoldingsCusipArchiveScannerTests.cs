@@ -43,7 +43,8 @@ public class HoldingsCusipArchiveScannerTests
                     {
                         [new("320866106", ShareType.Shares, null)] = 0,
                     },
-                    PositionsRead: false
+                    PositionsRead: false,
+                    Restated: false
                 ),
             ]);
     }
@@ -248,7 +249,142 @@ public class HoldingsCusipArchiveScannerTests
         await scan.Should().ThrowAsync<InvalidDataException>();
     }
 
-    private static ZipArchive Archive(string infoTable, string submissions)
+    // An import drops an original its filer restated in the same archive, and a replay of it ends
+    // on the restatement's delete of the quarter. Only that pair agrees on both paths: an addition
+    // replaces nothing, a later original deletes nothing on a replay, and a cover page without a
+    // type, for another quarter, or filed before the original proves no replacement.
+    [Theory]
+    [InlineData("13F-HR/A", "14-AUG-2021", "30-JUN-2021", "Y\tRESTATEMENT", true)]
+    [InlineData("13F-HR/A", "14-AUG-2021", "30-JUN-2021", "Y\trestatement", true)]
+    [InlineData("13F-HR/A", "14-AUG-2021", "30-JUN-2021", "Y\tNEW HOLDINGS", false)]
+    [InlineData("13F-HR/A", "14-AUG-2021", "30-JUN-2021", "Y\t", false)]
+    [InlineData("13F-HR", "14-AUG-2021", "30-JUN-2021", "N\t", false)]
+    [InlineData("13F-HR/A", "14-AUG-2021", "31-MAR-2021", "Y\tRESTATEMENT", false)]
+    [InlineData("13F-HR/A", "10-AUG-2021", "30-JUN-2021", "Y\tRESTATEMENT", false)]
+    [InlineData("13F-HR/A", "14-AUG-2021", "30-JUN-2021", null, false)]
+    public async Task FindAffectedFilings_OriginalWithALaterFilingOfItsFiler_IsRestatedOnlyByARestatementOfItsQuarter(
+        string laterForm,
+        string laterFiled,
+        string laterPeriod,
+        string laterCover,
+        bool restated
+    )
+    {
+        using var archive = Archive(
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                + "0001000001-21-000010\t320866106\tSH\t\t7\t70\n"
+                + "0001000001-21-000030\t320866106\tSH\t\t9\t90\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
+                + $"0001000001-21-000030\t0001000001\t{laterFiled}\t{laterPeriod}\t{laterForm}\n",
+            laterCover == null
+                ? null
+                : "ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\n"
+                    + "0001000001-21-000010\tN\t\n"
+                    + $"0001000001-21-000030\t{laterCover}\n"
+        );
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["320866106"],
+            Floor,
+            CancellationToken.None
+        );
+
+        affected
+            .ToDictionary(filing => filing.AccessionNumber, filing => filing.Restated)
+            .Should()
+            .BeEquivalentTo(
+                new Dictionary<string, bool>
+                {
+                    ["0001000001-21-000010"] = restated,
+                    ["0001000001-21-000030"] = false,
+                }
+            );
+    }
+
+    // The restatement must be the base of the book, as the import picks it: a later original
+    // deletes nothing on a replay, so the import and a replay then disagree about the quarter. An
+    // amendment that only adds holdings leaves the restatement as the base. A filing without a
+    // readable date cannot be placed before or after the restatement, so nothing is marked.
+    [Theory]
+    [InlineData("13F-HR", "N\t", "16-AUG-2021", false)]
+    [InlineData("13F-HR/A", "Y\tNEW HOLDINGS", "16-AUG-2021", true)]
+    [InlineData("13F-HR", "N\t", "unknown", false)]
+    [InlineData("13F-HR/A", "Y\tNEW HOLDINGS", "unknown", false)]
+    public async Task FindAffectedFilings_FilingAfterTheRestatement_KeepsTheOriginalRestatedOnlyWhenItAddsHoldings(
+        string lastForm,
+        string lastCover,
+        string lastFiled,
+        bool restated
+    )
+    {
+        using var archive = Archive(
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                + "0001000001-21-000010\t320866106\tSH\t\t7\t70\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
+                + "0001000001-21-000030\t0001000001\t14-AUG-2021\t30-JUN-2021\t13F-HR/A\n"
+                + $"0001000001-21-000050\t0001000001\t{lastFiled}\t30-JUN-2021\t{lastForm}\n",
+            "ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\n"
+                + "0001000001-21-000010\tN\t\n"
+                + "0001000001-21-000030\tY\tRESTATEMENT\n"
+                + $"0001000001-21-000050\t{lastCover}\n"
+        );
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["320866106"],
+            Floor,
+            CancellationToken.None
+        );
+
+        affected.Should().ContainSingle().Which.Restated.Should().Be(restated);
+    }
+
+    // Cover pages that cannot be read prove no restatement: the filings are still found, and
+    // queued as if nothing replaced them.
+    [Fact]
+    public async Task FindAffectedFilings_UnreadableCoverPages_MarkNothingRestated()
+    {
+        var bytes = ArchiveBytes(
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                + "0001000001-21-000010\t320866106\tSH\t\t7\t70\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
+                + "0001000001-21-000030\t0001000001\t14-AUG-2021\t30-JUN-2021\t13F-HR/A\n",
+            "ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\n"
+                + "0001000001-21-000010\tN\t\n"
+                + "0001000001-21-000030\tY\tRESTATEMENT\n"
+        );
+        // An invalid block type in the first byte of the cover pages' compressed data.
+        var name = bytes.AsSpan().IndexOf("COVERPAGE.tsv"u8);
+        bytes[name + 13 + BitConverter.ToUInt16(bytes, name - 2)] = 0xFF;
+        using var archive = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
+        var read = () => new StreamReader(archive.GetEntry("COVERPAGE.tsv").Open()).ReadToEnd();
+        read.Should().Throw<InvalidDataException>();
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["320866106"],
+            Floor,
+            CancellationToken.None
+        );
+
+        affected.Should().ContainSingle().Which.Restated.Should().BeFalse();
+    }
+
+    private static ZipArchive Archive(
+        string infoTable,
+        string submissions,
+        string coverPages = null
+    ) =>
+        new(
+            new MemoryStream(ArchiveBytes(infoTable, submissions, coverPages)),
+            ZipArchiveMode.Read
+        );
+
+    private static byte[] ArchiveBytes(string infoTable, string submissions, string coverPages)
     {
         var stream = new MemoryStream();
         using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
@@ -257,8 +393,12 @@ public class HoldingsCusipArchiveScannerTests
                 writer.Write(infoTable);
             using (var writer = new StreamWriter(archive.CreateEntry("SUBMISSION.tsv").Open()))
                 writer.Write(submissions);
+            if (coverPages != null)
+            {
+                using var writer = new StreamWriter(archive.CreateEntry("COVERPAGE.tsv").Open());
+                writer.Write(coverPages);
+            }
         }
-        stream.Position = 0;
-        return new ZipArchive(stream, ZipArchiveMode.Read);
+        return stream.ToArray();
     }
 }
