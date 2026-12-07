@@ -32,13 +32,39 @@ public class HoldingsCusipArchiveScannerTests
 
         affected
             .Should()
-            .Equal(
+            .BeEquivalentTo([
                 new HoldingsCusipArchiveScanner.Filing(
                     "0001000001-21-000010",
                     "1000001",
-                    new DateOnly(2021, 8, 12)
-                )
-            );
+                    new DateOnly(2021, 8, 12),
+                    ["320866106"]
+                ),
+            ]);
+    }
+
+    // A filer may spell a CUSIP's letters in lower case; the stored-position check compares
+    // the names the scan reports, so they come back in one spelling.
+    [Fact]
+    public async Task FindAffectedFilings_ReportsEachScannedCusipTheFilingNames_Uppercase()
+    {
+        using var archive = Archive(
+            "ACCESSION_NUMBER\tCUSIP\n"
+                + "0001000001-21-000010\t30303m102\n"
+                + "0001000001-21-000010\t30303M102\n"
+                + "0001000001-21-000010\t37954Y673\n"
+                + "0001000001-21-000010\t999999999\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
+        );
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "30303M102", "37954Y673" },
+            Floor,
+            CancellationToken.None
+        );
+
+        affected.Single().Cusips.Should().Equal("30303M102", "37954Y673");
     }
 
     // A notice states no report period the importer reads, so its blank dates must not be

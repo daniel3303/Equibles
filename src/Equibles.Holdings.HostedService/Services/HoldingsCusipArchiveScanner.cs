@@ -8,7 +8,13 @@ namespace Equibles.Holdings.HostedService.Services;
 
 internal static class HoldingsCusipArchiveScanner
 {
-    internal sealed record Filing(string AccessionNumber, string Cik, DateOnly FilingDate);
+    // Cusips: the scanned CUSIPs the filing's info table names, uppercase.
+    internal sealed record Filing(
+        string AccessionNumber,
+        string Cik,
+        DateOnly FilingDate,
+        IReadOnlyCollection<string> Cusips
+    );
 
     // Every affected filing, not only each filer's earliest: recovery skips a stored tail that an
     // earlier filing left unchanged, so a later affected filing must be queued in its own right.
@@ -21,7 +27,7 @@ internal static class HoldingsCusipArchiveScanner
     {
         // Read the original source, before amendment deduplication and CUSIP mapping:
         // an unresolved position has no stored holding from which to discover its filer.
-        var accessions = new HashSet<string>(StringComparer.Ordinal);
+        var accessions = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
                 archive,
@@ -31,12 +37,16 @@ internal static class HoldingsCusipArchiveScanner
             )
         )
         {
-            if (cusips.Contains(GetValue(row, "CUSIP")))
+            var cusip = GetValue(row, "CUSIP");
+            if (cusips.Contains(cusip))
             {
                 var accession = GetValue(row, "ACCESSION_NUMBER");
                 if (string.IsNullOrWhiteSpace(accession))
                     throw new InvalidDataException("A matching CUSIP has no accession number.");
-                accessions.Add(accession);
+                if (!accessions.TryGetValue(accession, out var named))
+                    accessions[accession] = named = new SortedSet<string>(StringComparer.Ordinal);
+                // Filers spell a CUSIP's letters in either case.
+                named.Add(cusip.ToUpperInvariant());
             }
         }
         var found = new List<Filing>();
@@ -50,7 +60,7 @@ internal static class HoldingsCusipArchiveScanner
         )
         {
             var accession = GetValue(row, "ACCESSION_NUMBER");
-            if (!accessions.Remove(accession))
+            if (!accessions.Remove(accession, out var named))
                 continue;
             // The importer stores positions only from a form its filing-type map reads as a 13F
             // report. A notice (13F-NT) can carry info-table rows, and recovery has none to replay.
@@ -65,7 +75,7 @@ internal static class HoldingsCusipArchiveScanner
                 throw new InvalidDataException($"Incomplete matched submission {accession}.");
             if (report < minReportDate)
                 continue;
-            found.Add(new Filing(accession, cik, filed));
+            found.Add(new Filing(accession, cik, filed, named));
         }
         if (accessions.Count != 0)
             throw new InvalidDataException("Matched accessions are missing from SUBMISSION.tsv.");

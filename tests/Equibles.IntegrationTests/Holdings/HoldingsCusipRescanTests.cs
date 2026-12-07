@@ -1,4 +1,6 @@
 using System.IO.Compression;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
@@ -38,6 +40,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             new HoldingsDataSetClient(edgar, Substitute.For<ILogger<HoldingsDataSetClient>>()),
             new HoldingsImportFailureRepository(db),
             new InstitutionalHoldingRepository(db),
+            new EquityIssuerRepository(db),
             new HoldingsRescanSignal(),
             new HoldingsRealtimeReplaySignal(),
             Substitute.For<ILogger<HoldingsCusipRescanService>>()
@@ -135,8 +138,10 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         await Seed();
         await using (var db = fixture.CreateDbContext())
         {
-            Equibles.CommonStocks.Data.Models.EquityIssuer stock =
-                Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "HELD", Name: "Held stock");
+            var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "HELD",
+                Name: "Held stock"
+            );
             var holder = new InstitutionalHolder { Cik = "123", Name = "Filer" };
             db.AddRange(stock, holder);
             // The amendment stored another position; the original's only one waited on the CUSIP.
@@ -304,6 +309,173 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         (await verify.Set<HoldingsImportFailure>().SingleAsync())
             .AccessionNumber.Should()
             .Be("original");
+    }
+
+    // Prod, 2026-12: 44 requests named 87,769 filings and 84,498 of them already stored the
+    // position. Each queued filing re-applies its filer's later filings, so they are left alone.
+    [Fact]
+    public async Task FilingStoringTheCusipUnderItsIssuer_IsNotQueued_AndOneWithoutItIs()
+    {
+        await SeedIssuerRequest(Stored("later", "30303m102"));
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar.DownloadStream(Arg.Any<string>()).Returns(_ => Source("30303M102"));
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsCusipRescan>().SingleAsync()).CompletedAt.Should().NotBeNull();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("original");
+    }
+
+    // Prod, 2026-11-30: 43 requests followed a sibling listing's CUSIP and named only the
+    // issuer's presentation CUSIP, so a filing holding just the sibling was never looked for.
+    [Fact]
+    public async Task CusipTheIssuerClaimsButTheRequestDoesNotName_IsScanned()
+    {
+        var stock = await SeedIssuerRequest(Stored("later", "30303M102"));
+        await using (var db = fixture.CreateDbContext())
+        {
+            db.Add(
+                new EquityListingCusipEvidence
+                {
+                    EquityIssuerId = stock,
+                    ListedTicker = "SIBL",
+                    Cusip = "30303M201",
+                }
+            );
+            await db.SaveChangesAsync();
+        }
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    "ACCESSION_NUMBER\tCUSIP\nlater\t30303M102\nlater\t30303M201\nunrelated\t30303M201\n"
+                )
+            );
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        // "later" stores the presentation CUSIP and still owes the sibling position.
+        (
+            await verify
+                .Set<HoldingsImportFailure>()
+                .Select(row => row.AccessionNumber)
+                .ToListAsync()
+        )
+            .Should()
+            .BeEquivalentTo("later", "unrelated");
+    }
+
+    [Fact]
+    public async Task FilingStoringTheCusipUnderAnotherIssuer_IsQueued()
+    {
+        await SeedIssuerRequest();
+        await using (var db = fixture.CreateDbContext())
+        {
+            var other = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "ELSE", Name: "Else");
+            var holder = new InstitutionalHolder { Cik = "123", Name = "Filer" };
+            db.AddRange(other, holder);
+            db.Add(Holding(other.Id, holder.Id, "later", "30303M102"));
+            await db.SaveChangesAsync();
+        }
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar.DownloadStream(Arg.Any<string>()).Returns(_ => Source("30303M102"));
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().Select(row => row.AccessionNumber).ToListAsync())
+            .Should()
+            .BeEquivalentTo("original", "later");
+    }
+
+    // A CUSIP no issuer claims any more resolves to nothing on a replay, so its stored rows are
+    // exactly what the replay must revisit.
+    [Fact]
+    public async Task FilingStoringACusipNobodyClaimsNow_IsQueued()
+    {
+        await SeedIssuerRequest(Stored("later", "RETIRED01"), previousCusip: "RETIRED01");
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ => Source("30303M102", "ACCESSION_NUMBER\tCUSIP\nlater\tRETIRED01\n"));
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("later");
+    }
+
+    private sealed record StoredPosition(string Accession, string Cusip);
+
+    private static StoredPosition Stored(string accession, string cusip) => new(accession, cusip);
+
+    private static InstitutionalHolding Holding(
+        Guid issuerId,
+        Guid holderId,
+        string accession,
+        string cusip
+    ) =>
+        new()
+        {
+            EquityIssuerId = issuerId,
+            InstitutionalHolderId = holderId,
+            ReportDate = new DateOnly(2022, 12, 31),
+            FilingDate = new DateOnly(2023, 2, 15),
+            FilingType = FilingType.Form13F,
+            Shares = 100,
+            Value = 1000,
+            AccessionNumber = accession,
+            ShareType = ShareType.Shares,
+            Cusip = cusip,
+        };
+
+    // One archive, and a request for an issuer whose presentation security holds 30303M102.
+    private async Task<Guid> SeedIssuerRequest(
+        StoredPosition stored = null,
+        string previousCusip = null
+    )
+    {
+        await using var db = fixture.CreateDbContext();
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "HELD",
+            Name: "Held stock",
+            Cusip: "30303M102"
+        );
+        db.AddRange(
+            stock,
+            new ProcessedDataSet
+            {
+                FileName = First,
+                ParserVersion = ProcessedDataSet.CurrentParserVersion,
+            },
+            new HoldingsCusipRescan
+            {
+                EquityIssuerId = stock.Id,
+                Ticker = "HELD",
+                PreviousCusip = previousCusip,
+                Cusip = "30303M102",
+            }
+        );
+        if (stored != null)
+        {
+            var holder = new InstitutionalHolder { Cik = "123", Name = "Filer" };
+            db.Add(holder);
+            db.Add(Holding(stock.Id, holder.Id, stored.Accession, stored.Cusip));
+        }
+        await db.SaveChangesAsync();
+        return stock.Id;
     }
 
     private sealed class FailSave(EquiblesFinancialDbContext db) : HoldingsCusipRescanRepository(db)
