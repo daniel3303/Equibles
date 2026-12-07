@@ -61,10 +61,12 @@ namespace Equibles.Migrations.Migrations
             migrationBuilder.Sql(
                 "DO $$ BEGIN "
                     + "IF EXISTS (SELECT 1 FROM pg_stat_progress_create_index p "
-                    + $"JOIN pg_class c ON c.oid = p.index_relid WHERE c.relname = '{name}') THEN "
+                    + $"WHERE p.index_relid = to_regclass('\"{name}\"')) THEN "
                     + $"RAISE EXCEPTION '{name} is still being built; migrate once the build finishes'; END IF; "
-                    + "IF EXISTS (SELECT 1 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
-                    + $"WHERE c.relname = '{name}' AND NOT i.indisvalid) THEN "
+                    + "IF EXISTS (SELECT 1 FROM pg_index i "
+                    + $"WHERE i.indexrelid = to_regclass('\"{name}\"') "
+                    + "AND i.indrelid = to_regclass('\"InstitutionalHolding\"') "
+                    + "AND NOT i.indisvalid) THEN "
                     + $"EXECUTE 'ALTER INDEX \"{name}\" RENAME TO \"{aside}\"'; END IF; END $$;",
                 suppressTransaction: true
             );
