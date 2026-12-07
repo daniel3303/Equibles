@@ -453,6 +453,46 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Be("later");
     }
 
+    // An import drops an original its filer restated within the archive and the restatement speaks
+    // for the quarter, so it is left out. An amendment that only adds holdings replaces nothing,
+    // and an original whose accession still stores a row, here another CUSIP in another quarter,
+    // is replayed to clear it.
+    [Theory]
+    [InlineData("RESTATEMENT", false, 0)]
+    [InlineData("NEW HOLDINGS", false, 1)]
+    [InlineData("RESTATEMENT", true, 1)]
+    public async Task OriginalRestatedWithinTheArchive_IsQueuedOnlyWhileItsAccessionStoresARow(
+        string amendment,
+        bool originalStoresAStaleRow,
+        int queued
+    )
+    {
+        await SeedIssuerRequest(
+            Stored("later", "30303M102"),
+            alsoStored: originalStoresAStaleRow
+                ? Stored("original", "999999999", reportDate: new DateOnly(2022, 9, 30))
+                : null
+        );
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    coverPages: "ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\n"
+                        + $"original\tN\t\nlater\tY\t{amendment}\nunrelated\tN\t\n"
+                )
+            );
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().Select(row => row.AccessionNumber).ToListAsync())
+            .Should()
+            .BeEquivalentTo(Enumerable.Repeat("original", queued));
+    }
+
     // A primary CUSIP and its alias are one listing: the importer stores their legs as one summed
     // row, so two rows each matching one leg (the accession under two holders) are not that row.
     [Fact]
@@ -896,7 +936,12 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         public override Task SaveChanges() => throw new IOException("checkpoint write failed");
     }
 
-    private static Stream Source(string cusip, string info = null, string moreSubmissions = null)
+    private static Stream Source(
+        string cusip,
+        string info = null,
+        string moreSubmissions = null,
+        string coverPages = null
+    )
     {
         var stream = new MemoryStream();
         using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
@@ -915,6 +960,11 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                         + "unrelated\t0000456\t01-FEB-2023\t31-DEC-2022\t13F-HR\n"
                         + moreSubmissions
                 );
+            if (coverPages != null)
+            {
+                using var writer = new StreamWriter(archive.CreateEntry("COVERPAGE.tsv").Open());
+                writer.Write(coverPages);
+            }
         }
         stream.Position = 0;
         return stream;
