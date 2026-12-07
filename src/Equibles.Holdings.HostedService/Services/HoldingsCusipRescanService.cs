@@ -135,7 +135,7 @@ public class HoldingsCusipRescanService(
             if (affected.Count != 0)
                 realtimeSignal.RequestReplay();
             logger.LogInformation(
-                "CUSIP rescan checked {Archive} and queued {Count} affected filings; {Settled} already store every rescanned position",
+                "CUSIP rescan checked {Archive} and queued {Count} affected filings; {Settled} need no replay",
                 archive.Name,
                 affected.Count,
                 named.Count - affected.Count
@@ -230,6 +230,8 @@ public class HoldingsCusipRescanService(
     // Anything short of it is queued: a row the archive does not describe in full, a CUSIP nobody
     // claims now, a position merged into another row, a stale row in another quarter or under
     // another spelling, or a quantity the importer repaired or can now recover.
+    // The one filing left out without that proof is an original its filer restated within the
+    // archive, while it stores no scanned row: a replay of it ends on the restatement.
     private async Task<IReadOnlyList<HoldingsCusipArchiveScanner.Filing>> WithoutSettledFilings(
         IReadOnlyList<HoldingsCusipArchiveScanner.Filing> named,
         HashSet<string> cusips,
@@ -286,6 +288,7 @@ public class HoldingsCusipRescanService(
             }
         }
         return named
+            .Where(filing => !filing.Restated || stored.ContainsKey(filing.AccessionNumber))
             .Where(filing =>
                 !filing.PositionsRead
                 || !stored.TryGetValue(filing.AccessionNumber, out var positions)
