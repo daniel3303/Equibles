@@ -49,53 +49,80 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
     }
 
     /// <summary>
-    /// Every actual-share row of each insider's newest filing for the issuer, with the owner. A
-    /// filing reports one closing balance per ownership bucket, so its last line alone understates
-    /// an insider holding under several classes or vehicles. A row without an accession number
-    /// degrades to the insider's single newest row, and the accession clause is correlated per
-    /// insider, so a joint filing never leaks another owner's rows in.
+    /// The actual-share rows each insider reported at the issuer on their newest transaction day,
+    /// current position first, so an insider's first row is their newest. The day comes from the
+    /// issuer's own index and only its rows are fetched: ranking every row instead read the whole
+    /// history of an issuer with thousands of them.
     /// </summary>
-    public IQueryable<InsiderTransaction> GetCurrentPositionRows(Guid stock)
+    public IQueryable<InsiderTransaction> GetNewestDayRows(Guid stock)
     {
-        // The pre-v6 "no securities owned" sentinels (SecurityKind Unknown) and derivative rows
-        // are other balances, never the actual-share position.
-        var byStock = GetByIssuerId(stock)
-            .Where(t => t.SecurityKind == InsiderSecurityKind.NonDerivative);
-        var currentByStock = byStock.OrderCurrentPositionFirst();
-        // The newest row is ranked once per insider and joined to. Looked up per row instead, it
-        // re-read an insider's history at every issuer for each of that insider's rows here, which
-        // took seconds for an issuer whose large holder files thousands of rows.
-        var newestByInsider = byStock
-            .Select(t => t.InsiderOwnerId)
-            .Distinct()
-            .SelectMany(insider =>
-                currentByStock
-                    .Where(t => t.InsiderOwnerId == insider)
-                    .Select(t => new
-                    {
-                        t.InsiderOwnerId,
-                        t.Id,
-                        t.AccessionNumber,
-                    })
-                    .Take(1)
-            );
+        var byStock = GetActualShareRows(stock);
+        var newestDays = byStock
+            .GroupBy(t => t.InsiderOwnerId)
+            .Select(g => new { InsiderOwnerId = g.Key, Date = g.Max(t => t.TransactionDate) });
         return byStock
             .Join(
-                newestByInsider,
-                t => t.InsiderOwnerId,
-                newest => newest.InsiderOwnerId,
-                (t, newest) => new { Row = t, Newest = newest }
+                newestDays,
+                t => new { t.InsiderOwnerId, Date = t.TransactionDate },
+                newest => new { newest.InsiderOwnerId, newest.Date },
+                (t, newest) => t
             )
-            .Where(pair =>
-                pair.Row.Id == pair.Newest.Id
-                || (
-                    pair.Row.AccessionNumber != null
-                    && pair.Row.AccessionNumber == pair.Newest.AccessionNumber
-                )
-            )
-            .Select(pair => pair.Row)
-            .Include(t => t.InsiderOwner);
+            .OrderCurrentPositionFirst();
     }
+
+    /// <summary>
+    /// The issuer's actual-share rows that are one of <paramref name="newestRowIds"/> or belong to
+    /// one of <paramref name="accessionNumbers"/>, with the owner. A filing reports one closing
+    /// balance per ownership bucket, so its last line alone understates an insider holding under
+    /// several classes or vehicles. A joint filing returns every owner's lines: the caller keeps
+    /// each insider's own.
+    /// </summary>
+    public IQueryable<InsiderTransaction> GetCurrentPositionRows(
+        Guid stock,
+        IReadOnlyCollection<Guid> newestRowIds,
+        IReadOnlyCollection<string> accessionNumbers
+    ) =>
+        GetActualShareRows(stock)
+            .Where(t =>
+                newestRowIds.Contains(t.Id)
+                || (t.AccessionNumber != null && accessionNumbers.Contains(t.AccessionNumber))
+            )
+            .Include(t => t.InsiderOwner);
+
+    /// <summary>
+    /// Runs several reads against one snapshot of the database, as one statement sees it, so a
+    /// filing replayed between them cannot answer the first read and be gone for the second. A
+    /// caller already inside a transaction keeps that transaction's own view, which is one
+    /// snapshot only at repeatable read or above.
+    /// </summary>
+    public async Task<T> ReadInOneSnapshot<T>(
+        Func<CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!DbContext.Database.IsRelational() || DbContext.Database.CurrentTransaction != null)
+            return await read(cancellationToken);
+        var strategy = DbContext.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(
+            async operationCancellationToken =>
+            {
+                await using var transaction = await DbContext.Database.BeginTransactionAsync(
+                    System.Data.IsolationLevel.RepeatableRead,
+                    operationCancellationToken
+                );
+                // Nothing was written, so the transaction ends when it is disposed. A commit
+                // that failed after the rows were read would make the strategy read them again
+                // on a context already tracking the first answer.
+                return await read(operationCancellationToken);
+            },
+            cancellationToken
+        );
+    }
+
+    // The pre-v6 "no securities owned" sentinels (SecurityKind Unknown) and derivative rows are
+    // other balances, never the actual-share position.
+    private IQueryable<InsiderTransaction> GetActualShareRows(Guid stock) =>
+        GetByIssuerId(stock).Where(t => t.SecurityKind == InsiderSecurityKind.NonDerivative);
 
     /// <summary>
     /// The issuer's actual-share filings, one row per insider and accession, with the keys that
