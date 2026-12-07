@@ -4,12 +4,14 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Integrations.Sec.Models.Responses;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Equibles.Media.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
@@ -39,8 +41,13 @@ public class FinancialStatementToolsFilerLinesTests(ParadeDbFixture fixture)
     {
         await Seed();
 
+        using var scope = McpResultCapture.Begin();
         var income = await Tool().GetFinancialStatement("BTGO", statement: "income");
 
+        // GetFinancialFact reads no alias for a filer line, so its card row carries no drill.
+        var captured = scope.Get<FinancialStatementCapture>().Lines;
+        captured.Single(line => line.Label == "Staking fees").Concept.Should().BeNull();
+        captured.Single(line => line.Label == "Revenue").Concept.Should().Be("revenue");
         income.Should().Contain("— FY2026 Q3:");
         income
             .Should()

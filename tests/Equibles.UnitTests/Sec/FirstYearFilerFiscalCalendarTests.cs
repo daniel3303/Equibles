@@ -46,6 +46,7 @@ public class FirstYearFilerFiscalCalendarTests
             recordDay,
             SecRegistrantFilings.AnnualReportPeriodEnds(filings),
             SecRegistrantFilings.QuarterlyReportPeriodEnds(filings),
+            SecRegistrantFilings.TransitionQuarterlyReportPeriodEnds(filings),
             recordMonth,
             recordDay,
             filesAnnualReportsNow: true,

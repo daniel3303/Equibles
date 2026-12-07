@@ -76,7 +76,8 @@ public class FinancialStatementTools
         "Get a company's income statement, balance sheet, or cash-flow statement for a "
             + "given fiscal year and period, sourced from SEC Company Facts (structured XBRL), or from the issuer's regulatory filings for a listing outside the US. "
             + "Returns the standard line items (e.g. revenue, net income, total assets, "
-            + "operating cash flow) with the latest-restated value for one exact statement "
+            + "operating cash flow), plus the lines the company states itself that they lack, "
+            + "with the latest-restated value for one exact statement "
             + "period end. Quarterly flow rows are always discrete quarters: when the filer "
             + "reports only cumulative year-to-date values in a currency, the quarter is derived by "
             + "exact subtraction from the preceding cumulative period and marked Derived. "
@@ -785,7 +786,10 @@ public class FinancialStatementTools
             lines.Add(
                 new FinancialStatementCaptureLine(
                     line.Label,
-                    line.Alias,
+                    // A filer line has no alias GetFinancialFact reads, so its card row has no drill.
+                    FilerStatementLines.IsFilerLine(line)
+                        ? null
+                        : line.Alias,
                     basis,
                     new FinancialFactCaptureRow(
                         FiscalYearLabel.For(fact.FiscalYear, stock),

@@ -16,7 +16,8 @@ public class ReportedFiscalYearEndTests
         string[] quarterEnds,
         bool hasRecordedYearEnd = true,
         bool filesAnnualReportsNow = true,
-        string recorded = null
+        string recorded = null,
+        string[] transitionQuarterEnds = null
     )
     {
         // Unless a case says otherwise, what is recorded so far came from the company record.
@@ -26,6 +27,7 @@ public class ReportedFiscalYearEndTests
             record == null ? null : int.Parse(record[2..]),
             annualEnds.Select(DateOnly.Parse).ToList(),
             quarterEnds.Select(DateOnly.Parse).ToList(),
+            (transitionQuarterEnds ?? []).Select(DateOnly.Parse).ToList(),
             recorded == null ? null : int.Parse(recorded[..2]),
             recorded == null ? null : int.Parse(recorded[2..]),
             filesAnnualReportsNow,
@@ -166,9 +168,6 @@ public class ReportedFiscalYearEndTests
     [InlineData("0930", "2025-12-31", "2026-09-30,2026-06-30,2026-03-31", 12, 31)]
     // Armada Acquisition II: recorded December 31, and a quarterly report closes that day.
     [InlineData("1231", "2025-09-30", "2026-06-30,2026-03-31,2025-12-31,2025-06-30", 9, 30)]
-    // Matternet: recorded September 30; the quarterly report closing that day sits inside the
-    // year its annual report closes, and the later quarters fit both calendars.
-    [InlineData("0930", "2025-12-31", "2026-06-30,2026-03-31,2025-09-30", 12, 31)]
     // The year before's report is missing from the list, so the newest one stands alone.
     [InlineData("0119", "2025-12-31,2023-12-31", "2026-09-30,2026-06-30,2026-03-31", 12, 31)]
     public void Choose_OneAnnualReportWhoseQuartersRefuteTheRecord_OutranksTheCompanyRecord(
@@ -186,8 +185,12 @@ public class ReportedFiscalYearEndTests
 
     [Theory]
     // The quarters after a December annual report fit a June year end as well, so nothing
-    // refutes a record that may state a change of year end.
-    [InlineData("0630", "2025-12-31", "2026-03-31", 6, 30)]
+    // refutes a record that may state a change of year end; the June quarter of the old
+    // December year says nothing about the year end now.
+    [InlineData("0630", "2025-12-31", "2026-03-31,2025-09-30,2025-06-30", 6, 30)]
+    // Matternet: a December shell year, then the record moved to September 30 on a merger. The
+    // September quarter belongs to the old year, and the later quarters fit both calendars.
+    [InlineData("0930", "2025-12-31", "2026-06-30,2026-03-31,2025-09-30", 9, 30)]
     // No quarterly report follows the annual one yet.
     [InlineData("0123", "2025-12-31", "2025-09-30,2025-06-30", 1, 23)]
     // A later quarter leaves the annual report's calendar: the record states the new one.
@@ -203,6 +206,27 @@ public class ReportedFiscalYearEndTests
         Choose(record, annualEnds.Split(','), quarterEnds.Split(','))
             .Should()
             .Be(((int, int?))(month, day));
+    }
+
+    [Fact]
+    public void Choose_TransitionReportClosingOnTheRecordsYearEnd_KeepsTheCompanyRecord()
+    {
+        // One September annual report, then a quarterly transition report closing December 31:
+        // the record's December year end is the change that report makes, not a quarter end.
+        string[] quarterEnds =
+        [
+            "2026-09-30",
+            "2026-06-30",
+            "2026-03-31",
+            "2025-12-31",
+            "2025-06-30",
+        ];
+
+        Choose("1231", ["2025-09-30"], quarterEnds, transitionQuarterEnds: ["2025-12-31"])
+            .Should()
+            .Be(((int, int?))(12, 31));
+        // The same period ends on ordinary quarterly reports do refute the record.
+        Choose("1231", ["2025-09-30"], quarterEnds).Should().Be(((int, int?))(9, 30));
     }
 
     [Fact]

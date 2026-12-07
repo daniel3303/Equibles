@@ -578,6 +578,7 @@ public class DocumentScraper : IDocumentScraper
                     metadata.FiscalYearEndDay,
                     metadata.AnnualReportPeriodEnds,
                     metadata.QuarterlyReportPeriodEnds,
+                    metadata.TransitionQuarterlyReportPeriodEnds,
                     company.FiscalYearEndMonth,
                     company.FiscalYearEndDay,
                     SecAnnualFiler.IsCurrent(

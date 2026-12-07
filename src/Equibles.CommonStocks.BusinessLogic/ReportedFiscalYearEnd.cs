@@ -4,7 +4,7 @@ namespace Equibles.CommonStocks.BusinessLogic;
 /// The fiscal year end a registrant's own annual reports state. EDGAR's company record carries a
 /// year end no report confirms for some registrants (a December filer recorded as January 19), so
 /// two agreeing annual reports outrank it while they are current, and so does a single one whose
-/// surrounding quarterly reports the record's calendar cannot hold.
+/// later quarterly reports the record's calendar cannot hold.
 /// </summary>
 public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPeriodEnd)
 {
@@ -62,15 +62,18 @@ public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPer
     }
 
     /// <summary>
-    /// The newest annual report's year end where its quarterly reports refute the company record:
-    /// a newly listed registrant has one annual report for a year, and the record states its
-    /// listing day or a default. Null unless a later quarterly report exists, none leaves the
+    /// The newest annual report's year end where the quarterly reports after it refute the company
+    /// record: a newly listed registrant has one annual report for a year, and the record states
+    /// its listing day or a default. Null unless a later quarterly report exists, none leaves the
     /// annual report's calendar, and one closes off the record's quarter grid or on the record's
-    /// own year end, which only an annual report closes.
+    /// own year end, which only an annual report closes. A quarter the annual report's own year
+    /// holds proves nothing, since the record may state a year end changed after that year, and
+    /// neither does a transition report, which closes on the new year end by design.
     /// </summary>
     private static ReportedFiscalYearEnd ReadAgainstRecord(
         IEnumerable<DateOnly> annualPeriodEnds,
         IEnumerable<DateOnly> quarterlyPeriodEnds,
+        IReadOnlyCollection<DateOnly> transitionQuarterlyPeriodEnds,
         int recordGridMonth
     )
     {
@@ -90,21 +93,10 @@ public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPer
         )
             return null;
 
-        // The year the annual report closes counts too: a quarterly report inside it that closes
-        // on the record's year end shows that year never ran on the record's calendar.
-        var reportedYearStart = newestEnd.AddYears(-1);
         var refutesRecord = quarterEnds
-            .Where(end => end > reportedYearStart && end != newestEnd)
-            .Select(end =>
-                (
-                    Later: end > newestEnd,
-                    Month: FiscalCalendar.YearEndOnMonthGrid(end.Month, end.Day).Month
-                )
-            )
-            .Any(quarter =>
-                quarter.Month == recordGridMonth
-                || (quarter.Later && (quarter.Month - recordGridMonth) % 3 != 0)
-            );
+            .Where(end => end > newestEnd && !transitionQuarterlyPeriodEnds.Contains(end))
+            .Select(end => FiscalCalendar.YearEndOnMonthGrid(end.Month, end.Day).Month)
+            .Any(month => month == recordGridMonth || (month - recordGridMonth) % 3 != 0);
         return refutesRecord
             ? new ReportedFiscalYearEnd(newest.Month, newest.Day.Value, newestEnd)
             : null;
@@ -112,13 +104,15 @@ public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPer
 
     /// <summary>
     /// The year end to record from the company record's value and the registrant's listed report
-    /// period ends; null leaves the recorded one alone.
+    /// period ends; null leaves the recorded one alone. The transition period ends are the
+    /// quarterly ones a transition report (10-QT) closes.
     /// </summary>
     public static (int Month, int? Day)? Choose(
         int? recordMonth,
         int? recordDay,
         IReadOnlyCollection<DateOnly> annualPeriodEnds,
         IReadOnlyCollection<DateOnly> quarterlyPeriodEnds,
+        IReadOnlyCollection<DateOnly> transitionQuarterlyPeriodEnds,
         int? recordedMonth,
         int? recordedDay,
         bool filesAnnualReportsNow,
@@ -135,7 +129,12 @@ public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPer
             Read(annualPeriodEnds, quarterlyPeriodEnds)
             ?? (
                 recordGridMonth is { } recordMonthOnGrid
-                    ? ReadAgainstRecord(annualPeriodEnds, quarterlyPeriodEnds, recordMonthOnGrid)
+                    ? ReadAgainstRecord(
+                        annualPeriodEnds,
+                        quarterlyPeriodEnds,
+                        transitionQuarterlyPeriodEnds,
+                        recordMonthOnGrid
+                    )
                     : null
             );
         if (reported != null && reported.Month != recordGridMonth)
