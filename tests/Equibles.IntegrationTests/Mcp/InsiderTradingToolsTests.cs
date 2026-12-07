@@ -218,7 +218,7 @@ public class InsiderTradingToolsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GetInsiderTransactions_TiedDates_UseFilingIdentityBeforeTheLimit()
+    public async Task GetInsiderTransactions_TiedDates_OrderByFilingIdentityAndKeepTheDayWhole()
     {
         EquityIssuer stock = CreateStock("TIE", "Tie Corp.");
         var alpha = CreateOwner("0001111101", "Alpha Insider");
@@ -242,12 +242,22 @@ public class InsiderTradingToolsTests : ParadeDbMcpTestBase
             );
         await DbContext.SaveChangesAsync();
 
+        // A page of two reaches past its edge to finish the day, in filing order; an offset inside
+        // that day starts after it.
         var result = await Sut().GetInsiderTransactions("TIE", maxResults: 2);
+        var inside = await Sut().GetInsiderTransactions("TIE", maxResults: 2, offset: 2);
 
-        result.Should().Contain("Alpha Insider");
-        result.Should().Contain("Bravo Insider");
-        result.Should().NotContain("Charlie Insider");
-        result.Should().NotContain("Delta Insider");
+        result.Should().Contain("Showing transactions 1-4 of 4");
+        new[] { "Alpha Insider", "Bravo Insider", "Charlie Insider", "Delta Insider" }
+            .Select(name => result.IndexOf(name, StringComparison.Ordinal))
+            .Should()
+            .BeInAscendingOrder()
+            .And.NotContain(-1);
+        inside
+            .Should()
+            .Contain(
+                "_Rows 3-4 fall inside 2026-04-23, a trade day an earlier page shows whole; no later transactions match._"
+            );
     }
 
     [Fact]
@@ -417,7 +427,7 @@ public class InsiderTradingToolsTests : ParadeDbMcpTestBase
         result
             .Should()
             .Contain(
-                "| Date | Filed | Insider | Role | Type | Shares | Price | Value | Owned After | Security | Ownership | 10b5-1 |"
+                "| Date | Filed | Insider | Role | Type | Shares | Price | Value | Owned After | Security | Ownership | Holding | 10b5-1 |"
             );
     }
 
