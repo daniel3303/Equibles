@@ -106,6 +106,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/InsiderTrading/RepeatedReports/*.xml"
+      Link="TestAssets/InsiderTrading/RepeatedReports/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/EquityMarkets/Firds/*.xml"
       Link="TestAssets/EquityMarkets/Firds/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"

@@ -489,7 +489,8 @@ public class StockTabService
     {
         var transactionQuery = _insiderTransactionRepository
             .GetByIssuerIdWithOwner((stock).Id)
-            .ExcludeHoldings();
+            .ExcludeHoldings()
+            .ExcludeRepeatedReports();
         if (_minSyncDate is { } minDate)
         {
             transactionQuery = transactionQuery.Where(t => t.TransactionDate >= minDate);
