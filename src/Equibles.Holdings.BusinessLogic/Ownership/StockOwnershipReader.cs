@@ -201,10 +201,13 @@ public class StockOwnershipReader
             ? await _holderRepository.GetStyleBands(holderIds, measured, cancellationToken)
             : new Dictionary<Guid, HolderStyleBand>();
         var mixHolders = new Dictionary<Guid, HolderMixHolder>();
-        foreach (var row in rows.Where(row => row.Source == StockHolderSource.Form13F))
+        foreach (
+            var row in rows.Where(row =>
+                row.Source == StockHolderSource.Form13F && row.InstitutionalHolderId != null
+            )
+        )
         {
-            if (row.InstitutionalHolderId is not { } id)
-                continue;
+            var id = row.InstitutionalHolderId!.Value;
             var profile = profiles.GetValueOrDefault(id);
             mixHolders.TryAdd(
                 id,
