@@ -244,6 +244,53 @@ public class InsiderTradingToolsTransactionRenderingAndFilterTests
     }
 
     [Fact]
+    public async Task GetInsiderTransactions_ShareAndDerivativeRowsOfOneTitle_RecordEachRowsSecurityKind()
+    {
+        // Accession 0001126328-26-000208, as stored: an award of 113 shares and of 24 derivative
+        // units on one day, both titled "Common Stock" and held directly, so only the Form 4 table
+        // each came from tells their balances apart.
+        await using var db = NewDb();
+        EquityIssuer stock = NewStock();
+        var owner = NewOwner();
+        db.AddRange(stock, owner);
+        (int Order, long Shares, long After, InsiderSecurityKind Kind)[] lines =
+        [
+            (0, 113, 16_624, InsiderSecurityKind.NonDerivative),
+            (1, 24, 3_303, InsiderSecurityKind.Derivative),
+        ];
+        foreach (var line in lines)
+        {
+            var filed = NewTransaction(
+                stock,
+                owner,
+                TransactionCode.Award,
+                AcquiredDisposed.Acquired,
+                "acc-1",
+                transactionDate: new DateOnly(2026, 9, 25),
+                shares: line.Shares,
+                pricePerShare: 0m,
+                sharesOwnedAfter: line.After
+            );
+            filed.TransactionOrder = line.Order;
+            filed.SecurityKind = line.Kind;
+            db.Add(filed);
+        }
+        await db.SaveChangesAsync();
+
+        using var scope = McpResultCapture.Begin();
+        await Sut(db).GetInsiderTransactions("AAPL");
+
+        scope
+            .Get<InsiderTransactionsCapture>()
+            .Rows.Select(row => (row.OwnedAfter, row.SecurityKind))
+            .Should()
+            .BeEquivalentTo([
+                (16_624m, InsiderSecurityKind.NonDerivative),
+                (3_303m, InsiderSecurityKind.Derivative),
+            ]);
+    }
+
+    [Fact]
     public async Task GetInsiderTransactions_TaxPaymentRow_RendersTaxPaymentNotSell()
     {
         await using var db = NewDb();

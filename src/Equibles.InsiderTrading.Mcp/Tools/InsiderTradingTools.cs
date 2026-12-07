@@ -658,7 +658,8 @@ public class InsiderTradingTools
             security,
             t.OwnershipNature.NameForHumans(),
             plan,
-            holding
+            holding,
+            t.SecurityKind
         );
     }
 
