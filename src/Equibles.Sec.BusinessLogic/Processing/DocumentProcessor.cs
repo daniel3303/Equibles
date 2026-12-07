@@ -117,6 +117,14 @@ public class DocumentProcessor : IDocumentProcessor
                         new EmbeddedDocument(group.Key, documentChunks.Count, embeddings)
                     );
                 }
+                else
+                {
+                    _logger.LogInformation(
+                        "Generated embeddings for 0/{Count} chunks of document {DocumentId}",
+                        documentChunks.Count,
+                        group.Key
+                    );
+                }
             }
             catch (Exception ex)
             {
