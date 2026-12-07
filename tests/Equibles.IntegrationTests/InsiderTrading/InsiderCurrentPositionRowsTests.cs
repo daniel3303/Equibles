@@ -13,9 +13,9 @@ namespace Equibles.IntegrationTests.InsiderTrading;
 /// <summary>
 /// The rows of each insider's newest filing at an issuer, read on PostgreSQL, where the newest
 /// row is ranked in SQL: a row without an accession number sorts ahead of one with it, which an
-/// in-memory provider does not reproduce. The command the repository sends is re-run under
-/// EXPLAIN to prove the ranking is one window pass over the issuer's rows: looked up per row, it
-/// re-read an insider's history at every issuer for each row and took seconds on a large holder.
+/// in-memory provider does not reproduce. The commands are re-run under EXPLAIN to prove the two
+/// reads stay keyed: ranking every row of the issuer, or joining its rows back on the insider
+/// alone, re-read whole histories and took a fifth of a second on a large company.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLifetime
@@ -81,10 +81,9 @@ public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLi
         await using var context = fixture.CreateDbContext(options =>
             options.AddInterceptors(capture)
         );
-        var rows = await new InsiderTransactionRepository(context)
-            .GetCurrentPositionRows(issuer.Id)
-            .AsNoTracking()
-            .ToListAsync();
+        var rows = await new InsiderOwnershipPositionCalculator(
+            new InsiderTransactionRepository(context)
+        ).GetCurrentPositionRows(issuer);
 
         rows.Select(row => (row.InsiderOwner.Name, row.AccessionNumber, row.TransactionOrder))
             .Should()
@@ -100,13 +99,36 @@ public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLi
                     ("Optionee", "0000000905-26-000001", 0),
                 }
             );
-        var command = capture
-            .Commands.Should()
-            .ContainSingle(c => c.Text.Contains("\"InsiderTransaction\""))
-            .Subject;
-        var plan = await Explain(command);
-        plan.Should().Contain("WindowAgg", plan);
+        var commands = capture
+            .Commands.Where(c => c.Text.Contains("\"InsiderTransaction\""))
+            .ToList();
+        commands.Should().HaveCount(2);
+        var newestDays = await Explain(commands[0]);
+        newestDays.Should().NotContain("WindowAgg", newestDays);
+        JoinConditions(newestDays)
+            .Should()
+            .NotBeEmpty(newestDays)
+            .And.OnlyContain(condition => condition.Contains("\"TransactionDate\""), newestDays);
+        var filingRows = await Explain(commands[1]);
+        Scans(filingRows).Should().Be(1, filingRows);
     }
+
+    // The conditions joining the insider-transaction rows to each insider's newest day.
+    private static List<string> JoinConditions(string plan) =>
+        plan.Split('\n')
+            .Select(line => line.Trim())
+            .Where(line =>
+                (
+                    line.StartsWith("Hash Cond:")
+                    || line.StartsWith("Merge Cond:")
+                    || line.StartsWith("Join Filter:")
+                    || line.StartsWith("Index Cond:")
+                ) && line.Contains("\"InsiderOwnerId\"")
+            )
+            .ToList();
+
+    private static int Scans(string plan) =>
+        plan.Split('\n').Count(line => line.Contains(" on \"InsiderTransaction\""));
 
     private static InsiderOwner Owner(string cik, string name) =>
         new() { OwnerCik = cik, Name = name };

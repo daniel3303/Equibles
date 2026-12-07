@@ -1,6 +1,8 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.Links;
 using Equibles.Holdings.BusinessLogic.Ownership;
@@ -16,6 +18,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Memory;
 using NSubstitute;
 using Xunit;
@@ -417,6 +420,83 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             .Contain("5.2% of the share capital as filed, no share count");
     }
 
+    // The list's type, style and location columns and its holder mix come from one profile read
+    // and one style-band read: each was read again per use, as whole tracked rows, which cost a
+    // tenth of a second on a stock with thousands of holders.
+    [Fact]
+    public async Task Read_ProfilesAndStyleBandsAreReadOnceForTheRowsAndTheMix()
+    {
+        await using (var seed = Fixture.CreateDbContext())
+        {
+            var fmr = await seed.Set<InstitutionalHolder>().SingleAsync(h => h.Cik == "315066");
+            fmr.StateOrCountry = "X0";
+            seed.Add(
+                new InstitutionalHolderProfile
+                {
+                    InstitutionalHolderId = fmr.Id,
+                    EntityType = HolderEntityType.RegisteredAdviser,
+                }
+            );
+            seed.Add(
+                new HolderQuarterlyMetrics
+                {
+                    InstitutionalHolderId = fmr.Id,
+                    ReportDate = Q1,
+                    EquityAum = 1,
+                    StyleBand = HolderStyleBand.IndexLike,
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+        var statements = new StatementCapture();
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(statements)
+        );
+
+        var read = await Reader(context: context).Read(_nvda, "NVDA", complete: true);
+
+        var row = read.Rows.Single(r =>
+            r.Source == StockHolderSource.Form13F && r.Name == "FMR LLC"
+        );
+        row.EntityType.Should().Be(HolderEntityType.RegisteredAdviser);
+        row.StyleBand.Should().Be(HolderStyleBand.IndexLike);
+        read.Summary.ByHolderType.Should()
+            .ContainSingle(line => line.Shares == row.Shares && line.Holders == 1)
+            .Which.Token.Should()
+            .NotBe("unk");
+        read.Summary.ByStyle.Should()
+            .ContainSingle(line => line.Label == "Index-like")
+            .Which.Shares.Should()
+            .Be(row.Shares);
+        read.Summary.ByLocation.Should()
+            .ContainSingle(line => line.Token == "nonus")
+            .Which.Shares.Should()
+            .Be(row.Shares);
+        statements
+            .Texts.Count(text => text.Contains("\"InstitutionalHolderProfile\""))
+            .Should()
+            .Be(1);
+        statements.Texts.Count(text => text.Contains("\"StyleBand\"")).Should().Be(1);
+        context.ChangeTracker.Entries<InstitutionalHolderProfile>().Should().BeEmpty();
+        context.ChangeTracker.Entries<HolderQuarterlyMetrics>().Should().BeEmpty();
+    }
+
+    private sealed class StatementCapture : DbCommandInterceptor
+    {
+        public List<string> Texts { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Texts.Add(command.CommandText);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
     private sealed class StubLane(params StockHolderRow[] rows) : IHolderSourceContributor
     {
         public Task<IReadOnlyList<StockHolderRow>> Read(
@@ -429,11 +509,13 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         IMemoryCache cache = null,
         bool foreignPrivateIssuer = false,
         IBeneficialOwnershipPurposeSource purposeSource = null,
-        IReadOnlyList<IHolderSourceContributor> lanes = null
+        IReadOnlyList<IHolderSourceContributor> lanes = null,
+        EquiblesFinancialDbContext context = null
     )
     {
-        var holdingRepository = new InstitutionalHoldingRepository(DbContext);
-        var holderRepository = new InstitutionalHolderRepository(DbContext);
+        var db = context ?? DbContext;
+        var holdingRepository = new InstitutionalHoldingRepository(db);
+        var holderRepository = new InstitutionalHolderRepository(db);
         var rollupReader = new HolderRollupReader(holderRepository);
         var shares = Substitute.For<ISharesOutstandingProvider>();
         shares
@@ -446,18 +528,18 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             [
                 new Form13FContributor(holdingRepository, holderRepository),
                 new Schedule13DGContributor(holdingRepository),
-                new InsiderContributor(new InsiderTransactionRepository(DbContext)),
+                new InsiderContributor(new InsiderTransactionRepository(db)),
                 new FundContributor(
-                    new NportFilingRepository(DbContext),
-                    new FundSeriesRepository(DbContext),
+                    new NportFilingRepository(db),
+                    new FundSeriesRepository(db),
                     rollupReader
                 ),
                 .. (lanes ?? []),
             ],
             holdingRepository,
             holderRepository,
-            new StockSplitRepository(DbContext),
-            new StockCombinedQuarterService(holdingRepository, new StockSplitRepository(DbContext)),
+            new StockSplitRepository(db),
+            new StockCombinedQuarterService(holdingRepository, new StockSplitRepository(db)),
             rollupReader,
             cache ?? new MemoryCache(new MemoryCacheOptions()),
             shares,

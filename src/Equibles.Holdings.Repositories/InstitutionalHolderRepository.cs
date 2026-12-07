@@ -385,7 +385,8 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
             );
     }
 
-    // Each listed holder's profiled entity type; a holder not yet profiled is absent.
+    // Each listed holder's profiled entity type; a holder not yet profiled is absent. Only the
+    // type is read: the dictionary selectors alone loaded and tracked every whole profile.
     public Task<Dictionary<Guid, HolderEntityType>> GetEntityTypes(
         IReadOnlyCollection<Guid> holderIds,
         CancellationToken cancellationToken = default
@@ -393,6 +394,7 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
         DbContext
             .Set<InstitutionalHolderProfile>()
             .Where(profile => holderIds.Contains(profile.InstitutionalHolderId))
+            .Select(profile => new { profile.InstitutionalHolderId, profile.EntityType })
             .ToDictionaryAsync(
                 profile => profile.InstitutionalHolderId,
                 profile => profile.EntityType,
@@ -493,6 +495,7 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
             .MaxAsync(metrics => (DateOnly?)metrics.ReportDate, cancellationToken);
 
     // Each listed holder's style band in one measured quarter; a holder not measured is absent.
+    // Only the band is read, for the same reason as the entity types.
     public Task<Dictionary<Guid, HolderStyleBand>> GetStyleBands(
         IReadOnlyCollection<Guid> holderIds,
         DateOnly reportDate,
@@ -504,6 +507,7 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
                 metrics.ReportDate == reportDate
                 && holderIds.Contains(metrics.InstitutionalHolderId)
             )
+            .Select(metrics => new { metrics.InstitutionalHolderId, metrics.StyleBand })
             .ToDictionaryAsync(
                 metrics => metrics.InstitutionalHolderId,
                 metrics => metrics.StyleBand,

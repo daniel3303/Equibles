@@ -78,6 +78,69 @@ public class ListingScopedHoldingIndexPlanTests(ParadeDbFixture fixture) : IAsyn
             );
     }
 
+    // A trust whose own listing is itself a listed fund reads that listing exactly. Its rows sit
+    // under no ticker, under its own, or both, and the newest quarter of each label is one seek
+    // of the listing index, never a walk of the trust's quarters through every sibling series.
+    [Theory]
+    [InlineData(0, Quarters, 0, 0)]
+    [InlineData(0, 0, 0, 4)]
+    [InlineData(4, 4, 0, 4)]
+    [InlineData(0, 4, 4, 4)]
+    [InlineData(0, 0, 0, 0)]
+    public async Task ReportDates_ReadAFundTrustsOwnListingFromTheListingIndexOnly(
+        int unlabelledFrom,
+        int unlabelledQuarters,
+        int labelledFrom,
+        int labelledQuarters
+    )
+    {
+        var stock = await Seed(
+            [Primary],
+            (null, unlabelledFrom, unlabelledQuarters),
+            (Primary, labelledFrom, labelledQuarters)
+        );
+        var capture = new CommandCapture();
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(capture)
+        );
+        var issuer = await LoadIssuer(context, stock);
+
+        var dates = await new InstitutionalHoldingRepository(
+            context
+        ).Get13FReportDatesByListingSnapshotBacked(issuer, Primary);
+
+        dates
+            .Should()
+            .Equal(
+                Enumerable
+                    .Range(unlabelledFrom, unlabelledQuarters)
+                    .Union(Enumerable.Range(labelledFrom, labelledQuarters))
+                    .Select(q => FirstQuarter.AddMonths(3 * q))
+                    .OrderByDescending(date => date)
+            );
+        var newest = capture
+            .Commands.Should()
+            .ContainSingle(c =>
+                c.Text.Contains("\"InstitutionalHolding\"") && c.Text.Contains("LIMIT")
+            )
+            .Subject;
+        var plan = await Explain(newest);
+        var scans = plan.Split('\n')
+            .Where(line => line.Contains(" on \"InstitutionalHolding\""))
+            .ToList();
+        scans.Should().HaveCount(2, plan);
+        scans
+            .Should()
+            .OnlyContain(
+                line =>
+                    line.Contains(
+                        $"Index Only Scan Backward using \"{HoldingsModuleConfiguration.ListingQuarterIndex}\""
+                    ),
+                plan
+            );
+        plan.Should().NotContain("Sort", plan);
+    }
+
     // The series' filers, then the trust's own line: rows with no listed ticker or the
     // presentation one. Each is read from the Schedule 13D/G index without a heap visit.
     [Theory]
@@ -121,16 +184,23 @@ public class ListingScopedHoldingIndexPlanTests(ParadeDbFixture fixture) : IAsyn
                 .ThenInclude(row => row.Listing)
             .SingleAsync(row => row.Id == stock);
 
+    private Task<Guid> Seed() => Seed([], (null, 0, Quarters));
+
     // A trust whose thirty series each have five years of quarterly 13F positions from every
     // holder, one more series that stopped after its first year, and Schedule 13G filings on one
     // series and on the trust's own line: an older and a newer one per filer, 2,000 shares last.
-    private async Task<Guid> Seed()
+    // Its own listing's 13F rows are the given runs of quarters, each under the given label.
+    private async Task<Guid> Seed(
+        List<string> exchangeTradedTickers,
+        params (string Ticker, int From, int Quarters)[] ownListing
+    )
     {
         await using var context = fixture.CreateDbContext();
         EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: Primary,
             Name: "Series Trust",
-            Cik: "0000000778"
+            Cik: "0000000778",
+            ReferenceTickers: exchangeTradedTickers
         );
         context.Add(issuer);
         var holders = Enumerable
@@ -138,13 +208,16 @@ public class ListingScopedHoldingIndexPlanTests(ParadeDbFixture fixture) : IAsyn
             .Select(h => new InstitutionalHolder { Cik = $"8{h:D9}", Name = $"Holder {h}" })
             .ToList();
         context.AddRange(holders);
-        var listings = Enumerable
-            .Range(0, Series)
-            .Select(s => (Ticker: s == 0 ? null : $"SER{s:D2}", Quarters))
-            .Append((Ticker: Retired, Quarters: RetiredQuarters));
-        foreach (var (ticker, quarters) in listings)
+        var listings = ownListing
+            .Concat(
+                Enumerable
+                    .Range(1, Series - 1)
+                    .Select(s => (Ticker: $"SER{s:D2}", From: 0, Quarters))
+            )
+            .Append((Ticker: Retired, From: 0, Quarters: RetiredQuarters));
+        foreach (var (ticker, from, quarters) in listings)
         {
-            for (var q = 0; q < quarters; q++)
+            for (var q = from; q < from + quarters; q++)
             {
                 var reportDate = FirstQuarter.AddMonths(3 * q);
                 foreach (var holder in holders)

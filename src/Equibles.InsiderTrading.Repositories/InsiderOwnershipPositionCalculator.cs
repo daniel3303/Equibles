@@ -29,11 +29,56 @@ public class InsiderOwnershipPositionCalculator
     )
     {
         // Materialize every row before ranking: each sits on its own split basis.
-        var rows = await _transactionRepository
-            .GetCurrentPositionRows(stock.Id)
-            .ToListAsync(cancellationToken);
+        var rows = await GetCurrentPositionRows(stock, cancellationToken);
         return rows.GroupBy(t => t.InsiderOwnerId)
             .Select(group => Build([.. group], splits))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Every actual-share row of each insider's newest filing for the issuer, with the owner. A
+    /// row without an accession number degrades to the insider's single newest row, and a joint
+    /// filing never leaks another owner's rows in.
+    /// </summary>
+    public async Task<List<InsiderTransaction>> GetCurrentPositionRows(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    )
+    {
+        // The database orders the rows, so a row without an accession number ranks first the way
+        // every other current-position read ranks it.
+        var newestDayRows = await _transactionRepository
+            .GetNewestDayRows(stock.Id)
+            .Select(t => new
+            {
+                t.InsiderOwnerId,
+                t.Id,
+                t.AccessionNumber,
+            })
+            .ToListAsync(cancellationToken);
+        var newest = new Dictionary<Guid, (Guid Id, string AccessionNumber)>();
+        foreach (var row in newestDayRows)
+            newest.TryAdd(row.InsiderOwnerId, (row.Id, row.AccessionNumber));
+        if (newest.Count == 0)
+            return [];
+        var rows = await _transactionRepository
+            .GetCurrentPositionRows(
+                stock.Id,
+                newest.Values.Select(key => key.Id).ToList(),
+                newest
+                    .Values.Select(key => key.AccessionNumber)
+                    .OfType<string>()
+                    .Distinct()
+                    .ToList()
+            )
+            .ToListAsync(cancellationToken);
+        return rows.Where(row =>
+                newest.TryGetValue(row.InsiderOwnerId, out var key)
+                && (
+                    row.Id == key.Id
+                    || (row.AccessionNumber != null && row.AccessionNumber == key.AccessionNumber)
+                )
+            )
             .ToList();
     }
 

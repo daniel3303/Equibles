@@ -182,44 +182,58 @@ public class StockOwnershipReader
                 cancellationToken
             )
             : null;
-        var mixHolders = await LoadMixHolders(
-            rows.Where(row => row.Source == StockHolderSource.Form13F)
-                .Select(row => row.InstitutionalHolderId)
-                .OfType<Guid>()
-                .Distinct()
-                .ToList(),
-            styleAsOf,
-            cancellationToken
-        );
-        var entityTypes = await _holderRepository.GetEntityTypes(holderIds, cancellationToken);
+        // One profile read and one style-band read serve the whole list: the holder mix, the
+        // type and band columns and the identifiers a notification outside the US matches on.
+        var profiles = await _holderRepository
+            .GetProfiles(holderIds)
+            .AsNoTracking()
+            .Select(profile => new
+            {
+                profile.InstitutionalHolderId,
+                profile.EntityType,
+                profile.ClientBase,
+                profile.AdvisesPrivateFunds,
+                profile.PrivateFundFocus,
+                profile.Lei,
+            })
+            .ToDictionaryAsync(profile => profile.InstitutionalHolderId, cancellationToken);
         var styleBands = styleAsOf is { } measured
             ? await _holderRepository.GetStyleBands(holderIds, measured, cancellationToken)
             : new Dictionary<Guid, HolderStyleBand>();
-        var filerIds = rows.Where(row => row.Source == StockHolderSource.Form13F)
-            .Select(row => row.InstitutionalHolderId)
-            .OfType<Guid>()
-            .Distinct()
-            .ToList();
-        var leis =
-            filerIds.Count == 0 || !rows.Any(row => row.Source == StockHolderSource.NonUs)
-                ? []
-                : await _holderRepository
-                    .GetProfiles(filerIds)
-                    .AsNoTracking()
-                    .Where(profile => profile.Lei != null)
-                    .Select(profile => new { profile.InstitutionalHolderId, profile.Lei })
-                    .ToDictionaryAsync(
-                        profile => profile.InstitutionalHolderId,
-                        profile => profile.Lei,
-                        cancellationToken
-                    );
+        var mixHolders = new Dictionary<Guid, HolderMixHolder>();
+        foreach (var row in rows.Where(row => row.Source == StockHolderSource.Form13F))
+        {
+            if (row.InstitutionalHolderId is not { } id)
+                continue;
+            var profile = profiles.GetValueOrDefault(id);
+            mixHolders.TryAdd(
+                id,
+                HolderMixHolder.Of(
+                    profile == null
+                        ? null
+                        : new HolderMixProfile(
+                            profile.EntityType,
+                            profile.ClientBase,
+                            profile.AdvisesPrivateFunds,
+                            profile.PrivateFundFocus
+                        ),
+                    styleBands.TryGetValue(id, out var mixBand) ? mixBand : null,
+                    null,
+                    null,
+                    null,
+                    row.Country
+                )
+            );
+        }
+        var matchesLei = rows.Any(row => row.Source == StockHolderSource.NonUs);
         foreach (var row in rows.Where(row => row.InstitutionalHolderId != null))
         {
             var id = row.InstitutionalHolderId!.Value;
-            row.EntityType ??= entityTypes.TryGetValue(id, out var type) ? type : null;
+            var profile = profiles.GetValueOrDefault(id);
+            row.EntityType ??= profile?.EntityType;
             row.StyleBand ??= styleBands.TryGetValue(id, out var band) ? band : null;
-            if (row.Source == StockHolderSource.Form13F)
-                row.Lei ??= leis.GetValueOrDefault(id);
+            if (matchesLei && row.Source == StockHolderSource.Form13F)
+                row.Lei ??= profile?.Lei;
         }
 
         var rollups = await _rollupReader.GetRollups(
@@ -515,64 +529,6 @@ public class StockOwnershipReader
         return filed;
     }
 
-    private async Task<Dictionary<Guid, HolderMixHolder>> LoadMixHolders(
-        List<Guid> holderIds,
-        DateOnly? measured,
-        CancellationToken cancellationToken
-    )
-    {
-        if (holderIds.Count == 0)
-            return [];
-        var profiles = await _holderRepository
-            .GetProfiles(holderIds)
-            .AsNoTracking()
-            .Select(profile => new
-            {
-                profile.InstitutionalHolderId,
-                profile.EntityType,
-                profile.ClientBase,
-                profile.AdvisesPrivateFunds,
-                profile.PrivateFundFocus,
-            })
-            .ToDictionaryAsync(profile => profile.InstitutionalHolderId, cancellationToken);
-        var bands = measured is { } quarter
-            ? await _holderRepository.GetStyleBands(holderIds, quarter, cancellationToken)
-            : new Dictionary<Guid, HolderStyleBand>();
-        var locations = await _holderRepository
-            .GetAll()
-            .AsNoTracking()
-            .Where(holder => holderIds.Contains(holder.Id))
-            .Select(holder => new { holder.Id, holder.StateOrCountry })
-            .ToDictionaryAsync(
-                holder => holder.Id,
-                holder => holder.StateOrCountry,
-                cancellationToken
-            );
-        return holderIds.ToDictionary(
-            id => id,
-            id =>
-            {
-                var profile = profiles.GetValueOrDefault(id);
-                return HolderMixHolder.Of(
-                    profile == null
-                        ? null
-                        : new HolderMixProfile(
-                            profile.EntityType,
-                            profile.ClientBase,
-                            profile.AdvisesPrivateFunds,
-                            profile.PrivateFundFocus
-                        ),
-                    bands.TryGetValue(id, out var band) ? band : null,
-                    null,
-                    null,
-                    null,
-                    locations.GetValueOrDefault(id)
-                );
-            }
-        );
-    }
-
-    // The names of ultimate parents with no row of their own in the listing.
     private async Task<Dictionary<string, string>> UltimateNames(
         IReadOnlyDictionary<string, HolderRollup> rollups,
         IReadOnlyList<StockHolderRow> rows,
