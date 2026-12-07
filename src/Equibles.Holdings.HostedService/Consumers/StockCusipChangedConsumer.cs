@@ -17,9 +17,15 @@ public class StockCusipChangedConsumer(
     public async Task Consume(ConsumeContext<StockCusipChanged> context)
     {
         var message = context.Message;
+        var changed = (message.ChangedCusips ?? [])
+            .Where(cusip => !string.IsNullOrWhiteSpace(cusip))
+            .Select(cusip => cusip.Trim().ToUpperInvariant())
+            .Distinct()
+            .ToList();
         if (
             string.IsNullOrWhiteSpace(message.Cusip)
             && string.IsNullOrWhiteSpace(message.PreviousCusip)
+            && changed.Count == 0
         )
             return;
         await requests.Enqueue(
@@ -30,6 +36,7 @@ public class StockCusipChangedConsumer(
                 Ticker = message.Ticker,
                 PreviousCusip = message.PreviousCusip,
                 Cusip = message.Cusip,
+                ChangedCusips = changed,
             },
             context.CancellationToken
         );
