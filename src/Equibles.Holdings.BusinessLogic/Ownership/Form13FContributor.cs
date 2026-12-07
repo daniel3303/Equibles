@@ -3,6 +3,7 @@ using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.BusinessLogic.Ownership;
@@ -36,70 +37,12 @@ public class Form13FContributor : IHolderSourceContributor
     {
         if (scope.Anchor is not { } anchor)
             return [];
-        var stock = scope.Stock;
-        var presented =
-            anchor.IsCombined
-                ? _holdingRepository.GetCombinedQuarterByStock(
-                    stock,
-                    anchor.ReportDate,
-                    anchor.PreviousReportDate!.Value
-                )
-            : scope.ExactListing
-                ? _holdingRepository.Get13FByListing(stock, scope.ListedTicker, anchor.ReportDate)
-            : _holdingRepository.Get13FByStock(stock, anchor.ReportDate);
-        var positions = await presented
-            .Where(h => h.ShareType == ShareType.Shares && h.OptionType == null)
-            .AsNoTracking()
-            .Select(h => new
-            {
-                h.InstitutionalHolderId,
-                h.ReportDate,
-                h.ListedTicker,
-                h.Shares,
-                h.Value,
-                Unvalued = h.ValuePending || h.ValueUnavailable,
-                h.FilingDate,
-                h.AccessionNumber,
-                h.InstitutionalHolder.Cik,
-                h.InstitutionalHolder.Name,
-                h.InstitutionalHolder.StateOrCountry,
-            })
-            .ToListAsync(cancellationToken);
+        var (positions, compared, dates) =
+            scope.ExactListing && !anchor.IsCombined
+                ? await ReadListing(scope, anchor.ReportDate, cancellationToken)
+                : await ReadIssuer(scope, anchor, cancellationToken);
         if (positions.Count == 0)
             return [];
-
-        // The quarter before each presented report date, for the filer's own previous 13F.
-        var dates = positions
-            .Select(p => p.ReportDate)
-            .Distinct()
-            .SelectMany(date => new[] { date, HoldingsCorpusCoverage.PreviousQuarterEnd(date) })
-            .Where(date => date >= _corpusCoverage.CoverageStartDate)
-            .Distinct()
-            .Order()
-            .ToArray();
-        var history = scope.ExactListing
-            ? _holdingRepository.Get13FHistoryByListing(stock, scope.ListedTicker)
-            : _holdingRepository.Get13FHistoryByStock(stock);
-        var compared = await history
-            .Where(h =>
-                dates.Contains(h.ReportDate)
-                && h.ShareType == ShareType.Shares
-                && h.OptionType == null
-            )
-            .GroupBy(h => new
-            {
-                h.ReportDate,
-                h.InstitutionalHolderId,
-                h.ListedTicker,
-            })
-            .Select(g => new
-            {
-                g.Key.ReportDate,
-                g.Key.InstitutionalHolderId,
-                g.Key.ListedTicker,
-                Shares = g.Sum(h => h.Shares),
-            })
-            .ToListAsync(cancellationToken);
         var restatedAt = compared
             .GroupBy(row => (row.ReportDate, row.InstitutionalHolderId))
             .ToDictionary(
@@ -154,7 +97,7 @@ public class Form13FContributor : IHolderSourceContributor
                 : null;
             DateOnly? priorAsOf = comparable ? status.PreviousReportDate : null;
             var book = books.GetValueOrDefault((holder.Key, date));
-            var cik = CikNormalizer.Canonicalize(first.Cik);
+            var cik = CikNormalizer.Canonicalize(first.HolderCik);
             rows.Add(
                 new StockHolderRow
                 {
@@ -163,7 +106,7 @@ public class Form13FContributor : IHolderSourceContributor
                         cik ?? holder.Key.ToString()
                     ),
                     Source = StockHolderSource.Form13F,
-                    Name = first.Name,
+                    Name = first.HolderName,
                     Cik = cik,
                     InstitutionalHolderId = holder.Key,
                     Detail = ClassesHeld(holder.Select(p => p.ListedTicker), scope),
@@ -181,7 +124,7 @@ public class Form13FContributor : IHolderSourceContributor
                         .Select(p => p.AccessionNumber)
                         .FirstOrDefault(),
                     Carried = anchor.IsCombined && date != anchor.ReportDate,
-                    Country = first.StateOrCountry,
+                    Country = first.HolderStateOrCountry,
                     Flags = holder.Any(p => scope.SplitUnresolved(p.ReportDate, p.ListedTicker))
                         ? StockHolderRowFlags.SplitUnresolved
                         : StockHolderRowFlags.None,
@@ -190,6 +133,118 @@ public class Form13FContributor : IHolderSourceContributor
         }
         return rows;
     }
+
+    // One exact listing as filed: the presented quarter and the one before it come back in a
+    // single read of the listing index, and the compared shares are summed from those rows.
+    private async Task<(
+        List<ListingSharePosition> Positions,
+        List<ComparedShares> Compared,
+        DateOnly[] Dates
+    )> ReadListing(
+        StockOwnershipScope scope,
+        DateOnly reportDate,
+        CancellationToken cancellationToken
+    )
+    {
+        var dates = ComparedDates([reportDate]);
+        var rows = await _holdingRepository
+            .Get13FSharePositionsByListing(
+                scope.Stock,
+                scope.ListedTicker,
+                dates.Append(reportDate).Distinct().ToArray()
+            )
+            .ToListAsync(cancellationToken);
+        var positions = rows.Where(row => row.ReportDate == reportDate).ToList();
+        var compared = rows.Where(row => dates.Contains(row.ReportDate))
+            .GroupBy(row => (row.ReportDate, row.InstitutionalHolderId, row.ListedTicker))
+            .Select(group => new ComparedShares
+            {
+                ReportDate = group.Key.ReportDate,
+                InstitutionalHolderId = group.Key.InstitutionalHolderId,
+                ListedTicker = group.Key.ListedTicker,
+                Shares = group.Sum(row => row.Shares),
+            })
+            .ToList();
+        return (positions, compared, dates);
+    }
+
+    // The whole issuer, or the open window's combined view: the presented rows, then every
+    // compared quarter's shares summed in the database.
+    private async Task<(
+        List<ListingSharePosition> Positions,
+        List<ComparedShares> Compared,
+        DateOnly[] Dates
+    )> ReadIssuer(
+        StockOwnershipScope scope,
+        StockQuarterAnchor anchor,
+        CancellationToken cancellationToken
+    )
+    {
+        var stock = scope.Stock;
+        var presented = anchor.IsCombined
+            ? _holdingRepository.GetCombinedQuarterByStock(
+                stock,
+                anchor.ReportDate,
+                anchor.PreviousReportDate!.Value
+            )
+            : _holdingRepository.Get13FByStock(stock, anchor.ReportDate);
+        var positions = await presented
+            .Where(h => h.ShareType == ShareType.Shares && h.OptionType == null)
+            .AsNoTracking()
+            .Select(h => new ListingSharePosition
+            {
+                InstitutionalHolderId = h.InstitutionalHolderId,
+                ReportDate = h.ReportDate,
+                ListedTicker = h.ListedTicker,
+                Shares = h.Shares,
+                Value = h.Value,
+                Unvalued = h.ValuePending || h.ValueUnavailable,
+                FilingDate = h.FilingDate,
+                AccessionNumber = h.AccessionNumber,
+                HolderCik = h.InstitutionalHolder.Cik,
+                HolderName = h.InstitutionalHolder.Name,
+                HolderStateOrCountry = h.InstitutionalHolder.StateOrCountry,
+            })
+            .ToListAsync(cancellationToken);
+        if (positions.Count == 0)
+            return (positions, [], []);
+
+        var dates = ComparedDates(positions.Select(p => p.ReportDate));
+        var history = scope.ExactListing
+            ? _holdingRepository.Get13FHistoryByListing(stock, scope.ListedTicker)
+            : _holdingRepository.Get13FHistoryByStock(stock);
+        var compared = await history
+            .Where(h =>
+                dates.Contains(h.ReportDate)
+                && h.ShareType == ShareType.Shares
+                && h.OptionType == null
+            )
+            .GroupBy(h => new
+            {
+                h.ReportDate,
+                h.InstitutionalHolderId,
+                h.ListedTicker,
+            })
+            .Select(g => new ComparedShares
+            {
+                ReportDate = g.Key.ReportDate,
+                InstitutionalHolderId = g.Key.InstitutionalHolderId,
+                ListedTicker = g.Key.ListedTicker,
+                Shares = g.Sum(h => h.Shares),
+            })
+            .ToListAsync(cancellationToken);
+        return (positions, compared, dates);
+    }
+
+    // Each presented report date and the quarter before it, for the filer's own previous 13F.
+    private DateOnly[] ComparedDates(IEnumerable<DateOnly> reportDates) =>
+        reportDates
+            .Distinct()
+            .SelectMany(date => new[] { date, HoldingsCorpusCoverage.PreviousQuarterEnd(date) })
+            .Where(date => date >= _corpusCoverage.CoverageStartDate)
+            .Distinct()
+            .Order()
+            .ToArray();
 
     // A filer holding more than one class of the issuer has its classes summed as filed, the way
     // the entity-wide shares outstanding sums them; the row names them.
@@ -224,5 +279,13 @@ public class Form13FContributor : IHolderSourceContributor
             byDate[date] = prior;
         }
         return byDate;
+    }
+
+    private sealed class ComparedShares
+    {
+        public DateOnly ReportDate { get; init; }
+        public Guid InstitutionalHolderId { get; init; }
+        public string ListedTicker { get; init; }
+        public long Shares { get; init; }
     }
 }

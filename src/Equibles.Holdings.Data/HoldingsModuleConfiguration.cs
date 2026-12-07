@@ -11,6 +11,12 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
     // plan test that proves the planner reads it.
     public const string FilingActivityIndex = "IX_InstitutionalHolding_FilingActivity";
 
+    // The same badge for one listed security; named here for the migration that builds it and
+    // the plan test that proves the planner reads it.
+    public const string ListingFilingActivityIndex =
+        "IX_InstitutionalHolding_ListingFilingActivity";
+    public const string ListingFilingActivityLabelCollation = "C";
+
     // One listed security's rows inside an issuer, and an issuer's Schedule 13D and 13G rows; named
     // here for the migration that builds them and the plan tests that prove the planner reads them.
     public const string ListingQuarterIndex = "IX_InstitutionalHolding_ListingQuarter";
@@ -119,8 +125,8 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         // FilingDate >= @since, counting distinct accessions and holders): the range predicate leads,
         // so the read stays inside the recent filing window instead of every position the stock ever
         // had, which exhausted the portal's command timeout under 13F ingest (#6049). It carries the
-        // count keys and the badge's filters (FilingType, ListedTicker), so a primary listing's badge
-        // and a secondary one's (ListedTicker = @ticker) both run index-only.
+        // count keys and the badge's filters (FilingType, ListedTicker), so the read runs index-only.
+        // It serves the whole-issuer badge; one listed security's badge reads the index below.
         builder
             .Entity<InstitutionalHolding>()
             .HasIndex(h => new { h.EquityIssuerId, h.FilingDate }, FilingActivityIndex)
@@ -131,6 +137,36 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
                 h.InstitutionalHolderId,
                 h.FilingType,
                 h.ListedTicker,
+            })
+            .IsCreatedConcurrently();
+
+        // The recent-filing badge of one listed security (EquityIssuerId = @issuer AND ListedTicker
+        // = @ticker or IS NULL, AND FilingDate >= @since). The index above orders an issuer's rows
+        // by filing date only, so the badge of one fund series, or of a trust's own listing, walked
+        // the recent rows of every sibling series: tens of thousands of entries to count a few
+        // hundred. Here the label leads the date, so each label's window is one range. The label
+        // key is collated on purpose, so a read naming a ticker seeks it by label only when it names
+        // that collation, as the badge does: left plain it matched every listing read by ticker,
+        // and at an estimate of one row the planner chose it over the listing index and read a
+        // label's whole history to find one quarter. Rows with no ticker match under any collation.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(
+                h => new
+                {
+                    h.EquityIssuerId,
+                    h.ListedTicker,
+                    h.FilingDate,
+                },
+                ListingFilingActivityIndex
+            )
+            .HasDatabaseName(ListingFilingActivityIndex)
+            .UseCollation(null, ListingFilingActivityLabelCollation, null)
+            .IncludeProperties(h => new
+            {
+                h.AccessionNumber,
+                h.InstitutionalHolderId,
+                h.FilingType,
             })
             .IsCreatedConcurrently();
 
