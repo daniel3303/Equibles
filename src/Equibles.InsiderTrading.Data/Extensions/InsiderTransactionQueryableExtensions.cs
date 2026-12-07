@@ -24,4 +24,17 @@ public static class InsiderTransactionQueryableExtensions
             && t.TransactionCode != TransactionCode.IngestMarker
         );
     }
+
+    /// <summary>
+    /// Drops rows an earlier filing by the same reporting owner already reported
+    /// (<see cref="InsiderTransaction.RepeatOfAccessionNumber"/>), so each trade is listed and
+    /// summed once. Apply on every trade list, count and sum; never on ownership summaries or
+    /// position reads, which take a filing's balances whether or not its trades repeat.
+    /// </summary>
+    public static IQueryable<InsiderTransaction> ExcludeRepeatedReports(
+        this IQueryable<InsiderTransaction> query
+    )
+    {
+        return query.Where(t => t.RepeatOfAccessionNumber == null);
+    }
 }

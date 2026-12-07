@@ -139,6 +139,34 @@ public class InsiderTradingToolsTransactionRenderingAndFilterTests
     }
 
     [Fact]
+    public async Task GetInsiderTransactions_RepeatedReport_ListsTheTradeOnce()
+    {
+        // The same sale filed under a second accession (a double submission) is stored and
+        // marked as a repeat of the first; the answer counts it once.
+        await using var db = NewDb();
+        EquityIssuer stock = NewStock();
+        var owner = NewOwner();
+        db.AddRange(stock, owner);
+        db.Add(
+            NewTransaction(stock, owner, TransactionCode.Sale, AcquiredDisposed.Disposed, "acc-1")
+        );
+        var repeat = NewTransaction(
+            stock,
+            owner,
+            TransactionCode.Sale,
+            AcquiredDisposed.Disposed,
+            "acc-2"
+        );
+        repeat.RepeatOfAccessionNumber = "acc-1";
+        db.Add(repeat);
+        await db.SaveChangesAsync();
+
+        var output = await Sut(db).GetInsiderTransactions("AAPL");
+
+        output.Split("| 2024-06-01 |").Should().HaveCount(2, "one row prints the sale");
+    }
+
+    [Fact]
     public async Task GetInsiderTransactions_Row_ShowsFilingDateBesideTransactionDate()
     {
         await using var db = NewDb();
