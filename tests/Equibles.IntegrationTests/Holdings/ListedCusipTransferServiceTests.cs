@@ -36,6 +36,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     private const string SiblingCusip = "81369Y506";
     private const string EarlierSecurityCusip = "550424105";
     private const string SponsorCusip = "857477103";
+    private const string LaterFundCusip = "26923V431";
     private const string TrustCik = "1064641";
     private const string OtherCik = "1100663";
     private const string TrustLei = "549300SECTORTRUST001";
@@ -595,6 +596,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         LeiNobodyReportsAsItsOwn,
         LeiTwoRegistrantsReportAsTheirOwn,
         CusipAlsoGivenAnotherIssuersLei,
+        IssuerNumberGivenToTwoRegistrants,
         LeiNotTwentyCharacters,
     }
 
@@ -727,6 +729,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     [InlineData(LeiDoubt.LeiNobodyReportsAsItsOwn)]
     [InlineData(LeiDoubt.LeiTwoRegistrantsReportAsTheirOwn)]
     [InlineData(LeiDoubt.CusipAlsoGivenAnotherIssuersLei)]
+    [InlineData(LeiDoubt.IssuerNumberGivenToTwoRegistrants)]
     [InlineData(LeiDoubt.LeiNotTwentyCharacters)]
     public async Task Transfer_OtherFundsReportsLeaveTheIssuerNumberInDoubt_LeaveTheClaimAndItsPositions(
         LeiDoubt doubt
@@ -749,8 +752,20 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
                 await SeedPortfolioReport(null, issuerId: _reporterId, holdings: (FundCusip, lei));
                 break;
             case LeiDoubt.CusipAlsoGivenAnotherIssuersLei:
+                await SeedAnnualReport("93751", "S000001111", "OTHF", registrantLei: SponsorLei);
                 await SeedPortfolioReport("1500002", holdings: (FundCusip, lei));
                 await SeedPortfolioReport("1500003", holdings: (FundCusip, SponsorLei));
+                break;
+            case LeiDoubt.IssuerNumberGivenToTwoRegistrants:
+                // A fund that left for another trust kept its CUSIP, so the number names two
+                // registrants and a claim under it could be either's.
+                await SeedClaim(_sponsorId, SiblingTicker, SiblingCusip);
+                await SeedAnnualReport("93751", "S000001111", "OTHF", registrantLei: SponsorLei);
+                await SeedPortfolioReport(
+                    "1500002",
+                    holdings: [(FundCusip, lei), (SiblingCusip, SponsorLei)]
+                );
+                await SeedPortfolioReport("1500003", holdings: (SiblingCusip, SponsorLei));
                 break;
             default:
                 await SeedPortfolioReport("1500002", holdings: (FundCusip, lei));
@@ -797,6 +812,46 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         (await Reload(fund)).EquityIssuerId.Should().Be(_trustId);
         (await ClaimOwner(stockClaim)).Should().Be(_sponsorId);
         (await Reload(stock)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Fact]
+    public async Task Transfer_SymbolPassedFromTheListersFundToAnotherIssuers_MovesTheListersFundAlone()
+    {
+        // The directory still lists the symbol under the trust whose fund used it first; the fund
+        // another issuer trades under it now was recorded beside it. The proof is of the issuer,
+        // so the trust's own earlier fund moves and the later fund stays where it was recorded.
+        await Seed(Doubt.ListerCarriesNoSuchIssuerNumber, siblingParkedToo: true);
+        var siblingClaim = await SeedClaim(_sponsorId, SiblingTicker, SiblingCusip);
+        var laterClaim = await SeedClaim(_sponsorId, FundTicker, LaterFundCusip);
+        await SeedAnnualReport(TrustCik, "S000006411", FundTicker, fundLei: TrustLei);
+        await SeedAnnualReport("93751", "S000001111", "OTHF", registrantLei: SponsorLei);
+        // Nobody reports the closed fund itself; its sibling states the number both share.
+        await SeedPortfolioReport(
+            "1500001",
+            holdings: [(SiblingCusip, TrustLei), (LaterFundCusip, SponsorLei)]
+        );
+        await SeedPortfolioReport(
+            "1500002",
+            holdings: [(SiblingCusip, TrustLei), (LaterFundCusip, SponsorLei)]
+        );
+        var earlier = await SeedHolding(
+            _sponsorId,
+            FundCusip,
+            FundTicker,
+            reportDate: Quarter.AddMonths(-12)
+        );
+        var later = await SeedHolding(_sponsorId, LaterFundCusip, FundTicker);
+
+        var first = await CreateService().Transfer(CancellationToken.None);
+        var second = await CreateService().Transfer(CancellationToken.None);
+
+        first.Should().Be(new ListedCusipTransferService.Result(2, 2, 1, 0));
+        second.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_trustId);
+        (await ClaimOwner(siblingClaim)).Should().Be(_trustId);
+        (await Reload(earlier)).EquityIssuerId.Should().Be(_trustId);
+        (await ClaimOwner(laterClaim)).Should().Be(_sponsorId);
+        (await Reload(later)).EquityIssuerId.Should().Be(_sponsorId);
     }
 
     [Fact]

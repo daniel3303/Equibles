@@ -41,9 +41,12 @@ namespace Equibles.Holdings.HostedService.Services;
 /// through a security, an alias or another claim, or, for a trust whose every claim was recorded
 /// elsewhere, through N-PORT: other funds' reports name a claimed CUSIP of that number with the
 /// LEI of its issuer. Such a CUSIP counts only when every LEI reported for it is one the listing
-/// issuer alone gives as its own, in N-CEN or in its own N-PORT reports, and two reporting
-/// registrants must agree. Two claims that merely share a number prove nothing: two notes of one
-/// bank corroborate each other and neither is the fund's.
+/// issuer alone gives as its own, in N-CEN or in its own N-PORT reports; two reporting
+/// registrants must agree, and a number whose CUSIPs are given to two registrants, as after a
+/// fund moved between trusts, is neither's. Two claims that merely share a number prove nothing:
+/// two notes of one bank corroborate each other and neither is the fund's. The proof is of the
+/// issuer, not of the order securities used a symbol in: where the symbol passed from the listing
+/// issuer's earlier fund to another issuer's, the earlier fund's claim is the one that moves.
 /// </para>
 /// <para>
 /// A fund is every admitted claim for one symbol, on however many earlier issuers. Its claims and
@@ -208,11 +211,11 @@ public class ListedCusipTransferService
                 GROUP BY 1, 2
                 HAVING count(DISTINCT o."Cik") = 1 AND bool_and(o."Cik" IS NOT NULL)
             ), witness AS MATERIALIZED (
-                SELECT stated."IssuerNumber", stated."Cik"
+                SELECT stated."IssuerNumber", min(stated."Cik") AS "Cik"
                 FROM stated
                 CROSS JOIN LATERAL unnest(stated."Reporters") AS reporter(id)
-                GROUP BY 1, 2
-                HAVING count(DISTINCT reporter.id) >= 2
+                GROUP BY 1
+                HAVING count(DISTINCT stated."Cik") = 1 AND count(DISTINCT reporter.id) >= 2
             )
             SELECT n."Id" AS "EvidenceId", n."EquityIssuerId" AS "FromIssuerId",
                    n."ToIssuerId", n."ListedTicker", n."Cusip"
