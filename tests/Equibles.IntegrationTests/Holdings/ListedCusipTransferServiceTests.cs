@@ -41,6 +41,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     private const string OtherCik = "1100663";
     private const string TrustLei = "549300SECTORTRUST001";
     private const string SponsorLei = "549300SPONSORCORP001";
+    private const string OtherLei = "549300OTHERTRUST0001";
     private static readonly DateOnly Quarter = new(2026, 3, 31);
 
     private readonly ParadeDbFixture _fixture;
@@ -577,6 +578,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         TwoSeriesNameTheSymbol,
         NewestReportNamesAnotherSymbol,
         OnlyASupersededReportNamesTheSymbol,
+        AnotherRegistrantReportsTheSeriesForTheSamePeriod,
         DirectoryGivesTheSymbolToAnotherIssuer,
     }
 
@@ -621,6 +623,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     [InlineData(ReportDoubt.TwoSeriesNameTheSymbol)]
     [InlineData(ReportDoubt.NewestReportNamesAnotherSymbol)]
     [InlineData(ReportDoubt.OnlyASupersededReportNamesTheSymbol)]
+    [InlineData(ReportDoubt.AnotherRegistrantReportsTheSeriesForTheSamePeriod)]
     [InlineData(ReportDoubt.DirectoryGivesTheSymbolToAnotherIssuer)]
     public async Task Transfer_AnnualReportsLeaveTheFundInDoubt_LeaveTheClaimAndItsPositions(
         ReportDoubt doubt
@@ -648,6 +651,12 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
             case ReportDoubt.OnlyASupersededReportNamesTheSymbol:
                 await SeedAnnualReport(TrustCik, "S000006411", FundTicker, superseded: true);
                 await SeedAnnualReport(TrustCik, "S000006411", SiblingTicker);
+                break;
+            case ReportDoubt.AnotherRegistrantReportsTheSeriesForTheSamePeriod:
+                // A report is superseded within its registrant only, so two registrants' reports
+                // of one series and period both stand and neither is the newer.
+                await SeedAnnualReport(TrustCik, "S000006411", FundTicker);
+                await SeedAnnualReport(OtherCik, "S000006411", SiblingTicker);
                 break;
             default:
                 // The directory names a series for the symbol, so the annual report is not asked.
@@ -879,22 +888,62 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         (await Reload(secondNote)).EquityIssuerId.Should().Be(_sponsorId);
     }
 
-    [Fact]
-    public async Task Transfer_IssuerNumberTheTrustAlreadyHolds_MovesWhateverOtherFundsReport()
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Transfer_IssuerNumberTheTrustHolds_MovesUnlessOtherFundsGiveTheClaimAnotherIssuer(
+        bool givenTheTrust
+    )
     {
-        // Other funds' reports only add a way to hold an issuer number. A claim the trust's own
-        // sibling fund already vouches for moves as it did before they were read.
+        // However the trust holds the issuer number, the claim's own CUSIP must not be reported
+        // as another issuer's: one report naming it with a LEI that is not the trust's keeps it.
         await Seed(Doubt.None);
+        await SeedAnnualReport(TrustCik, "S000006411", FundTicker, fundLei: TrustLei);
         await SeedAnnualReport("93751", "S000001111", "OTHF", registrantLei: SponsorLei);
-        await SeedPortfolioReport("1500001", holdings: (FundCusip, SponsorLei));
-        await SeedPortfolioReport("1500002", holdings: (FundCusip, SponsorLei));
+        await SeedPortfolioReport(
+            "1500001",
+            holdings: (FundCusip, givenTheTrust ? TrustLei : SponsorLei)
+        );
         var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
 
         var result = await CreateService().Transfer(CancellationToken.None);
 
-        result.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
-        (await ClaimOwner(_claimId)).Should().Be(_trustId);
-        (await Reload(fund)).EquityIssuerId.Should().Be(_trustId);
+        var moved = givenTheTrust ? 1 : 0;
+        result.Should().Be(new ListedCusipTransferService.Result(moved, moved, moved, 0));
+        (await ClaimOwner(_claimId)).Should().Be(givenTheTrust ? _trustId : _sponsorId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(givenTheTrust ? _trustId : _sponsorId);
+    }
+
+    [Fact]
+    public async Task Transfer_FundThatLeftTheTrust_StaysWhileItsSiblingProvesTheIssuerNumber()
+    {
+        // The fund reorganised into another trust and kept its CUSIP: reports give it the old
+        // trust's LEI and the new one's. Its sibling proves the number for the trust and moves;
+        // the fund stays on this pass and on the next, when the trust holds the number.
+        await Seed(Doubt.ListerCarriesNoSuchIssuerNumber, siblingParkedToo: true);
+        var siblingClaim = await SeedClaim(_sponsorId, SiblingTicker, SiblingCusip);
+        await SeedAnnualReport(TrustCik, "S000006411", FundTicker, fundLei: TrustLei);
+        await SeedAnnualReport(OtherCik, "S000009999", "OTHF", fundLei: OtherLei);
+        await SeedPortfolioReport(
+            "1500001",
+            holdings: [(SiblingCusip, TrustLei), (FundCusip, TrustLei)]
+        );
+        await SeedPortfolioReport(
+            "1500002",
+            holdings: [(SiblingCusip, TrustLei), (FundCusip, OtherLei)]
+        );
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+        var sibling = await SeedHolding(_sponsorId, SiblingCusip, SiblingTicker);
+
+        var first = await CreateService().Transfer(CancellationToken.None);
+        var second = await CreateService().Transfer(CancellationToken.None);
+
+        first.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
+        second.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(siblingClaim)).Should().Be(_trustId);
+        (await Reload(sibling)).EquityIssuerId.Should().Be(_trustId);
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_sponsorId);
     }
 
     private async Task Seed(Doubt doubt, bool siblingParkedToo = false, bool claim = true)
@@ -940,11 +989,12 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
             // Two live listings of one symbol sit on different venues.
             UsEquityDirectory.GetOrAddListing(other, FundTicker).MarketIdentifierCode = "ARCX";
 
-        // A fund that files its portfolio reports as a tracked issuer, with no registrant CIK.
+        // A fund that files its portfolio reports as a tracked issuer, with no registrant CIK;
+        // the directory may store an issuer's CIK zero-padded.
         var reporter = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: "RPTR",
             Name: "Reporting Fund",
-            Cik: "1500001"
+            Cik: "0001500001"
         );
         _sponsorId = sponsor.Id;
         _trustId = trust.Id;
