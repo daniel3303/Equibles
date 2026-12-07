@@ -46,11 +46,31 @@ public static class InsiderTransactionQueryableExtensions
     /// </summary>
     public static IQueryable<InsiderTransaction> ExcludeRelatedOwnerDuplicates(
         this IQueryable<InsiderTransaction> query
+    ) => ExcludeRelatedOwnerDuplicates(query, openMarketOnly: false);
+
+    /// <summary>
+    /// <see cref="ExcludeRelatedOwnerDuplicates(IQueryable{InsiderTransaction})"/> on open-market
+    /// purchases and sales only. Directors given equal awards, each held through its own plan or
+    /// trustee, match on every field yet are separate transactions, so every other code keeps every
+    /// row: hiding a real grant is worse than listing a related owner's grant twice.
+    /// </summary>
+    public static IQueryable<InsiderTransaction> ExcludeRelatedOwnerOpenMarketDuplicates(
+        this IQueryable<InsiderTransaction> query
+    ) => ExcludeRelatedOwnerDuplicates(query, openMarketOnly: true);
+
+    private static IQueryable<InsiderTransaction> ExcludeRelatedOwnerDuplicates(
+        IQueryable<InsiderTransaction> query,
+        bool openMarketOnly
     )
     {
         var counted = query;
         return counted.Where(r =>
             r.OwnershipNature == OwnershipNature.Direct
+            || (
+                openMarketOnly
+                && r.TransactionCode != TransactionCode.Purchase
+                && r.TransactionCode != TransactionCode.Sale
+            )
             || !counted.Any(s =>
                 s.InsiderOwnerId != r.InsiderOwnerId
                 && s.EquityIssuerId == r.EquityIssuerId

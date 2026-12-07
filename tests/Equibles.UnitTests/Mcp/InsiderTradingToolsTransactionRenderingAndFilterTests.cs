@@ -386,6 +386,83 @@ public class InsiderTradingToolsTransactionRenderingAndFilterTests
     }
 
     [Fact]
+    public async Task GetInsiderTransactions_UnrelatedInsidersEqualIndirectAwards_ListEveryOne()
+    {
+        // Three directors are each awarded the same 70 shares at no cost under a director plan,
+        // each held through the director's own trust: three transactions that match on every
+        // field the related-owner rule compares. Only open-market trades are merged, so all three
+        // stay, while a fund's Indirect purchase behind its partner's Direct report still counts once.
+        await using var db = NewDb();
+        EquityIssuer stock = NewStock();
+        var fund = NewOwner("Value Fund LP", "0000000001");
+        var partner = NewOwner("Value Partners GP LLC", "0000000002");
+        var directors = new[]
+        {
+            NewOwner("Ann Director", "0000000003"),
+            NewOwner("Bob Director", "0000000004"),
+            NewOwner("Cy Director", "0000000005"),
+        };
+        db.AddRange(stock, fund, partner);
+        db.AddRange(directors);
+        var awardDate = new DateOnly(2026, 9, 22);
+        var accession = 3;
+        foreach (var director in directors)
+        {
+            var award = NewTransaction(
+                stock,
+                director,
+                TransactionCode.Award,
+                AcquiredDisposed.Acquired,
+                $"acc-{accession++}",
+                transactionDate: awardDate,
+                shares: 70,
+                pricePerShare: 0m,
+                sharesOwnedAfter: 70
+            );
+            award.OwnershipNature = OwnershipNature.Indirect;
+            award.NatureOfOwnership = "By Trust";
+            db.Add(award);
+        }
+        var fundCopy = NewTransaction(
+            stock,
+            fund,
+            TransactionCode.Purchase,
+            AcquiredDisposed.Acquired,
+            "acc-2",
+            transactionDate: new DateOnly(2026, 9, 21)
+        );
+        fundCopy.OwnershipNature = OwnershipNature.Indirect;
+        fundCopy.NatureOfOwnership = "By Value Partners GP LLC";
+        db.AddRange(
+            fundCopy,
+            NewTransaction(
+                stock,
+                partner,
+                TransactionCode.Purchase,
+                AcquiredDisposed.Acquired,
+                "acc-1",
+                transactionDate: new DateOnly(2026, 9, 21)
+            )
+        );
+        await db.SaveChangesAsync();
+
+        using var scope = McpResultCapture.Begin();
+        var output = await Sut(db).GetInsiderTransactions("AAPL");
+
+        output.Should().Contain("Showing transactions 1-4 of 4");
+        scope
+            .Get<InsiderTransactionsCapture>()
+            .Rows.Select(row => (row.Date, row.Insider))
+            .Should()
+            .BeEquivalentTo([
+                (new DateOnly(2026, 9, 21), "Value Partners GP LLC"),
+                (awardDate, "Ann Director"),
+                (awardDate, "Bob Director"),
+                (awardDate, "Cy Director"),
+            ]);
+    }
+
+    [Fact]
     public async Task GetInsiderTransactions_TaxPaymentRow_RendersTaxPaymentNotSell()
     {
         await using var db = NewDb();
