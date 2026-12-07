@@ -276,14 +276,24 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     {
         await Seed(Doubt.None);
         var moving = await SeedHolding(_sponsorId, FundCusip, FundTicker);
-        var service = CreateService();
-        var survey = await service.Read(CancellationToken.None);
+        // Under the fund's own label and another quarter it blocks nothing when the pass reads.
         var unlabelled = await SeedHolding(
             _trustId,
             FundCusip,
-            null,
+            FundTicker,
             reportDate: Quarter.AddMonths(-3)
         );
+        var service = CreateService();
+        var survey = await service.Read(CancellationToken.None);
+        await using (var change = FreshContext())
+        {
+            await change
+                .Set<InstitutionalHolding>()
+                .Where(holding => holding.Id == unlabelled)
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(holding => holding.ListedTicker, (string)null)
+                );
+        }
 
         var result = await service.Move(survey, CancellationToken.None);
 
