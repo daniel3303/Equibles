@@ -14,7 +14,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds and AddCashDividendConversion (current
     // dividend inserts write them), by AddGovernmentContractCountry (every contract insert writes it) and by
     // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
-    // is read by the fails-to-deliver CUSIP seeder and every CUSIP write.
+    // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
+    // every insider trade insert.
     protected override string PostMigrationSql =>
         "ALTER TABLE \"CashDividend\" ADD COLUMN \"PriceAdjustmentUnservedTime\" timestamp with time zone NULL;"
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"SupersededPriceExDate\" date NULL;"
@@ -29,7 +30,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "CREATE TABLE \"EquityIssuerSuccession\" (\"Id\" uuid PRIMARY KEY, \"EquityIssuerId\" uuid NOT NULL REFERENCES \"EquityIssuer\" (\"Id\"), "
         + "\"PredecessorCik\" character varying(10) NOT NULL, \"SuccessorCik\" character varying(10) NOT NULL, "
         + "\"Ticker\" character varying(32) NOT NULL, \"HandoverOn\" date NOT NULL, \"ReleasedCusip\" character varying(9) NULL, "
-        + "\"ReleasedIsin\" character varying(12) NULL, \"CreationTime\" timestamp with time zone NOT NULL)";
+        + "\"ReleasedIsin\" character varying(12) NULL, \"CreationTime\" timestamp with time zone NOT NULL);"
+        + "ALTER TABLE \"InsiderTransaction\" ADD COLUMN \"RepeatOfAccessionNumber\" character varying(32) NULL";
 }
 
 [CollectionDefinition(Name)]
