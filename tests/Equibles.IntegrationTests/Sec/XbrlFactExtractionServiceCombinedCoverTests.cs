@@ -349,46 +349,50 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
     }
 
     // The parent's 10-Q names its subsidiary by file number only and lists the subsidiary's
-    // preferred without a member; the directory lists that symbol under one holder. When the
-    // subsidiary's own covers state that file number, its CIK is the co-registrant's.
+    // preferred without a member; the directory lists that symbol under one holder. When only the
+    // subsidiary's own covers state that file number, its CIK is the co-registrant's; when another
+    // issuer's covers state it too, the co-registrant's CIK stays unknown.
     [Theory]
     // The holder is the subsidiary: its copy alone keeps the row, mapped or not.
-    [InlineData("102", true, "SUBS", false)]
-    [InlineData("102", true, "SUBS", true)]
-    [InlineData("102", false, "SUBS", false)]
-    [InlineData("102", false, "SUBS", true)]
+    [InlineData("102", 1, "SUBS", false)]
+    [InlineData("102", 1, "SUBS", true)]
+    [InlineData("102", 0, "SUBS", false)]
+    [InlineData("102", 0, "SUBS", true)]
     // An unrelated company reuses the symbol: once the file number names the subsidiary, the
     // parent keeps its row through the periodic-report fallback; unmapped, no copy keeps it.
-    [InlineData("999", true, "PRNT", false)]
-    [InlineData("999", true, "PRNT", true)]
-    [InlineData("999", false, null, false)]
-    [InlineData("999", false, null, true)]
+    [InlineData("999", 1, "PRNT", false)]
+    [InlineData("999", 1, "PRNT", true)]
+    [InlineData("999", 0, null, false)]
+    [InlineData("999", 0, null, true)]
+    [InlineData("999", 2, null, false)]
+    [InlineData("999", 2, null, true)]
     public async Task Extract_CoRegistrantNamedByFileNumberOnly_FollowsTheIssuerStatingTheFileNumber(
         string holder,
-        bool subsidiaryStatesTheFileNumber,
+        int issuersStatingTheFileNumber,
         string owner,
         bool subsidiaryFirst
     )
     {
         EquityIssuer parent = SeedStock("PRNT", "0000000101");
         EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        EquityIssuer other = SeedStock("OTHR", "0000000103");
         SeedDirectory((holder, "SUBSP"));
-        if (subsidiaryStatesTheFileNumber)
+        foreach (var stating in new[] { subsidiary, other }.Take(issuersStatingTheFileNumber))
         {
-            var subsidiaryTenK = await SeedDocument(
-                subsidiary,
-                "0000000102-26-000001",
+            var tenK = await SeedDocument(
+                stating,
+                $"{stating.Cik}-26-000001",
                 new DateOnly(2026, 3, 2),
                 DocumentType.TenK
             );
             DbContext.Add(
                 new IssuerCoverStatement
                 {
-                    EquityIssuerId = subsidiary.Id,
-                    DocumentId = subsidiaryTenK.Id,
-                    AccessionNumber = subsidiaryTenK.AccessionNumber,
+                    EquityIssuerId = stating.Id,
+                    DocumentId = tenK.Id,
+                    AccessionNumber = tenK.AccessionNumber,
                     Form = DocumentType.TenK,
-                    FiledDate = subsidiaryTenK.ReportingDate,
+                    FiledDate = tenK.ReportingDate,
                     FileNumber = "001-99990",
                 }
             );

@@ -5,8 +5,11 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
 /// <summary>
 /// Decides whether one copy of a filing's cover 12(b) row belongs to the issuer that stores the
-/// copy. Each answer depends only on the cover itself and SEC's ticker directory, never on which
-/// copy or filing was read first, so every copy of a combined filing settles the same owner.
+/// copy. Each answer depends only on the cover itself, SEC's ticker directory and the file numbers
+/// issuers' own covers state, never on which copy of the filing was read first, so no two copies
+/// of a combined filing keep one row. A cover read before any issuer stated a co-registrant's file
+/// number answers as if that co-registrant's CIK were unknown, so its rows go to the directory's
+/// holder or to no one until the filing is read again; never to two issuers.
 /// </summary>
 internal static class CoverRowOwnership
 {

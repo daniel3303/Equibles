@@ -1129,7 +1129,9 @@ public class XbrlFactExtractionService
             .ToListAsync(cancellationToken);
         var ciksByFileNumber = statements
             .GroupBy(statement => statement.FileNumber, StringComparer.Ordinal)
-            .Where(group => group.Select(statement => statement.EquityIssuerId).Distinct().Count() == 1)
+            .Where(group =>
+                group.Select(statement => statement.EquityIssuerId).Distinct().Count() == 1
+            )
             .ToDictionary(
                 group => group.Key,
                 group =>
