@@ -37,4 +37,37 @@ public static class InsiderTransactionQueryableExtensions
     {
         return query.Where(t => t.RepeatOfAccessionNumber == null);
     }
+
+    /// <summary>
+    /// Related owners (a fund, its general partner, a director who manages it) each file a Form 4
+    /// for one trade, matching on date, code, shares, price and post-trade holding. Indirect copies
+    /// are dropped behind a Direct report, or behind the lowest-accession Indirect one; Direct rows
+    /// always count, so unrelated insiders buying identical allotments are never merged.
+    /// </summary>
+    public static IQueryable<InsiderTransaction> ExcludeRelatedOwnerDuplicates(
+        this IQueryable<InsiderTransaction> query
+    )
+    {
+        var counted = query;
+        return counted.Where(r =>
+            r.OwnershipNature == OwnershipNature.Direct
+            || !counted.Any(s =>
+                s.InsiderOwnerId != r.InsiderOwnerId
+                && s.EquityIssuerId == r.EquityIssuerId
+                && s.TransactionDate == r.TransactionDate
+                && s.TransactionCode == r.TransactionCode
+                && s.Shares == r.Shares
+                && s.PricePerShare == r.PricePerShare
+                && s.SharesOwnedAfter == r.SharesOwnedAfter
+                && (
+                    s.OwnershipNature == OwnershipNature.Direct
+                    || s.AccessionNumber.CompareTo(r.AccessionNumber) < 0
+                    || (
+                        s.AccessionNumber == r.AccessionNumber
+                        && s.TransactionOrder < r.TransactionOrder
+                    )
+                )
+            )
+        );
+    }
 }
