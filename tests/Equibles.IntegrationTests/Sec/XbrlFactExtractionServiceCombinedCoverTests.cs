@@ -549,10 +549,12 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
     }
 
     // A cover whose contexts name no usable CIK leaves every copy its member-less row, as before
-    // contexts were read. The row is not open, so no read sends a copy back over it, and the copies
-    // settle with every one keeping it.
-    [Fact]
-    public async Task Extract_EveryCopyKeepingTheRow_Settles()
+    // contexts were read. The row is not open, so the re-arm sends no copy back over it, and each
+    // copy is read once with every one keeping it.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Extract_EveryCopyKeepingTheRow_Settles(bool secondFirst)
     {
         EquityIssuer first = SeedStock("FRST", "0000000101");
         EquityIssuer second = SeedStock("SCND", "0000000102");
@@ -563,12 +565,54 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         );
         var copies = await SeedCopies(envelope, first, second);
 
-        var sut = BuildSut();
-        foreach (var copy in copies)
-            await Read(sut, copy);
-        await Settle(sut);
+        var reads = await ReadAsTheWorker(secondFirst ? new[] { copies[1], copies[0] } : copies);
 
+        reads.Should().Be(copies.Length);
         (await Owners("SHRD")).Should().BeEquivalentTo([first.Id, second.Id]);
+    }
+
+    // Two copies whose covers parse the preferred's row differently: the parent's names the
+    // subsidiary on the row's member, the subsidiary's leaves the row member-less, and the directory
+    // lists it under the parent, so each copy gives the row to the other. Only the copy where the
+    // row is open sends the other back; the parent's copy, where the cover names the row's owner,
+    // sends none, so the parent's copy goes back at most once and the copies settle. Which copy
+    // should keep a row the copies' covers disagree on is out of scope here.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ReadAsTheWorker_CopiesParsingTheRowDifferently_Settle(bool parentFirst)
+    {
+        EquityIssuer parent = SeedStock("PRNT", "0000000101");
+        EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
+        SeedDirectory(("101", "SUBSP"));
+        string Cover(string legalEntity) =>
+            CombinedCoverEnvelope(
+                "0000000101",
+                [("x:SubsidiaryMember", "0000000102")],
+                ("Preferred", "Series A Preferred Stock", "SUBSP", legalEntity)
+            );
+        const string Accession = "0000000101-26-000030";
+        var filed = new DateOnly(2026, 5, 8);
+        var parentCopy = await SeedDocument(
+            parent,
+            Accession,
+            filed,
+            DocumentType.TenQ,
+            Cover("x:SubsidiaryMember")
+        );
+        var subsidiaryCopy = await SeedDocument(
+            subsidiary,
+            Accession,
+            filed,
+            DocumentType.TenQ,
+            Cover(null)
+        );
+
+        var reads = await ReadAsTheWorker(
+            parentFirst ? new[] { parentCopy, subsidiaryCopy } : new[] { subsidiaryCopy, parentCopy }
+        );
+
+        reads.Should().Be(parentFirst ? 3 : 2);
     }
 
     // Invesco DB's 8-K names five funds by file number only; each fund stores its own copy, its own
