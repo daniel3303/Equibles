@@ -375,6 +375,34 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             transactionRepository.Add(tx);
         }
 
+        // The owner may have reported these trades in another filing already (a double
+        // submission, a joint report split across accessions, a re-listing), or this filing may
+        // be the earlier report of trades already stored. Marked in this same save, after the
+        // supersession above, so a superseded original is never the report a trade is kept on.
+        var repeated = InsiderRepeatedReports.Mark(
+            transactions.Concat(
+                await transactionRepository.GetRepeatCounterparts(
+                    owner.Id,
+                    companyId,
+                    transactions
+                        .Where(InsiderRepeatedReports.IsTrade)
+                        .Select(tx => tx.TransactionDate)
+                        .Distinct()
+                        .ToList(),
+                    filing.AccessionNumber
+                )
+            )
+        );
+        if (repeated.Count > 0)
+        {
+            _logger.LogInformation(
+                "{Count} insider trade row(s) around {AccessionNumber} for {Ticker} repeat an earlier filing by the same owner",
+                repeated.Count,
+                filing.AccessionNumber,
+                companyTicker
+            );
+        }
+
         await transactionRepository.SaveChanges();
         await FilingIngestTombstones.Clear(tombstoneRepository, filing.AccessionNumber, _logger);
 
@@ -431,6 +459,12 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
             .GetAmendmentsClaiming(filing.AccessionNumber, ownershipForm)
             .IgnoreQueryFilters()
             .ToListAsync();
+        // An amendment filed before this original cannot amend it. Older pairing let one claim a
+        // later original and delete its sections, so such a claim is released, not honoured: the
+        // amendment returns to the unresolved pool for its own original.
+        foreach (var row in claimingRows.Where(row => row.FilingDate < filing.FilingDate))
+            row.SupersededAccessionNumber = null;
+        claimingRows.RemoveAll(row => row.FilingDate < filing.FilingDate);
         var windowStart = filing.FilingDate.AddDays(-OriginalDateShiftToleranceDays);
         var unresolvedRows = await transactionRepository
             .GetUnresolvedAmendments(
@@ -438,7 +472,8 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
                 companyId,
                 windowStart,
                 filing.FilingDate,
-                ownershipForm
+                ownershipForm,
+                filing.FilingDate
             )
             .IgnoreQueryFilters()
             .ToListAsync();
@@ -773,11 +808,42 @@ public class InsiderTradingFilingProcessor : IFilingProcessor
     {
         var windowEnd = originalFilingDate.AddDays(OriginalDateShiftToleranceDays);
         var candidates = await transactionRepository
-            .GetOriginalCandidates(owner, companyId, originalFilingDate, windowEnd, ownershipForm)
+            .GetOriginalCandidates(
+                owner,
+                companyId,
+                originalFilingDate,
+                windowEnd,
+                ownershipForm,
+                filing.FilingDate
+            )
             .IgnoreQueryFilters()
-            .Select(t => new { t.AccessionNumber, t.FilingDate })
+            .Select(t => new
+            {
+                t.AccessionNumber,
+                t.FilingDate,
+                t.TransactionCode,
+                t.RepeatOfAccessionNumber,
+            })
             .Distinct()
             .ToListAsync();
+
+        // A Form the owner submitted twice is one original. Every trade of the second submission
+        // names the first as its anchor, so the amendment supersedes the anchor, the copy readers
+        // count; the marked copy stays hidden.
+        var candidateAccessions = candidates.Select(c => c.AccessionNumber).ToHashSet();
+        var resubmissions = candidates
+            .Where(c => c.TransactionCode != TransactionCode.Holding)
+            .GroupBy(c => c.AccessionNumber)
+            .Where(trades =>
+                trades.All(c =>
+                    c.RepeatOfAccessionNumber != null
+                    && c.RepeatOfAccessionNumber != trades.Key
+                    && candidateAccessions.Contains(c.RepeatOfAccessionNumber)
+                )
+            )
+            .Select(trades => trades.Key)
+            .ToHashSet();
+        candidates = candidates.Where(c => !resubmissions.Contains(c.AccessionNumber)).ToList();
 
         var exactAccessions = candidates
             .Where(c => c.FilingDate == originalFilingDate)

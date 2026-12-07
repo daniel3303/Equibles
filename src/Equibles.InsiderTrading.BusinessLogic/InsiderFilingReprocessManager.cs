@@ -94,6 +94,7 @@ public class InsiderFilingReprocessManager
         TimeSpan batchPause = default
     )
     {
+        await ReleaseLaterFiledOriginalClaims(cancellationToken);
         await ClearProvenCrossFamilyClaims(cancellationToken);
 
         // Snapshot of the work-set for the progress bar. The live ingest worker may
@@ -239,6 +240,45 @@ public class InsiderFilingReprocessManager
         }
 
         return result;
+    }
+
+    // Pairing once let an amendment claim a Form filed after it and delete that later filing's
+    // trades. Both filings' rows go, so the filing-list reconciliation reads them again from
+    // EDGAR: the later Form returns as its own report, and the amendment pairs with an original
+    // filed no later than itself. Each cycle checks, so a claim written by a worker still on the
+    // old pairing during a rollout is undone too. Retire once this finds no claim on prod and no
+    // worker older than the guard can run.
+    private async Task ReleaseLaterFiledOriginalClaims(CancellationToken cancellationToken)
+    {
+        var rows = _transactionRepository.GetAll().IgnoreQueryFilters();
+        var claims = await rows.Where(amendment =>
+                amendment.SupersededAccessionNumber != null
+                && rows.Any(original =>
+                    original.AccessionNumber == amendment.SupersededAccessionNumber
+                    && original.FilingDate > amendment.FilingDate
+                )
+            )
+            .Select(amendment => new
+            {
+                amendment.AccessionNumber,
+                amendment.SupersededAccessionNumber,
+            })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        if (claims.Count == 0)
+            return;
+
+        var accessions = claims
+            .SelectMany(claim => new[] { claim.AccessionNumber, claim.SupersededAccessionNumber })
+            .Distinct()
+            .ToList();
+        var deleted = await rows.Where(row => accessions.Contains(row.AccessionNumber))
+            .ExecuteDeleteAsync(cancellationToken);
+        _logger.LogInformation(
+            "Released {Count} insider amendment claim(s) on filings submitted after the amendment; {Rows} row(s) dropped for re-ingest",
+            claims.Count,
+            deleted
+        );
     }
 
     private async Task ClearProvenCrossFamilyClaims(CancellationToken cancellationToken)

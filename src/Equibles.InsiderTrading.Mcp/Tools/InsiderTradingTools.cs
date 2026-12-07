@@ -137,6 +137,7 @@ public class InsiderTradingTools
                 var query = _transactionRepository
                     .GetByIssuerIdWithOwner((stock).Id)
                     .ExcludeHoldings()
+                    .ExcludeRepeatedReports()
                     // Degenerate rows (zero shares AND zero resulting balance — e.g. a Form 3
                     // filed by an insider owning nothing) carry no information and would burn
                     // maxResults slots.

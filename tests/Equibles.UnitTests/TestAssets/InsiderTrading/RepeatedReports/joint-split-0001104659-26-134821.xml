@@ -1,0 +1,305 @@
+<?xml version="1.0"?>
+<ownershipDocument>
+
+    <schemaVersion>X0609</schemaVersion>
+
+    <documentType>4</documentType>
+
+    <periodOfReport>2026-12-02</periodOfReport>
+
+    <notSubjectToSection16>0</notSubjectToSection16>
+
+    <issuer>
+        <issuerCik>0001793229</issuerCik>
+        <issuerName>Claritev Corp</issuerName>
+        <issuerTradingSymbol>CTEV</issuerTradingSymbol>
+        <issuerForeignTradingSymbol></issuerForeignTradingSymbol>
+    </issuer>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001259313</rptOwnerCik>
+            <rptOwnerName>ARES MANAGEMENT LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O ARES MANAGEMENT LLC</rptOwnerStreet1>
+            <rptOwnerStreet2>1800 AVENUE OF THE STARS, SUITE 1400</rptOwnerStreet2>
+            <rptOwnerCity>LOS ANGELES</rptOwnerCity>
+            <rptOwnerState>CA</rptOwnerState>
+            <rptOwnerZipCode>90067</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001793548</rptOwnerCik>
+            <rptOwnerName>ASOF Investment Management LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O ARES MANAGEMENT LLC</rptOwnerStreet1>
+            <rptOwnerStreet2>1800 AVENUE OF THE STARS, SUITE 1400</rptOwnerStreet2>
+            <rptOwnerCity>LOS ANGELES</rptOwnerCity>
+            <rptOwnerState>CA</rptOwnerState>
+            <rptOwnerZipCode>90067</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001536937</rptOwnerCik>
+            <rptOwnerName>Ares Management Holdings L.P.</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O ARES MANAGEMENT LLC</rptOwnerStreet1>
+            <rptOwnerStreet2>1800 AVENUE OF THE STARS, SUITE 1400</rptOwnerStreet2>
+            <rptOwnerCity>LOS ANGELES</rptOwnerCity>
+            <rptOwnerState>CA</rptOwnerState>
+            <rptOwnerZipCode>90067</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001669983</rptOwnerCik>
+            <rptOwnerName>Ares Holdco LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O ARES MANAGEMENT LLC</rptOwnerStreet1>
+            <rptOwnerStreet2>1800 AVENUE OF THE STARS, SUITE 1400</rptOwnerStreet2>
+            <rptOwnerCity>LOS ANGELES</rptOwnerCity>
+            <rptOwnerState>CA</rptOwnerState>
+            <rptOwnerZipCode>90067</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001176948</rptOwnerCik>
+            <rptOwnerName>Ares Management Corp</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O ARES MANAGEMENT LLC</rptOwnerStreet1>
+            <rptOwnerStreet2>1800 AVENUE OF THE STARS, SUITE 1400</rptOwnerStreet2>
+            <rptOwnerCity>LOS ANGELES</rptOwnerCity>
+            <rptOwnerState>CA</rptOwnerState>
+            <rptOwnerZipCode>90067</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001761656</rptOwnerCik>
+            <rptOwnerName>Ares Voting LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O ARES MANAGEMENT LLC</rptOwnerStreet1>
+            <rptOwnerStreet2>1800 AVENUE OF THE STARS, SUITE 1400</rptOwnerStreet2>
+            <rptOwnerCity>LOS ANGELES</rptOwnerCity>
+            <rptOwnerState>CA</rptOwnerState>
+            <rptOwnerZipCode>90067</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001620264</rptOwnerCik>
+            <rptOwnerName>Ares Management GP LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O ARES MANAGEMENT LLC</rptOwnerStreet1>
+            <rptOwnerStreet2>1800 AVENUE OF THE STARS, SUITE 1400</rptOwnerStreet2>
+            <rptOwnerCity>LOS ANGELES</rptOwnerCity>
+            <rptOwnerState>CA</rptOwnerState>
+            <rptOwnerZipCode>90067</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <reportingOwner>
+        <reportingOwnerId>
+            <rptOwnerCik>0001620263</rptOwnerCik>
+            <rptOwnerName>Ares Partners Holdco LLC</rptOwnerName>
+        </reportingOwnerId>
+        <reportingOwnerAddress>
+            <rptOwnerNonUSAddressFlag>false</rptOwnerNonUSAddressFlag>
+            <rptOwnerStreet1>C/O ARES MANAGEMENT LLC</rptOwnerStreet1>
+            <rptOwnerStreet2>1800 AVENUE OF THE STARS, SUITE 1400</rptOwnerStreet2>
+            <rptOwnerCity>LOS ANGELES</rptOwnerCity>
+            <rptOwnerState>CA</rptOwnerState>
+            <rptOwnerZipCode>90067</rptOwnerZipCode>
+            <rptOwnerStateDescription></rptOwnerStateDescription>
+        </reportingOwnerAddress>
+        <reportingOwnerRelationship>
+            <isDirector>0</isDirector>
+            <isOfficer>0</isOfficer>
+            <isTenPercentOwner>1</isTenPercentOwner>
+            <isOther>0</isOther>
+            <officerTitle></officerTitle>
+            <otherText></otherText>
+        </reportingOwnerRelationship>
+    </reportingOwner>
+
+    <aff10b5One>0</aff10b5One>
+
+    <nonDerivativeTable>
+        <nonDerivativeTransaction>
+            <securityTitle>
+                <value>Class A Common Stock</value>
+            </securityTitle>
+            <transactionDate>
+                <value>2026-12-02</value>
+            </transactionDate>
+            <deemedExecutionDate></deemedExecutionDate>
+            <transactionCoding>
+                <transactionFormType>4</transactionFormType>
+                <transactionCode>P</transactionCode>
+                <equitySwapInvolved>0</equitySwapInvolved>
+            </transactionCoding>
+            <transactionTimeliness></transactionTimeliness>
+            <transactionAmounts>
+                <transactionShares>
+                    <value>200000</value>
+                </transactionShares>
+                <transactionPricePerShare>
+                    <value>20.50</value>
+                </transactionPricePerShare>
+                <transactionAcquiredDisposedCode>
+                    <value>A</value>
+                </transactionAcquiredDisposedCode>
+            </transactionAmounts>
+            <postTransactionAmounts>
+                <sharesOwnedFollowingTransaction>
+                    <value>2263105</value>
+                </sharesOwnedFollowingTransaction>
+            </postTransactionAmounts>
+            <ownershipNature>
+                <directOrIndirectOwnership>
+                    <value>I</value>
+                </directOrIndirectOwnership>
+                <natureOfOwnership>
+                    <value>See Footnotes</value>
+                    <footnoteId id="F1"/>
+                    <footnoteId id="F2"/>
+                    <footnoteId id="F3"/>
+                </natureOfOwnership>
+            </ownershipNature>
+        </nonDerivativeTransaction>
+    </nonDerivativeTable>
+
+    <footnotes>
+        <footnote id="F1">The number of securities reported herein includes (i) 1,578,588 shares of Class A Common Stock held by ASOF II Holdings I, L.P., (ii) 284,517 shares of Class A Common Stock held by ASOF II A (DE) Holdings I, L.P, and (iii) 400,000 shares of Class A Common Stock held by ASOF III Holdings I LP (together with ASOF II Holdings I, L.P and ASOF II A (DE) Holdings I, L.P, the &quot;Ares Holders&quot;).</footnote>
+        <footnote id="F2">Ares Partners Holdco LLC (&quot;Ares Partners&quot;) is the sole member of each of Ares Management GP LLC and Ares Voting LLC, which are respectively the holders of the Class B and Class C common stock of Ares Management Corporation (&quot;Ares Management&quot;), which common stock allows them, collectively, to generally have the majority of the votes on any matter submitted to the stockholders of Ares Management if certain conditions are met. Ares Management is the sole member of Ares Holdco LLC, which is the general partner of Ares Management Holdings L.P., which is the sole member of Ares Management LLC, which is the sole member of ASOF Investment Management LLC, which is the manager of each of the Ares Holders. Each of the foregoing entities may be deemed to share beneficial ownership of the securities reported herein, but each disclaims any such beneficial ownership of securities not held of record by them.</footnote>
+        <footnote id="F3">Ares Partners is managed by a board of managers, which is composed of Michael J Arougheti, R. Kipp deVeer, David B. Kaplan, Antony P. Ressler and Bennett Rosenthal (collectively, the &quot;Board Members&quot;). Mr. Ressler generally has veto authority over the Board Members' decisions. Each of these individuals disclaims beneficial ownership of the securities that may be deemed to be beneficially owned by Ares Partners.</footnote>
+    </footnotes>
+
+    <remarks>Due to the limitations of the electronic filing system, each of ASOF II Holdings I, L.P., ASOF II A (DE) Holdings I, L.P., and ASOF III Holdings I LP are filing a separate Form 4.</remarks>
+
+    <ownerSignature>
+        <signatureName>Ares Management LLC, By: /s/ Anton Feingold, Authorized Signatory</signatureName>
+        <signatureDate>2026-12-04</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>ASOF Investment Management LLC, By: /s/ Evan Hoole, Authorized Signatory</signatureName>
+        <signatureDate>2026-12-04</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>Ares Management Holdings L.P., By: Ares Holdco LLC, its general partner, By: /s/ Anton Feingold, Authorized Signatory</signatureName>
+        <signatureDate>2026-12-04</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>Ares Holdco LLC, By: /s/ Anton Feingold, Authorized Signatory</signatureName>
+        <signatureDate>2026-12-04</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>Ares Management Corporation, By: /s/ Anton Feingold, Authorized Signatory</signatureName>
+        <signatureDate>2026-12-04</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>Ares Voting LLC, By: Ares Partners Holdco LLC, its sole member, By: /s/ Anton Feingold, Authorized Signatory</signatureName>
+        <signatureDate>2026-12-04</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>Ares Management GP LLC, By: /s/ Anton Feingold, Authorized Signatory</signatureName>
+        <signatureDate>2026-12-04</signatureDate>
+    </ownerSignature>
+
+    <ownerSignature>
+        <signatureName>Ares Partners Holdco LLC, By: /s/ Anton Feingold, Authorized Signatory</signatureName>
+        <signatureDate>2026-12-04</signatureDate>
+    </ownerSignature>
+</ownershipDocument>

@@ -351,6 +351,7 @@ public class ProfilesController : BaseController
         var transactions = await _insiderTransactionRepository
             .GetByOwner(owner)
             .ExcludeHoldings()
+            .ExcludeRepeatedReports()
             .TakeMostRecent(transaction => transaction.TransactionDate, RecentRowLimit)
             .Select(transaction => new InsiderTradeRowViewModel
             {

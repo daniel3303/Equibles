@@ -85,6 +85,8 @@ public class InsiderTradingModuleConfiguration : Equibles.Data.IFinancialModule
         // explicit name keeps the widened index distinct from the five-column one
         // it supersedes, so the migration can build the replacement CONCURRENTLY
         // before dropping the old one instead of rebuilding in place under lock.
+        // RepeatOfAccessionNumber joined both covering indexes when every trade sum began
+        // dropping repeated reports: without it each window row costs a heap fetch again.
         builder
             .Entity<InsiderTransaction>()
             .HasIndex(t => t.TransactionDate)
@@ -100,6 +102,7 @@ public class InsiderTradingModuleConfiguration : Equibles.Data.IFinancialModule
                 t.InsiderOwnerId,
                 t.TransactionCode,
                 t.IsRule10b5One,
+                t.RepeatOfAccessionNumber,
             });
 
         // Carries every column a company's chart-marker read filters and returns (including the query
@@ -119,6 +122,7 @@ public class InsiderTradingModuleConfiguration : Equibles.Data.IFinancialModule
                 t.IsPriceValid,
                 t.SecurityKind,
                 t.SecurityTitle,
+                t.RepeatOfAccessionNumber,
             });
     }
 }
