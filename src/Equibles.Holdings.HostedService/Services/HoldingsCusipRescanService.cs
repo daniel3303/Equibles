@@ -160,9 +160,11 @@ public class HoldingsCusipRescanService(
     // A queued filing re-applies its filer's later ones, so a filing a replay cannot change is left
     // out. The proof is per position the importer stores apart: each scanned CUSIP the filing
     // names, as shares or principal and outright or as an option, has rows of that accession under
-    // that CUSIP, all in the filing's quarter and at the issuer and listing the CUSIP resolves to
-    // now. Anything short of it is queued: a CUSIP nobody claims now, or a position merged into
-    // another CUSIP's row, which a row of its own under that CUSIP rules out.
+    // the filer's exact spelling, all holding a quantity, in the filing's quarter and at the issuer
+    // and listing the CUSIP resolves to now. Anything short of it is queued: a kind column the
+    // archive did not carry, a CUSIP nobody claims now, a position merged into another CUSIP's row,
+    // a spelling the replay would match to another filing's row, or a zero quantity the replay can
+    // recover at the CUSIP's current listing.
     private async Task<IReadOnlyList<HoldingsCusipArchiveScanner.Filing>> WithoutSettledFilings(
         IReadOnlyList<HoldingsCusipArchiveScanner.Filing> named,
         HashSet<string> cusips,
@@ -184,7 +186,7 @@ public class HoldingsCusipRescanService(
         var stored =
             new Dictionary<
                 (string Accession, HoldingsCusipArchiveScanner.Position Position),
-                List<(Guid IssuerId, string ListedTicker, DateOnly ReportDate)>
+                List<(Guid IssuerId, string ListedTicker, DateOnly ReportDate, long Shares)>
             >();
         foreach (var filings in named.Chunk(StoredLookupFilings))
         {
@@ -194,12 +196,13 @@ public class HoldingsCusipRescanService(
                 .Select(row => new
                 {
                     row.AccessionNumber,
-                    Cusip = row.Cusip.ToUpper(),
+                    row.Cusip,
                     row.ShareType,
                     row.OptionType,
                     row.EquityIssuerId,
                     row.ListedTicker,
                     row.ReportDate,
+                    row.Shares,
                 })
                 .Distinct()
                 .ToListAsync(cancellationToken);
@@ -215,12 +218,13 @@ public class HoldingsCusipRescanService(
                 );
                 if (!stored.TryGetValue(key, out var targets))
                     stored[key] = targets = [];
-                targets.Add((row.EquityIssuerId, row.ListedTicker, row.ReportDate));
+                targets.Add((row.EquityIssuerId, row.ListedTicker, row.ReportDate, row.Shares));
             }
         }
         return named
             .Where(filing =>
-                !filing.Positions.All(position =>
+                !filing.PositionsRead
+                || !filing.Positions.All(position =>
                     owners.TryGetValue(position.Cusip, out var owner)
                     && stored.TryGetValue((filing.AccessionNumber, position), out var targets)
                     && targets.All(target =>
@@ -231,6 +235,7 @@ public class HoldingsCusipRescanService(
                             StringComparison.Ordinal
                         )
                         && target.ReportDate == filing.ReportDate
+                        && target.Shares != 0
                     )
                 )
             )

@@ -39,13 +39,14 @@ public class HoldingsCusipArchiveScannerTests
                     "1000001",
                     new DateOnly(2021, 8, 12),
                     new DateOnly(2021, 6, 30),
-                    [new("320866106", ShareType.Shares, null)]
+                    [new("320866106", ShareType.Shares, null)],
+                    PositionsRead: false
                 ),
             ]);
     }
 
     // The importer stores a CUSIP's shares, principal and options as separate positions, and a
-    // filer may spell the CUSIP's letters in lower case: the stored-position proof needs each.
+    // replay matches stored rows on the filer's own spelling: the stored-position proof needs each.
     [Fact]
     public async Task FindAffectedFilings_ReportsEachStoredPositionOfAScannedCusip_Once()
     {
@@ -71,10 +72,65 @@ public class HoldingsCusipArchiveScannerTests
             .Single()
             .Positions.Should()
             .BeEquivalentTo<HoldingsCusipArchiveScanner.Position>([
+                new("30303m102", ShareType.Shares, null),
                 new("30303M102", ShareType.Shares, null),
                 new("30303M102", ShareType.Shares, OptionType.Put),
                 new("37954Y673", ShareType.Principal, null),
             ]);
+        affected.Single().PositionsRead.Should().BeTrue();
+    }
+
+    // A row cut short of a kind column, or a header naming one twice, does not say whether the
+    // position is an option, so the filing cannot be proven stored.
+    [Theory]
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n", "\tSH\n")]
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tPUTCALL\n", "\tSH\t\tPut\n")]
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\n", "\tSH\n")]
+    public async Task FindAffectedFilings_RowWithoutBothKindColumns_IsMarkedUnread(
+        string header,
+        string kind
+    )
+    {
+        using var archive = Archive(
+            header + "0001000001-21-000010\t30303M102" + kind,
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
+        );
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["30303M102"],
+            Floor,
+            CancellationToken.None
+        );
+
+        affected.Single().PositionsRead.Should().BeFalse();
+    }
+
+    // The importer keeps the report whichever side of the notice it is listed on.
+    [Theory]
+    [InlineData("13F-NT", "13F-HR")]
+    [InlineData("13F-HR", "13F-NT")]
+    public async Task FindAffectedFilings_NoticeSharingAReportsAccession_KeepsTheReport(
+        string first,
+        string second
+    )
+    {
+        using var archive = Archive(
+            "ACCESSION_NUMBER\tCUSIP\n0001000001-21-000010\t30303M102\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + $"0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t{first}\n"
+                + $"0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t{second}\n"
+        );
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["30303M102"],
+            Floor,
+            CancellationToken.None
+        );
+
+        affected.Single().AccessionNumber.Should().Be("0001000001-21-000010");
     }
 
     // Without a form type the scan cannot tell a report from a notice, and skipping the row
