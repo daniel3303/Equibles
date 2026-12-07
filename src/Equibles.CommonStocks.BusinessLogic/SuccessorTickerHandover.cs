@@ -5,75 +5,49 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.CommonStocks.BusinessLogic;
 
 /// <summary>
-/// The day SEC's ticker directory first listed an issuer's US presentation ticker under its current
-/// CIK after a CIK now attached to it as a secondary had listed it earlier: the handover a successor
-/// adoption continued the issuer across. Evidence dated before it describes the predecessor's security.
-/// The successor's earliest span wins, so a predecessor span that reappears after it moves nothing.
+/// The day SEC's ticker directory began its current listing of a ticker under a successor CIK, when
+/// one of the predecessor CIKs listed the ticker before that. The latest span counts, never the
+/// first: a successor that appeared briefly, vanished and took over later continues the issuer only
+/// from the takeover, and a later restart merely delays when evidence counts as the successor's.
 /// </summary>
 public static class SuccessorTickerHandover
 {
-    public static async Task<Dictionary<Guid, DateOnly>> Read(
+    public static async Task<(DateOnly HandoverOn, string PredecessorCik)?> FromLedger(
         DbContext db,
-        IEnumerable<EquityIssuer> issuers,
+        string successorCik,
+        IEnumerable<string> predecessorCiks,
+        string ticker,
         CancellationToken cancellationToken = default
     )
     {
-        var candidates = issuers
-            .Where(issuer =>
-                issuer.SecondaryCiks.Count > 0
-                && issuer.Presentation?.Listing is { MarketCountryCode: "US" }
-            )
-            .Select(issuer =>
-                (
-                    issuer.Id,
-                    Cik: CikNormalizer.Canonicalize(issuer.Cik),
-                    Ticker: TickerNormalizer.NormalizeIdentity(issuer.Presentation.Listing.Ticker),
-                    Predecessors: issuer
-                        .SecondaryCiks.Select(CikNormalizer.Canonicalize)
-                        .Where(cik => cik != null)
-                        .ToHashSet(StringComparer.Ordinal)
-                )
-            )
-            .Where(candidate => candidate.Cik != null && candidate.Ticker != null)
-            .ToList();
-        if (candidates.Count == 0)
-            return [];
-
-        var tickers = candidates.Select(candidate => candidate.Ticker).Distinct().ToList();
-        var ciks = candidates
-            .SelectMany(candidate => candidate.Predecessors.Append(candidate.Cik))
+        var successor = CikNormalizer.Canonicalize(successorCik);
+        var identityTicker = TickerNormalizer.NormalizeIdentity(ticker);
+        var predecessors = predecessorCiks
+            .Select(CikNormalizer.Canonicalize)
+            .Where(cik => cik != null && cik != successor)
             .Distinct()
             .ToList();
-        var spans = await db.Set<SecTickerDirectoryObservation>()
-            .Where(span => tickers.Contains(span.Ticker) && ciks.Contains(span.Cik))
-            .Select(span => new
-            {
-                span.Cik,
-                span.Ticker,
-                span.FirstObservedOn,
-            })
-            .ToListAsync(cancellationToken);
+        if (successor == null || identityTicker == null || predecessors.Count == 0)
+            return null;
 
-        var handovers = new Dictionary<Guid, DateOnly>();
-        foreach (var candidate in candidates)
-        {
-            var predecessorSince = spans
-                .Where(span =>
-                    span.Ticker == candidate.Ticker && candidate.Predecessors.Contains(span.Cik)
-                )
-                .Select(span => (DateOnly?)span.FirstObservedOn)
-                .Min();
-            var handover = spans
-                .Where(span =>
-                    span.Ticker == candidate.Ticker
-                    && span.Cik == candidate.Cik
-                    && span.FirstObservedOn > predecessorSince
-                )
-                .Select(span => (DateOnly?)span.FirstObservedOn)
-                .Min();
-            if (handover is { } day)
-                handovers[candidate.Id] = day;
-        }
-        return handovers;
+        var spans = await db.Set<SecTickerDirectoryObservation>()
+            .Where(span =>
+                span.Ticker == identityTicker
+                && (span.Cik == successor || predecessors.Contains(span.Cik))
+            )
+            .Select(span => new { span.Cik, span.FirstObservedOn })
+            .ToListAsync(cancellationToken);
+        var takeover = spans
+            .Where(span => span.Cik == successor)
+            .Select(span => (DateOnly?)span.FirstObservedOn)
+            .Max();
+        if (takeover is not { } day)
+            return null;
+        var predecessor = spans
+            .Where(span => span.Cik != successor && span.FirstObservedOn < day)
+            .OrderByDescending(span => span.FirstObservedOn)
+            .Select(span => span.Cik)
+            .FirstOrDefault();
+        return predecessor == null ? null : (day, predecessor);
     }
 }

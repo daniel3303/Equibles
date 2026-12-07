@@ -1186,8 +1186,23 @@ public class CompanySyncService : ICompanySyncService
 
         var predecessorCik = incumbent.Cik;
         var canonicalSuccessor = CikNormalizer.Canonicalize(secCompany.Cik);
+        // Recorded with the move, so later evidence is dated against this takeover rather than an
+        // earlier, abandoned appearance of the successor or a co-registrant's ledger span.
+        var handoverOn =
+            (
+                await SuccessorTickerHandover.FromLedger(
+                    state.DbContext,
+                    secCompany.Cik,
+                    [predecessorCik],
+                    primaryTicker
+                )
+            )?.HandoverOn
+            ?? DateOnly.FromDateTime(DateTime.UtcNow);
         await using var identityTransaction =
             await state.CommonStockRepository.BeginDirectoryIdentityWrite();
+        // Directory lock, CUSIP lock, then the issuer row: the order SetCusip and the merge take them in,
+        // so a fails-to-deliver write on this issuer can never hold the row while waiting for the CUSIP lock.
+        await state.CommonStockRepository.BeginCusipIdentityWrite();
         var issuer = await state.CommonStockRepository.GetForUpdate(incumbent.Id);
         if (issuer == null)
         {
@@ -1238,7 +1253,22 @@ public class CompanySyncService : ICompanySyncService
                 activate: true
             );
             // In the same write as the CIK move: once moved, the issuer never comes back through here.
-            await state.CommonStockManager.StagePredecessorIdentityRelease(issuer);
+            var released = await state.CommonStockManager.StagePredecessorIdentityRelease(
+                issuer,
+                handoverOn
+            );
+            state.CommonStockRepository.AddSuccession(
+                new EquityIssuerSuccession
+                {
+                    EquityIssuerId = issuer.Id,
+                    PredecessorCik = canonicalPredecessor ?? predecessorCik,
+                    SuccessorCik = canonicalSuccessor ?? secCompany.Cik,
+                    Ticker = primaryTicker,
+                    HandoverOn = handoverOn,
+                    ReleasedCusip = released.Cusip,
+                    ReleasedIsin = released.Isin,
+                }
+            );
             await state.CommonStockManager.Update(issuer);
             if (identityTransaction != null)
                 await identityTransaction.CommitAsync();
@@ -1293,10 +1323,13 @@ public class CompanySyncService : ICompanySyncService
         "CompanySync.PredecessorIdentityReleaseV1";
 
     /// <summary>
-    /// Finite repair: issuers continued under a successor CIK before adoption released the
-    /// predecessor's identity still hold it. One whose CUSIP already moved on or after the handover
-    /// holds the successor's own and is left alone. The pass runs until one completes, then never
-    /// again; retire it once that pass ran in production.
+    /// Finite repair: issuers continued under a successor CIK before adoptions were recorded still hold
+    /// the predecessor's identity and have no handover to date evidence against. Each is recorded and
+    /// released like a new adoption, under the same locks, so a concurrent fails-to-deliver write or a
+    /// second worker never acts on a stale read. The ledger alone cannot tell a succession from a
+    /// co-registrant SEC listed a day earlier, so the successor-issuer report must corroborate it. The
+    /// pass stamps its cursor once EDGAR answered for every candidate; retire it once that ran in
+    /// production.
     /// </summary>
     private async Task ReleaseAdoptedPredecessorIdentities(
         StockSyncState state,
@@ -1309,50 +1342,44 @@ public class CompanySyncService : ICompanySyncService
             var cursors = services.GetRequiredService<BackfillStateRepository>();
             if (await cursors.GetByName(PredecessorIdentityReleaseCursor) != null)
                 return;
-            var adopted = await repository
+            var candidates = await repository
                 .GetAll()
-                .Where(issuer => issuer.SecondaryCiks.Count > 0)
-                .ToListAsync();
-            var handovers = await SuccessorTickerHandover.Read(state.DbContext, adopted);
-            foreach (var (issuerId, handover) in handovers)
-            {
-                var since = DateTime.SpecifyKind(
-                    handover.ToDateTime(TimeOnly.MinValue),
-                    DateTimeKind.Utc
-                );
-                if (
-                    await repository
-                        .GetCusipAliases()
-                        .AnyAsync(alias =>
-                            alias.EquityIssuerId == issuerId && alias.CreationTime >= since
-                        )
+                .Where(issuer =>
+                    issuer.SecondaryCiks.Count > 0
+                    && !repository
+                        .GetSuccessions()
+                        .Any(succession => succession.EquityIssuerId == issuer.Id)
                 )
-                    continue;
-                await using var transaction = await repository.BeginDirectoryIdentityWrite();
-                var issuer = await repository.GetForUpdate(issuerId);
-                if (issuer == null)
-                    continue;
-                var snapshot = new EquityDirectorySnapshot(state.DbContext, issuer);
-                try
-                {
-                    if (!await state.CommonStockManager.StagePredecessorIdentityRelease(issuer))
-                        continue;
-                    await repository.SaveChanges();
-                    if (transaction != null)
-                        await transaction.CommitAsync();
-                }
-                catch
-                {
-                    snapshot.Restore();
-                    throw;
-                }
-                _logger.LogInformation(
-                    "Released the predecessor identity {Ticker} (CIK {Cik}) carried across its {Handover} handover",
-                    issuer.Presentation.Listing.Ticker,
-                    issuer.Cik,
-                    handover
+                .ToListAsync();
+            var answered = true;
+            foreach (
+                var candidate in candidates.Where(issuer =>
+                    issuer.Cik != null
+                    && issuer.Presentation?.Listing is { MarketCountryCode: "US" }
+                )
+            )
+            {
+                var ticker = candidate.Presentation.Listing.Ticker;
+                var handover = await SuccessorTickerHandover.FromLedger(
+                    state.DbContext,
+                    candidate.Cik,
+                    candidate.SecondaryCiks,
+                    ticker
                 );
+                if (handover == null)
+                    continue;
+                var metadata = await ReadMetadata(candidate.Cik);
+                if (metadata == null)
+                {
+                    answered = false;
+                    continue;
+                }
+                if (!ReportsSuccessionAt(metadata.SuccessorRegistration, handover.Value.HandoverOn))
+                    continue;
+                await RecordEarlierAdoption(state, candidate, ticker, handover.Value);
             }
+            if (!answered)
+                return;
             cursors.Add(
                 new BackfillState
                 {
@@ -1366,6 +1393,92 @@ public class CompanySyncService : ICompanySyncService
         {
             _logger.LogError(ex, "Error releasing identities carried across successor adoptions");
             await ReportError("CompanySync.ReleasePredecessorIdentities", ex, "");
+        }
+    }
+
+    // Null when EDGAR did not answer; an answer may still carry no successor-issuer report.
+    private async Task<CompanyMetadata> ReadMetadata(string cik)
+    {
+        try
+        {
+            return await _secEdgarClient.GetCompanyMetadata(cik);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "EDGAR submissions for CIK {Cik} are unreadable; its earlier adoption is checked next cycle",
+                cik
+            );
+            return null;
+        }
+    }
+
+    // The report an adoption required: filed within the window before the takeover, or in the days
+    // the ledger takes to close the predecessor's span after it.
+    private static bool ReportsSuccessionAt(
+        SuccessorRegistration registration,
+        DateOnly handoverOn
+    ) =>
+        SecRegistrantFilings.IsCurrentSuccessorRegistration(registration, handoverOn)
+        && registration.FiledOn.DayNumber - handoverOn.DayNumber <= SuccessorHandoverWindow.Days;
+
+    private async Task RecordEarlierAdoption(
+        StockSyncState state,
+        EquityIssuer candidate,
+        string ticker,
+        (DateOnly HandoverOn, string PredecessorCik) handover
+    )
+    {
+        var repository = state.CommonStockRepository;
+        await using var transaction = await repository.BeginDirectoryIdentityWrite();
+        await repository.BeginCusipIdentityWrite();
+        var issuer = await repository.GetForUpdate(candidate.Id);
+        // Decided again under the locks: another worker may have recorded it, or the issuer moved on.
+        if (
+            issuer == null
+            || CikNormalizer.Canonicalize(issuer.Cik) != CikNormalizer.Canonicalize(candidate.Cik)
+            || issuer.Presentation?.Listing?.Ticker != ticker
+            || await repository
+                .GetSuccessions()
+                .AnyAsync(succession => succession.EquityIssuerId == issuer.Id)
+        )
+            return;
+        var snapshot = new EquityDirectorySnapshot(state.DbContext, issuer);
+        try
+        {
+            var released = await state.CommonStockManager.StagePredecessorIdentityRelease(
+                issuer,
+                handover.HandoverOn
+            );
+            repository.AddSuccession(
+                new EquityIssuerSuccession
+                {
+                    EquityIssuerId = issuer.Id,
+                    PredecessorCik = handover.PredecessorCik,
+                    SuccessorCik = CikNormalizer.Canonicalize(issuer.Cik),
+                    Ticker = ticker,
+                    HandoverOn = handover.HandoverOn,
+                    ReleasedCusip = released.Cusip,
+                    ReleasedIsin = released.Isin,
+                }
+            );
+            await repository.SaveChanges();
+            if (transaction != null)
+                await transaction.CommitAsync();
+            _logger.LogInformation(
+                "Recorded the {Handover} handover of {Ticker} to CIK {Cik}; released CUSIP {Cusip} and ISIN {Isin}",
+                handover.HandoverOn,
+                ticker,
+                issuer.Cik,
+                released.Cusip,
+                released.Isin
+            );
+        }
+        catch
+        {
+            snapshot.Restore();
+            throw;
         }
     }
 

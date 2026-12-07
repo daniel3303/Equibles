@@ -1895,43 +1895,18 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
         };
 
     // BIP's Toronto line was refused because its US line kept the limited partnership's CINS after
-    // SEC moved the ticker to the successor's CIK on 2026-11-20. Adoption retired that CINS to an alias;
-    // a row settled before the handover still names it and must not bring it back, while the first
-    // row settled after it names the successor's own.
+    // SEC moved the ticker to the successor's CIK on 2026-11-20. Adoption retired that CINS to an alias
+    // and recorded the handover; a row settled before it still names the CINS and must not bring it
+    // back, while the first row settled after it names the successor's own.
     [Fact]
     public async Task SeedCusips_SuccessorLine_IgnoresRowsSettledBeforeTheHandover()
     {
         var handover = new DateOnly(2026, 11, 20);
-        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
-            Ticker: "BIP",
-            Name: "Brookfield Infrastructure Partners Inc.",
-            Cik: "2155396",
-            SecondaryCiks: ["1406234"]
-        );
+        var stock = await SeedSuccessorLine(handover);
         await using (var seed = _fixture.CreateDbContext())
         {
-            seed.Set<EquityIssuer>().Add(stock);
             seed.Set<EquityIssuerCusipAlias>()
                 .Add(new EquityIssuerCusipAlias { EquityIssuerId = stock.Id, Cusip = "G16252101" });
-            seed.Set<SecTickerDirectoryObservation>()
-                .AddRange(
-                    new SecTickerDirectoryObservation
-                    {
-                        Cik = "1406234",
-                        Ticker = "BIP",
-                        Exchange = "NYSE",
-                        FirstObservedOn = new DateOnly(2026, 10, 22),
-                        LastObservedOn = handover,
-                    },
-                    new SecTickerDirectoryObservation
-                    {
-                        Cik = "2155396",
-                        Ticker = "BIP",
-                        Exchange = "NYSE",
-                        FirstObservedOn = handover,
-                        LastObservedOn = new DateOnly(2026, 12, 7),
-                    }
-                );
             await seed.SaveChangesAsync();
         }
         var tickers = new Dictionary<string, Guid> { ["BIP"] = stock.Id };
@@ -1968,6 +1943,69 @@ public class FtdImportServiceSeedCusipsUpdatesChangedCusipTests : IAsyncLifetime
         (await after.Set<EquityIssuer>().SingleAsync())
             .Presentation.Listing.Security.Cusip.Should()
             .Be("G1625A107");
+    }
+
+    // Finding: the successor's CUSIP is already the presentation ticker's listed claim; with the
+    // released line holding no CUSIP there is no sibling to displace, and the claim is promoted.
+    [Fact]
+    public async Task SeedCusips_SuccessorLineWithoutACusip_PromotesItsTickersListedClaim()
+    {
+        var handover = new DateOnly(2026, 11, 20);
+        var stock = await SeedSuccessorLine(handover);
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.Set<EquityListingCusipEvidence>()
+                .Add(
+                    new EquityListingCusipEvidence
+                    {
+                        EquityIssuerId = stock.Id,
+                        ListedTicker = "BIP",
+                        Cusip = "G1625A107",
+                    }
+                );
+            await seed.SaveChangesAsync();
+        }
+
+        var seeded = await InvokeSeedCusips(
+            CreateSut(Substitute.For<IBus>()),
+            BuildRecords(("BIP", "G1625A107", new DateOnly(2026, 11, 24))),
+            new Dictionary<string, Guid> { ["BIP"] = stock.Id }
+        );
+
+        seeded.Should().Be(1);
+        using var verify = FreshContext();
+        (await verify.Set<EquityIssuer>().SingleAsync())
+            .Presentation.Listing.Security.Cusip.Should()
+            .Be("G1625A107");
+        (await verify.Set<EquityListingCusipEvidence>().AnyAsync()).Should().BeFalse();
+    }
+
+    // A US line continued under the successor's CIK on handover, its CUSIP released by the adoption.
+    private async Task<EquityIssuer> SeedSuccessorLine(DateOnly handover)
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BIP",
+            Name: "Brookfield Infrastructure Partners Inc.",
+            Cik: "2155396",
+            SecondaryCiks: ["1406234"]
+        );
+        await using var seed = _fixture.CreateDbContext();
+        seed.Set<EquityIssuer>().Add(stock);
+        seed.Set<EquityIssuerSuccession>()
+            .Add(
+                new EquityIssuerSuccession
+                {
+                    EquityIssuerId = stock.Id,
+                    PredecessorCik = "1406234",
+                    SuccessorCik = "2155396",
+                    Ticker = "BIP",
+                    HandoverOn = handover,
+                    ReleasedCusip = "G16252101",
+                    ReleasedIsin = "BMG162521014",
+                }
+            );
+        await seed.SaveChangesAsync();
+        return stock;
     }
 
     private FtdImportService CreateSut(IBus bus) =>

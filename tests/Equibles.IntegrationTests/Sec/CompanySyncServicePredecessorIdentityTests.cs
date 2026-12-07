@@ -67,10 +67,120 @@ public class CompanySyncServicePredecessorIdentityTests : ParadeDbMcpTestBase
         issuer.Cik.Should().Be(SuccessorCik);
         AssertReleased(issuer.Presentation.Listing.Security);
         (await verify.Set<EquityIssuerCusipAlias>().SingleAsync()).Cusip.Should().Be("G16252101");
+        var succession = await verify.Set<EquityIssuerSuccession>().SingleAsync();
+        succession.ReleasedCusip.Should().Be("G16252101");
+        succession.ReleasedIsin.Should().Be("BMG162521014");
         (await verify.Set<BackfillState>().AnyAsync(state => state.Name == Cursor))
             .Should()
-            .BeTrue("the adoption's own alias postdates the handover, so the repair finds nothing");
+            .BeTrue("the adoption recorded itself, so the repair finds nothing");
     }
+
+    // Finding: a fails-to-deliver write takes the CUSIP lock, then the issuer row. The adoption takes
+    // them in the same order, so the writer gets the row while the adoption waits, and both finish.
+    [Fact]
+    public async Task AnAdoption_WaitsForTheCusipLockBeforeTheIssuerRow_SoACusipWriterNeverDeadlocks()
+    {
+        var incumbent = Seed("BIP", PredecessorCik, null);
+        DbContext.Add(Span(PredecessorCik, "BIP", Today.AddDays(-45), Today.AddDays(-1)));
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var edgar = Feed("BIP");
+        edgar.GetCompanyMetadata(SuccessorCik).Returns(SuccessorMetadata(Today.AddDays(-3)));
+
+        await using var writer = Fixture.CreateDbContext();
+        await using (var transaction = await writer.Database.BeginTransactionAsync())
+        {
+            await writer.Database.ExecuteSqlRawAsync(CusipLockSql);
+            var sync = Task.Run(() => Sut(edgar).SyncCompaniesFromSecApi());
+            await WaitForCusipLockWaiter();
+            await writer.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout = '10s'");
+            await writer.Database.ExecuteSqlInterpolatedAsync(
+                $"SELECT 1 FROM \"EquityIssuer\" WHERE \"Id\" = {incumbent.Id} FOR NO KEY UPDATE"
+            );
+            await transaction.CommitAsync();
+            await sync;
+        }
+
+        await using var verify = Fixture.CreateDbContext();
+        var issuer = await verify.Set<EquityIssuer>().SingleAsync();
+        issuer.Cik.Should().Be(SuccessorCik);
+        AssertReleased(issuer.Presentation.Listing.Security);
+    }
+
+    // Finding: the fails lane proves the successor's CUSIP while the repair waits for the CUSIP lock.
+    // The repair decides only under that lock, so it sees the replacement and keeps the new CUSIP.
+    [Fact]
+    public async Task TheRepair_DecidesUnderTheCusipLock_AndKeepsACusipProvenWhileItWaited()
+    {
+        var handover = Today.AddDays(-17);
+        var carried = Seed("BIP", SuccessorCik, PredecessorCik);
+        DbContext.AddRange(
+            Span(PredecessorCik, "BIP", handover.AddDays(-30), handover),
+            Span(SuccessorCik, "BIP", handover, Today.AddDays(-1))
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var edgar = Feed("BIP");
+        edgar.GetCompanyMetadata(SuccessorCik).Returns(SuccessorMetadata(handover.AddDays(-2)));
+        var securityId = carried.Presentation.Listing.EquitySecurityId;
+
+        await using var writer = Fixture.CreateDbContext();
+        await using (var transaction = await writer.Database.BeginTransactionAsync())
+        {
+            await writer.Database.ExecuteSqlRawAsync(CusipLockSql);
+            var sync = Task.Run(() => Sut(edgar).SyncCompaniesFromSecApi());
+            await WaitForCusipLockWaiter();
+            await writer.Database.ExecuteSqlInterpolatedAsync(
+                $"UPDATE \"EquitySecurity\" SET \"Cusip\" = 'G1625A107' WHERE \"Id\" = {securityId}"
+            );
+            writer.Add(
+                new EquityIssuerCusipAlias { EquityIssuerId = carried.Id, Cusip = "G16252101" }
+            );
+            await writer.SaveChangesAsync();
+            await transaction.CommitAsync();
+            await sync;
+        }
+
+        await using var verify = Fixture.CreateDbContext();
+        (await verify.Set<EquitySecurity>().SingleAsync(row => row.Id == securityId))
+            .Cusip.Should()
+            .Be("G1625A107");
+        (await verify.Set<EquityIssuerSuccession>().SingleAsync()).ReleasedCusip.Should().BeNull();
+    }
+
+    private const string CusipLockSql = "SELECT pg_advisory_xact_lock(1163282519, 7456)";
+
+    // The sync is parked on the CUSIP identity lock the test's writer holds.
+    private async Task WaitForCusipLockWaiter()
+    {
+        await using var probe = Fixture.CreateDbContext();
+        for (var attempt = 0; attempt < 600; attempt++)
+        {
+            var waiting = await probe
+                .Database.SqlQueryRaw<int>(
+                    "SELECT count(*)::int AS \"Value\" FROM pg_locks WHERE locktype = 'advisory' AND classid = 1163282519 AND objid = 7456 AND NOT granted"
+                )
+                .SingleAsync();
+            if (waiting > 0)
+                return;
+            await Task.Delay(100);
+        }
+        throw new TimeoutException("The sync never waited for the CUSIP identity lock.");
+    }
+
+    private static CompanyMetadata SuccessorMetadata(DateOnly filedOn) =>
+        new()
+        {
+            Cik = SuccessorCik,
+            FilerCik = SuccessorCik,
+            Name = "Brookfield Infrastructure Partners Inc.",
+            EntityType = "operating",
+            SuccessorRegistration = new SuccessorRegistration(
+                "8-K12B",
+                filedOn,
+                "0001104659-26-130000"
+            ),
+        };
 
     [Fact]
     public async Task TheRepair_ReleasesAnEarlierAdoption_AndKeepsOneWhoseCusipMovedSince()
@@ -95,7 +205,12 @@ public class CompanySyncServicePredecessorIdentityTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
 
-        await Sut(Feed("BIP", "NAVI")).SyncCompaniesFromSecApi();
+        var edgar = Feed("BIP", "NAVI");
+        edgar
+            .GetCompanyMetadata(Arg.Any<string>())
+            .Returns(SuccessorMetadata(handover.AddDays(-2)));
+
+        await Sut(edgar).SyncCompaniesFromSecApi();
 
         await using var verify = Fixture.CreateDbContext();
         var issuers = await verify.Set<EquityIssuer>().ToListAsync();
