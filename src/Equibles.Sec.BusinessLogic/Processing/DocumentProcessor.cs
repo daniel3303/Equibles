@@ -304,7 +304,7 @@ public class DocumentProcessor : IDocumentProcessor
             documents.ForEach(LogEmbedded);
             return documents.Sum(document => document.Embeddings.Count);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
             _logger.LogWarning(
                 ex,
@@ -325,7 +325,7 @@ public class DocumentProcessor : IDocumentProcessor
                 LogEmbedded(document);
                 saved += document.Embeddings.Count;
             }
-            catch (Exception ex)
+            catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 _embeddingRepository.Delete(document.Embeddings);
                 _logger.LogWarning(
