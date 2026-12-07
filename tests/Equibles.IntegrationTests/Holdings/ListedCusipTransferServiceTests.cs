@@ -238,7 +238,65 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Move_IssuerFoldedIntoTheEarlierOneAfterTheRead_LeavesTheFundForTheNextPass()
+    public async Task Transfer_ListingIssuerHoldsAnotherCusipOfTheSymbolUnderAnotherLabel_KeepsTheWholeFundWithTheEarlierIssuer()
+    {
+        await Seed(Doubt.None);
+        var moving = await SeedHolding(_sponsorId, FundCusip, FundTicker, shares: 5);
+        // A filing that reports the fund under both CUSIPs is stored as one position, so a replay
+        // would find the moved row and this one and refuse the filing.
+        await SeedClaim(_trustId, FundTicker, EarlierFundCusip);
+        var held = await SeedHolding(_trustId, EarlierFundCusip, "XLFW", shares: 9);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 1));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(moving)).EquityIssuerId.Should().Be(_sponsorId);
+        (await Reload(held)).Shares.Should().Be(9);
+    }
+
+    [Fact]
+    public async Task Move_ListingIssuerGainedAClaimForTheSymbolAfterTheRead_LeavesTheFundForTheNextPass()
+    {
+        await Seed(Doubt.None);
+        var moving = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+        var service = CreateService();
+        var survey = await service.Read(CancellationToken.None);
+        await SeedClaim(_trustId, FundTicker, EarlierFundCusip);
+
+        var result = await service.Move(survey, CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(moving)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Fact]
+    public async Task Move_ListingIssuersPositionLostItsLabelAfterTheRead_KeepsTheWholeFundWithTheEarlierIssuer()
+    {
+        await Seed(Doubt.None);
+        var moving = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+        var service = CreateService();
+        var survey = await service.Read(CancellationToken.None);
+        var unlabelled = await SeedHolding(
+            _trustId,
+            FundCusip,
+            null,
+            reportDate: Quarter.AddMonths(-3)
+        );
+
+        var result = await service.Move(survey, CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 1));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(moving)).EquityIssuerId.Should().Be(_sponsorId);
+        (await Reload(unlabelled)).EquityIssuerId.Should().Be(_trustId);
+    }
+
+    // Pins the transfer's side only: that a merge commits its audit row with the rows it moves is
+    // the merge's own contract (EquityIssuerMergeManager.MergeCore).
+    [Fact]
+    public async Task Move_MergeRecordedOnTheEarlierIssuerAfterTheRead_LeavesTheFundForTheNextPass()
     {
         await Seed(Doubt.None);
         var labelled = await SeedHolding(
