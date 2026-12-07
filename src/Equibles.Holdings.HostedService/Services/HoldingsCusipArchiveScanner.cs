@@ -23,8 +23,9 @@ internal static class HoldingsCusipArchiveScanner
         DateOnly ReportDate,
         // The filed quantity of each position, summed over its rows as the importer sums them.
         IReadOnlyDictionary<Position, long> Positions,
-        // False when a matched row lacked a kind column or a positive quantity: the archive then
-        // does not say what the importer stores for it.
+        // False when a matched row lacked a kind, quantity or value column, a positive quantity,
+        // or carried its value as its share count: the archive then does not say what the importer
+        // stores for it.
         bool PositionsRead
     );
 
@@ -48,7 +49,7 @@ internal static class HoldingsCusipArchiveScanner
                 ["ACCESSION_NUMBER", "CUSIP"],
                 cancellationToken,
                 // A missing kind column leaves the grain unknown; it never reads as outright shares.
-                optional: ["SSHPRNAMTTYPE", "PUTCALL", "SSHPRNAMT"]
+                optional: ["SSHPRNAMTTYPE", "PUTCALL", "SSHPRNAMT", "VALUE"]
             )
         )
         {
@@ -60,20 +61,25 @@ internal static class HoldingsCusipArchiveScanner
                     throw new InvalidDataException("A matching CUSIP has no accession number.");
                 if (!accessions.TryGetValue(accession, out var named))
                     accessions[accession] = named = [];
-                // The importer may recover a zero quantity from the listing's price, so a row
-                // without a positive one says nothing about the stored total.
+                // The importer may recover a zero quantity from the listing's price, and rewrites
+                // a share count that repeats the filed value, so neither row says what is stored.
                 var quantity = ParseLong(row.GetValueOrDefault("SSHPRNAMT"));
-                if (
-                    row.GetValueOrDefault("SSHPRNAMTTYPE") == null
-                    || row.GetValueOrDefault("PUTCALL") == null
-                    || quantity <= 0
-                )
-                    unread.Add(accession);
                 var position = new Position(
                     cusip,
                     ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
                     ParseOptionType(GetValue(row, "PUTCALL"))
                 );
+                if (
+                    row.GetValueOrDefault("SSHPRNAMTTYPE") == null
+                    || row.GetValueOrDefault("PUTCALL") == null
+                    || row.GetValueOrDefault("VALUE") == null
+                    || quantity <= 0
+                    || (
+                        position.ShareType == ShareType.Shares
+                        && quantity == ParseLong(GetValue(row, "VALUE"))
+                    )
+                )
+                    unread.Add(accession);
                 named[position] = named.GetValueOrDefault(position) + quantity;
             }
         }

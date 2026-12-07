@@ -373,9 +373,9 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
-                        + "original\t30303M102\tSH\t\t100\n"
-                        + $"later\t30303M102\tSH\t\t{first}\nlater\t30303M102\tSH\t\t{second}\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                        + "original\t30303M102\tSH\t\t100\t5000\n"
+                        + $"later\t30303M102\tSH\t\t{first}\t5000\nlater\t30303M102\tSH\t\t{second}\t5000\n"
                 )
             );
 
@@ -384,6 +384,111 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
 
         await using var verify = fixture.CreateDbContext();
         (await verify.Set<HoldingsImportFailure>().CountAsync()).Should().Be(queued);
+    }
+
+    // Some filers write the position's value into the share count, and the importer rewrites it
+    // from the listing's price, which a new listing can change.
+    [Fact]
+    public async Task FilingWhoseShareCountRepeatsItsValue_IsQueued()
+    {
+        await SeedIssuerRequest(Stored("later", "30303M102"));
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                        + "later\t30303M102\tSH\t\t100\t100\n"
+                )
+            );
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("later");
+    }
+
+    // The same accession stored under two holders gives two rows of one position; they must not
+    // count as the filing's shares and its put.
+    [Fact]
+    public async Task TwoStoredRowsOfOnePosition_DoNotStandInForAMissingOne()
+    {
+        var stock = await SeedIssuerRequest(Stored("later", "30303M102"));
+        await using (var db = fixture.CreateDbContext())
+        {
+            var second = new InstitutionalHolder { Cik = "456", Name = "Second filer" };
+            db.Add(second);
+            db.Add(Holding(stock, second.Id, "later", "30303M102"));
+            await db.SaveChangesAsync();
+        }
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                        + "later\t30303M102\tSH\t\t100\t5000\nlater\t30303M102\tSH\tPut\t100\t5000\n"
+                )
+            );
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("later");
+    }
+
+    // The request's previous CUSIP now belongs to another issuer, whose second CUSIP at the same
+    // listing merges into the same stored row on a replay: the scan has to see that leg too.
+    [Fact]
+    public async Task AnotherCusipOfTheOwnerOfARequestedCusip_IsScannedWithIt()
+    {
+        await SeedIssuerRequest(previousCusip: "68389X105");
+        await using (var db = fixture.CreateDbContext())
+        {
+            var owner = Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "OWNR",
+                Name: "Owner",
+                Cusip: "68389X105"
+            );
+            var holder = new InstitutionalHolder { Cik = "123", Name = "Filer" };
+            db.AddRange(owner, holder);
+            db.Add(
+                new EquityListingCusipEvidence
+                {
+                    EquityIssuerId = owner.Id,
+                    ListedTicker = "OWNR",
+                    Cusip = "68389X204",
+                }
+            );
+            db.Add(Holding(owner.Id, holder.Id, "later", "68389X105"));
+            await db.SaveChangesAsync();
+        }
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                        + "later\t68389X105\tSH\t\t100\t5000\nlater\t68389X204\tSH\t\t50\t2500\n"
+                )
+            );
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("later");
     }
 
     // A replay deletes the accession's rows under another quarter, whatever spelling they carry.
@@ -453,8 +558,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
-                        + "later\t30303M102\tSH\t\t100\nlater\t30303M201\tSH\t\t100\nunrelated\t30303M201\tSH\t\t100\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                        + "later\t30303M102\tSH\t\t100\t5000\nlater\t30303M201\tSH\t\t100\t5000\nunrelated\t30303M201\tSH\t\t100\t5000\n"
                 )
             );
 
@@ -509,7 +614,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\nlater\tRETIRED01\tSH\t\t100\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\nlater\tRETIRED01\tSH\t\t100\t5000\n"
                 )
             );
 
@@ -539,8 +644,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
-                        + "later\t30303M102\tSH\t\t100\nlater\t30303M102\tSH\tPut\t100\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                        + "later\t30303M102\tSH\t\t100\t5000\nlater\t30303M102\tSH\tPut\t100\t5000\n"
                 )
             );
 
@@ -564,7 +669,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\nlater\t30303M102\tSH\t\t100\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\nlater\t30303M102\tSH\t\t100\t5000\n"
                 )
             );
 
@@ -601,7 +706,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\nlater\t30303M201\tSH\t\t100\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\nlater\t30303M201\tSH\t\t100\t5000\n"
                 )
             );
 
@@ -716,8 +821,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             using (var writer = new StreamWriter(archive.CreateEntry("INFOTABLE.tsv").Open()))
                 writer.Write(
                     info
-                        ?? "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
-                            + $"original\t{cusip}\tSH\t\t100\nlater\t{cusip}\tSH\t\t100\nunrelated\tOTHER\tSH\t\t100\n"
+                        ?? "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                            + $"original\t{cusip}\tSH\t\t100\t5000\nlater\t{cusip}\tSH\t\t100\t5000\nunrelated\tOTHER\tSH\t\t100\t5000\n"
                 );
             using (var writer = new StreamWriter(archive.CreateEntry("SUBMISSION.tsv").Open()))
                 writer.Write(

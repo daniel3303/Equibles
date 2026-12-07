@@ -54,13 +54,14 @@ public class HoldingsCusipArchiveScannerTests
     public async Task FindAffectedFilings_ReportsEachStoredPositionOfAScannedCusip_Once()
     {
         using var archive = Archive(
-            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
-                + "0001000001-21-000010\t30303m102\tSH\t\t7\n"
-                + "0001000001-21-000010\t30303M102\tSH\t\t60\n"
-                + "0001000001-21-000010\t30303M102\tSH\t\t40\n"
-                + "0001000001-21-000010\t30303M102\tSH\tPut\t5\n"
-                + "0001000001-21-000010\t37954Y673\tPRN\t\t9000\n"
-                + "0001000001-21-000010\t999999999\tSH\t\t1\n",
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                + "0001000001-21-000010\t30303m102\tSH\t\t7\t70\n"
+                + "0001000001-21-000010\t30303M102\tSH\t\t60\t600\n"
+                + "0001000001-21-000010\t30303M102\tSH\t\t40\t400\n"
+                + "0001000001-21-000010\t30303M102\tSH\tPut\t5\t50\n"
+                // A bond at par files its principal as its value.
+                + "0001000001-21-000010\t37954Y673\tPRN\t\t9000\t9000\n"
+                + "0001000001-21-000010\t999999999\tSH\t\t1\t10\n",
             "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
                 + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
         );
@@ -87,17 +88,29 @@ public class HoldingsCusipArchiveScannerTests
         affected.Single().PositionsRead.Should().BeTrue();
     }
 
-    // A row cut short of a kind column, a header naming one twice, or a row without a positive
-    // quantity does not say what the importer stores, so the filing cannot be proven stored.
+    // A row cut short of a kind column, a header naming one twice, a row without a positive
+    // quantity or a value, or a share count that repeats the value does not say what the importer
+    // stores, so the filing cannot be proven stored.
     [Theory]
-    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n", "\t100\tSH\n")]
     [InlineData(
-        "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\tPUTCALL\n",
-        "\t100\tSH\t\tPut\n"
+        "ACCESSION_NUMBER\tCUSIP\tVALUE\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n",
+        "\t5000\t100\tSH\n"
     )]
-    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\n", "\t100\tSH\n")]
-    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n", "\t0\tSH\t\n")]
-    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n", "\tSH\t\n")]
+    [InlineData(
+        "ACCESSION_NUMBER\tCUSIP\tVALUE\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\tPUTCALL\n",
+        "\t5000\t100\tSH\t\tPut\n"
+    )]
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tVALUE\tSSHPRNAMT\tSSHPRNAMTTYPE\n", "\t5000\t100\tSH\n")]
+    [InlineData(
+        "ACCESSION_NUMBER\tCUSIP\tVALUE\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n",
+        "\t5000\t0\tSH\t\n"
+    )]
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tVALUE\tSSHPRNAMTTYPE\tPUTCALL\n", "\t5000\tSH\t\n")]
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n", "\t100\tSH\t\n")]
+    [InlineData(
+        "ACCESSION_NUMBER\tCUSIP\tVALUE\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n",
+        "\t100\t100\tSH\t\n"
+    )]
     public async Task FindAffectedFilings_RowTheArchiveDoesNotDescribeInFull_IsMarkedUnread(
         string header,
         string rest
