@@ -40,7 +40,8 @@ namespace Equibles.Holdings.HostedService.Services;
 /// while the listing can outlive the fund and the symbol pass to another issuer's. A series
 /// ended when its registrant has reported a period a year or more after the series' newest
 /// annual report, one the series was due in, and the series has filed no portfolio report for
-/// a date after that period.
+/// a date after that period: the stored annual reports can lack one a registrant filed, so a
+/// missing report alone ends nothing.
 /// </para>
 /// <para>
 /// The issuer number is what keeps a recycled symbol out. The earlier issuer can hold two claims
