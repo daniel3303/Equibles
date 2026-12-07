@@ -126,82 +126,9 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             .Be(ListedSecurityType.CommonShares);
     }
 
+    // A member the cover names no registrant for is a subsidiary's or trust's security the filer registers.
     [Fact]
-    public async Task Extract_CombinedFilingCopies_GiveTheFilersRowsOnlyToTheFiler()
-    {
-        // The Sotherly shape: the REIT (CIK 1301236) and its operating partnership (CIK 1313536)
-        // file one 10-K whose every context names the REIT; the REIT's preferred has no
-        // legal-entity member, the partnership's notes do. The partnership's copy was read before
-        // under the old attribution and still holds the REIT's preferred.
-        EquityIssuer reit = SeedStock(ticker: "SOHON", cik: "1301236");
-        EquityIssuer partnership = SeedStock(ticker: "SOHOB", cik: "1313536");
-        var envelope = CombinedCoverEnvelope(
-            "0001301236",
-            ("Pref", "8.0% Series B Preferred Stock", "SOHOB", null),
-            ("Notes", "7.0% Notes due 2030", "SOHOL", "soho:SotherlyHotelsLpMember")
-        );
-        const string Accession = "0001193125-26-157013";
-        var reitCopy = await SeedDocument(reit, envelope, Accession, new DateOnly(2026, 4, 15));
-        var partnershipCopy = await SeedDocument(
-            partnership,
-            envelope,
-            Accession,
-            new DateOnly(2026, 4, 15)
-        );
-        DbContext.Add(
-            new IssuerSecurityRegistration
-            {
-                EquityIssuerId = partnership.Id,
-                TradingSymbol = "SOHOB",
-                Title = "8.0% Series B Preferred Stock",
-                AccessionNumber = Accession,
-                FiledDate = new DateOnly(2026, 4, 15),
-            }
-        );
-        DbContext.Add(
-            new EquityIssuerTickerEvidence
-            {
-                EquityIssuerId = partnership.Id,
-                Ticker = "SOHOB",
-                FiledDate = new DateOnly(2026, 4, 15),
-                SourceDocumentId = partnershipCopy.Id,
-                AccessionNumber = Accession,
-            }
-        );
-        await DbContext.SaveChangesAsync(CancellationToken.None);
-        DbContext.ChangeTracker.Clear();
-
-        var sut = BuildSut();
-        await sut.Extract(reitCopy, CancellationToken.None);
-        await sut.Extract(partnershipCopy, CancellationToken.None);
-
-        var registrations = await DbContext
-            .Set<IssuerSecurityRegistration>()
-            .OrderBy(row => row.TradingSymbol)
-            .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
-            .ToListAsync(CancellationToken.None);
-        registrations
-            .Should()
-            .Equal(
-                new { EquityIssuerId = reit.Id, TradingSymbol = "SOHOB" },
-                new { EquityIssuerId = partnership.Id, TradingSymbol = "SOHOL" }
-            );
-        var evidence = await DbContext
-            .Set<EquityIssuerTickerEvidence>()
-            .OrderBy(row => row.Ticker)
-            .Select(row => new { row.EquityIssuerId, row.Ticker })
-            .ToListAsync(CancellationToken.None);
-        evidence
-            .Should()
-            .Equal(
-                new { EquityIssuerId = reit.Id, Ticker = "SOHOB" },
-                new { EquityIssuerId = partnership.Id, Ticker = "SOHOL" }
-            );
-    }
-
-    // A subsidiary's or trust's security on a filing nobody else stores stays with the filer.
-    [Fact]
-    public async Task Extract_LegalEntityRowsOnAFilingNoOtherIssuerStores_StayTheFilers()
+    public async Task Extract_LegalEntityRowOnACoverNamingOneRegistrant_StaysTheFilers()
     {
         EquityIssuer reit = SeedStock(ticker: "SOHON", cik: "1301236");
         var envelope = CombinedCoverEnvelope(

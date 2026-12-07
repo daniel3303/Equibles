@@ -10,5 +10,8 @@ public class InlineXbrlParseResult
     public List<ParsedFiscalYearEnd> FiscalYearEnds { get; set; } = [];
     public List<ParsedXbrlFact> Facts { get; set; } = [];
     public List<ParsedSecurityListing> CoverListings { get; set; } = [];
+
+    /// <summary>The registrants the cover names.</summary>
+    public CoverRegistrantSet CoverRegistrants { get; set; } = new();
     public List<ParsedRegistrantCover> RegistrantCovers { get; set; } = [];
 }

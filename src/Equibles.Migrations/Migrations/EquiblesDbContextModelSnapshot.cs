@@ -8027,6 +8027,8 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("DocumentId")
                         .IsUnique();
 
+                    b.HasIndex("FileNumber");
+
                     b.HasIndex("EquityIssuerId", "FiledDate");
 
                     b.ToTable("IssuerCoverStatement");
