@@ -7,6 +7,7 @@ using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Extensions;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -16,13 +17,14 @@ using Xunit;
 namespace Equibles.IntegrationTests.Holdings;
 
 /// <summary>
-/// The 13F lane of the unified holder list on one exact listing of a fund trust. The trust's own
+/// The reads of one exact listing of a fund trust: the 13F lane of the unified holder list and
+/// the importer's read of a quarter's other holders. The trust's own
 /// listing keeps a few rows under no ticker beside thousands of sibling-series rows, while most
 /// rows of the table carry no ticker, so the planner expects thousands of own-listing rows and
 /// answers a read an index covers from that index, through every filer or sibling series.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class Form13FContributorListingReadTests(ParadeDbFixture fixture) : IAsyncLifetime
+public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifetime
 {
     private const string Primary = "TRST";
     private const string Sibling = "SER03";
@@ -83,6 +85,50 @@ public class Form13FContributorListingReadTests(ParadeDbFixture fixture) : IAsyn
             )
             .Subject;
         var plan = await Explain(command);
+        Regex
+            .Matches(plan, "\"IX_InstitutionalHolding_\\w+\"")
+            .Select(match => match.Value.Trim('"'))
+            .Distinct()
+            .Should()
+            .Equal([HoldingsModuleConfiguration.ListingQuarterIndex], plan);
+    }
+
+    // The importer judges a split-basis suspect by the quarter's other holders of the same listed
+    // series. For a trust's unlabelled rows that read seeks the listing index, and it returns the
+    // rows the covered read returned: the option, principal and 13G rows stay out.
+    [Fact]
+    public async Task ValuedSharePositionsOfListedSeries_SeeksATrustsUnlabelledRowsInTheListingIndex()
+    {
+        var stock = await Seed(PlannedOrdinaryIssuers);
+        var capture = new CommandCapture();
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(capture)
+        );
+
+        var rows = await context
+            .Set<InstitutionalHolding>()
+            .AsNoTracking()
+            .ValuedSharePositionsOfListedSeries(stock, null, Q2)
+            .ToListAsync();
+
+        var covered = await context
+            .Set<InstitutionalHolding>()
+            .AsNoTracking()
+            .Where(h =>
+                h.EquityIssuerId == stock
+                && h.ReportDate == Q2
+                && h.ListedTicker == null
+                && h.FilingType == FilingType.Form13F
+                && h.ShareType == ShareType.Shares
+                && h.OptionType == null
+                && h.Shares > 0
+                && h.FiledValue > 0
+            )
+            .Select(h => new { h.Shares, h.FiledValue })
+            .ToListAsync();
+        rows.Select(row => new { row.Shares, row.FiledValue }).Should().BeEquivalentTo(covered);
+        rows.Select(row => row.Shares).Should().BeEquivalentTo([500L, 501, 502, 503, 504]);
+        var plan = await Explain(capture.Commands[0]);
         Regex
             .Matches(plan, "\"IX_InstitutionalHolding_\\w+\"")
             .Select(match => match.Value.Trim('"'))
@@ -311,6 +357,7 @@ public class Form13FContributorListingReadTests(ParadeDbFixture fixture) : IAsyn
             FilingType = FilingType.Form13F,
             Shares = shares,
             Value = 50 * shares,
+            FiledValue = 50 * shares,
             ShareType = ShareType.Shares,
             InvestmentDiscretion = InvestmentDiscretion.Sole,
             AccessionNumber = $"13f-{holder.Cik}-{reportDate:yyyyMMdd}",

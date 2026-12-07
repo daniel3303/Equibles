@@ -22,6 +22,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Extensions;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Messaging.Contracts.Holdings;
 using FlexLabs.EntityFrameworkCore.Upsert;
 using MassTransit;
@@ -2277,18 +2278,8 @@ public class HoldingsImportService
                 var others = await dbContext
                     .Set<InstitutionalHolding>()
                     .AsNoTracking()
-                    .Where(h =>
-                        h.EquityIssuerId == issuerId
-                        && h.ReportDate == reportDate
-                        && h.ListedTicker == listedTicker
-                        && h.AccessionNumber != accession
-                        && h.FilingType == FilingType.Form13F
-                        && h.ShareType == ShareType.Shares
-                        && h.OptionType == null
-                        && h.Shares > 0
-                        && h.FiledValue > 0
-                    )
-                    .Select(h => new { h.Shares, h.FiledValue })
+                    .ValuedSharePositionsOfListedSeries(issuerId, listedTicker, reportDate)
+                    .Where(h => h.AccessionNumber != accession)
                     .ToListAsync(cancellationToken);
                 var (_, factor, price) = quarter.First();
                 if (

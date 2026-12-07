@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Data.Models.Taxonomies;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
+using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Extensions;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories.Extensions;
@@ -2677,15 +2678,52 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             });
     }
 
+    // One listed security's badge. A primary listing's rows sit under no ticker or its own, and
+    // each label is read as its own range of the listing filing-activity index: a null test beside
+    // an equality is one filter over the issuer's whole window, every sibling series of a trust.
+    // The label is compared under that index's collation, the only way a label seeks it.
     public IQueryable<FilingActivitySummary> GetFilingActivitySummary(
         EquityIssuer stock,
         string listedTicker,
         DateOnly since
     )
     {
-        return Get13FHistoryByListing(stock, listedTicker)
-            .Where(h => h.FilingDate >= since)
-            .GroupBy(h => h.EquityIssuerId)
+        var presentationTicker = stock.Presentation.Listing.Ticker;
+        var isPrimary = string.Equals(
+            listedTicker,
+            presentationTicker,
+            StringComparison.OrdinalIgnoreCase
+        );
+        var label = isPrimary ? presentationTicker : listedTicker;
+        var filed = GetAll()
+            .Where(Is13F)
+            .Where(h => h.EquityIssuerId == stock.Id && h.FilingDate >= since);
+        var labelled = filed
+            .Where(h =>
+                EF.Functions.Collate(
+                    h.ListedTicker,
+                    HoldingsModuleConfiguration.ListingFilingActivityLabelCollation
+                ) == label
+            )
+            .Select(h => new
+            {
+                h.EquityIssuerId,
+                h.AccessionNumber,
+                h.InstitutionalHolderId,
+            });
+        var rows = isPrimary
+            ? labelled.Concat(
+                filed
+                    .Where(h => h.ListedTicker == null)
+                    .Select(h => new
+                    {
+                        h.EquityIssuerId,
+                        h.AccessionNumber,
+                        h.InstitutionalHolderId,
+                    })
+            )
+            : labelled;
+        return rows.GroupBy(h => h.EquityIssuerId)
             .Select(g => new FilingActivitySummary
             {
                 FilingCount = g.Select(h => h.AccessionNumber).Distinct().Count(),
