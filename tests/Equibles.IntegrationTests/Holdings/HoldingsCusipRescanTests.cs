@@ -500,16 +500,14 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         int queued
     )
     {
+        var closed = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
         await SeedIssuerRequest();
         await using (var db = fixture.CreateDbContext())
             await db.Set<HoldingsCusipRescan>()
                 .ExecuteUpdateAsync(setters =>
                     setters
                         .SetProperty(row => row.ScannedThrough, new DateOnly(2023, 3, 31))
-                        .SetProperty(
-                            row => row.CompletedAt,
-                            completed ? new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) : null
-                        )
+                        .SetProperty(row => row.CompletedAt, completed ? closed : null)
                         .SetProperty(row => row.ScanRuleVersion, version)
                 );
         var edgar = Substitute.For<ISecEdgarClient>();
@@ -522,7 +520,11 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         (await verify.Set<HoldingsImportFailure>().CountAsync()).Should().Be(queued);
         var request = await verify.Set<HoldingsCusipRescan>().SingleAsync();
         request.ScanRuleVersion.Should().Be(HoldingsCusipRescanService.ScanRuleVersion);
-        request.CompletedAt.Should().NotBeNull();
+        // A request closed under the current rule is left alone, its completion time included.
+        if (completed && version == HoldingsCusipRescanService.ScanRuleVersion)
+            request.CompletedAt.Should().Be(closed);
+        else
+            request.CompletedAt.Should().BeAfter(closed);
     }
 
     // The request's previous CUSIP now belongs to another issuer, whose second CUSIP at the same
