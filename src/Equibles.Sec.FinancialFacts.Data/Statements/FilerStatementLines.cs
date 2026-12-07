@@ -131,7 +131,9 @@ public static class FilerStatementLines
 
     /// <summary>
     /// One fact per filer-line concept for the exact period the statement's own lines show. A
-    /// companion on another span, or under a dimension, is another figure and never fills a line.
+    /// companion on another span, or under a dimension, is another figure and never fills a line,
+    /// and neither does a money figure one of the statement's own lines already shows (a filer's
+    /// "attributable to common stockholders" row beside net income).
     /// </summary>
     public static Dictionary<Guid, FinancialFact> PickFacts(
         IEnumerable<FinancialFact> candidates,
@@ -142,15 +144,32 @@ public static class FilerStatementLines
         if (StatementSpan(statementFacts) is not { } span)
             return [];
 
-        return StatementLineFacts.PickCurrentlyReportedByConcept(
-            candidates.Where(fact =>
-                string.IsNullOrEmpty(fact.DimensionsKey)
-                && fact.PeriodStart == span.Start
-                && fact.PeriodEnd == span.End
-            ),
-            fiscalPeriod
-        );
+        var shown = statementFacts
+            .Where(fact => fact.PeriodStart == span.Start && fact.PeriodEnd == span.End)
+            .Select(fact => (fact.Unit, fact.Value))
+            .ToHashSet();
+        return StatementLineFacts
+            .PickCurrentlyReportedByConcept(
+                candidates.Where(fact =>
+                    string.IsNullOrEmpty(fact.DimensionsKey)
+                    && fact.PeriodStart == span.Start
+                    && fact.PeriodEnd == span.End
+                ),
+                fiscalPeriod
+            )
+            .Where(picked => !RepeatsAShownFigure(picked.Value, shown))
+            .ToDictionary(picked => picked.Key, picked => picked.Value);
     }
+
+    // Zero and per-share or count figures coincide between unrelated lines; an equal non-zero
+    // amount of money on one exact period is the same figure under a second concept.
+    private static bool RepeatsAShownFigure(
+        FinancialFact fact,
+        HashSet<(string Unit, decimal Value)> shown
+    ) =>
+        fact.Value != 0
+        && CurrencyUnits.IsCurrency(fact.Unit)
+        && shown.Contains((fact.Unit, fact.Value));
 
     /// <summary>The period most of a statement's lines show, null for a statement with no line.</summary>
     public static (DateOnly Start, DateOnly End)? StatementSpan(

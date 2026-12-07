@@ -190,6 +190,33 @@ public class FilerStatementLinesTests
         picked.Should().BeEmpty();
     }
 
+    [Fact]
+    public void PickFacts_DropsAMoneyFigureAStatementLineAlreadyShows()
+    {
+        var repeated = Guid.NewGuid();
+        var distinct = Guid.NewGuid();
+        var zero = Guid.NewGuid();
+        var shown = new[]
+        {
+            Fact(Guid.NewGuid(), QuarterStart, QuarterEnd, 44_084_000m),
+            Fact(Guid.NewGuid(), QuarterStart, QuarterEnd, 0m),
+        };
+
+        var picked = FilerStatementLines.PickFacts(
+            [
+                // Net income attributable to common stockholders, equal to net income.
+                Fact(repeated, QuarterStart, QuarterEnd, 44_084_000m),
+                Fact(distinct, QuarterStart, QuarterEnd, 64_194_000m),
+                // A zero says nothing about being the same figure.
+                Fact(zero, QuarterStart, QuarterEnd, 0m),
+            ],
+            shown,
+            SecFiscalPeriod.Q3
+        );
+
+        picked.Keys.Should().BeEquivalentTo([distinct, zero]);
+    }
+
     private static string TagOf(ReportedStatementRow row) =>
         row.Taxonomy == "us-gaap" ? row.Concept : $"{row.Taxonomy}:{row.Concept}";
 

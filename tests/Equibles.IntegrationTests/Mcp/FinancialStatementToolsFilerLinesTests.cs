@@ -8,6 +8,7 @@ using Equibles.Media.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
@@ -61,6 +62,29 @@ public class FinancialStatementToolsFilerLinesTests(ParadeDbFixture fixture)
             .Should()
             .BeInAscendingOrder()
             .And.NotContain(-1);
+        // The filer's row repeats net income to the dollar, so it is not a second line.
+        income.Should().NotContain("attributable to common stockholders");
+    }
+
+    [Fact]
+    public async Task ForHistory_AddsTheFilersLinesOfItsNewestStatement()
+    {
+        var issuer = await Seed();
+        var template = FinancialStatementConcepts.For(FinancialStatementType.IncomeStatement);
+
+        var lines = await FilerStatementLineFacts.ForHistory(
+            new ReportedFinancialStatementRepository(DbContext),
+            issuer.Id,
+            FinancialStatementType.IncomeStatement,
+            template
+        );
+
+        lines
+            .Where(FilerStatementLines.IsFilerLine)
+            .Select(line => line.Label)
+            .Should()
+            .Contain(["Digital assets sales cost", "Staking fees", "Compensation and benefits"]);
+        lines.Should().Contain(template);
     }
 
     [Fact]
