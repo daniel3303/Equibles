@@ -986,7 +986,7 @@ public class XbrlFactExtractionService
         var directoryHolders = await LatestDirectoryHolders(
             scope,
             titled
-                .Where(listing => listing.RegistrantCik == null && !listing.IsSoleCoRegistrantRow)
+                .Where(CoverRowOwnership.NeedsDirectory)
                 .Select(listing => NormalizeTradingSymbol(listing.TradingSymbol))
                 .Distinct()
                 .ToList(),
@@ -1062,8 +1062,7 @@ public class XbrlFactExtractionService
                     document.ReportingDate < row.FiledDate
                     || (
                         document.ReportingDate == row.FiledDate
-                        && string.CompareOrdinal(document.AccessionNumber, row.AccessionNumber)
-                            < 0
+                        && string.CompareOrdinal(document.AccessionNumber, row.AccessionNumber) < 0
                     )
                 )
                     continue;

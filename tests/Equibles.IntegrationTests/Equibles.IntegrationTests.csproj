@@ -46,6 +46,11 @@
 
   <ItemGroup>
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/CombinedCovers/*.gz"
+      Link="TestAssets/Sec/CombinedCovers/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Sec/Nport/*.txt"
       Link="TestAssets/Sec/Nport/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"

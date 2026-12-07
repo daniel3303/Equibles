@@ -57,11 +57,15 @@ internal static class CoverRowOwnership
             && XbrlFactExtractionService.FilesForIssuer(listing.FilerCik, issuer);
     }
 
+    /// <summary>True for an open row, the only kind <see cref="IsIssuersRow"/> asks SEC's directory about.</summary>
+    public static bool NeedsDirectory(ParsedSecurityListing listing) =>
+        listing.RegistrantCik == null
+        && !listing.IsSoleCoRegistrantRow
+        && IsUsableCik(listing.FilerCik);
+
     private static bool IsUsableCik(string cik) =>
         !string.IsNullOrEmpty(cik) && cik.All(char.IsAsciiDigit) && cik.TrimStart('0').Length > 0;
 
     private static bool SameCik(string first, string second) =>
-        IsUsableCik(first)
-        && IsUsableCik(second)
-        && first.TrimStart('0') == second.TrimStart('0');
+        IsUsableCik(first) && IsUsableCik(second) && first.TrimStart('0') == second.TrimStart('0');
 }

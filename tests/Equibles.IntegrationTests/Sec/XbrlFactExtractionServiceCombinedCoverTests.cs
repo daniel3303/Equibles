@@ -1,0 +1,521 @@
+using System.Text;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Data;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Microsoft.EntityFrameworkCore;
+using NSubstitute;
+using Xunit;
+using File = Equibles.Media.Data.Models.File;
+
+namespace Equibles.IntegrationTests.Sec;
+
+/// <summary>
+/// Pins how each copy of a combined filing persists its cover 12(b) rows: the recorded covers in
+/// TestAssets/Sec/CombinedCovers settle one owner per row, a copy withdraws what it wrote under an
+/// earlier attribution, and the rows left do not depend on the order the copies are read in.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
+{
+    private const string PartnershipEightK = "0001193125-26-079386";
+    private const string ReitTenK = "0001193125-26-157013";
+    private static readonly DateOnly PartnershipEightKFiled = new(2026, 2, 27);
+    private static readonly DateOnly ReitTenKFiled = new(2026, 4, 15);
+
+    public XbrlFactExtractionServiceCombinedCoverTests(ParadeDbFixture fixture)
+        : base(fixture) { }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PersistCoverListings_RecordedSotherlyCovers_LeaveThePreferredsWithTheReitOnly(
+        bool reversed
+    )
+    {
+        // The 8-K names the partnership as filer CIK and the 10-K names the REIT: mirror images. Before
+        // the fix the partnership's 8-K copy held the REIT's three preferreds.
+        EquityIssuer reit = SeedStock("SOHON", "1301236");
+        EquityIssuer partnership = SeedStock("SOHOB", "1313536");
+        var eightK = ParseFixture("sotherly-8k-2026-02-27.htm.gz");
+        var tenK = ParseFixture("sotherly-10k-2025.htm.gz");
+        var reads = new List<(Document Document, InlineXbrlParseResult Cover)>
+        {
+            (
+                await SeedDocument(
+                    reit,
+                    PartnershipEightK,
+                    PartnershipEightKFiled,
+                    DocumentType.EightK
+                ),
+                eightK
+            ),
+            (
+                await SeedDocument(
+                    partnership,
+                    PartnershipEightK,
+                    PartnershipEightKFiled,
+                    DocumentType.EightK
+                ),
+                eightK
+            ),
+            (await SeedDocument(reit, ReitTenK, ReitTenKFiled, DocumentType.TenK), tenK),
+            (await SeedDocument(partnership, ReitTenK, ReitTenKFiled, DocumentType.TenK), tenK),
+        };
+        await SeedStaleRows(partnership, reads[1].Document, "SOHOB", "SOHON", "SOHOO");
+        if (reversed)
+            reads.Reverse();
+
+        var sut = BuildSut();
+        foreach (var (document, cover) in reads)
+            await Persist(sut, document, cover);
+
+        var registrations = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .OrderBy(row => row.TradingSymbol)
+            .Select(row => new
+            {
+                row.EquityIssuerId,
+                row.TradingSymbol,
+                row.AccessionNumber,
+            })
+            .ToListAsync(CancellationToken.None);
+        registrations
+            .Should()
+            .Equal(
+                new
+                {
+                    EquityIssuerId = reit.Id,
+                    TradingSymbol = "SOHOB",
+                    AccessionNumber = ReitTenK,
+                },
+                new
+                {
+                    EquityIssuerId = reit.Id,
+                    TradingSymbol = "SOHON",
+                    AccessionNumber = ReitTenK,
+                },
+                new
+                {
+                    EquityIssuerId = reit.Id,
+                    TradingSymbol = "SOHOO",
+                    AccessionNumber = ReitTenK,
+                }
+            );
+        (
+            await DbContext
+                .Set<EquityIssuerTickerEvidence>()
+                .Where(row => row.EquityIssuerId == partnership.Id)
+                .CountAsync(CancellationToken.None)
+        )
+            .Should()
+            .Be(0);
+    }
+
+    [Fact]
+    public async Task PersistCoverListings_RecordedUtilityEightK_GivesTheParentsSymbolsByTheDirectory()
+    {
+        EquityIssuer parent = SeedStock("SRE", "1032208");
+        EquityIssuer utility = SeedStock("SOCAL", "92108");
+        SeedDirectory(("1032208", "SRE"), ("1032208", "SREA"));
+        const string Accession = "0001193125-26-361126";
+        var filed = new DateOnly(2026, 8, 21);
+        var utilityCopy = await SeedDocument(utility, Accession, filed, DocumentType.EightK);
+        var parentCopy = await SeedDocument(parent, Accession, filed, DocumentType.EightK);
+        await SeedStaleRows(utility, utilityCopy, "SRE", "SREA");
+        var cover = ParseFixture("sempra-8k-2026-08-21.htm.gz");
+
+        var sut = BuildSut();
+        await Persist(sut, utilityCopy, cover);
+        await Persist(sut, parentCopy, cover);
+
+        var registrations = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .OrderBy(row => row.TradingSymbol)
+            .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
+            .ToListAsync(CancellationToken.None);
+        registrations
+            .Should()
+            .Equal(
+                new { EquityIssuerId = parent.Id, TradingSymbol = "SRE" },
+                new { EquityIssuerId = parent.Id, TradingSymbol = "SREA" }
+            );
+    }
+
+    [Fact]
+    public async Task Extract_CombinedFilingCopies_GiveTheFilersRowsOnlyToTheFiler()
+    {
+        // The REIT files the 10-Q; the partnership is a co-registrant the cover names by CIK, and its
+        // notes carry its member. The partnership's copy still holds the REIT's preferred from before.
+        EquityIssuer reit = SeedStock("SOHON", "1301236");
+        EquityIssuer partnership = SeedStock("SOHOB", "1313536");
+        var envelope = CombinedCoverEnvelope(
+            "0001301236",
+            [("soho:SotherlyHotelsLpMember", "0001313536")],
+            ("Pref", "8.0% Series B Preferred Stock", "SOHOB", null),
+            ("Notes", "7.0% Notes due 2030", "SOHOL", "soho:SotherlyHotelsLpMember")
+        );
+        const string Accession = "0001193125-26-157013";
+        var reitCopy = await SeedDocument(
+            reit,
+            Accession,
+            ReitTenKFiled,
+            DocumentType.TenQ,
+            envelope
+        );
+        var partnershipCopy = await SeedDocument(
+            partnership,
+            Accession,
+            ReitTenKFiled,
+            DocumentType.TenQ,
+            envelope
+        );
+        await SeedStaleRows(partnership, partnershipCopy, "SOHOB");
+
+        var sut = BuildSut();
+        await sut.Extract(reitCopy, CancellationToken.None);
+        await sut.Extract(partnershipCopy, CancellationToken.None);
+
+        var registrations = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .OrderBy(row => row.TradingSymbol)
+            .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
+            .ToListAsync(CancellationToken.None);
+        registrations
+            .Should()
+            .Equal(
+                new { EquityIssuerId = reit.Id, TradingSymbol = "SOHOB" },
+                new { EquityIssuerId = partnership.Id, TradingSymbol = "SOHOL" }
+            );
+        var evidence = await DbContext
+            .Set<EquityIssuerTickerEvidence>()
+            .OrderBy(row => row.Ticker)
+            .Select(row => new { row.EquityIssuerId, row.Ticker })
+            .ToListAsync(CancellationToken.None);
+        evidence
+            .Should()
+            .Equal(
+                new { EquityIssuerId = reit.Id, Ticker = "SOHOB" },
+                new { EquityIssuerId = partnership.Id, Ticker = "SOHOL" }
+            );
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PersistCoverListings_WithdrawnNewestStatement_HandsTheRowToTheOlderOne(
+        bool eightKFirst
+    )
+    {
+        // The REIT's 8-K copy wrote SOHO under the old attribution; the 8-K's filer CIK is the
+        // partnership, so the row is open and now goes to no one. The older 10-Q still states it.
+        EquityIssuer reit = SeedStock("SOHO", "1301236");
+        var tenQ = await SeedDocument(
+            reit,
+            "0001193125-25-250001",
+            new DateOnly(2025, 11, 10),
+            DocumentType.TenQ,
+            CombinedCoverEnvelope(
+                "0001301236",
+                [("soho:SotherlyHotelsLpMember", "0001313536")],
+                ("Common", "Common Stock", "SOHO", null)
+            )
+        );
+        var eightK = await SeedDocument(
+            reit,
+            "0001193125-26-019327",
+            new DateOnly(2026, 1, 22),
+            DocumentType.EightK,
+            CombinedCoverEnvelope(
+                "0001313536",
+                [("soho:SotherlyHotelsIncMember", "0001301236")],
+                ("Common", "Common Stock", "SOHO", null)
+            )
+        );
+        await SeedStaleRows(reit, eightK, "SOHO");
+        DbContext.Add(Evidence(reit, tenQ, "SOHO"));
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+
+        var sut = BuildSut();
+        foreach (var document in eightKFirst ? new[] { eightK, tenQ } : [tenQ, eightK])
+            await Read(sut, document);
+        // The worker rereads whatever was sent back below its floor.
+        foreach (
+            var document in await DbContext
+                .Set<Document>()
+                .Where(row =>
+                    row.XbrlFactsVersion == XbrlFactExtractionService.CoverRestatementVersion
+                )
+                .ToListAsync(CancellationToken.None)
+        )
+            await Read(sut, document);
+
+        var row = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .SingleAsync(CancellationToken.None);
+        row.TradingSymbol.Should().Be("SOHO");
+        row.AccessionNumber.Should().Be(tenQ.AccessionNumber);
+        row.FiledDate.Should().Be(new DateOnly(2025, 11, 10));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task PersistCoverListings_StatementsFiledTheSameDay_KeepTheGreaterAccession(
+        bool reversed
+    )
+    {
+        EquityIssuer stock = SeedStock("ACME", "0000000101");
+        var filed = new DateOnly(2026, 6, 1);
+        var first = await SeedDocument(
+            stock,
+            "0000000101-26-000001",
+            filed,
+            DocumentType.EightK,
+            CombinedCoverEnvelope("0000000101", [], ("C", "Common Stock", "ACME", null))
+        );
+        var second = await SeedDocument(
+            stock,
+            "0000000101-26-000002",
+            filed,
+            DocumentType.TenQ,
+            CombinedCoverEnvelope("0000000101", [], ("C", "Class A Common Stock", "ACME", null))
+        );
+
+        var sut = BuildSut();
+        foreach (var document in reversed ? new[] { second, first } : [first, second])
+            await sut.Extract(document, CancellationToken.None);
+
+        var row = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .SingleAsync(CancellationToken.None);
+        row.AccessionNumber.Should().Be("0000000101-26-000002");
+        row.Title.Should().Be("Class A Common Stock");
+    }
+
+    private async Task Read(XbrlFactExtractionService sut, Document document)
+    {
+        await sut.Extract(document, CancellationToken.None);
+        document.XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion;
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+    }
+
+    private static Task Persist(
+        XbrlFactExtractionService sut,
+        Document document,
+        InlineXbrlParseResult cover
+    ) =>
+        sut.PersistCoverListings(
+            document,
+            cover.CoverListings,
+            cover.CoverRegistrantCiks,
+            CancellationToken.None
+        );
+
+    private async Task SeedStaleRows(EquityIssuer issuer, Document source, params string[] symbols)
+    {
+        foreach (var symbol in symbols)
+        {
+            DbContext.Add(
+                new IssuerSecurityRegistration
+                {
+                    EquityIssuerId = issuer.Id,
+                    TradingSymbol = symbol,
+                    Title = $"{symbol} security",
+                    AccessionNumber = source.AccessionNumber,
+                    FiledDate = source.ReportingDate,
+                }
+            );
+            DbContext.Add(Evidence(issuer, source, symbol));
+        }
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+    }
+
+    private static EquityIssuerTickerEvidence Evidence(
+        EquityIssuer issuer,
+        Document source,
+        string symbol
+    ) =>
+        new()
+        {
+            EquityIssuerId = issuer.Id,
+            Ticker = symbol,
+            FiledDate = source.ReportingDate,
+            SourceDocumentId = source.Id,
+            AccessionNumber = source.AccessionNumber,
+        };
+
+    private void SeedDirectory(params (string Cik, string Ticker)[] spans)
+    {
+        foreach (var (cik, ticker) in spans)
+            DbContext.Add(
+                new SecTickerDirectoryObservation
+                {
+                    Cik = cik,
+                    Ticker = ticker,
+                    Exchange = "NYSE",
+                    FirstObservedOn = new DateOnly(2026, 10, 22),
+                    LastObservedOn = new DateOnly(2026, 12, 7),
+                }
+            );
+    }
+
+    private XbrlFactExtractionService BuildSut()
+    {
+        var scopeFactory = ServiceScopeSubstitute.Create(
+            (typeof(EquiblesFinancialDbContext), DbContext),
+            (typeof(FinancialConceptRepository), new FinancialConceptRepository(DbContext)),
+            (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
+            (
+                typeof(EquityIssuerTickerEvidenceRepository),
+                new EquityIssuerTickerEvidenceRepository(DbContext)
+            ),
+            (
+                typeof(IssuerSecurityRegistrationRepository),
+                new IssuerSecurityRegistrationRepository(DbContext)
+            ),
+            (
+                typeof(SecTickerDirectoryObservationRepository),
+                new SecTickerDirectoryObservationRepository(DbContext)
+            )
+        );
+        var fileManager = Substitute.For<IFileManager>();
+        fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
+        return new XbrlFactExtractionService(
+            scopeFactory,
+            new InlineXbrlParser(),
+            new StandaloneXbrlParser(),
+            fileManager,
+            NullLogger<XbrlFactExtractionService>()
+        );
+    }
+
+    private EquityIssuer SeedStock(string ticker, string cik)
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: ticker,
+            Name: $"{ticker} Corp.",
+            Cik: cik
+        );
+        DbContext.Add(stock);
+        return stock;
+    }
+
+    private async Task<Document> SeedDocument(
+        EquityIssuer stock,
+        string accession,
+        DateOnly reportingDate,
+        DocumentType type,
+        string envelope = "<html></html>"
+    )
+    {
+        var compressed = GzipCompressor.Compress(Encoding.UTF8.GetBytes(envelope));
+        var document = new Document
+        {
+            EquityIssuerId = stock.Id,
+            Content = new File
+            {
+                Name = "primary-doc",
+                Extension = "txt",
+                ContentType = "text/plain",
+                Size = 1,
+                FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = [0x20] },
+            },
+            DocumentType = type,
+            ReportingDate = reportingDate,
+            ReportingForDate = reportingDate.AddMonths(-1),
+            AccessionNumber = accession,
+            XbrlStatus = XbrlCaptureStatus.Captured,
+            XbrlType = XbrlType.InlineIxbrl,
+            XbrlContent = new File
+            {
+                Name = "xbrl-envelope",
+                Extension = "gz",
+                ContentType = "application/gzip",
+                Size = compressed.Length,
+                FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = compressed },
+            },
+            XbrlUncompressedSize = envelope.Length,
+            XbrlFactsVersion = XbrlFactExtractionService.CurrentVersion - 1,
+        };
+        DbContext.Add(document);
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+        return document;
+    }
+
+    private static InlineXbrlParseResult ParseFixture(string fixture) =>
+        new InlineXbrlParser().ParseEnvelope(
+            Encoding.UTF8.GetString(
+                GzipCompressor.Decompress(
+                    System.IO.File.ReadAllBytes(
+                        Path.Combine("TestAssets", "Sec", "CombinedCovers", fixture)
+                    )
+                )
+            )
+        );
+
+    // A combined cover: every context names the filer CIK, each co-registrant states its CIK on a
+    // context carrying only its legal-entity member, and a row may add a member to its class axis.
+    private static string CombinedCoverEnvelope(
+        string filerCik,
+        (string Member, string Cik)[] coRegistrants,
+        params (string Context, string Title, string Symbol, string LegalEntity)[] listings
+    )
+    {
+        string Context(string id, string segment) =>
+            $"<xbrli:context id=\"{id}\"><xbrli:entity>"
+            + $"<xbrli:identifier scheme=\"http://www.sec.gov/CIK\">{filerCik}</xbrli:identifier>"
+            + (segment == "" ? "" : $"<xbrli:segment>{segment}</xbrli:segment>")
+            + "</xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate>"
+            + "<xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>";
+        string LegalEntity(string member) =>
+            $"<xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">{member}</xbrldi:explicitMember>";
+        string Fact(string name, string context, string value) =>
+            $"<ix:nonNumeric name=\"dei:{name}\" contextRef=\"{context}\">{value}</ix:nonNumeric>";
+
+        var contexts =
+            Context("Filer", "")
+            + string.Concat(
+                coRegistrants.Select((r, i) => Context($"Registrant{i}", LegalEntity(r.Member)))
+            )
+            + string.Concat(
+                listings.Select(l =>
+                    Context(
+                        l.Context,
+                        $"<xbrldi:explicitMember dimension=\"us-gaap:StatementClassOfStockAxis\">soho:{l.Context}Member</xbrldi:explicitMember>"
+                            + (l.LegalEntity == null ? "" : LegalEntity(l.LegalEntity))
+                    )
+                )
+            );
+        var body =
+            Fact("EntityCentralIndexKey", "Filer", filerCik)
+            + string.Concat(
+                coRegistrants.Select(
+                    (r, i) => Fact("EntityCentralIndexKey", $"Registrant{i}", r.Cik)
+                )
+            )
+            + string.Concat(
+                listings.Select(l =>
+                    Fact("Security12bTitle", l.Context, l.Title)
+                    + Fact("TradingSymbol", l.Context, l.Symbol)
+                )
+            );
+        return "<html xmlns=\"http://www.w3.org/1999/xhtml\" "
+            + "xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" "
+            + "xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" "
+            + "xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" "
+            + "xmlns:dei=\"http://xbrl.sec.gov/dei/2025\">"
+            + "<body><ix:header><ix:resources>"
+            + contexts
+            + "</ix:resources></ix:header>"
+            + body
+            + "</body></html>";
+    }
+}

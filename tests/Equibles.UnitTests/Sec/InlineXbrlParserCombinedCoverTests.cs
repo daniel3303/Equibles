@@ -156,7 +156,12 @@ public class InlineXbrlParserCombinedCoverTests
             )
         );
 
-    private static string Context(string id, string cik, string legalEntity, string security = null) =>
+    private static string Context(
+        string id,
+        string cik,
+        string legalEntity,
+        string security = null
+    ) =>
         $"<xbrli:context id=\"{id}\"><xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">{cik}</xbrli:identifier>"
         + (
             legalEntity == null && security == null

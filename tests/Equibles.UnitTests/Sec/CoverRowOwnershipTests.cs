@@ -61,7 +61,19 @@ public class CoverRowOwnershipTests
     {
         var cover = Parse("pge-8k-2022-05-06.htm.gz");
         var directory = new Dictionary<string, string[]> { ["PCG"] = ["1004980"] };
-        foreach (var preferred in new[] { "PCGPA", "PCGPB", "PCGPC", "PCGPD", "PCGPE", "PCGPG", "PCGPH", "PCGPI" })
+        foreach (
+            var preferred in new[]
+            {
+                "PCGPA",
+                "PCGPB",
+                "PCGPC",
+                "PCGPD",
+                "PCGPE",
+                "PCGPG",
+                "PCGPH",
+                "PCGPI",
+            }
+        )
             directory[preferred] = ["75488"];
 
         Kept(cover, "1004980", carriesFinancialStatements: false, directory).Should().Equal("PCG");
@@ -152,7 +164,13 @@ public class CoverRowOwnershipTests
         var issuer = EquityIssuerSeed.Create(Ticker: "PRF", Cik: "0000000001");
 
         CoverRowOwnership
-            .IsIssuersRow(listing, issuer, ["1", "2"], ["1", "2"], carriesFinancialStatements: false)
+            .IsIssuersRow(
+                listing,
+                issuer,
+                ["1", "2"],
+                ["1", "2"],
+                carriesFinancialStatements: false
+            )
             .Should()
             .BeFalse();
         CoverRowOwnership
@@ -182,7 +200,9 @@ public class CoverRowOwnershipTests
                     carriesFinancialStatements
                 )
             )
-            .Select(listing => XbrlFactExtractionService.NormalizeTradingSymbol(listing.TradingSymbol))
+            .Select(listing =>
+                XbrlFactExtractionService.NormalizeTradingSymbol(listing.TradingSymbol)
+            )
             .Distinct()
             .OrderBy(symbol => symbol, StringComparer.Ordinal)
             .ToList();
