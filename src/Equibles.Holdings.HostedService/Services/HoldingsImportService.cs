@@ -407,6 +407,13 @@ public class HoldingsImportService
         return true;
     }
 
+    // Whether the import keeps this row as its accession's submission; the CUSIP rescan selects the
+    // same row.
+    internal static bool AcceptsSubmissionRow(
+        Dictionary<string, string> row,
+        DateOnly minReportDate
+    ) => TryParseSubmissionRow(row, minReportDate, out _);
+
     private static bool TryParseSubmissionRow(
         Dictionary<string, string> row,
         DateOnly minReportDate,

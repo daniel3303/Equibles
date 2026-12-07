@@ -39,7 +39,10 @@ public class HoldingsCusipArchiveScannerTests
                     "1000001",
                     new DateOnly(2021, 8, 12),
                     new DateOnly(2021, 6, 30),
-                    [new("320866106", ShareType.Shares, null)],
+                    new Dictionary<HoldingsCusipArchiveScanner.Position, long>
+                    {
+                        [new("320866106", ShareType.Shares, null)] = 0,
+                    },
                     PositionsRead: false
                 ),
             ]);
@@ -51,12 +54,13 @@ public class HoldingsCusipArchiveScannerTests
     public async Task FindAffectedFilings_ReportsEachStoredPositionOfAScannedCusip_Once()
     {
         using var archive = Archive(
-            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n"
-                + "0001000001-21-000010\t30303m102\tSH\t\n"
-                + "0001000001-21-000010\t30303M102\tSH\t\n"
-                + "0001000001-21-000010\t30303M102\tSH\tPut\n"
-                + "0001000001-21-000010\t37954Y673\tPRN\t\n"
-                + "0001000001-21-000010\t999999999\tSH\t\n",
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
+                + "0001000001-21-000010\t30303m102\tSH\t\t7\n"
+                + "0001000001-21-000010\t30303M102\tSH\t\t60\n"
+                + "0001000001-21-000010\t30303M102\tSH\t\t40\n"
+                + "0001000001-21-000010\t30303M102\tSH\tPut\t5\n"
+                + "0001000001-21-000010\t37954Y673\tPRN\t\t9000\n"
+                + "0001000001-21-000010\t999999999\tSH\t\t1\n",
             "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
                 + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
         );
@@ -71,28 +75,36 @@ public class HoldingsCusipArchiveScannerTests
         affected
             .Single()
             .Positions.Should()
-            .BeEquivalentTo<HoldingsCusipArchiveScanner.Position>([
-                new("30303m102", ShareType.Shares, null),
-                new("30303M102", ShareType.Shares, null),
-                new("30303M102", ShareType.Shares, OptionType.Put),
-                new("37954Y673", ShareType.Principal, null),
-            ]);
+            .BeEquivalentTo(
+                new Dictionary<HoldingsCusipArchiveScanner.Position, long>
+                {
+                    [new("30303m102", ShareType.Shares, null)] = 7,
+                    [new("30303M102", ShareType.Shares, null)] = 100,
+                    [new("30303M102", ShareType.Shares, OptionType.Put)] = 5,
+                    [new("37954Y673", ShareType.Principal, null)] = 9000,
+                }
+            );
         affected.Single().PositionsRead.Should().BeTrue();
     }
 
-    // A row cut short of a kind column, or a header naming one twice, does not say whether the
-    // position is an option, so the filing cannot be proven stored.
+    // A row cut short of a kind column, a header naming one twice, or a row without a positive
+    // quantity does not say what the importer stores, so the filing cannot be proven stored.
     [Theory]
-    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n", "\tSH\n")]
-    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tPUTCALL\n", "\tSH\t\tPut\n")]
-    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\n", "\tSH\n")]
-    public async Task FindAffectedFilings_RowWithoutBothKindColumns_IsMarkedUnread(
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n", "\t100\tSH\n")]
+    [InlineData(
+        "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\tPUTCALL\n",
+        "\t100\tSH\t\tPut\n"
+    )]
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\n", "\t100\tSH\n")]
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\n", "\t0\tSH\t\n")]
+    [InlineData("ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n", "\tSH\t\n")]
+    public async Task FindAffectedFilings_RowTheArchiveDoesNotDescribeInFull_IsMarkedUnread(
         string header,
-        string kind
+        string rest
     )
     {
         using var archive = Archive(
-            header + "0001000001-21-000010\t30303M102" + kind,
+            header + "0001000001-21-000010\t30303M102" + rest,
             "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
                 + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
         );
@@ -105,6 +117,33 @@ public class HoldingsCusipArchiveScannerTests
         );
 
         affected.Single().PositionsRead.Should().BeFalse();
+    }
+
+    // The importer refuses a 13F row whose period is not a quarter end, so the row never stands
+    // for the accession, wherever it is listed.
+    [Theory]
+    [InlineData("30-JUN-2021", "29-JUN-2021")]
+    [InlineData("29-JUN-2021", "30-JUN-2021")]
+    public async Task FindAffectedFilings_OffQuarterRowSharingAReportsAccession_KeepsTheReport(
+        string first,
+        string second
+    )
+    {
+        using var archive = Archive(
+            "ACCESSION_NUMBER\tCUSIP\n0001000001-21-000010\t30303M102\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + $"0001000001-21-000010\t0001000001\t12-AUG-2021\t{first}\t13F-HR\n"
+                + $"0001000001-21-000010\t0001000001\t12-AUG-2021\t{second}\t13F-HR\n"
+        );
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["30303M102"],
+            Floor,
+            CancellationToken.None
+        );
+
+        affected.Single().ReportDate.Should().Be(new DateOnly(2021, 6, 30));
     }
 
     // The importer keeps the report whichever side of the notice it is listed on.

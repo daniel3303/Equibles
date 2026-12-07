@@ -21,8 +21,10 @@ internal static class HoldingsCusipArchiveScanner
         string Cik,
         DateOnly FilingDate,
         DateOnly ReportDate,
-        IReadOnlyCollection<Position> Positions,
-        // False when a matched row did not carry both kind columns, so its grain is unknown.
+        // The filed quantity of each position, summed over its rows as the importer sums them.
+        IReadOnlyDictionary<Position, long> Positions,
+        // False when a matched row lacked a kind column or a positive quantity: the archive then
+        // does not say what the importer stores for it.
         bool PositionsRead
     );
 
@@ -37,7 +39,7 @@ internal static class HoldingsCusipArchiveScanner
     {
         // Read the original source, before amendment deduplication and CUSIP mapping:
         // an unresolved position has no stored holding from which to discover its filer.
-        var accessions = new Dictionary<string, HashSet<Position>>(StringComparer.Ordinal);
+        var accessions = new Dictionary<string, Dictionary<Position, long>>(StringComparer.Ordinal);
         var unread = new HashSet<string>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
@@ -46,7 +48,7 @@ internal static class HoldingsCusipArchiveScanner
                 ["ACCESSION_NUMBER", "CUSIP"],
                 cancellationToken,
                 // A missing kind column leaves the grain unknown; it never reads as outright shares.
-                optional: ["SSHPRNAMTTYPE", "PUTCALL"]
+                optional: ["SSHPRNAMTTYPE", "PUTCALL", "SSHPRNAMT"]
             )
         )
         {
@@ -58,22 +60,25 @@ internal static class HoldingsCusipArchiveScanner
                     throw new InvalidDataException("A matching CUSIP has no accession number.");
                 if (!accessions.TryGetValue(accession, out var named))
                     accessions[accession] = named = [];
+                // The importer may recover a zero quantity from the listing's price, so a row
+                // without a positive one says nothing about the stored total.
+                var quantity = ParseLong(row.GetValueOrDefault("SSHPRNAMT"));
                 if (
                     row.GetValueOrDefault("SSHPRNAMTTYPE") == null
                     || row.GetValueOrDefault("PUTCALL") == null
+                    || quantity <= 0
                 )
                     unread.Add(accession);
-                named.Add(
-                    new Position(
-                        cusip,
-                        ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
-                        ParseOptionType(GetValue(row, "PUTCALL"))
-                    )
+                var position = new Position(
+                    cusip,
+                    ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
+                    ParseOptionType(GetValue(row, "PUTCALL"))
                 );
+                named[position] = named.GetValueOrDefault(position) + quantity;
             }
         }
-        // As the importer reads them: the last report row of an accession stands, and a notice
-        // row sharing the accession never displaces it.
+        // As the importer reads them: the last row it accepts stands for its accession, so a
+        // notice, an off-quarter report or one before the import floor never displaces a report.
         var found = new Dictionary<string, Filing>(StringComparer.Ordinal);
         var listed = new HashSet<string>(StringComparer.Ordinal);
         await foreach (
@@ -92,10 +97,15 @@ internal static class HoldingsCusipArchiveScanner
             var form = GetValue(row, "SUBMISSIONTYPE");
             if (string.IsNullOrWhiteSpace(form))
                 throw new InvalidDataException($"Matched submission {accession} has no form type.");
+            if (!HoldingsImportService.AcceptsSubmissionRow(row, minReportDate))
+                continue;
             // The importer stores positions only from a form its filing-type map reads as a 13F
             // report. A notice (13F-NT) can carry info-table rows, and recovery has none to replay.
             if (form.ToHoldingsFilingType() != FilingType.Form13F)
+            {
+                found.Remove(accession);
                 continue;
+            }
             var cik = NormalizeCik(GetValue(row, "CIK"));
             if (
                 cik == null
@@ -103,8 +113,6 @@ internal static class HoldingsCusipArchiveScanner
                 || !TryParseDateOnly(GetValue(row, "PERIODOFREPORT"), out var report)
             )
                 throw new InvalidDataException($"Incomplete matched submission {accession}.");
-            if (report < minReportDate)
-                continue;
             found[accession] = new Filing(
                 accession,
                 cik,

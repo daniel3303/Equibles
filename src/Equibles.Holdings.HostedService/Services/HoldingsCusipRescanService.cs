@@ -158,13 +158,14 @@ public class HoldingsCusipRescanService(
     }
 
     // A queued filing re-applies its filer's later ones, so a filing a replay cannot change is left
-    // out. The proof is per position the importer stores apart: each scanned CUSIP the filing
-    // names, as shares or principal and outright or as an option, has rows of that accession under
-    // the filer's exact spelling, all holding a quantity, in the filing's quarter and at the issuer
-    // and listing the CUSIP resolves to now. Anything short of it is queued: a kind column the
-    // archive did not carry, a CUSIP nobody claims now, a position merged into another CUSIP's row,
-    // a spelling the replay would match to another filing's row, or a zero quantity the replay can
-    // recover at the CUSIP's current listing.
+    // out. The proof is a full match of what the archive files for the scanned CUSIPs against what
+    // the accession stores for them: each position the importer stores apart (shares or principal,
+    // outright or as an option) is filed under one spelling and stored as exactly one row, under
+    // that spelling, with the filed quantity, in the filing's quarter and at the issuer and listing
+    // the CUSIP resolves to now, and the accession stores no other row under a scanned CUSIP.
+    // Anything short of it is queued: a row the archive does not describe in full, a CUSIP nobody
+    // claims now, a position merged into another row, a stale row in another quarter or under
+    // another spelling, or a quantity the importer repaired or can now recover.
     private async Task<IReadOnlyList<HoldingsCusipArchiveScanner.Filing>> WithoutSettledFilings(
         IReadOnlyList<HoldingsCusipArchiveScanner.Filing> named,
         HashSet<string> cusips,
@@ -183,11 +184,7 @@ public class HoldingsCusipRescanService(
             contested: []
         );
         var scanned = cusips.Select(cusip => cusip.ToUpperInvariant()).Distinct().ToList();
-        var stored =
-            new Dictionary<
-                (string Accession, HoldingsCusipArchiveScanner.Position Position),
-                List<(Guid IssuerId, string ListedTicker, DateOnly ReportDate, long Shares)>
-            >();
+        var stored = new Dictionary<string, List<StoredPosition>>(StringComparer.Ordinal);
         foreach (var filings in named.Chunk(StoredLookupFilings))
         {
             var accessions = filings.Select(filing => filing.AccessionNumber).ToList();
@@ -204,41 +201,60 @@ public class HoldingsCusipRescanService(
                     row.ReportDate,
                     row.Shares,
                 })
-                .Distinct()
                 .ToListAsync(cancellationToken);
             foreach (var row in rows)
             {
-                var key = (
-                    row.AccessionNumber,
-                    new HoldingsCusipArchiveScanner.Position(
-                        row.Cusip,
-                        row.ShareType,
-                        row.OptionType
+                if (!stored.TryGetValue(row.AccessionNumber, out var positions))
+                    stored[row.AccessionNumber] = positions = [];
+                positions.Add(
+                    new StoredPosition(
+                        new HoldingsCusipArchiveScanner.Position(
+                            row.Cusip,
+                            row.ShareType,
+                            row.OptionType
+                        ),
+                        row.EquityIssuerId,
+                        row.ListedTicker,
+                        row.ReportDate,
+                        row.Shares
                     )
                 );
-                if (!stored.TryGetValue(key, out var targets))
-                    stored[key] = targets = [];
-                targets.Add((row.EquityIssuerId, row.ListedTicker, row.ReportDate, row.Shares));
             }
         }
         return named
             .Where(filing =>
                 !filing.PositionsRead
-                || !filing.Positions.All(position =>
-                    owners.TryGetValue(position.Cusip, out var owner)
-                    && stored.TryGetValue((filing.AccessionNumber, position), out var targets)
-                    && targets.All(target =>
-                        target.IssuerId == owner.CommonStockId
-                        && string.Equals(
-                            target.ListedTicker,
-                            owner.ListedTicker,
-                            StringComparison.Ordinal
-                        )
-                        && target.ReportDate == filing.ReportDate
-                        && target.Shares != 0
-                    )
+                || !stored.TryGetValue(filing.AccessionNumber, out var positions)
+                || positions.Count != filing.Positions.Count
+                || !positions.All(row =>
+                    filing.Positions.TryGetValue(row.Position, out var quantity)
+                    && row.Shares == quantity
+                    && row.ReportDate == filing.ReportDate
+                    && owners.TryGetValue(row.Position.Cusip, out var owner)
+                    && row.IssuerId == owner.CommonStockId
+                    && string.Equals(row.ListedTicker, owner.ListedTicker, StringComparison.Ordinal)
                 )
+                // One spelling per position: the importer keeps the first of two for the merged
+                // row, and a replay looks the other up among every filing of the filer.
+                || filing
+                    .Positions.Keys.Select(position =>
+                        (
+                            Cusip: position.Cusip.ToUpperInvariant(),
+                            position.ShareType,
+                            position.OptionType
+                        )
+                    )
+                    .Distinct()
+                    .Count() != filing.Positions.Count
             )
             .ToList();
     }
+
+    private sealed record StoredPosition(
+        HoldingsCusipArchiveScanner.Position Position,
+        Guid IssuerId,
+        string ListedTicker,
+        DateOnly ReportDate,
+        long Shares
+    );
 }

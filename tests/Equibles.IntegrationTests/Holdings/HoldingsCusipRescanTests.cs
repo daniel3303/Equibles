@@ -353,6 +353,57 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         (await verify.Set<HoldingsImportFailure>().CountAsync()).Should().Be(2);
     }
 
+    // A filer splits one position across rows (one per other manager) and the importer stores
+    // their sum. A zero row may be recovered from the listing's price, and a total that differs
+    // from the filed one was repaired at import or is missing a row.
+    [Theory]
+    [InlineData(60, 40, 1)]
+    [InlineData(100, 50, 2)]
+    [InlineData(100, 0, 2)]
+    public async Task FilingWhoseRowsDoNotSumToTheStoredQuantity_IsQueued(
+        long first,
+        long second,
+        int queued
+    )
+    {
+        await SeedIssuerRequest(Stored("later", "30303M102"));
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
+                        + "original\t30303M102\tSH\t\t100\n"
+                        + $"later\t30303M102\tSH\t\t{first}\nlater\t30303M102\tSH\t\t{second}\n"
+                )
+            );
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().CountAsync()).Should().Be(queued);
+    }
+
+    // A replay deletes the accession's rows under another quarter, whatever spelling they carry.
+    [Fact]
+    public async Task FilingAlsoStoringTheCusipUnderAnotherSpellingAndQuarter_IsQueued()
+    {
+        await SeedIssuerRequest(
+            Stored("later", "30303m102"),
+            alsoStored: Stored("later", "30303M102", reportDate: new DateOnly(2022, 9, 30))
+        );
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar.DownloadStream(Arg.Any<string>()).Returns(_ => Source("30303m102"));
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().CountAsync()).Should().Be(2);
+    }
+
     // Without the option column the archive does not say whether the stored shares are the
     // filing's whole position in the CUSIP.
     [Fact]
@@ -402,8 +453,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n"
-                        + "later\t30303M102\tSH\t\nlater\t30303M201\tSH\t\nunrelated\t30303M201\tSH\t\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
+                        + "later\t30303M102\tSH\t\t100\nlater\t30303M201\tSH\t\t100\nunrelated\t30303M201\tSH\t\t100\n"
                 )
             );
 
@@ -458,7 +509,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\nlater\tRETIRED01\tSH\t\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\nlater\tRETIRED01\tSH\t\t100\n"
                 )
             );
 
@@ -488,8 +539,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n"
-                        + "later\t30303M102\tSH\t\nlater\t30303M102\tSH\tPut\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
+                        + "later\t30303M102\tSH\t\t100\nlater\t30303M102\tSH\tPut\t100\n"
                 )
             );
 
@@ -513,7 +564,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\nlater\t30303M102\tSH\t\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\nlater\t30303M102\tSH\t\t100\n"
                 )
             );
 
@@ -550,7 +601,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Returns(_ =>
                 Source(
                     "30303M102",
-                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\nlater\t30303M201\tSH\t\n"
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\nlater\t30303M201\tSH\t\t100\n"
                 )
             );
 
@@ -665,8 +716,8 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             using (var writer = new StreamWriter(archive.CreateEntry("INFOTABLE.tsv").Open()))
                 writer.Write(
                     info
-                        ?? "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n"
-                            + $"original\t{cusip}\tSH\t\nlater\t{cusip}\tSH\t\nunrelated\tOTHER\tSH\t\n"
+                        ?? "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\n"
+                            + $"original\t{cusip}\tSH\t\t100\nlater\t{cusip}\tSH\t\t100\nunrelated\tOTHER\tSH\t\t100\n"
                 );
             using (var writer = new StreamWriter(archive.CreateEntry("SUBMISSION.tsv").Open()))
                 writer.Write(
