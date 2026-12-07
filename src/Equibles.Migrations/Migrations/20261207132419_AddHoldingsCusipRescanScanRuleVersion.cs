@@ -16,14 +16,6 @@ namespace Equibles.Migrations.Migrations
                 type: "integer",
                 nullable: false,
                 defaultValue: 0);
-
-            // Requests closed before this release keep their completion. One an older release still
-            // running closes after this point stays at 0, and the scan takes it up again.
-            migrationBuilder.Sql(
-                """
-                UPDATE "HoldingsCusipRescan" SET "ScanRuleVersion" = 1 WHERE "CompletedAt" IS NOT NULL;
-                """
-            );
         }
 
         /// <inheritdoc />
