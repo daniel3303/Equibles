@@ -377,19 +377,13 @@ public class HoldingsImportService
         if (submissionEntry == null)
             return null;
 
-        var submissions = new Dictionary<string, SubmissionRow>(StringComparer.OrdinalIgnoreCase);
         var offQuarter = new List<string>();
-        await foreach (var row in context.TsvParser.ParseEntry(submissionEntry))
-        {
-            if (TryParseSubmissionRow(row, context.MinReportDate, out var submission))
-                submissions[submission.AccessionNumber] = submission;
-            else if (
-                IsForm13FOutsideQuarterEnd(row)
-                && TryParseDateOnly(GetValue(row, "PERIODOFREPORT"), out var period)
-                && period >= context.MinReportDate
-            )
-                offQuarter.Add(GetValue(row, AccessionNumberColumn));
-        }
+        var submissions = await ReadSubmissions(
+            context.TsvParser,
+            submissionEntry,
+            context.MinReportDate,
+            offQuarter
+        );
         if (offQuarter.Count > 0)
             _logger.LogWarning(
                 "Refused {Count} 13F submission(s) whose period of report is not a calendar quarter end, e.g. {Accession}",
@@ -406,6 +400,29 @@ public class HoldingsImportService
         _logger.LogInformation("Found {Count} submissions", submissions.Count);
         context.Submissions = submissions;
         return true;
+    }
+
+    // The submissions an import keeps, by accession: the last accepted row stands for its accession.
+    private static async Task<Dictionary<string, SubmissionRow>> ReadSubmissions(
+        TsvParser parser,
+        ZipArchiveEntry entry,
+        DateOnly minReportDate,
+        List<string> offQuarter
+    )
+    {
+        var submissions = new Dictionary<string, SubmissionRow>(StringComparer.OrdinalIgnoreCase);
+        await foreach (var row in parser.ParseEntry(entry))
+        {
+            if (TryParseSubmissionRow(row, minReportDate, out var submission))
+                submissions[submission.AccessionNumber] = submission;
+            else if (
+                IsForm13FOutsideQuarterEnd(row)
+                && TryParseDateOnly(GetValue(row, "PERIODOFREPORT"), out var period)
+                && period >= minReportDate
+            )
+                offQuarter.Add(GetValue(row, AccessionNumberColumn));
+        }
+        return submissions;
     }
 
     // Whether the import keeps this row as its accession's submission; the CUSIP rescan selects the
@@ -461,18 +478,16 @@ public class HoldingsImportService
         && TryParseDateOnly(GetValue(row, "PERIODOFREPORT"), out var period)
         && !HoldingsCorpusCoverage.IsCalendarQuarterEnd(period);
 
-    internal static void DeduplicateSubmissions(ImportContext context)
-    {
-        var superseded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var byCikAndPeriod = context
+    // A filer's submissions for one period of report, oldest first, where it filed more than one.
+    private static IEnumerable<List<SubmissionRow>> SubmissionsByFilerAndPeriod(
+        ImportContext context
+    ) =>
+        context
             .Submissions.Values.Where(s =>
                 !string.IsNullOrWhiteSpace(s.Cik) && !string.IsNullOrWhiteSpace(s.PeriodOfReport)
             )
             .GroupBy(s => $"{s.Cik}|{s.PeriodOfReport}")
-            .Where(g => g.Count() > 1);
-
-        foreach (var group in byCikAndPeriod)
-        {
+            .Where(g => g.Count() > 1)
             // FilingDate must be compared as a parsed date, not as a string: the
             // bulk datasets carry SEC `dd-MMM-yyyy` values ("14-FEB-2025"), so an
             // ordinal string sort compares the day-of-month first and orders
@@ -482,15 +497,22 @@ public class HoldingsImportService
             // can still tie on the parsed date; break those ties by accession
             // number — SEC assigns these monotonically per filer agent, so the
             // lexicographically greatest accession is the later submission.
-            var ordered = group
-                .OrderBy(s =>
-                    TryParseDateOnly(s.FilingDate, out var filingDate)
-                        ? filingDate
-                        : DateOnly.MinValue
-                )
-                .ThenBy(s => s.AccessionNumber, StringComparer.Ordinal)
-                .ToList();
+            .Select(group =>
+                group
+                    .OrderBy(s =>
+                        TryParseDateOnly(s.FilingDate, out var filingDate)
+                            ? filingDate
+                            : DateOnly.MinValue
+                    )
+                    .ThenBy(s => s.AccessionNumber, StringComparer.Ordinal)
+                    .ToList()
+            );
 
+    internal static void DeduplicateSubmissions(ImportContext context)
+    {
+        var superseded = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var ordered in SubmissionsByFilerAndPeriod(context))
+        {
             // A submission is superseded only by a later filing that REPLACES the
             // whole book: the newest original or RESTATEMENT amendment is the base,
             // and everything before it is dropped. A "NEW HOLDINGS" amendment only
@@ -518,6 +540,73 @@ public class HoldingsImportService
             context.Submissions.Remove(accession);
         }
     }
+
+    // The 13F filings of this archive that the import drops because a RESTATEMENT is the base of
+    // their filer's book for the period: the newest filing that is not an addition, as
+    // DeduplicateSubmissions picks it. The restatement alone speaks for that quarter, and a replay
+    // of a dropped filing ends on its delete of the whole quarter, or leaves behind rows the import
+    // never stores where the restatement resolves to nothing. The CUSIP rescan leaves them out.
+    // A later original as the base deletes nothing on a replay and an untyped cover page proves
+    // nothing, so neither counts; nor does an archive whose cover pages are missing or unreadable.
+    internal static async Task<HashSet<string>> ReadRestatedSubmissions(
+        ZipArchive archive,
+        DateOnly minReportDate
+    )
+    {
+        var submissionEntry = FindEntry(archive, "SUBMISSION.tsv");
+        var coverPageEntry = FindEntry(archive, "COVERPAGE.tsv");
+        if (submissionEntry == null || coverPageEntry == null)
+            return [];
+        var parser = new TsvParser();
+        var context = new ImportContext
+        {
+            TsvParser = parser,
+            Archive = archive,
+            MinReportDate = minReportDate,
+        };
+        try
+        {
+            context.Submissions = await ReadSubmissions(parser, submissionEntry, minReportDate, []);
+            context.CoverPages = await ReadCoverPages(parser, coverPageEntry, context.Submissions);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException)
+        {
+            return [];
+        }
+        var restated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        // A filing whose date cannot be read sorts first here, wherever it really falls, and a
+        // replay orders it by the date EDGAR gives: its filer's quarter marks nothing.
+        foreach (
+            var ordered in SubmissionsByFilerAndPeriod(context)
+                .Where(book => book.All(s => TryParseDateOnly(s.FilingDate, out _)))
+        )
+        {
+            var baseIndex = ordered.FindLastIndex(s =>
+                !IsNewHoldingsAmendment(s.AccessionNumber, context)
+            );
+            if (baseIndex <= 0 || !IsForm13FRestatement(ordered[baseIndex], context))
+                continue;
+            foreach (
+                var s in ordered
+                    .Take(baseIndex)
+                    .Where(s => s.FormType.ToHoldingsFilingType() == FilingType.Form13F)
+            )
+            {
+                restated.Add(s.AccessionNumber);
+            }
+        }
+        return restated;
+    }
+
+    private static bool IsForm13FRestatement(SubmissionRow submission, ImportContext context) =>
+        submission.FormType.ToHoldingsFilingType() == FilingType.Form13F
+        && context.CoverPages.TryGetValue(submission.AccessionNumber, out var coverPage)
+        && string.Equals(coverPage.IsAmendment, "Y", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(
+            coverPage.AmendmentType,
+            "RESTATEMENT",
+            StringComparison.OrdinalIgnoreCase
+        );
 
     /// <summary>
     /// Parses SUMMARYPAGE.tsv — the filer's own declared totals (<c>tableEntryTotal</c> /
@@ -585,16 +674,30 @@ public class HoldingsImportService
         if (coverPageEntry == null)
             return false;
 
-        var coverPages = new Dictionary<string, CoverPageRow>(StringComparer.OrdinalIgnoreCase);
-        await foreach (var row in context.TsvParser.ParseEntry(coverPageEntry))
-        {
-            if (TryParseCoverPageRow(row, context.Submissions, out var coverPage))
-                coverPages[coverPage.AccessionNumber] = coverPage;
-        }
+        var coverPages = await ReadCoverPages(
+            context.TsvParser,
+            coverPageEntry,
+            context.Submissions
+        );
 
         _logger.LogInformation("Parsed {Count} cover pages", coverPages.Count);
         context.CoverPages = coverPages;
         return true;
+    }
+
+    private static async Task<Dictionary<string, CoverPageRow>> ReadCoverPages(
+        TsvParser parser,
+        ZipArchiveEntry entry,
+        Dictionary<string, SubmissionRow> submissions
+    )
+    {
+        var coverPages = new Dictionary<string, CoverPageRow>(StringComparer.OrdinalIgnoreCase);
+        await foreach (var row in parser.ParseEntry(entry))
+        {
+            if (TryParseCoverPageRow(row, submissions, out var coverPage))
+                coverPages[coverPage.AccessionNumber] = coverPage;
+        }
+        return coverPages;
     }
 
     private static bool TryParseCoverPageRow(
