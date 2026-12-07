@@ -677,7 +677,9 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
 
         (await Owners("SUBSP")).Should().Equal(parent.Id);
         (await Owners("PRNT")).Should().Equal(parent.Id);
-        reads.Should().BeGreaterThan(copies.Length, "a copy stamped earlier in the batch goes back");
+        reads
+            .Should()
+            .BeGreaterThan(copies.Length, "a copy stamped earlier in the batch goes back");
     }
 
     // A copy holds rows written under an earlier attribution, and every copy is due in one batch
@@ -823,7 +825,7 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
             var documents = workerContext
                 .Set<Document>()
                 .Include(document => document.XbrlContent)
-                .ThenInclude(file => file.FileContent)
+                    .ThenInclude(file => file.FileContent)
                 .Include(document => document.Issuer);
             var due = new List<Document>();
             if (batch == 0)
