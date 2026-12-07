@@ -25,6 +25,10 @@ public class HoldingsCusipRescanService(
     // 5.7 s on the production store, and an archive names several thousand.
     private const int StoredLookupFilings = 200;
 
+    // Bump when a scan reads more CUSIPs or more of an archive than before: an open request's
+    // cursor covers only what its rule read, so it restarts from the first archive.
+    internal const int ScanRuleVersion = 1;
+
     public async Task Scan(DateOnly minReportDate, CancellationToken cancellationToken)
     {
         // Snapshot this batch: new events never reset an in-flight archive cursor.
@@ -36,6 +40,16 @@ public class HoldingsCusipRescanService(
             .ToListAsync(cancellationToken);
         if (pending.Count == 0)
             return;
+        var outdated = pending.Where(row => row.ScanRuleVersion != ScanRuleVersion).ToList();
+        if (outdated.Count != 0)
+        {
+            foreach (var request in outdated)
+            {
+                request.ScannedThrough = null;
+                request.ScanRuleVersion = ScanRuleVersion;
+            }
+            await requests.SaveChanges();
+        }
         // An alias or a sibling listing is announced under its issuer's presentation CUSIP, so a
         // request does not name the CUSIP that became resolvable. Scan every CUSIP its issuer claims.
         var claimed = await LoadClaimedCusips(pending, cancellationToken);
@@ -269,6 +283,13 @@ public class HoldingsCusipRescanService(
                 // Two rows of one position (the accession under two holders) must not stand in for
                 // a position that is missing.
                 || positions.Select(row => row.Position).Distinct().Count() != positions.Count
+                // Nor two CUSIPs of one listing, which the importer stores as one merged row.
+                || positions
+                    .Select(row =>
+                        (row.IssuerId, row.ListedTicker, row.Position.ShareType, row.Position.OptionType)
+                    )
+                    .Distinct()
+                    .Count() != positions.Count
                 || !positions.All(row =>
                     filing.Positions.TryGetValue(row.Position, out var quantity)
                     && row.Shares == quantity

@@ -445,6 +445,67 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Be("later");
     }
 
+    // A primary CUSIP and its alias are one listing: the importer stores their legs as one summed
+    // row, so two rows each matching one leg (the accession under two holders) are not that row.
+    [Fact]
+    public async Task TwoCusipsOfOneListingStoredApart_AreQueued()
+    {
+        var stock = await SeedIssuerRequest(Stored("later", "30303M102"));
+        await using (var db = fixture.CreateDbContext())
+        {
+            var second = new InstitutionalHolder { Cik = "456", Name = "Second filer" };
+            db.Add(second);
+            db.Add(new EquityIssuerCusipAlias { EquityIssuerId = stock, Cusip = "30303M995" });
+            db.Add(Holding(stock, second.Id, "later", "30303M995", shares: 50));
+            await db.SaveChangesAsync();
+        }
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                        + "later\t30303M102\tSH\t\t100\t5000\nlater\t30303M995\tSH\t\t50\t2500\n"
+                )
+            );
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("later");
+    }
+
+    // A cursor written by a scan that read fewer CUSIPs says nothing about the ones this scan adds.
+    [Theory]
+    [InlineData(0, 2)]
+    [InlineData(HoldingsCusipRescanService.ScanRuleVersion, 0)]
+    public async Task CursorOfAnOlderScanRule_RestartsFromTheFirstArchive(int version, int queued)
+    {
+        await SeedIssuerRequest();
+        await using (var db = fixture.CreateDbContext())
+            await db.Set<HoldingsCusipRescan>()
+                .ExecuteUpdateAsync(setters =>
+                    setters
+                        .SetProperty(row => row.ScannedThrough, new DateOnly(2023, 3, 31))
+                        .SetProperty(row => row.ScanRuleVersion, version)
+                );
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar.DownloadStream(Arg.Any<string>()).Returns(_ => Source("30303M102"));
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().CountAsync()).Should().Be(queued);
+        (await verify.Set<HoldingsCusipRescan>().SingleAsync())
+            .ScanRuleVersion.Should()
+            .Be(HoldingsCusipRescanService.ScanRuleVersion);
+    }
+
     // The request's previous CUSIP now belongs to another issuer, whose second CUSIP at the same
     // listing merges into the same stored row on a replay: the scan has to see that leg too.
     [Fact]
