@@ -609,7 +609,9 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         );
 
         var reads = await ReadAsTheWorker(
-            parentFirst ? new[] { parentCopy, subsidiaryCopy } : new[] { subsidiaryCopy, parentCopy }
+            parentFirst
+                ? new[] { parentCopy, subsidiaryCopy }
+                : new[] { subsidiaryCopy, parentCopy }
         );
 
         reads.Should().Be(parentFirst ? 3 : 2);
