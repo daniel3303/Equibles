@@ -4792,6 +4792,17 @@ namespace Equibles.Migrations.Migrations
                         .HasFilter("\"ShareType\" = 0 AND NOT \"ValueUnavailable\" AND \"Shares\" > 1000000")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
+                    b.HasIndex(new[] { "EquityIssuerId", "ListedTicker", "FilingType", "ReportDate" }, "IX_InstitutionalHolding_ListingQuarter")
+                        .HasDatabaseName("IX_InstitutionalHolding_ListingQuarter")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    b.HasIndex(new[] { "EquityIssuerId", "ListedTicker" }, "IX_InstitutionalHolding_Schedule13DGByIssuer")
+                        .HasDatabaseName("IX_InstitutionalHolding_Schedule13DGByIssuer")
+                        .HasFilter("\"FilingType\" IN (1, 2)")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "EquityIssuerId", "ListedTicker" }, "IX_InstitutionalHolding_Schedule13DGByIssuer"), new[] { "InstitutionalHolderId", "FilingType", "ReportDate", "FilingDate", "AccessionNumber", "IsAmendment", "Shares", "PercentOfClass", "Id" });
+
                     b.HasIndex(new[] { "Id" }, "IX_InstitutionalHolding_UnmarkedZeroRepair")
                         .HasDatabaseName("IX_InstitutionalHolding_UnmarkedZeroRepair")
                         .HasFilter("\"Value\" = 0 AND NOT \"ValuePending\" AND NOT \"ValueUnavailable\" AND (\"FiledValue\" IS NULL OR \"FiledValue\" <= 0)")

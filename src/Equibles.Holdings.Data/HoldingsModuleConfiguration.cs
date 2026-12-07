@@ -11,6 +11,11 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
     // plan test that proves the planner reads it.
     public const string FilingActivityIndex = "IX_InstitutionalHolding_FilingActivity";
 
+    // One listed security's rows inside an issuer, and an issuer's Schedule 13D and 13G rows; named
+    // here for the migration that builds them and the plan tests that prove the planner reads them.
+    public const string ListingQuarterIndex = "IX_InstitutionalHolding_ListingQuarter";
+    public const string Schedule13DGByIssuerIndex = "IX_InstitutionalHolding_Schedule13DGByIssuer";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
         builder
@@ -127,6 +132,50 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
                 h.FilingType,
                 h.ListedTicker,
             })
+            .IsCreatedConcurrently();
+
+        // One listed security's rows inside an issuer (ListedTicker = @ticker), by filing type and
+        // quarter. A fund trust files hundreds of series under one issuer, and the issuer-keyed
+        // indexes above order them by quarter only: finding one series' newest 13F quarter walked
+        // every series' rows, the whole trust when the series held none, and outlived the command
+        // timeout. Key columns only, so the btree stores each listing and quarter once.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(
+                h => new
+                {
+                    h.EquityIssuerId,
+                    h.ListedTicker,
+                    h.FilingType,
+                    h.ReportDate,
+                },
+                ListingQuarterIndex
+            )
+            .HasDatabaseName(ListingQuarterIndex)
+            .IsCreatedConcurrently();
+
+        // An issuer's Schedule 13D and 13G rows, which are a few in every thousand holdings and
+        // otherwise read through the filing-type index: every such row of every issuer, a heap
+        // visit each. It carries what the beneficial-ownership read selects, so that read stays
+        // inside the index, and its filter is that read's own filing-type clause, which the
+        // planner must match to use it.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(h => new { h.EquityIssuerId, h.ListedTicker }, Schedule13DGByIssuerIndex)
+            .HasDatabaseName(Schedule13DGByIssuerIndex)
+            .IncludeProperties(h => new
+            {
+                h.InstitutionalHolderId,
+                h.FilingType,
+                h.ReportDate,
+                h.FilingDate,
+                h.AccessionNumber,
+                h.IsAmendment,
+                h.Shares,
+                h.PercentOfClass,
+                h.Id,
+            })
+            .HasFilter("\"FilingType\" IN (1, 2)")
             .IsCreatedConcurrently();
 
         // Covering index for the per-holder portfolio rollups on the holder page
