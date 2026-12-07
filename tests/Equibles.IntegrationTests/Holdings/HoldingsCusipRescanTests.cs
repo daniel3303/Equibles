@@ -417,34 +417,130 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Be("later");
     }
 
-    private sealed record StoredPosition(string Accession, string Cusip);
+    // A stored put under the CUSIP says nothing about its shares: the importer may have merged
+    // them into another CUSIP's row before the two resolved apart.
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 0)]
+    public async Task EachPositionOfTheCusip_NeedsItsOwnStoredRow(bool sharesStored, int queued)
+    {
+        await SeedIssuerRequest(
+            Stored("later", "30303M102", OptionType.Put),
+            alsoStored: sharesStored ? Stored("later", "30303M102") : null
+        );
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ =>
+                Source(
+                    "30303M102",
+                    "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n"
+                        + "later\t30303M102\tSH\t\nlater\t30303M102\tSH\tPut\n"
+                )
+            );
 
-    private static StoredPosition Stored(string accession, string cusip) => new(accession, cusip);
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().CountAsync()).Should().Be(queued);
+    }
+
+    // A replay moves a row the earlier parser stored under another quarter into the filing's own.
+    [Fact]
+    public async Task FilingStoringTheCusipUnderAnotherQuarter_IsQueued()
+    {
+        await SeedIssuerRequest(
+            Stored("later", "30303M102", reportDate: new DateOnly(2022, 9, 30))
+        );
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ => Source("30303M102", "ACCESSION_NUMBER\tCUSIP\nlater\t30303M102\n"));
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("later");
+    }
+
+    // The CUSIP moved to a sibling listing of the same issuer; the stored row still reads as the
+    // presentation listing, and a replay may store the position at the sibling.
+    [Fact]
+    public async Task FilingStoringTheCusipAtAnotherListingOfItsIssuer_IsQueued()
+    {
+        var stock = await SeedIssuerRequest(Stored("later", "30303M201"));
+        await using (var db = fixture.CreateDbContext())
+        {
+            db.Add(
+                new EquityListingCusipEvidence
+                {
+                    EquityIssuerId = stock,
+                    ListedTicker = "SIBL",
+                    Cusip = "30303M201",
+                }
+            );
+            await db.SaveChangesAsync();
+        }
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .DownloadStream(Arg.Any<string>())
+            .Returns(_ => Source("30303M102", "ACCESSION_NUMBER\tCUSIP\nlater\t30303M201\n"));
+
+        await using (var db = fixture.CreateDbContext())
+            await Service(db, edgar).Scan(Floor, CancellationToken.None);
+
+        await using var verify = fixture.CreateDbContext();
+        (await verify.Set<HoldingsImportFailure>().SingleAsync())
+            .AccessionNumber.Should()
+            .Be("later");
+    }
+
+    private sealed record StoredPosition(
+        string Accession,
+        string Cusip,
+        OptionType? Option,
+        DateOnly? ReportDate
+    );
+
+    private static StoredPosition Stored(
+        string accession,
+        string cusip,
+        OptionType? option = null,
+        DateOnly? reportDate = null
+    ) => new(accession, cusip, option, reportDate);
 
     private static InstitutionalHolding Holding(
         Guid issuerId,
         Guid holderId,
         string accession,
-        string cusip
+        string cusip,
+        OptionType? option = null,
+        DateOnly? reportDate = null
     ) =>
         new()
         {
             EquityIssuerId = issuerId,
             InstitutionalHolderId = holderId,
-            ReportDate = new DateOnly(2022, 12, 31),
+            ReportDate = reportDate ?? new DateOnly(2022, 12, 31),
             FilingDate = new DateOnly(2023, 2, 15),
             FilingType = FilingType.Form13F,
             Shares = 100,
             Value = 1000,
             AccessionNumber = accession,
             ShareType = ShareType.Shares,
+            OptionType = option,
             Cusip = cusip,
         };
 
     // One archive, and a request for an issuer whose presentation security holds 30303M102.
     private async Task<Guid> SeedIssuerRequest(
         StoredPosition stored = null,
-        string previousCusip = null
+        string previousCusip = null,
+        StoredPosition alsoStored = null
     )
     {
         await using var db = fixture.CreateDbContext();
@@ -472,7 +568,17 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         {
             var holder = new InstitutionalHolder { Cik = "123", Name = "Filer" };
             db.Add(holder);
-            db.Add(Holding(stock.Id, holder.Id, stored.Accession, stored.Cusip));
+            foreach (var row in new[] { stored, alsoStored }.Where(row => row != null))
+                db.Add(
+                    Holding(
+                        stock.Id,
+                        holder.Id,
+                        row.Accession,
+                        row.Cusip,
+                        row.Option,
+                        row.ReportDate
+                    )
+                );
         }
         await db.SaveChangesAsync();
         return stock.Id;

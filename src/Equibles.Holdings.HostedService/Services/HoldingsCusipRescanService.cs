@@ -157,10 +157,12 @@ public class HoldingsCusipRescanService(
             .ToDictionary(group => group.Key, group => group.Distinct().ToList());
     }
 
-    // A replay changes nothing for a filing that stores every scanned CUSIP it names under the
-    // issuer the CUSIP resolves to now, and each queued filing re-applies its filer's later ones.
-    // A replay keeps a stored row's listed ticker, so the ticker is no part of the proof. A CUSIP
-    // nobody claims now, or one the filing stores under no row of its own, proves nothing.
+    // A queued filing re-applies its filer's later ones, so a filing a replay cannot change is left
+    // out. The proof is per position the importer stores apart: each scanned CUSIP the filing
+    // names, as shares or principal and outright or as an option, has rows of that accession under
+    // that CUSIP, all in the filing's quarter and at the issuer and listing the CUSIP resolves to
+    // now. Anything short of it is queued: a CUSIP nobody claims now, or a position merged into
+    // another CUSIP's row, which a row of its own under that CUSIP rules out.
     private async Task<IReadOnlyList<HoldingsCusipArchiveScanner.Filing>> WithoutSettledFilings(
         IReadOnlyList<HoldingsCusipArchiveScanner.Filing> named,
         HashSet<string> cusips,
@@ -179,7 +181,11 @@ public class HoldingsCusipRescanService(
             contested: []
         );
         var scanned = cusips.Select(cusip => cusip.ToUpperInvariant()).Distinct().ToList();
-        var storedOwners = new Dictionary<(string Accession, string Cusip), HashSet<Guid>>();
+        var stored =
+            new Dictionary<
+                (string Accession, HoldingsCusipArchiveScanner.Position Position),
+                List<(Guid IssuerId, string ListedTicker, DateOnly ReportDate)>
+            >();
         foreach (var filings in named.Chunk(StoredLookupFilings))
         {
             var accessions = filings.Select(filing => filing.AccessionNumber).ToList();
@@ -189,25 +195,43 @@ public class HoldingsCusipRescanService(
                 {
                     row.AccessionNumber,
                     Cusip = row.Cusip.ToUpper(),
+                    row.ShareType,
+                    row.OptionType,
                     row.EquityIssuerId,
+                    row.ListedTicker,
+                    row.ReportDate,
                 })
                 .Distinct()
                 .ToListAsync(cancellationToken);
             foreach (var row in rows)
             {
-                var key = (row.AccessionNumber, row.Cusip);
-                if (!storedOwners.TryGetValue(key, out var stored))
-                    storedOwners[key] = stored = [];
-                stored.Add(row.EquityIssuerId);
+                var key = (
+                    row.AccessionNumber,
+                    new HoldingsCusipArchiveScanner.Position(
+                        row.Cusip,
+                        row.ShareType,
+                        row.OptionType
+                    )
+                );
+                if (!stored.TryGetValue(key, out var targets))
+                    stored[key] = targets = [];
+                targets.Add((row.EquityIssuerId, row.ListedTicker, row.ReportDate));
             }
         }
         return named
             .Where(filing =>
-                !filing.Cusips.All(cusip =>
-                    owners.TryGetValue(cusip, out var owner)
-                    && storedOwners.TryGetValue((filing.AccessionNumber, cusip), out var stored)
-                    && stored.Count == 1
-                    && stored.Contains(owner.CommonStockId)
+                !filing.Positions.All(position =>
+                    owners.TryGetValue(position.Cusip, out var owner)
+                    && stored.TryGetValue((filing.AccessionNumber, position), out var targets)
+                    && targets.All(target =>
+                        target.IssuerId == owner.CommonStockId
+                        && string.Equals(
+                            target.ListedTicker,
+                            owner.ListedTicker,
+                            StringComparison.Ordinal
+                        )
+                        && target.ReportDate == filing.ReportDate
+                    )
                 )
             )
             .ToList();

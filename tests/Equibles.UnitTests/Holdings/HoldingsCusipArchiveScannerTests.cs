@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 
 namespace Equibles.UnitTests.Holdings;
@@ -37,22 +38,24 @@ public class HoldingsCusipArchiveScannerTests
                     "0001000001-21-000010",
                     "1000001",
                     new DateOnly(2021, 8, 12),
-                    ["320866106"]
+                    new DateOnly(2021, 6, 30),
+                    [new("320866106", ShareType.Shares, null)]
                 ),
             ]);
     }
 
-    // A filer may spell a CUSIP's letters in lower case; the stored-position check compares
-    // the names the scan reports, so they come back in one spelling.
+    // The importer stores a CUSIP's shares, principal and options as separate positions, and a
+    // filer may spell the CUSIP's letters in lower case: the stored-position proof needs each.
     [Fact]
-    public async Task FindAffectedFilings_ReportsEachScannedCusipTheFilingNames_Uppercase()
+    public async Task FindAffectedFilings_ReportsEachStoredPositionOfAScannedCusip_Once()
     {
         using var archive = Archive(
-            "ACCESSION_NUMBER\tCUSIP\n"
-                + "0001000001-21-000010\t30303m102\n"
-                + "0001000001-21-000010\t30303M102\n"
-                + "0001000001-21-000010\t37954Y673\n"
-                + "0001000001-21-000010\t999999999\n",
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\n"
+                + "0001000001-21-000010\t30303m102\tSH\t\n"
+                + "0001000001-21-000010\t30303M102\tSH\t\n"
+                + "0001000001-21-000010\t30303M102\tSH\tPut\n"
+                + "0001000001-21-000010\t37954Y673\tPRN\t\n"
+                + "0001000001-21-000010\t999999999\tSH\t\n",
             "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
                 + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
         );
@@ -64,7 +67,36 @@ public class HoldingsCusipArchiveScannerTests
             CancellationToken.None
         );
 
-        affected.Single().Cusips.Should().Equal("30303M102", "37954Y673");
+        affected
+            .Single()
+            .Positions.Should()
+            .BeEquivalentTo<HoldingsCusipArchiveScanner.Position>([
+                new("30303M102", ShareType.Shares, null),
+                new("30303M102", ShareType.Shares, OptionType.Put),
+                new("37954Y673", ShareType.Principal, null),
+            ]);
+    }
+
+    // Without a form type the scan cannot tell a report from a notice, and skipping the row
+    // would let the archive count as scanned.
+    [Fact]
+    public async Task FindAffectedFilings_MatchedSubmissionWithoutAFormType_RefusesTheArchive()
+    {
+        using var archive = Archive(
+            "ACCESSION_NUMBER\tCUSIP\n0001000001-21-000010\t320866106\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t\n"
+        );
+
+        var scan = () =>
+            HoldingsCusipArchiveScanner.FindAffectedFilings(
+                archive,
+                ["320866106"],
+                Floor,
+                CancellationToken.None
+            );
+
+        await scan.Should().ThrowAsync<InvalidDataException>();
     }
 
     // A notice states no report period the importer reads, so its blank dates must not be

@@ -8,12 +8,20 @@ namespace Equibles.Holdings.HostedService.Services;
 
 internal static class HoldingsCusipArchiveScanner
 {
-    // Cusips: the scanned CUSIPs the filing's info table names, uppercase.
+    // One position grain the importer stores apart: a scanned CUSIP (uppercase) as shares or
+    // principal, outright or as an option.
+    internal readonly record struct Position(
+        string Cusip,
+        ShareType ShareType,
+        OptionType? OptionType
+    );
+
     internal sealed record Filing(
         string AccessionNumber,
         string Cik,
         DateOnly FilingDate,
-        IReadOnlyCollection<string> Cusips
+        DateOnly ReportDate,
+        IReadOnlyCollection<Position> Positions
     );
 
     // Every affected filing, not only each filer's earliest: recovery skips a stored tail that an
@@ -27,13 +35,15 @@ internal static class HoldingsCusipArchiveScanner
     {
         // Read the original source, before amendment deduplication and CUSIP mapping:
         // an unresolved position has no stored holding from which to discover its filer.
-        var accessions = new Dictionary<string, SortedSet<string>>(StringComparer.Ordinal);
+        var accessions = new Dictionary<string, HashSet<Position>>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
                 archive,
                 "INFOTABLE.tsv",
                 ["ACCESSION_NUMBER", "CUSIP"],
-                cancellationToken
+                cancellationToken,
+                // Read as the importer reads them: an archive without the column stores shares.
+                optional: ["SSHPRNAMTTYPE", "PUTCALL"]
             )
         )
         {
@@ -44,9 +54,15 @@ internal static class HoldingsCusipArchiveScanner
                 if (string.IsNullOrWhiteSpace(accession))
                     throw new InvalidDataException("A matching CUSIP has no accession number.");
                 if (!accessions.TryGetValue(accession, out var named))
-                    accessions[accession] = named = new SortedSet<string>(StringComparer.Ordinal);
+                    accessions[accession] = named = [];
                 // Filers spell a CUSIP's letters in either case.
-                named.Add(cusip.ToUpperInvariant());
+                named.Add(
+                    new Position(
+                        cusip.ToUpperInvariant(),
+                        ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
+                        ParseOptionType(GetValue(row, "PUTCALL"))
+                    )
+                );
             }
         }
         var found = new List<Filing>();
@@ -62,9 +78,12 @@ internal static class HoldingsCusipArchiveScanner
             var accession = GetValue(row, "ACCESSION_NUMBER");
             if (!accessions.Remove(accession, out var named))
                 continue;
+            var form = GetValue(row, "SUBMISSIONTYPE");
+            if (string.IsNullOrWhiteSpace(form))
+                throw new InvalidDataException($"Matched submission {accession} has no form type.");
             // The importer stores positions only from a form its filing-type map reads as a 13F
             // report. A notice (13F-NT) can carry info-table rows, and recovery has none to replay.
-            if (GetValue(row, "SUBMISSIONTYPE").ToHoldingsFilingType() != FilingType.Form13F)
+            if (form.ToHoldingsFilingType() != FilingType.Form13F)
                 continue;
             var cik = NormalizeCik(GetValue(row, "CIK"));
             if (
@@ -75,7 +94,7 @@ internal static class HoldingsCusipArchiveScanner
                 throw new InvalidDataException($"Incomplete matched submission {accession}.");
             if (report < minReportDate)
                 continue;
-            found.Add(new Filing(accession, cik, filed, named));
+            found.Add(new Filing(accession, cik, filed, report, named));
         }
         if (accessions.Count != 0)
             throw new InvalidDataException("Matched accessions are missing from SUBMISSION.tsv.");
@@ -89,7 +108,8 @@ internal static class HoldingsCusipArchiveScanner
         ZipArchive archive,
         string name,
         string[] required,
-        [EnumeratorCancellation] CancellationToken cancellationToken
+        [EnumeratorCancellation] CancellationToken cancellationToken,
+        string[] optional = null
     )
     {
         var entry = FindEntry(archive, name) ?? throw new InvalidDataException($"Missing {name}.");
@@ -114,6 +134,18 @@ internal static class HoldingsCusipArchiveScanner
             })
             .ToArray();
         var lastRequiredIndex = selected.Max(column => column.Index);
+        var extras = (optional ?? [])
+            .Select(column =>
+                (
+                    Name: column,
+                    Index: Array.FindIndex(
+                        columns,
+                        candidate => candidate.Equals(column, StringComparison.OrdinalIgnoreCase)
+                    )
+                )
+            )
+            .Where(column => column.Index >= 0)
+            .ToArray();
         while (await reader.ReadLineAsync(cancellationToken) is { } line)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -129,6 +161,9 @@ internal static class HoldingsCusipArchiveScanner
                 column => values[column.Index].Trim(),
                 StringComparer.OrdinalIgnoreCase
             );
+            foreach (var column in extras)
+                row[column.Name] =
+                    column.Index < values.Length ? values[column.Index].Trim() : null;
             yield return row;
         }
     }
