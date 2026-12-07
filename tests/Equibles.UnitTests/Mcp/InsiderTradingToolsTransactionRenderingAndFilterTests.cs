@@ -193,10 +193,54 @@ public class InsiderTradingToolsTransactionRenderingAndFilterTests
         output
             .Should()
             .Contain(
-                $"| {row.Date:yyyy-MM-dd} | {row.Filed:yyyy-MM-dd} | {row.Insider} | {row.Role} | {row.Type} | {row.SharesText} | {row.PriceText} | {row.ValueText} | {row.OwnedAfterText} | {row.Security} | {row.Ownership} | {row.Plan} |"
+                $"| {row.Date:yyyy-MM-dd} | {row.Filed:yyyy-MM-dd} | {row.Insider} | {row.Role} | {row.Type} | {row.SharesText} | {row.PriceText} | {row.ValueText} | {row.OwnedAfterText} | {row.Security} | {row.Ownership} | - | {row.Plan} |"
             );
         row.Should()
             .Match<InsiderTransactionRow>(r => r.OpenMarket && r.IsPurchase && r.Value == 100_000m);
+    }
+
+    [Fact]
+    public async Task GetInsiderTransactions_FilingOfSeveralVehicles_RecordsEachRowsHoldingFromTheWholeFiling()
+    {
+        // Two funds buy under one stated vehicle, each citing its own footnotes, and only one buys on
+        // the later day. The page holds that day alone, so only the filing's other rows show that the
+        // vehicle holds two balances.
+        await using var db = NewDb();
+        EquityIssuer stock = NewStock();
+        var owner = NewOwner();
+        db.AddRange(stock, owner);
+        (int Order, int Day, long Shares, long After, string[] Footnotes)[] lines =
+        [
+            (0, 4, 8_742, 1_678_469, ["F1", "F2", "F3"]),
+            (1, 4, 151_916, 20_343_130, ["F2", "F3", "F4"]),
+            (2, 5, 4_703, 1_683_172, ["F1", "F2", "F3"]),
+        ];
+        foreach (var line in lines)
+        {
+            var filed = NewTransaction(
+                stock,
+                owner,
+                TransactionCode.Purchase,
+                AcquiredDisposed.Acquired,
+                "acc-1",
+                transactionDate: new DateOnly(2026, 11, line.Day),
+                shares: line.Shares,
+                sharesOwnedAfter: line.After
+            );
+            filed.TransactionOrder = line.Order;
+            filed.OwnershipNature = OwnershipNature.Indirect;
+            filed.NatureOfOwnership = "See Footnotes";
+            filed.OwnershipNatureFootnoteIds = [.. line.Footnotes];
+            db.Add(filed);
+        }
+        await db.SaveChangesAsync();
+
+        using var scope = McpResultCapture.Begin();
+        var output = await Sut(db).GetInsiderTransactions("AAPL", maxResults: 1);
+
+        var row = scope.Get<InsiderTransactionsCapture>().Rows.Should().ContainSingle().Subject;
+        (row.OwnedAfter, row.Holding).Should().Be((1_683_172m, "See Footnotes (F1, F2, F3)"));
+        output.Should().Contain("| Indirect | See Footnotes (F1, F2, F3) | - |");
     }
 
     [Fact]
