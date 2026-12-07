@@ -134,8 +134,7 @@ public static class InsiderRepeatedReports
         );
 
     // "37.13" and "37.130" are one price; dividing by this one drops the trailing zeros.
-    private static decimal Normalize(decimal value) =>
-        value / 1.0000000000000000000000000000m;
+    private static decimal Normalize(decimal value) => value / 1.0000000000000000000000000000m;
 
     private sealed class Filing
     {
@@ -147,7 +146,9 @@ public static class InsiderRepeatedReports
             Section = string.Join(
                 '\u001d',
                 rows.Select(row =>
-                        TradeKey(row) + '\u001e' + string.Join('\u001e', row.Notes ?? [])
+                        TradeKey(row)
+                        + '\u001e'
+                        + string.Join('\u001e', (row.Notes ?? []).Select(CollapseSpace))
                     )
                     .OrderBy(key => key, StringComparer.Ordinal)
             );
@@ -159,5 +160,12 @@ public static class InsiderRepeatedReports
 
         // Every trade row with its footnote texts, order-free: equal sections are one report.
         public string Section { get; }
+
+        // The accessions of one split report can wrap a footnote's lines differently.
+        private static string CollapseSpace(string note) =>
+            string.Join(
+                ' ',
+                (note ?? string.Empty).Split((char[])null, StringSplitOptions.RemoveEmptyEntries)
+            );
     }
 }

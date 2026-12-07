@@ -92,6 +92,31 @@ public class InsiderRepeatedReportsTests
     }
 
     [Fact]
+    public void Mark_JointReportSplitWithRewrappedFootnotes_MarksTheLaterAccessionWhole()
+    {
+        // 0001104659-26-131715 and -131716, both filed 2026-11-24 under one lead owner: the same
+        // trades and footnotes, with the footnote lines wrapped differently in the second.
+        var first = Parse(
+            "joint-split-wrapped-0001104659-26-131715.xml",
+            "0001104659-26-131715",
+            new DateOnly(2026, 11, 24)
+        );
+        var second = Parse(
+            "joint-split-wrapped-0001104659-26-131716.xml",
+            "0001104659-26-131716",
+            new DateOnly(2026, 11, 24)
+        );
+
+        InsiderRepeatedReports.Mark(first.Concat(second));
+
+        Trades(second)
+            .Should()
+            .NotBeEmpty()
+            .And.AllSatisfy(row => row.RepeatOfAccessionNumber.Should().Be("0001104659-26-131715"));
+        first.Should().AllSatisfy(row => row.RepeatOfAccessionNumber.Should().BeNull());
+    }
+
+    [Fact]
     public void Mark_FormSubmittedTwice_KeepsTheFirstAccession()
     {
         // 0001976408-26-000849 and -000850: the same Form 4 submitted twice minutes apart.
