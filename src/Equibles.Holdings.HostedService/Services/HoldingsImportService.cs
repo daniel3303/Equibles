@@ -573,7 +573,12 @@ public class HoldingsImportService
             return [];
         }
         var restated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var ordered in SubmissionsByFilerAndPeriod(context))
+        // A filing whose date cannot be read sorts first here, wherever it really falls, and a
+        // replay orders it by the date EDGAR gives: its filer's quarter marks nothing.
+        foreach (
+            var ordered in SubmissionsByFilerAndPeriod(context)
+                .Where(book => book.All(s => TryParseDateOnly(s.FilingDate, out _)))
+        )
         {
             var baseIndex = ordered.FindLastIndex(s =>
                 !IsNewHoldingsAmendment(s.AccessionNumber, context)

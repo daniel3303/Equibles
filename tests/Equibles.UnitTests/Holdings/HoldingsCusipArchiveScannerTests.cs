@@ -305,13 +305,17 @@ public class HoldingsCusipArchiveScannerTests
 
     // The restatement must be the base of the book, as the import picks it: a later original
     // deletes nothing on a replay, so the import and a replay then disagree about the quarter. An
-    // amendment that only adds holdings leaves the restatement as the base.
+    // amendment that only adds holdings leaves the restatement as the base. A filing without a
+    // readable date cannot be placed before or after the restatement, so nothing is marked.
     [Theory]
-    [InlineData("13F-HR", "N\t", false)]
-    [InlineData("13F-HR/A", "Y\tNEW HOLDINGS", true)]
+    [InlineData("13F-HR", "N\t", "16-AUG-2021", false)]
+    [InlineData("13F-HR/A", "Y\tNEW HOLDINGS", "16-AUG-2021", true)]
+    [InlineData("13F-HR", "N\t", "unknown", false)]
+    [InlineData("13F-HR/A", "Y\tNEW HOLDINGS", "unknown", false)]
     public async Task FindAffectedFilings_FilingAfterTheRestatement_KeepsTheOriginalRestatedOnlyWhenItAddsHoldings(
         string lastForm,
         string lastCover,
+        string lastFiled,
         bool restated
     )
     {
@@ -321,7 +325,7 @@ public class HoldingsCusipArchiveScannerTests
             "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
                 + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
                 + "0001000001-21-000030\t0001000001\t14-AUG-2021\t30-JUN-2021\t13F-HR/A\n"
-                + $"0001000001-21-000050\t0001000001\t16-AUG-2021\t30-JUN-2021\t{lastForm}\n",
+                + $"0001000001-21-000050\t0001000001\t{lastFiled}\t30-JUN-2021\t{lastForm}\n",
             "ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\n"
                 + "0001000001-21-000010\tN\t\n"
                 + "0001000001-21-000030\tY\tRESTATEMENT\n"
