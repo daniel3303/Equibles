@@ -81,9 +81,34 @@ public class CommonStockManagerRecordListedTickerCusipsTests
 
         // New identity means data sets already marked processed hold none of these
         // lines — the ledger-clear signal is what backfills them without a deploy.
+        // It is announced under the presentation CUSIP, which did not change, and names the
+        // sibling's as the one that did.
         await _bus.Received(1)
             .Publish(
-                Arg.Is<StockCusipChanged>(e => e.CommonStockId == stock.Id),
+                Arg.Is<StockCusipChanged>(e =>
+                    e.CommonStockId == stock.Id
+                    && e.Cusip == "02079K305"
+                    && e.ChangedCusips.SequenceEqual(new[] { "02079K107" })
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task RecordRetiredCusipAliases_NewAlias_NamesItWithThePrimaryCusipOfItsListing()
+    {
+        EquityIssuer stock = await SeedStock("LIVE", "0000000002", cusip: "222222222");
+
+        var recorded = await _sut.RecordRetiredCusipAliases(stock, ["222222107"]);
+
+        recorded.Should().Be(1);
+        await _bus.Received(1)
+            .Publish(
+                Arg.Is<StockCusipChanged>(e =>
+                    e.CommonStockId == stock.Id
+                    && e.Cusip == "222222222"
+                    && e.ChangedCusips.SequenceEqual(new[] { "222222107", "222222222" })
+                ),
                 Arg.Any<CancellationToken>()
             );
     }
