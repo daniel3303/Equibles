@@ -21,5 +21,8 @@ public class HoldingsCusipRescan
     public string Cusip { get; set; }
     public DateTime RequestedAt { get; set; } = DateTime.UtcNow;
     public DateOnly? ScannedThrough { get; set; }
+
+    /// <summary>The scan rule that wrote <see cref="ScannedThrough"/> and <see cref="CompletedAt"/>; neither is trusted under an older rule.</summary>
+    public int ScanRuleVersion { get; set; }
     public DateTime? CompletedAt { get; set; }
 }

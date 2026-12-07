@@ -1,12 +1,33 @@
 using System.IO.Compression;
 using System.Runtime.CompilerServices;
+using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService.Extensions;
 using static Equibles.Holdings.HostedService.Services.HoldingsParsingHelper;
 
 namespace Equibles.Holdings.HostedService.Services;
 
 internal static class HoldingsCusipArchiveScanner
 {
-    internal sealed record Filing(string AccessionNumber, string Cik, DateOnly FilingDate);
+    // One position grain the importer stores apart: a scanned CUSIP in the filer's own spelling,
+    // which a replay matches stored rows on exactly, as shares or principal, outright or as an option.
+    internal readonly record struct Position(
+        string Cusip,
+        ShareType ShareType,
+        OptionType? OptionType
+    );
+
+    internal sealed record Filing(
+        string AccessionNumber,
+        string Cik,
+        DateOnly FilingDate,
+        DateOnly ReportDate,
+        // The filed quantity of each position, summed over its rows as the importer sums them.
+        IReadOnlyDictionary<Position, long> Positions,
+        // False when a matched row lacked a kind, quantity or value column, a positive quantity,
+        // or carried its value as its share count: the archive then does not say what the importer
+        // stores for it.
+        bool PositionsRead
+    );
 
     // Every affected filing, not only each filer's earliest: recovery skips a stored tail that an
     // earlier filing left unchanged, so a later affected filing must be queued in its own right.
@@ -19,25 +40,53 @@ internal static class HoldingsCusipArchiveScanner
     {
         // Read the original source, before amendment deduplication and CUSIP mapping:
         // an unresolved position has no stored holding from which to discover its filer.
-        var accessions = new HashSet<string>(StringComparer.Ordinal);
+        var accessions = new Dictionary<string, Dictionary<Position, long>>(StringComparer.Ordinal);
+        var unread = new HashSet<string>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
                 archive,
                 "INFOTABLE.tsv",
                 ["ACCESSION_NUMBER", "CUSIP"],
-                cancellationToken
+                cancellationToken,
+                // A missing kind column leaves the grain unknown; it never reads as outright shares.
+                optional: ["SSHPRNAMTTYPE", "PUTCALL", "SSHPRNAMT", "VALUE"]
             )
         )
         {
-            if (cusips.Contains(GetValue(row, "CUSIP")))
+            var cusip = GetValue(row, "CUSIP");
+            if (cusips.Contains(cusip))
             {
                 var accession = GetValue(row, "ACCESSION_NUMBER");
                 if (string.IsNullOrWhiteSpace(accession))
                     throw new InvalidDataException("A matching CUSIP has no accession number.");
-                accessions.Add(accession);
+                if (!accessions.TryGetValue(accession, out var named))
+                    accessions[accession] = named = [];
+                // The importer may recover a zero quantity from the listing's price, and rewrites
+                // a share count that repeats the filed value, so neither row says what is stored.
+                var quantity = ParseLong(row.GetValueOrDefault("SSHPRNAMT"));
+                var position = new Position(
+                    cusip,
+                    ParseShareType(GetValue(row, "SSHPRNAMTTYPE")),
+                    ParseOptionType(GetValue(row, "PUTCALL"))
+                );
+                if (
+                    row.GetValueOrDefault("SSHPRNAMTTYPE") == null
+                    || row.GetValueOrDefault("PUTCALL") == null
+                    || row.GetValueOrDefault("VALUE") == null
+                    || quantity <= 0
+                    || (
+                        position.ShareType == ShareType.Shares
+                        && quantity == ParseLong(GetValue(row, "VALUE"))
+                    )
+                )
+                    unread.Add(accession);
+                named[position] = named.GetValueOrDefault(position) + quantity;
             }
         }
-        var found = new List<Filing>();
+        // As the importer reads them: the last row it accepts stands for its accession, so a
+        // notice, an off-quarter report or one before the import floor never displaces a report.
+        var found = new Dictionary<string, Filing>(StringComparer.Ordinal);
+        var listed = new HashSet<string>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
                 archive,
@@ -48,13 +97,21 @@ internal static class HoldingsCusipArchiveScanner
         )
         {
             var accession = GetValue(row, "ACCESSION_NUMBER");
-            if (!accessions.Contains(accession))
+            if (!accessions.TryGetValue(accession, out var named))
                 continue;
+            listed.Add(accession);
             var form = GetValue(row, "SUBMISSIONTYPE");
-            if (form is not ("13F-HR" or "13F-HR/A"))
-                throw new InvalidDataException(
-                    $"Unsupported matched submission {accession}: {form}."
-                );
+            if (string.IsNullOrWhiteSpace(form))
+                throw new InvalidDataException($"Matched submission {accession} has no form type.");
+            if (!HoldingsImportService.AcceptsSubmissionRow(row, minReportDate))
+                continue;
+            // The importer stores positions only from a form its filing-type map reads as a 13F
+            // report. A notice (13F-NT) can carry info-table rows, and recovery has none to replay.
+            if (form.ToHoldingsFilingType() != FilingType.Form13F)
+            {
+                found.Remove(accession);
+                continue;
+            }
             var cik = NormalizeCik(GetValue(row, "CIK"));
             if (
                 cik == null
@@ -62,15 +119,19 @@ internal static class HoldingsCusipArchiveScanner
                 || !TryParseDateOnly(GetValue(row, "PERIODOFREPORT"), out var report)
             )
                 throw new InvalidDataException($"Incomplete matched submission {accession}.");
-            accessions.Remove(accession);
-            if (report < minReportDate)
-                continue;
-            found.Add(new Filing(accession, cik, filed));
+            found[accession] = new Filing(
+                accession,
+                cik,
+                filed,
+                report,
+                named,
+                PositionsRead: !unread.Contains(accession)
+            );
         }
-        if (accessions.Count != 0)
+        if (listed.Count != accessions.Count)
             throw new InvalidDataException("Matched accessions are missing from SUBMISSION.tsv.");
         return found
-            .OrderBy(row => row.FilingDate)
+            .Values.OrderBy(row => row.FilingDate)
             .ThenBy(row => row.AccessionNumber, StringComparer.Ordinal)
             .ToList();
     }
@@ -79,7 +140,8 @@ internal static class HoldingsCusipArchiveScanner
         ZipArchive archive,
         string name,
         string[] required,
-        [EnumeratorCancellation] CancellationToken cancellationToken
+        [EnumeratorCancellation] CancellationToken cancellationToken,
+        string[] optional = null
     )
     {
         var entry = FindEntry(archive, name) ?? throw new InvalidDataException($"Missing {name}.");
@@ -104,6 +166,23 @@ internal static class HoldingsCusipArchiveScanner
             })
             .ToArray();
         var lastRequiredIndex = selected.Max(column => column.Index);
+        // A kind column declared twice is read as absent: the importer's pick between the two
+        // cells depends on each row's length.
+        var extras = (optional ?? [])
+            .Select(column =>
+                (
+                    Name: column,
+                    Indexes: Enumerable
+                        .Range(0, columns.Length)
+                        .Where(index =>
+                            columns[index].Equals(column, StringComparison.OrdinalIgnoreCase)
+                        )
+                        .ToArray()
+                )
+            )
+            .Where(column => column.Indexes.Length == 1)
+            .Select(column => (column.Name, Index: column.Indexes[0]))
+            .ToArray();
         while (await reader.ReadLineAsync(cancellationToken) is { } line)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -119,6 +198,9 @@ internal static class HoldingsCusipArchiveScanner
                 column => values[column.Index].Trim(),
                 StringComparer.OrdinalIgnoreCase
             );
+            foreach (var column in extras)
+                row[column.Name] =
+                    column.Index < values.Length ? values[column.Index].Trim() : null;
             yield return row;
         }
     }
