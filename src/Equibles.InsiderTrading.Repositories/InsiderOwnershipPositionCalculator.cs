@@ -40,9 +40,18 @@ public class InsiderOwnershipPositionCalculator
     /// row without an accession number degrades to the insider's single newest row, and a joint
     /// filing never leaks another owner's rows in.
     /// </summary>
-    public async Task<List<InsiderTransaction>> GetCurrentPositionRows(
+    public Task<List<InsiderTransaction>> GetCurrentPositionRows(
         EquityIssuer stock,
         CancellationToken cancellationToken = default
+    ) =>
+        _transactionRepository.ReadInOneSnapshot(
+            snapshotCancellationToken => ReadCurrentPositionRows(stock, snapshotCancellationToken),
+            cancellationToken
+        );
+
+    private async Task<List<InsiderTransaction>> ReadCurrentPositionRows(
+        EquityIssuer stock,
+        CancellationToken cancellationToken
     )
     {
         // The database orders the rows, so a row without an accession number ranks first the way

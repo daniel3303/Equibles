@@ -99,6 +99,21 @@ public class ListingScopedHoldingIndexPlanTests(ParadeDbFixture fixture) : IAsyn
             (null, unlabelledFrom, unlabelledQuarters),
             (Primary, labelledFrom, labelledQuarters)
         );
+        // One snapshot row at the first quarter: the read then answers that quarter and the
+        // newest live one, so a wrong newest quarter shows in the dates.
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.Add(
+                new StockQuarterlyListingActivity
+                {
+                    EquityIssuerId = stock,
+                    ReportDate = FirstQuarter,
+                    PriceSeriesTicker = Primary,
+                    CurrentFilerCount = Holders,
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
         var capture = new CommandCapture();
         await using var context = fixture.CreateDbContext(options =>
             options.AddInterceptors(capture)
@@ -109,14 +124,16 @@ public class ListingScopedHoldingIndexPlanTests(ParadeDbFixture fixture) : IAsyn
             context
         ).Get13FReportDatesByListingSnapshotBacked(issuer, Primary);
 
+        var newestQuarter = Math.Max(
+            unlabelledFrom + unlabelledQuarters,
+            labelledFrom + labelledQuarters
+        );
         dates
             .Should()
             .Equal(
-                Enumerable
-                    .Range(unlabelledFrom, unlabelledQuarters)
-                    .Union(Enumerable.Range(labelledFrom, labelledQuarters))
-                    .Select(q => FirstQuarter.AddMonths(3 * q))
-                    .OrderByDescending(date => date)
+                newestQuarter == 0
+                    ? []
+                    : [FirstQuarter.AddMonths(3 * (newestQuarter - 1)), FirstQuarter]
             );
         var newest = capture
             .Commands.Should()

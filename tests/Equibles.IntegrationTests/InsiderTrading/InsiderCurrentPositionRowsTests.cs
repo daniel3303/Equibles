@@ -52,6 +52,9 @@ public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLi
                 Row(issuer, fund, Newest, "0000000901-26-000002", 0),
                 Row(issuer, fund, Newest, "0000000901-26-000002", 1),
                 Row(issuer, manager, Newest, "0000000901-26-000002", 2),
+                // The manager filed alone since: their line of the joint filing is history, while
+                // the fund's lines of it are still the fund's position.
+                Row(issuer, manager, Newest.AddDays(5), "0000000902-26-000005", 0),
                 Row(issuer, fund, Newest.AddMonths(-3), "0000000901-25-000009", 0),
                 // The same day filed twice, once on paper: the row without an accession number
                 // ranks first, and it alone is the position.
@@ -92,7 +95,7 @@ public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLi
                 {
                     ("Joint Fund", "0000000901-26-000002", 0),
                     ("Joint Fund", "0000000901-26-000002", 1),
-                    ("Joint Manager", "0000000901-26-000002", 2),
+                    ("Joint Manager", "0000000902-26-000005", 0),
                     ("Paper Filer", (string)null, 0),
                     ("Busy Holder", "0000000904-25-000004", 0),
                     ("Busy Holder", "0000000904-25-000004", 1),
@@ -111,6 +114,67 @@ public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLi
             .And.OnlyContain(condition => condition.Contains("\"TransactionDate\""), newestDays);
         var filingRows = await Explain(commands[1]);
         Scans(filingRows).Should().Be(1, filingRows);
+    }
+
+    // The two reads share one snapshot, as the single statement they replaced did: a filing
+    // replayed between them still answers both, and its insider stays on the list.
+    [Fact]
+    public async Task GetCurrentPositionRows_AFilingReplacedBetweenTheTwoReads_KeepsItsInsider()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LAND",
+            Name: "Land Corp.",
+            Cik: "0000000801"
+        );
+        var holder = Owner("0000000906", "Replayed Holder");
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.AddRange(issuer, holder);
+            seed.AddRange(
+                Row(issuer, holder, Newest, null, 0),
+                Row(issuer, holder, Newest.AddMonths(-3), "0000000906-25-000001", 0)
+            );
+            await seed.SaveChangesAsync();
+        }
+
+        var replay = new ReplayBeforeSecondRead(fixture.ConnectionString);
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(replay)
+        );
+        var rows = await new InsiderOwnershipPositionCalculator(
+            new InsiderTransactionRepository(context)
+        ).GetCurrentPositionRows(issuer);
+
+        replay.Deleted.Should().Be(1);
+        rows.Should().ContainSingle().Which.AccessionNumber.Should().BeNull();
+    }
+
+    // Deletes the paper-filed row from another connection just before the second read runs.
+    private sealed class ReplayBeforeSecondRead(string connectionString) : DbCommandInterceptor
+    {
+        private int _reads;
+
+        public int Deleted { get; private set; }
+
+        public override async ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (command.CommandText.Contains("\"InsiderTransaction\"") && ++_reads == 2)
+            {
+                await using var connection = new NpgsqlConnection(connectionString);
+                await connection.OpenAsync(cancellationToken);
+                await using var delete = new NpgsqlCommand(
+                    "DELETE FROM \"InsiderTransaction\" WHERE \"AccessionNumber\" IS NULL",
+                    connection
+                );
+                Deleted = await delete.ExecuteNonQueryAsync(cancellationToken);
+            }
+            return await base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 
     // The conditions joining the insider-transaction rows to each insider's newest day.
