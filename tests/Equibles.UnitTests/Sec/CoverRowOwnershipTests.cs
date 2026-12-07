@@ -175,44 +175,70 @@ public class CoverRowOwnershipTests
             .BeTrue();
     }
 
+    // A 10-Q filed by CIK 1 names a co-registrant by file number 001-00002 only and lists a
+    // member-less row; the directory lists that row's symbol under one holder. The cases cover a
+    // file number another issuer's own covers state (CIK 2) and one no issuer states.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void IsIssuersRow_CoRegistrantNamedByFileNumberOnly_LeavesTheDirectorysRowToItAlone(
-        bool namedByFileNumberOnly
+    // The holder is the file number's CIK: the co-registrant keeps the row, the filer steps aside.
+    [InlineData("2", "0000000002", "0000000002")]
+    // An unrelated company reuses the symbol: the filer keeps its row through the fallback.
+    [InlineData("2", "0000000009", "0000000001")]
+    // The file number names no known CIK: any holder may be the co-registrant, so the filer steps
+    // aside and the holder's copy alone keeps the row.
+    [InlineData(null, "0000000002", "0000000002")]
+    [InlineData(null, "0000000009", "0000000009")]
+    public void IsIssuersRow_CoRegistrantNamedByFileNumberOnly_FollowsTheFileNumbersCik(
+        string fileNumberCik,
+        string holder,
+        string owner
     )
     {
-        // A 10-Q filed by CIK 1 names a co-registrant by file number only; the directory lists the
-        // member-less row's symbol under CIK 2. The filer's copy cannot see that CIK 2 is that
-        // co-registrant, so it must not keep the row through the periodic-report fallback while the
-        // co-registrant's copy keeps it through the directory. Without that registrant on the cover,
-        // CIK 2 is another company's reuse and the filer keeps its row.
         var listing = new ParsedSecurityListing
         {
             Title = "Series A Preferred Units",
             TradingSymbol = "SUBP",
             FilerCik = "0000000001",
         };
-        var cover = new CoverRegistrantSet
-        {
-            Ciks = ["1"],
-            NamesRegistrantWithoutCik = namedByFileNumberOnly,
-        };
-        string[] holders = ["2"];
+        var parsed = new CoverRegistrantSet { Ciks = ["1"], FileNumbersWithoutCik = ["001-00002"] };
+        var ciksByFileNumber = new Dictionary<string, IReadOnlyCollection<string>>();
+        if (fileNumberCik != null)
+            ciksByFileNumber["001-00002"] = [fileNumberCik];
+        var cover = CoverRowOwnership.WithFileNumberCiks(parsed, ciksByFileNumber);
 
-        var keptBy = new[] { "0000000001", "0000000002" }
+        var keptBy = new[] { "0000000001", "0000000002", "0000000009" }
             .Where(cik =>
                 CoverRowOwnership.IsIssuersRow(
                     listing,
                     EquityIssuerSeed.Create(Ticker: $"T{cik}", Cik: cik),
                     cover,
-                    holders,
+                    [holder],
                     carriesFinancialStatements: true
                 )
             )
             .ToList();
 
-        keptBy.Should().Equal(namedByFileNumberOnly ? "0000000002" : "0000000001");
+        keptBy.Should().Equal(owner);
+    }
+
+    [Fact]
+    public void WithFileNumberCiks_MapsOnlyTheFileNumbersAnIssuerStates()
+    {
+        var parsed = new CoverRegistrantSet
+        {
+            Ciks = ["1"],
+            FileNumbersWithoutCik = ["001-00002", "001-00003"],
+        };
+
+        var cover = CoverRowOwnership.WithFileNumberCiks(
+            parsed,
+            new Dictionary<string, IReadOnlyCollection<string>>
+            {
+                ["001-00002"] = ["0000000002", "0000000012"],
+            }
+        );
+
+        cover.Ciks.Should().Equal("1", "2", "12");
+        cover.FileNumbersWithoutCik.Should().Equal("001-00003");
     }
 
     private static List<string> Kept(

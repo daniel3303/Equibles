@@ -14,7 +14,8 @@ internal static class CoverRowOwnership
     /// A row the cover names keeps that registrant. An open row (several registrants, no member
     /// naming one) goes to the cover registrant SEC's directory last listed its symbol under; a
     /// directory CIK the cover does not state is another company's reuse, not evidence, unless the
-    /// cover names a co-registrant by file number only, which that CIK may be. When the directory
+    /// cover names a co-registrant by a file number no known CIK files under, which that CIK may be
+    /// (see <see cref="WithFileNumberCiks"/>). When the directory
     /// names none of them, a report carrying the filer's financial statements gives a member-less
     /// row to its filer CIK, the registrant those statements present; any other filing's filer CIK
     /// is only the first registrant listed, so the row goes to no one.
@@ -41,7 +42,9 @@ internal static class CoverRowOwnership
 
         // Which holders are the cover's registrants is read from the cover alone, never from the
         // copy's own issuer: a copy that counted its own CIK while the filer's copy could not see it
-        // would keep the row beside the filer's fallback.
+        // would keep the row beside the filer's fallback. Only a co-registrant whose CIK stays
+        // unknown lets any holder count, so an unrelated company reusing the symbol no longer takes
+        // the row from the filer once the file number names that co-registrant's CIK.
         var named = directoryHolders
             .Where(holder =>
                 coverRegistrants.NamesRegistrantWithoutCik
@@ -60,6 +63,35 @@ internal static class CoverRowOwnership
             && carriesFinancialStatements
             && XbrlFactExtractionService.FilesForIssuer(listing.FilerCik, issuer);
     }
+
+    /// <summary>
+    /// Gives each co-registrant the cover names by file number only the CIKs of the one issuer whose
+    /// own periodic covers state that file number; a file number no issuer, or several, state keeps
+    /// its CIK unknown.
+    /// </summary>
+    /// <param name="ciksByFileNumber">
+    /// For each file number one issuer's own covers state, that issuer's CIKs.
+    /// </param>
+    public static CoverRegistrantSet WithFileNumberCiks(
+        CoverRegistrantSet cover,
+        IReadOnlyDictionary<string, IReadOnlyCollection<string>> ciksByFileNumber
+    ) =>
+        new()
+        {
+            Ciks = cover
+                .Ciks.Concat(
+                    cover.FileNumbersWithoutCik.SelectMany(number =>
+                        ciksByFileNumber.GetValueOrDefault(number) ?? []
+                    )
+                )
+                .Where(IsUsableCik)
+                .Select(cik => cik.TrimStart('0'))
+                .Distinct(StringComparer.Ordinal)
+                .ToList(),
+            FileNumbersWithoutCik = cover
+                .FileNumbersWithoutCik.Where(number => !ciksByFileNumber.ContainsKey(number))
+                .ToList(),
+        };
 
     /// <summary>True for an open row, the only kind <see cref="IsIssuersRow"/> asks SEC's directory about.</summary>
     public static bool NeedsDirectory(ParsedSecurityListing listing) =>

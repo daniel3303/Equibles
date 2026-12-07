@@ -273,7 +273,9 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         // A stop (a deploy, a dropped connection) while the REIT's 8-K copy withdraws SOHO must
         // leave the row where it was. Saved alone, the withdrawal left the retry nothing to
         // withdraw, so the 10-Q that states SOHO, already read at the current version, was never
-        // sent back and the row was gone for good.
+        // sent back and the row was gone for good. The stop fails the write that sends the 10-Q
+        // back: with one save that is the whole batch, and with the old two saves it fell between
+        // them, which is the order this test catches.
         EquityIssuer reit = SeedStock("SOHO", "1301236");
         var tenQ = await SeedDocument(
             reit,
@@ -346,19 +348,52 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         row.AccessionNumber.Should().Be(tenQ.AccessionNumber);
     }
 
+    // The parent's 10-Q names its subsidiary by file number only and lists the subsidiary's
+    // preferred without a member; the directory lists that symbol under one holder. When the
+    // subsidiary's own covers state that file number, its CIK is the co-registrant's.
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task Extract_CoRegistrantNamedByFileNumberOnly_KeepsTheRowTheDirectoryListsUnderIt(
+    // The holder is the subsidiary: its copy alone keeps the row, mapped or not.
+    [InlineData("102", true, "SUBS", false)]
+    [InlineData("102", true, "SUBS", true)]
+    [InlineData("102", false, "SUBS", false)]
+    [InlineData("102", false, "SUBS", true)]
+    // An unrelated company reuses the symbol: once the file number names the subsidiary, the
+    // parent keeps its row through the periodic-report fallback; unmapped, no copy keeps it.
+    [InlineData("999", true, "PRNT", false)]
+    [InlineData("999", true, "PRNT", true)]
+    [InlineData("999", false, null, false)]
+    [InlineData("999", false, null, true)]
+    public async Task Extract_CoRegistrantNamedByFileNumberOnly_FollowsTheIssuerStatingTheFileNumber(
+        string holder,
+        bool subsidiaryStatesTheFileNumber,
+        string owner,
         bool subsidiaryFirst
     )
     {
-        // The parent's 10-Q names its subsidiary by file number only and lists the subsidiary's
-        // preferred without a member. The directory lists that symbol under the subsidiary, so the
-        // parent's copy must not also keep it through the periodic-report fallback.
         EquityIssuer parent = SeedStock("PRNT", "0000000101");
         EquityIssuer subsidiary = SeedStock("SUBS", "0000000102");
-        SeedDirectory(("102", "SUBSP"));
+        SeedDirectory((holder, "SUBSP"));
+        if (subsidiaryStatesTheFileNumber)
+        {
+            var subsidiaryTenK = await SeedDocument(
+                subsidiary,
+                "0000000102-26-000001",
+                new DateOnly(2026, 3, 2),
+                DocumentType.TenK
+            );
+            DbContext.Add(
+                new IssuerCoverStatement
+                {
+                    EquityIssuerId = subsidiary.Id,
+                    DocumentId = subsidiaryTenK.Id,
+                    AccessionNumber = subsidiaryTenK.AccessionNumber,
+                    Form = DocumentType.TenK,
+                    FiledDate = subsidiaryTenK.ReportingDate,
+                    FileNumber = "001-99990",
+                }
+            );
+        }
+        // The co-registrant states file number 001-99990 and no CIK.
         var envelope = CombinedCoverEnvelope(
             "0000000101",
             [("x:SubsidiaryMember", null)],
@@ -384,17 +419,25 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         )
             await sut.Extract(document, CancellationToken.None);
 
-        var registrations = await DbContext
+        var preferredOwners = await DbContext
             .Set<IssuerSecurityRegistration>()
-            .OrderBy(row => row.TradingSymbol)
-            .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
+            .Where(row => row.TradingSymbol == "SUBSP")
+            .Select(row => row.EquityIssuerId)
             .ToListAsync(CancellationToken.None);
-        registrations
-            .Should()
-            .Equal(
-                new { EquityIssuerId = parent.Id, TradingSymbol = "PRNT" },
-                new { EquityIssuerId = subsidiary.Id, TradingSymbol = "SUBSP" }
-            );
+        var expected = owner switch
+        {
+            "SUBS" => new[] { subsidiary.Id },
+            "PRNT" => new[] { parent.Id },
+            _ => Array.Empty<Guid>(),
+        };
+        preferredOwners.Should().Equal(expected);
+        (
+            await DbContext
+                .Set<IssuerSecurityRegistration>()
+                .SingleAsync(row => row.TradingSymbol == "PRNT", CancellationToken.None)
+        )
+            .EquityIssuerId.Should()
+            .Be(parent.Id);
     }
 
     [Theory]
@@ -550,7 +593,8 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
             (
                 typeof(SecTickerDirectoryObservationRepository),
                 new SecTickerDirectoryObservationRepository(context)
-            )
+            ),
+            (typeof(IssuerCoverStatementRepository), new IssuerCoverStatementRepository(context))
         );
         var fileManager = Substitute.For<IFileManager>();
         fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);

@@ -983,6 +983,8 @@ public class XbrlFactExtractionService
         var issuer =
             await issuerRepository.Get(document.EquityIssuerId)
             ?? throw new InvalidOperationException("The filing's native issuer is missing.");
+        if (titled.Any(CoverRowOwnership.NeedsDirectory))
+            coverRegistrants = await MapFileNumbers(scope, coverRegistrants, cancellationToken);
         var directoryHolders = await LatestDirectoryHolders(
             scope,
             titled
@@ -1100,6 +1102,45 @@ public class XbrlFactExtractionService
         }
 
         await listedRepository.SaveChanges();
+    }
+
+    // A co-registrant the cover names by file number only is the issuer whose own periodic covers state
+    // that file number (IssuerCoverStatement); several issuers stating it leave its CIK unknown.
+    private static async Task<CoverRegistrantSet> MapFileNumbers(
+        IServiceScope scope,
+        CoverRegistrantSet coverRegistrants,
+        CancellationToken cancellationToken
+    )
+    {
+        var fileNumbers = coverRegistrants.FileNumbersWithoutCik;
+        if (fileNumbers.Count == 0)
+            return coverRegistrants;
+        var statements = await scope
+            .ServiceProvider.GetRequiredService<IssuerCoverStatementRepository>()
+            .GetAll()
+            .Where(statement => fileNumbers.Contains(statement.FileNumber))
+            .Select(statement => new
+            {
+                statement.FileNumber,
+                statement.EquityIssuerId,
+                statement.Issuer.Cik,
+                statement.Issuer.SecondaryCiks,
+            })
+            .ToListAsync(cancellationToken);
+        var ciksByFileNumber = statements
+            .GroupBy(statement => statement.FileNumber, StringComparer.Ordinal)
+            .Where(group => group.Select(statement => statement.EquityIssuerId).Distinct().Count() == 1)
+            .ToDictionary(
+                group => group.Key,
+                group =>
+                    (IReadOnlyCollection<string>)
+                        new[] { group.First().Cik }
+                            .Concat(group.First().SecondaryCiks ?? [])
+                            .Where(cik => !string.IsNullOrEmpty(cik))
+                            .ToList(),
+                StringComparer.Ordinal
+            );
+        return CoverRowOwnership.WithFileNumberCiks(coverRegistrants, ciksByFileNumber);
     }
 
     // SEC's ticker directory keeps dated spans; the CIKs on the latest day each symbol appears are

@@ -120,7 +120,7 @@ public class InlineXbrlParserCombinedCoverTests
         var cover = new InlineXbrlParser().ParseEnvelope(html);
 
         cover.CoverRegistrants.Ciks.Should().Equal("1");
-        cover.CoverRegistrants.NamesRegistrantWithoutCik.Should().BeTrue();
+        cover.CoverRegistrants.FileNumbersWithoutCik.Should().Equal("001-00002");
         cover
             .CoverListings.Select(l => (l.TradingSymbol, l.RegistrantCik, l.IsSoleCoRegistrantRow))
             .Should()

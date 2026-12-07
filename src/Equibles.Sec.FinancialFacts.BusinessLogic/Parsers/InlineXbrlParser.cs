@@ -526,14 +526,15 @@ public class InlineXbrlParser
                 if (ciks.Count == 1 && statedByMembers[ciks.Single()] == 1)
                     registrants.CiksByMember[member] = ciks.Single();
             }
-            else if (
-                (memberFileNumbers.GetValueOrDefault(member) ?? []).Any(number =>
-                    !filerFileNumbers.Contains(number)
-                )
-            )
+            else
             {
+                var ownFileNumbers = (memberFileNumbers.GetValueOrDefault(member) ?? [])
+                    .Where(number => !filerFileNumbers.Contains(number))
+                    .ToList();
+                if (ownFileNumbers.Count == 0)
+                    continue;
                 registrants.Members.Add(member);
-                registrants.MembersWithoutCik.Add(member);
+                registrants.FileNumbersWithoutCik.UnionWith(ownFileNumbers);
             }
         }
         return registrants;

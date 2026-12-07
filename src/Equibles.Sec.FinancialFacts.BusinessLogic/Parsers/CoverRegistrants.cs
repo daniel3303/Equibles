@@ -20,8 +20,8 @@ internal sealed class CoverRegistrants
     /// <summary>Every CIK a co-registrant member states, whether or not it names that member alone.</summary>
     public HashSet<string> CoRegistrantCiks { get; init; } = new(StringComparer.Ordinal);
 
-    /// <summary>The co-registrant members the cover names by file number only.</summary>
-    public HashSet<string> MembersWithoutCik { get; init; } = new(StringComparer.Ordinal);
+    /// <summary>The file numbers of the co-registrant members the cover names by file number only.</summary>
+    public HashSet<string> FileNumbersWithoutCik { get; init; } = new(StringComparer.Ordinal);
 
     public CoverRegistrantSet ToSet() =>
         new()
@@ -31,6 +31,6 @@ internal sealed class CoverRegistrants
                 .Where(cik => cik != null)
                 .Distinct(StringComparer.Ordinal)
                 .ToList(),
-            NamesRegistrantWithoutCik = MembersWithoutCik.Count > 0,
+            FileNumbersWithoutCik = FileNumbersWithoutCik.Order(StringComparer.Ordinal).ToList(),
         };
 }
