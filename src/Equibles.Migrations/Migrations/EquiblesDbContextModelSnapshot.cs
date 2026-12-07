@@ -5715,6 +5715,10 @@ namespace Equibles.Migrations.Migrations
                     b.Property<bool>("PriceWasRepaired")
                         .HasColumnType("boolean");
 
+                    b.Property<string>("RepeatOfAccessionNumber")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
                     b.Property<decimal>("ReportedPricePerShare")
                         .HasColumnType("numeric");
 
@@ -5755,7 +5759,7 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("TransactionDate")
                         .HasDatabaseName("IX_InsiderTransaction_TransactionDate_Covering");
 
-                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("TransactionDate"), new[] { "Shares", "PricePerShare", "IsPriceValid", "SecurityKind", "SecurityTitle", "EquityIssuerId", "InsiderOwnerId", "TransactionCode", "IsRule10b5One" });
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("TransactionDate"), new[] { "Shares", "PricePerShare", "IsPriceValid", "SecurityKind", "SecurityTitle", "EquityIssuerId", "InsiderOwnerId", "TransactionCode", "IsRule10b5One", "RepeatOfAccessionNumber" });
 
                     b.HasIndex("AccessionNumber", "TransactionOrder")
                         .IsUnique();
@@ -5763,7 +5767,7 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("EquityIssuerId", "TransactionDate")
                         .HasDatabaseName("IX_InsiderTransaction_EquityIssuerId_TransactionDate_Covering");
 
-                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("EquityIssuerId", "TransactionDate"), new[] { "FilingDate", "TransactionCode", "Shares", "PricePerShare", "InsiderOwnerId", "IsRule10b5One", "IsPriceValid", "SecurityKind", "SecurityTitle" });
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("EquityIssuerId", "TransactionDate"), new[] { "FilingDate", "TransactionCode", "Shares", "PricePerShare", "InsiderOwnerId", "IsRule10b5One", "IsPriceValid", "SecurityKind", "SecurityTitle", "RepeatOfAccessionNumber" });
 
                     b.HasIndex("InsiderOwnerId", "TransactionDate");
 

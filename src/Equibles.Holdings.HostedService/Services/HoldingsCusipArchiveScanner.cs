@@ -26,7 +26,10 @@ internal static class HoldingsCusipArchiveScanner
         // False when a matched row lacked a kind, quantity or value column, a positive quantity,
         // or carried its value as its share count: the archive then does not say what the importer
         // stores for it.
-        bool PositionsRead
+        bool PositionsRead,
+        // True when a RESTATEMENT in the same archive is the base of its filer's book for the
+        // period: the import drops this filing and that amendment alone speaks for the quarter.
+        bool Restated
     );
 
     // Every affected filing, not only each filer's earliest: recovery skips a stored tail that an
@@ -125,13 +128,16 @@ internal static class HoldingsCusipArchiveScanner
                 filed,
                 report,
                 named,
-                PositionsRead: !unread.Contains(accession)
+                PositionsRead: !unread.Contains(accession),
+                Restated: false
             );
         }
         if (listed.Count != accessions.Count)
             throw new InvalidDataException("Matched accessions are missing from SUBMISSION.tsv.");
+        var restated = await HoldingsImportService.ReadRestatedSubmissions(archive, minReportDate);
         return found
-            .Values.OrderBy(row => row.FilingDate)
+            .Values.Select(row => row with { Restated = restated.Contains(row.AccessionNumber) })
+            .OrderBy(row => row.FilingDate)
             .ThenBy(row => row.AccessionNumber, StringComparer.Ordinal)
             .ToList();
     }
