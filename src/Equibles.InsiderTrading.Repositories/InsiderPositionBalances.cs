@@ -20,7 +20,31 @@ public static class InsiderPositionBalances
 
     public static InsiderPositionClosings Resolve(IEnumerable<InsiderTransaction> rows)
     {
-        var closings = new List<InsiderTransaction>();
+        var (balances, ambiguous) = Split(rows);
+        return new InsiderPositionClosings(
+            balances.Select(balance => balance.Closing).ToList(),
+            ambiguous
+        );
+    }
+
+    /// <summary>
+    /// The holding each row belongs to among the balances <see cref="Resolve"/> closes, by row id,
+    /// for one owner's rows of one filing. A security held directly, and indirect rows that name no
+    /// vehicle, are one holding each, named null. Any other holding is named by its vehicle as filed
+    /// (its nature of ownership); where one stated vehicle holds several balances, each adds the
+    /// footnotes its first row cites ("See Footnotes (F1, F2, F3)"), or its place among them
+    /// ("By Trust (holding 2 of 3)") when those are cited alike.
+    /// </summary>
+    public static Dictionary<Guid, string> Holdings(IEnumerable<InsiderTransaction> rows) =>
+        Split(rows)
+            .Balances.SelectMany(balance => balance.Rows.Select(row => (row.Id, balance.Holding)))
+            .ToDictionary(entry => entry.Id, entry => entry.Holding);
+
+    private static (List<Balance> Balances, bool Ambiguous) Split(
+        IEnumerable<InsiderTransaction> rows
+    )
+    {
+        var balances = new List<Balance>();
         var ambiguous = false;
         foreach (
             var security in rows.GroupBy(t => (Title: t.SecurityTitle ?? "", t.OwnershipNature))
@@ -28,7 +52,13 @@ public static class InsiderPositionBalances
         {
             if (security.Key.OwnershipNature == OwnershipNature.Direct)
             {
-                closings.Add(security.AsQueryable().OrderCurrentPositionFirst().First());
+                balances.Add(
+                    new Balance(
+                        [.. security],
+                        security.AsQueryable().OrderCurrentPositionFirst().First(),
+                        null
+                    )
+                );
                 continue;
             }
 
@@ -38,29 +68,60 @@ public static class InsiderPositionBalances
                 )
             )
             {
-                var chains = Chain(
-                    vehicle.OrderBy(t => t.TransactionOrder).ThenBy(t => t.Id).ToList(),
-                    out var guessed
-                );
+                var ordered = vehicle.OrderBy(t => t.TransactionOrder).ThenBy(t => t.Id).ToList();
+                var chains = Chain(ordered, out var guessed);
                 if (vehicle.Key.Unnamed)
                 {
                     // Rows parsed before vehicles were recorded keep one balance, the newest.
-                    closings.Add(vehicle.AsQueryable().OrderCurrentPositionFirst().First());
+                    balances.Add(
+                        new Balance(
+                            ordered,
+                            vehicle.AsQueryable().OrderCurrentPositionFirst().First(),
+                            null
+                        )
+                    );
                     ambiguous |= guessed || chains.Count > 1;
                     continue;
                 }
 
-                closings.AddRange(chains.Select(chain => chain[^1]));
-                ambiguous |=
-                    guessed
-                    || chains
-                        .Select(chain => FootnoteKey(chain[0]))
-                        .GroupBy(key => key)
-                        .Any(group => group.Count() > 1);
+                var keys = chains.Select(chain => FootnoteKey(chain[0])).ToList();
+                var alike = keys.Distinct().Count() < keys.Count;
+                balances.AddRange(
+                    chains.Select(
+                        (chain, index) =>
+                            new Balance(
+                                chain,
+                                chain[^1],
+                                Name(ordered[0].NatureOfOwnership, chains, index, alike)
+                            )
+                    )
+                );
+                ambiguous |= guessed || alike;
             }
         }
 
-        return new InsiderPositionClosings(closings, ambiguous);
+        return (balances, ambiguous);
+    }
+
+    // The vehicle as filed, with what sets a balance apart when the vehicle holds several or is
+    // named by footnotes alone. Footnote ids are shown in document order.
+    private static string Name(
+        string nature,
+        List<List<InsiderTransaction>> chains,
+        int index,
+        bool alike
+    )
+    {
+        var stated = string.IsNullOrWhiteSpace(nature) ? null : nature.Trim();
+        if (stated != null && chains.Count == 1)
+            return stated;
+        var marks = chains[index][0].OwnershipNatureFootnoteIds ?? [];
+        if (alike || marks.Count == 0)
+            return stated != null
+                ? $"{stated} (holding {index + 1} of {chains.Count})"
+                : $"Holding {index + 1} of {chains.Count}";
+        var cited = string.Join(", ", marks);
+        return stated != null ? $"{stated} ({cited})" : $"Footnotes {cited}";
     }
 
     // Each chain is one vehicle's rows in filing order; its last row holds the closing balance.
@@ -132,4 +193,11 @@ public static class InsiderPositionBalances
 
     private static string FootnoteKey(InsiderTransaction row) =>
         string.Join(',', (row.OwnershipNatureFootnoteIds ?? []).Order(StringComparer.Ordinal));
+
+    // One balance: its rows in filing order, the row holding its closing balance, and its name.
+    private sealed record Balance(
+        List<InsiderTransaction> Rows,
+        InsiderTransaction Closing,
+        string Holding
+    );
 }

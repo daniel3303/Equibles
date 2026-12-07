@@ -195,11 +195,21 @@ public class InsiderTradingTools
                 }
 
                 var total = await query.CountAsync();
-                var transactions = await query
+                // One row past each end of the page tells a card whether the trade day at that end
+                // continues beyond it; the answer prints only the page.
+                var before = offset > 0 ? 1 : 0;
+                var window = await query
                     .OrderNewestFirst()
-                    .Skip(offset)
-                    .Take(maxResults)
+                    .Skip(offset - before)
+                    .Take(maxResults + before + 1)
                     .ToListAsync();
+                var transactions = window.Skip(before).Take(maxResults).ToList();
+                var dayBefore =
+                    before == 1 && window.Count > 0 ? window[0].TransactionDate : (DateOnly?)null;
+                var dayAfter =
+                    window.Count > before + maxResults
+                        ? window[^1].TransactionDate
+                        : (DateOnly?)null;
 
                 if (transactions.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {total} insider transactions match; lower offset.";
@@ -240,7 +250,10 @@ public class InsiderTradingTools
                 sb.AppendLine(
                     "|------|-------|---------|------|------|--------|-------|-------|-------------|----------|-----------|--------|"
                 );
-                var rows = transactions.Select(t => Row(t, splits)).ToList();
+                var holdings = await Holdings(stock.Id, transactions);
+                var rows = transactions
+                    .Select(t => Row(t, splits, holdings.GetValueOrDefault(t.Id)))
+                    .ToList();
                 for (var index = 0; index < rows.Count; index++)
                 {
                     var row = rows[index];
@@ -267,7 +280,9 @@ public class InsiderTradingTools
                         stock.Presentation.Listing.Ticker,
                         rows,
                         offset,
-                        total
+                        total,
+                        dayBefore,
+                        dayAfter
                     )
                 );
                 return sb.ToString();
@@ -550,7 +565,29 @@ public class InsiderTradingTools
     // filers sometimes type their sale count there). "-" when the issuer share count is unknown.
     // One transaction as the answer prints it. Shares, Price and Value stay as filed so Shares × Price = Value holds
     // within the row; only Owned After, compared across dates and insiders, is restated onto today's split basis.
-    private static InsiderTransactionRow Row(InsiderTransaction t, IReadOnlyList<StockSplit> splits)
+    // The holding of each page row, resolved over its insider's whole filing: rows the page or its
+    // filters leave out, holding lines among them, still chain a vehicle's balances.
+    private async Task<Dictionary<Guid, string>> Holdings(Guid stock, List<InsiderTransaction> page)
+    {
+        var accessions = page.Select(t => t.AccessionNumber)
+            .Where(accession => accession != null)
+            .Distinct()
+            .ToList();
+        var filings = await _transactionRepository
+            .GetByIssuerId(stock)
+            .Where(t => t.AccessionNumber != null && accessions.Contains(t.AccessionNumber))
+            .ToListAsync();
+        return filings
+            .GroupBy(t => (t.InsiderOwnerId, t.AccessionNumber, t.SecurityKind))
+            .SelectMany(filing => InsiderPositionBalances.Holdings(filing))
+            .ToDictionary(entry => entry.Key, entry => entry.Value);
+    }
+
+    private static InsiderTransactionRow Row(
+        InsiderTransaction t,
+        IReadOnlyList<StockSplit> splits,
+        string holding
+    )
     {
         var role = InsiderRoleLabel.Of(t.InsiderOwner, t.OwnerRelationship);
         // Reserve the Buy/Sell trade labels strictly for open-market purchases/sales; every other SEC code renders
@@ -596,7 +633,8 @@ public class InsiderTradingTools
             McpFormat.WholeNumber(ownedAfter),
             security,
             t.OwnershipNature.NameForHumans(),
-            plan
+            plan,
+            holding
         );
     }
 

@@ -200,6 +200,87 @@ public class InsiderTradingToolsTransactionRenderingAndFilterTests
     }
 
     [Fact]
+    public async Task GetInsiderTransactions_PageInsideTheHistory_RecordsTheTradeDaysJustOutsideIt()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = NewStock();
+        var owner = NewOwner();
+        db.AddRange(stock, owner);
+        for (var day = 1; day <= 4; day++)
+        {
+            db.Add(
+                NewTransaction(
+                    stock,
+                    owner,
+                    TransactionCode.Purchase,
+                    AcquiredDisposed.Acquired,
+                    $"acc-{day}",
+                    transactionDate: new DateOnly(2024, 3, day)
+                )
+            );
+        }
+        await db.SaveChangesAsync();
+
+        // The rows of 3 and 2 March sit between 4 March and 1 March; the answer prints only them.
+        using var inside = McpResultCapture.Begin();
+        var output = await Sut(db).GetInsiderTransactions("AAPL", maxResults: 2, offset: 1);
+        var capture = inside.Get<InsiderTransactionsCapture>();
+        capture.Rows.Select(row => row.Date.Day).Should().Equal(3, 2);
+        capture.DayBefore.Should().Be(new DateOnly(2024, 3, 4));
+        capture.DayAfter.Should().Be(new DateOnly(2024, 3, 1));
+        output.Should().Contain("Showing transactions 2-3 of 4");
+
+        using var ends = McpResultCapture.Begin();
+        await Sut(db).GetInsiderTransactions("AAPL", maxResults: 4);
+        ends.Get<InsiderTransactionsCapture>()
+            .Should()
+            .Match<InsiderTransactionsCapture>(c => c.DayBefore == null && c.DayAfter == null);
+    }
+
+    [Fact]
+    public async Task GetInsiderTransactions_FilingOfSeveralVehicles_RecordsEachRowsHoldingFromTheWholeFiling()
+    {
+        // Two funds buy on two days under one stated vehicle, each citing its own footnotes. The page
+        // holds one row, so only the filing's other rows show that the vehicle holds two balances.
+        await using var db = NewDb();
+        EquityIssuer stock = NewStock();
+        var owner = NewOwner();
+        db.AddRange(stock, owner);
+        (int Order, int Day, long Shares, long After, string[] Footnotes)[] lines =
+        [
+            (0, 4, 8_742, 1_678_469, ["F1", "F2", "F3"]),
+            (1, 4, 151_916, 20_343_130, ["F2", "F3", "F4"]),
+            (2, 5, 4_703, 1_683_172, ["F1", "F2", "F3"]),
+            (3, 5, 81_729, 20_424_859, ["F2", "F3", "F4"]),
+        ];
+        foreach (var line in lines)
+        {
+            var filed = NewTransaction(
+                stock,
+                owner,
+                TransactionCode.Purchase,
+                AcquiredDisposed.Acquired,
+                "acc-1",
+                transactionDate: new DateOnly(2026, 11, line.Day),
+                shares: line.Shares,
+                sharesOwnedAfter: line.After
+            );
+            filed.TransactionOrder = line.Order;
+            filed.OwnershipNature = OwnershipNature.Indirect;
+            filed.NatureOfOwnership = "See Footnotes";
+            filed.OwnershipNatureFootnoteIds = [.. line.Footnotes];
+            db.Add(filed);
+        }
+        await db.SaveChangesAsync();
+
+        using var scope = McpResultCapture.Begin();
+        await Sut(db).GetInsiderTransactions("AAPL", maxResults: 1);
+
+        var row = scope.Get<InsiderTransactionsCapture>().Rows.Should().ContainSingle().Subject;
+        (row.OwnedAfter, row.Holding).Should().Be((1_683_172m, "See Footnotes (F1, F2, F3)"));
+    }
+
+    [Fact]
     public async Task GetInsiderTransactions_TaxPaymentRow_RendersTaxPaymentNotSell()
     {
         await using var db = NewDb();
