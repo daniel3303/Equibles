@@ -16,6 +16,7 @@ using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -179,6 +180,7 @@ public class CompanySyncService : ICompanySyncService
             }
 
             await WithdrawYieldedDepartedClaims(state);
+            await ReleaseAdoptedPredecessorIdentities(state, scope.ServiceProvider);
 
             _logger.LogInformation("Company synchronization completed successfully");
         }
@@ -1235,6 +1237,8 @@ public class CompanySyncService : ICompanySyncService
                 ),
                 activate: true
             );
+            // In the same write as the CIK move: once moved, the issuer never comes back through here.
+            await state.CommonStockManager.StagePredecessorIdentityRelease(issuer);
             await state.CommonStockManager.Update(issuer);
             if (identityTransaction != null)
                 await identityTransaction.CommitAsync();
@@ -1283,6 +1287,86 @@ public class CompanySyncService : ICompanySyncService
             registration.FiledOn
         );
         return true;
+    }
+
+    internal const string PredecessorIdentityReleaseCursor =
+        "CompanySync.PredecessorIdentityReleaseV1";
+
+    /// <summary>
+    /// Finite repair: issuers continued under a successor CIK before adoption released the
+    /// predecessor's identity still hold it. One whose CUSIP already moved on or after the handover
+    /// holds the successor's own and is left alone. The pass runs until one completes, then never
+    /// again; retire it once that pass ran in production.
+    /// </summary>
+    private async Task ReleaseAdoptedPredecessorIdentities(
+        StockSyncState state,
+        IServiceProvider services
+    )
+    {
+        var repository = state.CommonStockRepository;
+        try
+        {
+            var cursors = services.GetRequiredService<BackfillStateRepository>();
+            if (await cursors.GetByName(PredecessorIdentityReleaseCursor) != null)
+                return;
+            var adopted = await repository
+                .GetAll()
+                .Where(issuer => issuer.SecondaryCiks.Count > 0)
+                .ToListAsync();
+            var handovers = await SuccessorTickerHandover.Read(state.DbContext, adopted);
+            foreach (var (issuerId, handover) in handovers)
+            {
+                var since = DateTime.SpecifyKind(
+                    handover.ToDateTime(TimeOnly.MinValue),
+                    DateTimeKind.Utc
+                );
+                if (
+                    await repository
+                        .GetCusipAliases()
+                        .AnyAsync(alias =>
+                            alias.EquityIssuerId == issuerId && alias.CreationTime >= since
+                        )
+                )
+                    continue;
+                await using var transaction = await repository.BeginDirectoryIdentityWrite();
+                var issuer = await repository.GetForUpdate(issuerId);
+                if (issuer == null)
+                    continue;
+                var snapshot = new EquityDirectorySnapshot(state.DbContext, issuer);
+                try
+                {
+                    if (!await state.CommonStockManager.StagePredecessorIdentityRelease(issuer))
+                        continue;
+                    await repository.SaveChanges();
+                    if (transaction != null)
+                        await transaction.CommitAsync();
+                }
+                catch
+                {
+                    snapshot.Restore();
+                    throw;
+                }
+                _logger.LogInformation(
+                    "Released the predecessor identity {Ticker} (CIK {Cik}) carried across its {Handover} handover",
+                    issuer.Presentation.Listing.Ticker,
+                    issuer.Cik,
+                    handover
+                );
+            }
+            cursors.Add(
+                new BackfillState
+                {
+                    Name = PredecessorIdentityReleaseCursor,
+                    LastFullRescanAt = DateTime.UtcNow,
+                }
+            );
+            await cursors.SaveChanges();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error releasing identities carried across successor adoptions");
+            await ReportError("CompanySync.ReleasePredecessorIdentities", ex, "");
+        }
     }
 
     private async Task CreateNewStock(

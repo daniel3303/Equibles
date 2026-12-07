@@ -1011,6 +1011,36 @@ public class EquityIdentityManager
             )
         );
 
+    /// <summary>
+    /// Stages, without saving, the release of the identity a successor registrant's line inherited
+    /// from its predecessor: a new registrant's shares usually carry a new CUSIP, so the predecessor's
+    /// becomes an alias (its filings keep resolving here, and a lane re-proving it promotes it back),
+    /// and the ISIN that embeds it and the kind a venue directory stated are cleared until re-proven.
+    /// The caller holds the directory identity lock and saves; this takes the CUSIP identity lock.
+    /// </summary>
+    public async Task<bool> StagePredecessorIdentityRelease(EquityIssuer issuer)
+    {
+        ArgumentNullException.ThrowIfNull(issuer);
+        var security = issuer.Presentation?.Listing?.Security;
+        if (
+            security == null
+            || security.Cusip == null
+                && security.Isin == null
+                && security.SecurityType == EquitySecurityKind.Unknown
+        )
+            return false;
+        await _commonStockRepository.BeginCusipIdentityWrite();
+        var cusip = security.Cusip?.Trim().ToUpperInvariant();
+        await StageRetiredCusip(issuer, cusip);
+        // ISO 6166 numbers the ISIN of a North American or CINS-numbered share after its CUSIP; one that
+        // embeds another number was proven by its own lane and is left to it.
+        if (cusip != null && security.Isin is { Length: 12 } isin && isin.Substring(2, 9) == cusip)
+            security.Isin = null;
+        security.Cusip = null;
+        security.SecurityType = EquitySecurityKind.Unknown;
+        return true;
+    }
+
     private async Task StageRetiredCusip(EquityIssuer commonStock, string previousCusip)
     {
         if (previousCusip == null)

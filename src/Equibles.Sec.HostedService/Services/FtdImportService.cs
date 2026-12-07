@@ -1586,11 +1586,23 @@ public class FtdImportService
             stocks.Select(stock => stock.Id).ToList(),
             cancellationToken
         );
+        var handovers = await SuccessorTickerHandover.Read(
+            scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+            stocks,
+            cancellationToken
+        );
 
         var seeded = 0;
         foreach (EquityIssuer stock in stocks)
         {
             if (!tickerToCusip.TryGetValue(stock.Presentation.Listing.Ticker, out var resolved))
+                continue;
+            // A row settled before SEC handed a successor registrant the ticker identifies the
+            // predecessor's share, whose CUSIP adoption retired to an alias; only a later row re-proves it.
+            if (
+                handovers.TryGetValue(stock.Id, out var handover)
+                && resolved.SettlementDate < handover
+            )
                 continue;
             if (
                 string.Equals(
