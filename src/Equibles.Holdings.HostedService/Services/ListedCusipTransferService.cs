@@ -137,19 +137,54 @@ public class ListedCusipTransferService
             """
         );
 
+    /// <summary>
+    /// What a pass read before it took any lock: the admitted claims, the positions filed under
+    /// their CUSIPs with another label, and how many issuers each involved issuer had absorbed.
+    /// </summary>
+    internal sealed record Survey(
+        List<ListedCusipTransferCandidate> Candidates,
+        Dictionary<(Guid IssuerId, string Cusip), int> Strays,
+        Dictionary<Guid, int> Merges
+    );
+
     /// <summary>Moves every admitted fund and reports what moved.</summary>
-    public async Task<Result> Transfer(CancellationToken cancellationToken)
+    public async Task<Result> Transfer(CancellationToken cancellationToken) =>
+        await Move(await Read(cancellationToken), cancellationToken);
+
+    internal async Task<Survey> Read(CancellationToken cancellationToken)
     {
         List<ListedCusipTransferCandidate> candidates;
+        Dictionary<Guid, int> merges;
         await using (var scope = _scopeFactory.CreateAsyncScope())
         {
             var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             if (dbContext.Database.IsRelational())
                 dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(2));
             candidates = await BuildCandidateQuery(dbContext, null).ToListAsync(cancellationToken);
+            // Read before the stray labels, never after: a merge this count misses committed later
+            // than it, so the transfer's own count under the locks sees it and stands down.
+            var issuerIds = candidates
+                .SelectMany(claim => new[] { claim.FromIssuerId, claim.ToIssuerId })
+                .Distinct()
+                .ToArray();
+            merges = (
+                await dbContext
+                    .Database.SqlQuery<Guid>(
+                        $"""
+                        SELECT m."SurvivingIssuerId" AS "Value" FROM "EquityIssuerMerge" AS m
+                        WHERE m."SurvivingIssuerId" = ANY ({issuerIds})
+                        """
+                    )
+                    .ToListAsync(cancellationToken)
+            ).GroupBy(id => id).ToDictionary(survivor => survivor.Key, survivor => survivor.Count());
         }
         var strays = await CountStrayLabels(candidates, cancellationToken);
+        return new Survey(candidates, strays, merges);
+    }
 
+    internal async Task<Result> Move(Survey survey, CancellationToken cancellationToken)
+    {
+        var (candidates, strays, merges) = survey;
         var funds = 0;
         var claims = 0;
         var positions = 0;
@@ -160,6 +195,7 @@ public class ListedCusipTransferService
             cancellationToken.ThrowIfCancellationRequested();
             var stray = fund.Sum(claim =>
                 strays.GetValueOrDefault((claim.FromIssuerId, claim.Cusip.ToUpperInvariant()))
+                + strays.GetValueOrDefault((claim.ToIssuerId, claim.Cusip.ToUpperInvariant()))
             );
             if (stray > 0)
             {
@@ -178,7 +214,15 @@ public class ListedCusipTransferService
             (int Positions, int Occupied)? moved;
             try
             {
-                moved = await TransferFund(dbContext, stockRepo, [.. fund], cancellationToken);
+                moved = await TransferFund(
+                    dbContext,
+                    stockRepo,
+                    [.. fund],
+                    fund.SelectMany(claim => new[] { claim.FromIssuerId, claim.ToIssuerId })
+                        .Distinct()
+                        .Sum(issuerId => merges.GetValueOrDefault(issuerId)),
+                    cancellationToken
+                );
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -219,6 +263,7 @@ public class ListedCusipTransferService
         EquiblesFinancialDbContext dbContext,
         EquityIssuerRepository stockRepo,
         List<ListedCusipTransferCandidate> claims,
+        int mergesSeen,
         CancellationToken cancellationToken
     )
     {
@@ -252,6 +297,20 @@ public class ListedCusipTransferService
                 .ToHashSet()
                 .SetEquals(claims.Select(claim => (claim.EvidenceId, claim.FromIssuerId)))
         )
+            return null;
+        // The stray labels were read outside the locks, and an issuer folded into one of these
+        // since then may have brought a position under another label with it. A merge takes the
+        // CUSIP identity lock and commits its audit row with its rows, so none is in flight here
+        // and the count is exact; the next pass reads the fund again.
+        var merges = await dbContext
+            .Database.SqlQuery<int>(
+                $"""
+                SELECT count(*)::int AS "Value" FROM "EquityIssuerMerge" AS m
+                WHERE m."SurvivingIssuerId" = ANY ({issuerIds})
+                """
+            )
+            .SingleAsync(cancellationToken);
+        if (merges != mergesSeen)
             return null;
 
         var evidenceIds = claims.Select(claim => claim.EvidenceId).ToArray();
@@ -349,11 +408,14 @@ public class ListedCusipTransferService
         );
 
     // Positions filed under a claim's CUSIP that carry any label but the claim's symbol, per
-    // earlier issuer and CUSIP. Such a row would stay behind and a replay would file it a second
-    // time under the listing issuer, so its fund is held back. No index reaches a CUSIP under an
-    // unknown label, so each earlier issuer is read once, outside the locks: an import writes
-    // the claim's label or the one a stored row already carries, never a new stray one.
-    private async Task<Dictionary<(Guid FromIssuerId, string Cusip), int>> CountStrayLabels(
+    // involved issuer and CUSIP. One on the earlier issuer would stay behind and be filed a second
+    // time under the listing issuer on replay; one the listing issuer already holds would sit
+    // beside the moved position, and a replay, which finds a stored position by its CUSIP, would
+    // meet two and refuse the filing. Either holds the fund back. No index reaches a CUSIP under
+    // an unknown label, so each issuer is read once, outside the locks: an import writes the
+    // claim's label or the one a stored row already carries, never a new stray one, and a merge
+    // into the issuer, the one writer that can bring one, is counted under them.
+    private async Task<Dictionary<(Guid IssuerId, string Cusip), int>> CountStrayLabels(
         List<ListedCusipTransferCandidate> candidates,
         CancellationToken cancellationToken
     )
@@ -365,9 +427,14 @@ public class ListedCusipTransferService
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         if (dbContext.Database.IsRelational())
             dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
-        foreach (var issuer in candidates.GroupBy(candidate => candidate.FromIssuerId))
+        var claimsByIssuer = candidates
+            .SelectMany(claim =>
+                new[] { (IssuerId: claim.FromIssuerId, claim), (IssuerId: claim.ToIssuerId, claim) }
+            )
+            .GroupBy(pair => pair.IssuerId, pair => pair.claim);
+        foreach (var issuer in claimsByIssuer)
         {
-            var fromIssuerId = issuer.Key;
+            var issuerId = issuer.Key;
             var cusips = issuer.Select(claim => claim.Cusip.ToUpperInvariant()).ToArray();
             var tickers = issuer.Select(claim => claim.ListedTicker).ToArray();
             var found = await dbContext
@@ -376,14 +443,14 @@ public class ListedCusipTransferService
                     SELECT c.cusip AS "Value" FROM "InstitutionalHolding" AS h
                     JOIN unnest({cusips}::text[], {tickers}::text[]) AS c(cusip, ticker)
                       ON upper(h."Cusip") = c.cusip
-                    WHERE h."EquityIssuerId" = {fromIssuerId}
+                    WHERE h."EquityIssuerId" = {issuerId}
                       AND h."ListedTicker" IS DISTINCT FROM c.ticker
                     """
                 )
                 .ToListAsync(cancellationToken);
             foreach (var cusip in found.GroupBy(cusip => cusip))
             {
-                strays[(fromIssuerId, cusip.Key)] = cusip.Count();
+                strays[(issuerId, cusip.Key)] = cusip.Count();
             }
         }
         return strays;

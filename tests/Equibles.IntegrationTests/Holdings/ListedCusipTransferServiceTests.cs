@@ -221,6 +221,66 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Transfer_ListingIssuerHoldsTheFiledCusipUnderAnotherLabel_KeepsTheWholeFundWithTheEarlierIssuer()
+    {
+        await Seed(Doubt.None);
+        var moving = await SeedHolding(_sponsorId, FundCusip, FundTicker, shares: 5);
+        // The unique index would take both rows; the next replay, which finds a stored position
+        // by its CUSIP, would meet two and refuse the filing.
+        var held = await SeedHolding(_trustId, FundCusip, "XLFW", shares: 9);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 1));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(moving)).EquityIssuerId.Should().Be(_sponsorId);
+        (await Reload(held)).Shares.Should().Be(9);
+    }
+
+    [Fact]
+    public async Task Move_IssuerFoldedIntoTheEarlierOneAfterTheRead_LeavesTheFundForTheNextPass()
+    {
+        await Seed(Doubt.None);
+        var labelled = await SeedHolding(
+            _sponsorId,
+            FundCusip,
+            FundTicker,
+            reportDate: Quarter.AddMonths(-3)
+        );
+        var service = CreateService();
+        var survey = await service.Read(CancellationToken.None);
+        // The merge brings a position under another label that the read could not have seen.
+        var broughtIn = await SeedHolding(_sponsorId, FundCusip, "XLFW");
+        await using (var seed = FreshContext())
+        {
+            seed.Set<EquityIssuerMerge>()
+                .Add(
+                    new EquityIssuerMerge
+                    {
+                        RetiredIssuerId = Guid.NewGuid(),
+                        SurvivingIssuerId = _sponsorId,
+                        EvidenceKind = "test",
+                        RetiredIssuerJson = "{}",
+                        ReportJson = "{}",
+                        MergedBy = "test",
+                        MergedAt = DateTime.UtcNow,
+                    }
+                );
+            await seed.SaveChangesAsync();
+        }
+
+        var result = await service.Move(survey, CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(labelled)).EquityIssuerId.Should().Be(_sponsorId);
+        // The next pass reads the position the merge brought and holds the fund back for it.
+        var next = await CreateService().Transfer(CancellationToken.None);
+        next.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 1));
+        (await Reload(broughtIn)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Fact]
     public async Task Transfer_SymbolClaimedOnTwoEarlierIssuers_MovesBothTogether()
     {
         await Seed(Doubt.None);
