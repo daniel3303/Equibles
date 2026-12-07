@@ -1,6 +1,7 @@
 using System.Globalization;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Documents;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
@@ -54,6 +55,7 @@ public class InlineXbrlParser
     // proven to be the SEC dei namespace.
     private const string EntityFileNumberName = "EntityFileNumber";
     private const string EntityShellCompanyName = "EntityShellCompany";
+    private const string EntityCentralIndexKeyName = "EntityCentralIndexKey";
 
     // The SEC transformation registry's ixt-sec:boolballotbox: an empty box is false, a checked or
     // crossed box is true.
@@ -122,10 +124,12 @@ public class InlineXbrlParser
             if (TryParseFact(element, contexts, units, namespaces, out var fact))
                 facts.Add(fact);
         }
+        var registrants = ReadCoverRegistrants(document, contexts, namespaces);
         return new InlineXbrlParseResult
         {
             Facts = facts,
-            CoverListings = ExtractCoverListings(document, contexts, namespaces),
+            CoverListings = ExtractCoverListings(document, contexts, namespaces, registrants),
+            CoverRegistrantCiks = registrants.Ciks,
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
         };
@@ -347,7 +351,8 @@ public class InlineXbrlParser
     private static List<ParsedSecurityListing> ExtractCoverListings(
         IDocument document,
         Dictionary<string, ParsedContext> contexts,
-        Dictionary<string, string> namespaces
+        Dictionary<string, string> namespaces,
+        CoverRegistrants registrants
     )
     {
         var byContext = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
@@ -390,12 +395,7 @@ public class InlineXbrlParser
             {
                 listing = new ParsedSecurityListing();
                 if (contexts.TryGetValue(contextRef, out var context))
-                {
-                    listing.FilerCik = context.FilerCik;
-                    listing.IsCoRegistrantRow = context.Dimensions.Any(dimension =>
-                        IsLegalEntityAxis(dimension.Axis, namespaces)
-                    );
-                }
+                    NameRegistrant(listing, context, namespaces, registrants);
                 byContext[contextRef] = listing;
                 contextOrder.Add(contextRef);
             }
@@ -412,6 +412,136 @@ public class InlineXbrlParser
             .Select(id => byContext[id])
             .Where(listing => listing.Title != null)
             .ToList();
+    }
+
+    // A combined cover's contexts all name the filer CIK, and filers tag the 12(b) rows of every
+    // registrant on class axes alone, so the context's CIK names the owner only when the cover
+    // names no co-registrant. Otherwise only a legal-entity member ties a row to one registrant;
+    // the rest stay open for the caller to settle from other evidence.
+    private static void NameRegistrant(
+        ParsedSecurityListing listing,
+        ParsedContext context,
+        Dictionary<string, string> namespaces,
+        CoverRegistrants registrants
+    )
+    {
+        listing.FilerCik = context.FilerCik;
+        var member = context
+            .Dimensions.FirstOrDefault(dimension => IsLegalEntityAxis(dimension.Axis, namespaces))
+            ?.Member;
+        listing.IsCoRegistrantRow = member != null;
+        if (member != null && registrants.CiksByMember.TryGetValue(member, out var memberCik))
+            listing.RegistrantCik = memberCik;
+        // A member that is no registrant here is a subsidiary's or trust's security the filer registers.
+        else if (registrants.Members.Count == 0)
+            listing.RegistrantCik = CikNormalizer.Canonicalize(context.FilerCik);
+        else if (
+            member != null
+            && registrants.Members.Count == 1
+            && registrants.Members.Contains(member)
+        )
+            listing.IsSoleCoRegistrantRow = true;
+    }
+
+    /// <summary>
+    /// Reads which registrants the cover names from the <c>dei:EntityCentralIndexKey</c> and
+    /// <c>dei:EntityFileNumber</c> facts of its dimensionless context and of every context whose
+    /// only dimension is a <c>dei:LegalEntityAxis</c> member. A member context that states only the
+    /// filer's own CIK restates the filer; one stating a CIK another member also states, or several
+    /// CIKs, is a co-registrant whose CIK stays unknown.
+    /// </summary>
+    private static CoverRegistrants ReadCoverRegistrants(
+        IDocument document,
+        Dictionary<string, ParsedContext> contexts,
+        Dictionary<string, string> namespaces
+    )
+    {
+        var filerCiks = new HashSet<string>(StringComparer.Ordinal);
+        var filerFileNumbers = new HashSet<string>(StringComparer.Ordinal);
+        var memberCiks = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var memberFileNumbers = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var memberContextCiks = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        foreach (var element in FindByLocalName(document, NonNumericLocalName))
+        {
+            var parts = (element.GetAttribute("name") ?? "").Split(':');
+            if (
+                parts.Length != 2
+                || parts[1] is not (EntityCentralIndexKeyName or EntityFileNumberName)
+                || !IsSecDeiNamespace(namespaces.GetValueOrDefault(parts[0]))
+            )
+                continue;
+            var contextRef =
+                element.GetAttribute("contextRef") ?? element.GetAttribute("contextref");
+            if (contextRef == null || !contexts.TryGetValue(contextRef, out var context))
+                continue;
+            var isCik = parts[1] == EntityCentralIndexKeyName;
+            var value = CollapseWhitespace(element.TextContent);
+            if (isCik)
+                value = CikNormalizer.Canonicalize(value);
+            if (value == null)
+                continue;
+
+            if (context.Dimensions.Count == 0)
+            {
+                (isCik ? filerCiks : filerFileNumbers).Add(value);
+                continue;
+            }
+            if (
+                context.Dimensions.Count != 1
+                || !IsLegalEntityAxis(context.Dimensions[0].Axis, namespaces)
+            )
+                continue;
+            var member = context.Dimensions[0].Member;
+            AddTo(isCik ? memberCiks : memberFileNumbers, member, value);
+            if (CikNormalizer.Canonicalize(context.FilerCik) is { } contextCik)
+                AddTo(memberContextCiks, member, contextCik);
+        }
+
+        // A cover that states no dei:EntityCentralIndexKey still names its filer on its contexts.
+        if (filerCiks.Count == 0)
+            filerCiks.UnionWith(
+                contexts
+                    .Values.Where(context => context.Dimensions.Count == 0)
+                    .Select(context => CikNormalizer.Canonicalize(context.FilerCik))
+                    .Where(cik => cik != null)
+            );
+        var filerCik = filerCiks.Count == 1 ? filerCiks.Single() : null;
+        var registrants = new CoverRegistrants { FilerCik = filerCik };
+        var statedByMembers = memberCiks
+            .Values.SelectMany(ciks => ciks)
+            .GroupBy(cik => cik, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.Count(), StringComparer.Ordinal);
+        foreach (var member in memberCiks.Keys.Union(memberFileNumbers.Keys))
+        {
+            var ciks = memberCiks.GetValueOrDefault(member) ?? [];
+            var contextCiks = memberContextCiks.GetValueOrDefault(member) ?? [];
+            if (ciks.Count > 0)
+            {
+                if (ciks.All(cik => cik == filerCik || contextCiks.Contains(cik)))
+                    continue;
+                registrants.Members.Add(member);
+                if (ciks.Count == 1 && statedByMembers[ciks.Single()] == 1)
+                    registrants.CiksByMember[member] = ciks.Single();
+            }
+            else if (
+                (memberFileNumbers.GetValueOrDefault(member) ?? []).Any(number =>
+                    !filerFileNumbers.Contains(number)
+                )
+            )
+                registrants.Members.Add(member);
+        }
+        return registrants;
+    }
+
+    private static void AddTo(
+        Dictionary<string, HashSet<string>> values,
+        string member,
+        string value
+    )
+    {
+        if (!values.TryGetValue(member, out var set))
+            values[member] = set = new HashSet<string>(StringComparer.Ordinal);
+        set.Add(value);
     }
 
     // Cover-page text values are short strings, but escaped titles can carry

@@ -89,10 +89,14 @@ public class XbrlFactExtractionService
     // Version 14: an ESEF report's per-share figures follow its one money currency (PerShareCurrency). The
     // EsefPerShareCurrencyReplay migration sends the reports that stored one in another currency back below
     // the floor, once; no due-query arm finds them.
-    public const int CurrentVersion = 14;
+    // Version 15: a combined cover's row goes to the registrant its legal-entity member's own CIK names, else to
+    // the registrant SEC's ticker directory lists it under, else (a periodic report's member-less row) to the
+    // filer CIK; version 12 gave member rows to every co-registrant and an 8-K's rows to its first registrant.
+    // The replay is every document whose accession another issuer also stores.
+    public const int CurrentVersion = 15;
 
     /// <summary>The version co-registrant copies of a combined filing were last re-read at.</summary>
-    public const int CoRegistrantReplayVersion = 12;
+    public const int CoRegistrantReplayVersion = 15;
 
     /// <summary>The version every xBRL-JSON document was last re-read at.</summary>
     public const int JsonReplayVersion = 13;
@@ -112,6 +116,13 @@ public class XbrlFactExtractionService
     /// </summary>
     public const int TargetedReplayFloor = 8;
 
+    /// <summary>
+    /// The version a filing returns to when a re-read withdraws a cover row it may still state: below
+    /// <see cref="TargetedReplayFloor"/>, so the worker always reruns it, and not below
+    /// <c>EquityIssuerTickerEvidence.SourceXbrlFactsVersion</c>, so the congressional replay never waits on it.
+    /// </summary>
+    internal const int CoverRestatementVersion = TargetedReplayFloor - 1;
+
     /// <summary>Filing date from which every captured 10-Q/10-K joins the targeted replay.</summary>
     internal static readonly DateOnly TargetedReplayFiledSince = new(2026, 1, 1);
 
@@ -126,6 +137,19 @@ public class XbrlFactExtractionService
         DocumentType.TenQa,
         DocumentType.TenK,
         DocumentType.TenKa,
+    ];
+
+    /// <summary>
+    /// Reports whose unqualified context carries the filer's own financial statements, so a combined cover's
+    /// filer CIK there is the registrant the report presents rather than whichever registrant was listed first.
+    /// </summary>
+    internal static readonly DocumentType[] FinancialStatementForms =
+    [
+        .. DomesticPeriodicForms,
+        DocumentType.TwentyF,
+        DocumentType.TwentyFa,
+        DocumentType.FortyF,
+        DocumentType.FortyFa,
     ];
 
     /// <summary>
@@ -271,7 +295,12 @@ public class XbrlFactExtractionService
                 parsed = result.Facts;
                 // Before the numeric early-return: a filing whose numeric facts
                 // are all API-covered still states the 12(b) table.
-                await PersistCoverListings(document, result.CoverListings, cancellationToken);
+                await PersistCoverListings(
+                    document,
+                    result.CoverListings,
+                    result.CoverRegistrantCiks,
+                    cancellationToken
+                );
                 await PersistRegistrantCover(document, result.RegistrantCovers, cancellationToken);
             }
         }
@@ -638,30 +667,9 @@ public class XbrlFactExtractionService
         return FilesForIssuer(fact.ConsolidatedCik, document.Issuer);
     }
 
-    // A cover that names no usable entity CIK keeps the filing's own issuer, as before contexts were read.
-    // A legal-entity member row leaves the filer only when a co-registrant stores its own copy of the
-    // filing: a subsidiary's or trust's security on a filing no one else stores stays the filer's.
-    private static bool IsIssuersRow(
-        ParsedSecurityListing listing,
-        EquityIssuer issuer,
-        bool coRegistrantCopyStored
-    )
-    {
-        if (
-            string.IsNullOrEmpty(listing.FilerCik)
-            || !listing.FilerCik.All(char.IsAsciiDigit)
-            || listing.FilerCik.TrimStart('0').Length == 0
-        )
-            return true;
-        var namesIssuer = FilesForIssuer(listing.FilerCik, issuer);
-        if (!listing.IsCoRegistrantRow)
-            return namesIssuer;
-        return !namesIssuer || !coRegistrantCopyStored;
-    }
-
     // Every attached CIK files for the issuer (holdco reorganisations, co-registrants), the same
     // set the Company Facts import reads.
-    private static bool FilesForIssuer(string sourceCik, EquityIssuer issuer)
+    internal static bool FilesForIssuer(string sourceCik, EquityIssuer issuer)
     {
         if (
             string.IsNullOrEmpty(sourceCik)
@@ -945,14 +953,14 @@ public class XbrlFactExtractionService
     /// leaves both untouched: absence of the table is not evidence the
     /// previously-stated rows stopped being true (many report types omit the
     /// cover), and delisted symbols keep their last authoritative statement.
-    /// A combined filing is stored once per co-registrant, but each row is one registrant's: a row
-    /// in an unqualified context belongs to the CIK the context names, a row carrying a
-    /// <c>dei:LegalEntityAxis</c> member to a co-registrant. A copy whose rows all belong to another
-    /// registrant removes the rows it wrote under the earlier attribution.
+    /// A combined filing is stored once per co-registrant, but each row is one registrant's
+    /// (<see cref="CoverRowOwnership"/>). A copy removes the rows it wrote under an earlier
+    /// attribution, and the result never depends on the order the copies and filings are read in.
     /// </summary>
     internal async Task PersistCoverListings(
         Document document,
         List<ParsedSecurityListing> listings,
+        IReadOnlyCollection<string> coverRegistrantCiks,
         CancellationToken cancellationToken
     )
     {
@@ -975,24 +983,31 @@ public class XbrlFactExtractionService
         var issuer =
             await issuerRepository.Get(document.EquityIssuerId)
             ?? throw new InvalidOperationException("The filing's native issuer is missing.");
-        var coRegistrantCopyStored =
-            titled.Any(listing => listing.IsCoRegistrantRow)
-            && await scope
-                .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
-                .Set<Document>()
-                .AnyAsync(
-                    other =>
-                        other.AccessionNumber == document.AccessionNumber
-                        && other.EquityIssuerId != document.EquityIssuerId,
-                    cancellationToken
-                );
+        var directoryHolders = await LatestDirectoryHolders(
+            scope,
+            titled
+                .Where(listing => listing.RegistrantCik == null && !listing.IsSoleCoRegistrantRow)
+                .Select(listing => NormalizeTradingSymbol(listing.TradingSymbol))
+                .Distinct()
+                .ToList(),
+            cancellationToken
+        );
+        var carriesFinancialStatements = FinancialStatementForms.Contains(document.DocumentType);
 
         // One candidate per normalized symbol; the first rendering in the
         // filing wins when a symbol repeats.
         var incoming = new Dictionary<string, ParsedSecurityListing>(StringComparer.Ordinal);
         foreach (
             var listing in titled.Where(listing =>
-                IsIssuersRow(listing, issuer, coRegistrantCopyStored)
+                CoverRowOwnership.IsIssuersRow(
+                    listing,
+                    issuer,
+                    coverRegistrantCiks,
+                    directoryHolders.GetValueOrDefault(
+                        NormalizeTradingSymbol(listing.TradingSymbol)
+                    ) ?? [],
+                    carriesFinancialStatements
+                )
             )
         )
             incoming.TryAdd(NormalizeTradingSymbol(listing.TradingSymbol), listing);
@@ -1006,16 +1021,21 @@ public class XbrlFactExtractionService
                 )
                 .ToListAsync(cancellationToken)
         );
-        listedRepository.Delete(
-            await listedRepository
-                .GetByIssuerId(issuer.Id)
-                .Where(row =>
-                    row.AccessionNumber == document.AccessionNumber
-                    && !ownSymbols.Contains(row.TradingSymbol)
-                )
-                .ToListAsync(cancellationToken)
-        );
+        var withdrawn = await listedRepository
+            .GetByIssuerId(issuer.Id)
+            .Where(row =>
+                row.AccessionNumber == document.AccessionNumber
+                && !ownSymbols.Contains(row.TradingSymbol)
+            )
+            .ToListAsync(cancellationToken);
+        listedRepository.Delete(withdrawn);
         await listedRepository.SaveChanges();
+        await RearmOtherStatements(
+            scope,
+            document,
+            withdrawn.Select(row => row.TradingSymbol).ToList(),
+            cancellationToken
+        );
         if (incoming.Count == 0)
             return;
 
@@ -1037,7 +1057,15 @@ public class XbrlFactExtractionService
         {
             if (existingBySymbol.TryGetValue(symbol, out var row))
             {
-                if (document.ReportingDate < row.FiledDate)
+                // A filing of the same day yields to the greater accession, so read order never picks the row.
+                if (
+                    document.ReportingDate < row.FiledDate
+                    || (
+                        document.ReportingDate == row.FiledDate
+                        && string.CompareOrdinal(document.AccessionNumber, row.AccessionNumber)
+                            < 0
+                    )
+                )
                     continue;
             }
             else
@@ -1070,6 +1098,82 @@ public class XbrlFactExtractionService
         }
 
         await listedRepository.SaveChanges();
+    }
+
+    // SEC's ticker directory keeps dated spans; the CIKs on the latest day each symbol appears are
+    // the directory's last word on who holds it, even after the symbol left the file.
+    private static async Task<Dictionary<string, List<string>>> LatestDirectoryHolders(
+        IServiceScope scope,
+        List<string> symbols,
+        CancellationToken cancellationToken
+    )
+    {
+        if (symbols.Count == 0)
+            return [];
+        var spans = await scope
+            .ServiceProvider.GetRequiredService<SecTickerDirectoryObservationRepository>()
+            .GetByTickers(symbols)
+            .Select(span => new
+            {
+                span.Ticker,
+                span.Cik,
+                span.LastObservedOn,
+            })
+            .ToListAsync(cancellationToken);
+        return spans
+            .GroupBy(span => span.Ticker, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group =>
+                {
+                    var latest = group.Max(span => span.LastObservedOn);
+                    return group
+                        .Where(span => span.LastObservedOn == latest)
+                        .Select(span => span.Cik)
+                        .Distinct(StringComparer.Ordinal)
+                        .ToList();
+                },
+                StringComparer.Ordinal
+            );
+    }
+
+    // A withdrawn row may be the newest of several statements: the issuer's older filings that state the symbol
+    // skipped it while the newer row stood. Sending them back through the worker lets the newest remaining
+    // statement take the row, so a replay settles the same rows whichever filing it reads first.
+    private static async Task RearmOtherStatements(
+        IServiceScope scope,
+        Document document,
+        List<string> symbols,
+        CancellationToken cancellationToken
+    )
+    {
+        if (symbols.Count == 0)
+            return;
+        var sourceIds = await scope
+            .ServiceProvider.GetRequiredService<EquityIssuerTickerEvidenceRepository>()
+            .GetByTickers(symbols)
+            .Where(evidence =>
+                evidence.EquityIssuerId == document.EquityIssuerId
+                && evidence.SourceDocumentId != document.Id
+            )
+            .Select(evidence => evidence.SourceDocumentId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        if (sourceIds.Count == 0)
+            return;
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var statements = await dbContext
+            .Set<Document>()
+            .Where(other =>
+                sourceIds.Contains(other.Id) && other.XbrlFactsVersion > CoverRestatementVersion
+            )
+            .ToListAsync(cancellationToken);
+        foreach (var statement in statements)
+        {
+            statement.XbrlFactsVersion = CoverRestatementVersion;
+            statement.XbrlFactsAttempts = 0;
+        }
+        await dbContext.SaveChangesAsync(cancellationToken);
     }
 
     /// <summary>

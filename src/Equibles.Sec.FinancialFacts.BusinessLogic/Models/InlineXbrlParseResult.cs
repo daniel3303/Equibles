@@ -10,5 +10,8 @@ public class InlineXbrlParseResult
     public List<ParsedFiscalYearEnd> FiscalYearEnds { get; set; } = [];
     public List<ParsedXbrlFact> Facts { get; set; } = [];
     public List<ParsedSecurityListing> CoverListings { get; set; } = [];
+
+    /// <summary>The CIKs the cover names as registrants: the filer's and each co-registrant's it states.</summary>
+    public List<string> CoverRegistrantCiks { get; set; } = [];
     public List<ParsedRegistrantCover> RegistrantCovers { get; set; } = [];
 }
