@@ -453,14 +453,15 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Be("later");
     }
 
-    // An import drops an original its filer restated within the archive, and a replay of it ends on
-    // the restatement, so it is left out. An amendment that only adds holdings replaces nothing,
-    // and an original still storing a scanned row is judged like any other filing.
+    // An import drops an original its filer restated within the archive and the restatement speaks
+    // for the quarter, so it is left out. An amendment that only adds holdings replaces nothing,
+    // and an original whose accession still stores a row, here another CUSIP in another quarter,
+    // is replayed to clear it.
     [Theory]
     [InlineData("RESTATEMENT", false, 0)]
     [InlineData("NEW HOLDINGS", false, 1)]
     [InlineData("RESTATEMENT", true, 1)]
-    public async Task OriginalRestatedWithinTheArchive_IsQueuedOnlyWhileItStoresAScannedRow(
+    public async Task OriginalRestatedWithinTheArchive_IsQueuedOnlyWhileItsAccessionStoresARow(
         string amendment,
         bool originalStoresAStaleRow,
         int queued
@@ -469,7 +470,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
         await SeedIssuerRequest(
             Stored("later", "30303M102"),
             alsoStored: originalStoresAStaleRow
-                ? Stored("original", "30303M102", reportDate: new DateOnly(2022, 9, 30))
+                ? Stored("original", "999999999", reportDate: new DateOnly(2022, 9, 30))
                 : null
         );
         var edgar = Substitute.For<ISecEdgarClient>();

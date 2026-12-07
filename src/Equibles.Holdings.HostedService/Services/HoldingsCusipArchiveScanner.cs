@@ -27,8 +27,8 @@ internal static class HoldingsCusipArchiveScanner
         // or carried its value as its share count: the archive then does not say what the importer
         // stores for it.
         bool PositionsRead,
-        // True when a later RESTATEMENT of its filer and period, in the same archive, replaces the
-        // whole book: the import drops this filing and a replay of it ends on that amendment.
+        // True when a RESTATEMENT in the same archive is the base of its filer's book for the
+        // period: the import drops this filing and that amendment alone speaks for the quarter.
         bool Restated
     );
 

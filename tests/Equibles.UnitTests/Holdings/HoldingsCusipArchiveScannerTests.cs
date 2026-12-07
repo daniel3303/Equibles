@@ -303,11 +303,84 @@ public class HoldingsCusipArchiveScannerTests
             );
     }
 
+    // The restatement must be the base of the book, as the import picks it: a later original
+    // deletes nothing on a replay, so the import and a replay then disagree about the quarter. An
+    // amendment that only adds holdings leaves the restatement as the base.
+    [Theory]
+    [InlineData("13F-HR", "N\t", false)]
+    [InlineData("13F-HR/A", "Y\tNEW HOLDINGS", true)]
+    public async Task FindAffectedFilings_FilingAfterTheRestatement_KeepsTheOriginalRestatedOnlyWhenItAddsHoldings(
+        string lastForm,
+        string lastCover,
+        bool restated
+    )
+    {
+        using var archive = Archive(
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                + "0001000001-21-000010\t320866106\tSH\t\t7\t70\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
+                + "0001000001-21-000030\t0001000001\t14-AUG-2021\t30-JUN-2021\t13F-HR/A\n"
+                + $"0001000001-21-000050\t0001000001\t16-AUG-2021\t30-JUN-2021\t{lastForm}\n",
+            "ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\n"
+                + "0001000001-21-000010\tN\t\n"
+                + "0001000001-21-000030\tY\tRESTATEMENT\n"
+                + $"0001000001-21-000050\t{lastCover}\n"
+        );
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["320866106"],
+            Floor,
+            CancellationToken.None
+        );
+
+        affected.Should().ContainSingle().Which.Restated.Should().Be(restated);
+    }
+
+    // Cover pages that cannot be read prove no restatement: the filings are still found, and
+    // queued as if nothing replaced them.
+    [Fact]
+    public async Task FindAffectedFilings_UnreadableCoverPages_MarkNothingRestated()
+    {
+        var bytes = ArchiveBytes(
+            "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                + "0001000001-21-000010\t320866106\tSH\t\t7\t70\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
+                + "0001000001-21-000030\t0001000001\t14-AUG-2021\t30-JUN-2021\t13F-HR/A\n",
+            "ACCESSION_NUMBER\tISAMENDMENT\tAMENDMENTTYPE\n"
+                + "0001000001-21-000010\tN\t\n"
+                + "0001000001-21-000030\tY\tRESTATEMENT\n"
+        );
+        // An invalid block type in the first byte of the cover pages' compressed data.
+        var name = bytes.AsSpan().IndexOf("COVERPAGE.tsv"u8);
+        bytes[name + 13 + BitConverter.ToUInt16(bytes, name - 2)] = 0xFF;
+        using var archive = new ZipArchive(new MemoryStream(bytes), ZipArchiveMode.Read);
+        var read = () => new StreamReader(archive.GetEntry("COVERPAGE.tsv").Open()).ReadToEnd();
+        read.Should().Throw<InvalidDataException>();
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["320866106"],
+            Floor,
+            CancellationToken.None
+        );
+
+        affected.Should().ContainSingle().Which.Restated.Should().BeFalse();
+    }
+
     private static ZipArchive Archive(
         string infoTable,
         string submissions,
         string coverPages = null
-    )
+    ) =>
+        new(
+            new MemoryStream(ArchiveBytes(infoTable, submissions, coverPages)),
+            ZipArchiveMode.Read
+        );
+
+    private static byte[] ArchiveBytes(string infoTable, string submissions, string coverPages)
     {
         var stream = new MemoryStream();
         using (var archive = new ZipArchive(stream, ZipArchiveMode.Create, leaveOpen: true))
@@ -322,7 +395,6 @@ public class HoldingsCusipArchiveScannerTests
                 writer.Write(coverPages);
             }
         }
-        stream.Position = 0;
-        return new ZipArchive(stream, ZipArchiveMode.Read);
+        return stream.ToArray();
     }
 }

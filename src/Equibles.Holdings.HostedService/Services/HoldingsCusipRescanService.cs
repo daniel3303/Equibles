@@ -230,8 +230,9 @@ public class HoldingsCusipRescanService(
     // Anything short of it is queued: a row the archive does not describe in full, a CUSIP nobody
     // claims now, a position merged into another row, a stale row in another quarter or under
     // another spelling, or a quantity the importer repaired or can now recover.
-    // The one filing left out without that proof is an original its filer restated within the
-    // archive, while it stores no scanned row: a replay of it ends on the restatement.
+    // The one filing left out without that proof is one its filer restated within the archive,
+    // while its accession stores nothing: the import drops it and the restatement, judged in its
+    // own right, speaks for the quarter.
     private async Task<IReadOnlyList<HoldingsCusipArchiveScanner.Filing>> WithoutSettledFilings(
         IReadOnlyList<HoldingsCusipArchiveScanner.Filing> named,
         HashSet<string> cusips,
@@ -287,8 +288,22 @@ public class HoldingsCusipRescanService(
                 );
             }
         }
+        var restated = named
+            .Where(filing => filing.Restated)
+            .Select(filing => filing.AccessionNumber)
+            .ToList();
+        // Any row at all, not only one under a scanned CUSIP: a replay also clears what the
+        // accession left in another quarter.
+        var retained =
+            restated.Count == 0
+                ? []
+                : (
+                    await holdings
+                        .GetRetained13FAccessionsAmong(restated)
+                        .ToListAsync(cancellationToken)
+                ).ToHashSet(StringComparer.OrdinalIgnoreCase);
         return named
-            .Where(filing => !filing.Restated || stored.ContainsKey(filing.AccessionNumber))
+            .Where(filing => !filing.Restated || retained.Contains(filing.AccessionNumber))
             .Where(filing =>
                 !filing.PositionsRead
                 || !stored.TryGetValue(filing.AccessionNumber, out var positions)

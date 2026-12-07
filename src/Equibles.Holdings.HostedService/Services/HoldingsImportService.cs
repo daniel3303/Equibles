@@ -540,11 +540,13 @@ public class HoldingsImportService
         }
     }
 
-    // The 13F filings of this archive that a later RESTATEMENT of the same filer and period
-    // replaces: the import drops each one, and a replay of it ends on that amendment's delete of
-    // the whole quarter, so the CUSIP rescan leaves it out. A later original deletes nothing on a
-    // replay and an untyped cover page proves nothing, so neither counts; nor does an archive
-    // without readable submissions or cover pages.
+    // The 13F filings of this archive that the import drops because a RESTATEMENT is the base of
+    // their filer's book for the period: the newest filing that is not an addition, as
+    // DeduplicateSubmissions picks it. The restatement alone speaks for that quarter, and a replay
+    // of a dropped filing ends on its delete of the whole quarter, or leaves behind rows the import
+    // never stores where the restatement resolves to nothing. The CUSIP rescan leaves them out.
+    // A later original as the base deletes nothing on a replay and an untyped cover page proves
+    // nothing, so neither counts; nor does an archive whose cover pages are missing or unreadable.
     internal static async Task<HashSet<string>> ReadRestatedSubmissions(
         ZipArchive archive,
         DateOnly minReportDate
@@ -561,24 +563,26 @@ public class HoldingsImportService
             Archive = archive,
             MinReportDate = minReportDate,
         };
-        context.Submissions = await ReadSubmissions(parser, submissionEntry, minReportDate, []);
-        context.CoverPages = await ReadCoverPages(parser, coverPageEntry, context.Submissions);
+        try
+        {
+            context.Submissions = await ReadSubmissions(parser, submissionEntry, minReportDate, []);
+            context.CoverPages = await ReadCoverPages(parser, coverPageEntry, context.Submissions);
+        }
+        catch (Exception exception) when (exception is InvalidDataException or IOException)
+        {
+            return [];
+        }
         var restated = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var ordered in SubmissionsByFilerAndPeriod(context))
         {
-            var restatement = ordered.FindLastIndex(s =>
-                s.FormType.ToHoldingsFilingType() == FilingType.Form13F
-                && context.CoverPages.TryGetValue(s.AccessionNumber, out var coverPage)
-                && string.Equals(coverPage.IsAmendment, "Y", StringComparison.OrdinalIgnoreCase)
-                && string.Equals(
-                    coverPage.AmendmentType,
-                    "RESTATEMENT",
-                    StringComparison.OrdinalIgnoreCase
-                )
+            var baseIndex = ordered.FindLastIndex(s =>
+                !IsNewHoldingsAmendment(s.AccessionNumber, context)
             );
+            if (baseIndex <= 0 || !IsForm13FRestatement(ordered[baseIndex], context))
+                continue;
             foreach (
                 var s in ordered
-                    .Take(Math.Max(restatement, 0))
+                    .Take(baseIndex)
                     .Where(s => s.FormType.ToHoldingsFilingType() == FilingType.Form13F)
             )
             {
@@ -587,6 +591,16 @@ public class HoldingsImportService
         }
         return restated;
     }
+
+    private static bool IsForm13FRestatement(SubmissionRow submission, ImportContext context) =>
+        submission.FormType.ToHoldingsFilingType() == FilingType.Form13F
+        && context.CoverPages.TryGetValue(submission.AccessionNumber, out var coverPage)
+        && string.Equals(coverPage.IsAmendment, "Y", StringComparison.OrdinalIgnoreCase)
+        && string.Equals(
+            coverPage.AmendmentType,
+            "RESTATEMENT",
+            StringComparison.OrdinalIgnoreCase
+        );
 
     /// <summary>
     /// Parses SUMMARYPAGE.tsv — the filer's own declared totals (<c>tableEntryTotal</c> /
