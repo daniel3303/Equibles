@@ -32,9 +32,11 @@ public class HoldingsCusipRescanService(
     public async Task Scan(DateOnly minReportDate, CancellationToken cancellationToken)
     {
         // Snapshot this batch: new events never reset an in-flight archive cursor.
+        // A request is settled only by a scan under the current rule: one an older release closed
+        // or left part-way is scanned again from the first archive.
         var pending = await requests
             .GetAll()
-            .Where(row => row.CompletedAt == null)
+            .Where(row => row.CompletedAt == null || row.ScanRuleVersion != ScanRuleVersion)
             .OrderBy(row => row.RequestedAt)
             .Take(1000)
             .ToListAsync(cancellationToken);
@@ -46,6 +48,7 @@ public class HoldingsCusipRescanService(
             foreach (var request in outdated)
             {
                 request.ScannedThrough = null;
+                request.CompletedAt = null;
                 request.ScanRuleVersion = ScanRuleVersion;
             }
             await requests.SaveChanges();
@@ -154,7 +157,14 @@ public class HoldingsCusipRescanService(
             await requests.SaveChanges();
             await transaction.CommitAsync(cancellationToken);
         }
-        if (await requests.GetAll().AnyAsync(row => row.CompletedAt == null, cancellationToken))
+        if (
+            await requests
+                .GetAll()
+                .AnyAsync(
+                    row => row.CompletedAt == null || row.ScanRuleVersion != ScanRuleVersion,
+                    cancellationToken
+                )
+        )
             signal.RequestRescan();
     }
 

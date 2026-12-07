@@ -62,6 +62,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             },
             new HoldingsCusipRescan
             {
+                ScanRuleVersion = HoldingsCusipRescanService.ScanRuleVersion,
                 EquityIssuerId = Guid.NewGuid(),
                 Ticker = "TEST",
                 PreviousCusip = "OLD",
@@ -108,7 +109,14 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             );
             (await coverage.GetIncompleteReason(default)).Should().Contain("being reconciled");
             // An identity arriving after the first archive must start its own scan at the beginning.
-            db.Add(new HoldingsCusipRescan { EquityIssuerId = Guid.NewGuid(), Cusip = "OTHER" });
+            db.Add(
+                new HoldingsCusipRescan
+                {
+                    ScanRuleVersion = HoldingsCusipRescanService.ScanRuleVersion,
+                    EquityIssuerId = Guid.NewGuid(),
+                    Cusip = "OTHER",
+                }
+            );
             await db.SaveChangesAsync();
         }
         edgar
@@ -479,11 +487,18 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             .Be("later");
     }
 
-    // A cursor written by a scan that read fewer CUSIPs says nothing about the ones this scan adds.
+    // A cursor or a completion written by a scan that read fewer CUSIPs says nothing about the
+    // ones this scan adds: an older release still running can write either after the upgrade.
     [Theory]
-    [InlineData(0, 2)]
-    [InlineData(HoldingsCusipRescanService.ScanRuleVersion, 0)]
-    public async Task CursorOfAnOlderScanRule_RestartsFromTheFirstArchive(int version, int queued)
+    [InlineData(0, false, 2)]
+    [InlineData(0, true, 2)]
+    [InlineData(HoldingsCusipRescanService.ScanRuleVersion, false, 0)]
+    [InlineData(HoldingsCusipRescanService.ScanRuleVersion, true, 0)]
+    public async Task RequestOfAnOlderScanRule_IsScannedAgainFromTheFirstArchive(
+        int version,
+        bool completed,
+        int queued
+    )
     {
         await SeedIssuerRequest();
         await using (var db = fixture.CreateDbContext())
@@ -491,6 +506,10 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
                 .ExecuteUpdateAsync(setters =>
                     setters
                         .SetProperty(row => row.ScannedThrough, new DateOnly(2023, 3, 31))
+                        .SetProperty(
+                            row => row.CompletedAt,
+                            completed ? new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc) : null
+                        )
                         .SetProperty(row => row.ScanRuleVersion, version)
                 );
         var edgar = Substitute.For<ISecEdgarClient>();
@@ -501,9 +520,9 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
 
         await using var verify = fixture.CreateDbContext();
         (await verify.Set<HoldingsImportFailure>().CountAsync()).Should().Be(queued);
-        (await verify.Set<HoldingsCusipRescan>().SingleAsync())
-            .ScanRuleVersion.Should()
-            .Be(HoldingsCusipRescanService.ScanRuleVersion);
+        var request = await verify.Set<HoldingsCusipRescan>().SingleAsync();
+        request.ScanRuleVersion.Should().Be(HoldingsCusipRescanService.ScanRuleVersion);
+        request.CompletedAt.Should().NotBeNull();
     }
 
     // The request's previous CUSIP now belongs to another issuer, whose second CUSIP at the same
@@ -842,6 +861,7 @@ public class HoldingsCusipRescanTests(ParadeDbFixture fixture) : IAsyncLifetime
             },
             new HoldingsCusipRescan
             {
+                ScanRuleVersion = HoldingsCusipRescanService.ScanRuleVersion,
                 EquityIssuerId = stock.Id,
                 Ticker = "HELD",
                 PreviousCusip = previousCusip,
