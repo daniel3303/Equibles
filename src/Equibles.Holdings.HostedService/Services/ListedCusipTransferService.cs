@@ -36,6 +36,13 @@ namespace Equibles.Holdings.HostedService.Services;
 /// among the series naming the symbol, and proves nothing.
 /// </para>
 /// <para>
+/// Either way a series that ended proves nothing: its last report names the symbol for ever,
+/// while the listing can outlive the fund and the symbol pass to another issuer's. A series
+/// ended when its registrant has reported a period a year or more after the series' newest
+/// annual report, one the series was due in, and the series has filed no portfolio report for
+/// a date after that period.
+/// </para>
+/// <para>
 /// The issuer number is what keeps a recycled symbol out. The earlier issuer can hold two claims
 /// for one symbol: the fund's CUSIP and the CUSIP of the security that used the symbol before it,
 /// its own stock included. Only the fund's shares an issuer number with the trust's other funds,
@@ -150,7 +157,8 @@ public class ListedCusipTransferService
                 CROSS JOIN LATERAL (
                     SELECT count(*) AS "Series",
                            count(*) FILTER (
-                               WHERE f."EquityIssuerId" = live."ToIssuerId") AS "Listed"
+                               WHERE f."EquityIssuerId" = live."ToIssuerId") AS "Listed",
+                           min(f."SeriesId") AS "SeriesId"
                     FROM "FundSeries" AS f
                     WHERE f."ClassTickers" @> ARRAY[live."ListedTicker"::text]
                 ) AS directory
@@ -163,7 +171,8 @@ public class ListedCusipTransferService
                                    WHERE twin."SeriesId" = r."SeriesId"
                                      AND NOT twin."IsSuperseded" AND twin."Id" <> r."Id"
                                      AND twin."ReportEndingPeriod" = r."ReportEndingPeriod")
-                           ) AS "Listed"
+                           ) AS "Listed",
+                           min(r."SeriesId") AS "SeriesId"
                     FROM "NCenFundExchangeListing" AS x
                     JOIN "NCenFundReport" AS r ON r."Id" = x."FundReportId"
                     WHERE x."Ticker" = live."ListedTicker"
@@ -173,8 +182,30 @@ public class ListedCusipTransferService
                           WHERE newer."SeriesId" = r."SeriesId" AND NOT newer."IsSuperseded"
                             AND newer."ReportEndingPeriod" > r."ReportEndingPeriod")
                 ) AS report ON directory."Series" = 0
-                WHERE (directory."Series" = 1 AND directory."Listed" = 1)
-                   OR (directory."Series" = 0 AND report."Series" = 1 AND report."Listed")
+                WHERE ((directory."Series" = 1 AND directory."Listed" = 1)
+                       OR (directory."Series" = 0 AND report."Series" = 1 AND report."Listed"))
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM "NCenFundReport" AS last
+                      CROSS JOIN LATERAL (
+                          SELECT min(later."ReportEndingPeriod") AS "Period"
+                          FROM "NCenFundReport" AS later
+                          WHERE later."RegistrantCik" = last."RegistrantCik"
+                            AND NOT later."IsSuperseded"
+                            AND later."ReportEndingPeriod"
+                                >= (last."ReportEndingPeriod" + interval '1 year')::date
+                      ) AS due
+                      WHERE last."SeriesId" = coalesce(directory."SeriesId", report."SeriesId")
+                        AND last."SeriesId" <> '' AND NOT last."IsSuperseded"
+                        AND NOT EXISTS (
+                            SELECT 1 FROM "NCenFundReport" AS newer
+                            WHERE newer."SeriesId" = last."SeriesId" AND NOT newer."IsSuperseded"
+                              AND newer."ReportEndingPeriod" > last."ReportEndingPeriod")
+                        AND due."Period" IS NOT NULL
+                        AND NOT EXISTS (
+                            SELECT 1 FROM "FundSeries" AS alive
+                            WHERE alive."SeriesId" = last."SeriesId"
+                              AND alive."LatestReportPeriodDate" > due."Period"))
             ), numbered AS MATERIALIZED (
                 SELECT fund."Id", fund."EquityIssuerId", fund."ListedTicker", fund."Cusip",
                        fund."IssuerNumber", fund."ToIssuerId", fund."ToCik",

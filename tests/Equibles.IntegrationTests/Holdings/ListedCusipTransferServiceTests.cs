@@ -593,6 +593,23 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         OwnPortfolioReportFiledAsATrackedIssuer,
     }
 
+    /// <summary>Where the symbol's series is read from when its registrant has since reported without it.</summary>
+    public enum EndedSeries
+    {
+        NamedByTheDirectory,
+        NamedByItsAnnualReport,
+        RegistrantReportedAnotherFiscalYearEndSince,
+    }
+
+    /// <summary>What shows a series its registrant's later report might seem to leave out is still there.</summary>
+    public enum LiveSeries
+    {
+        InTheRegistrantsLaterReportToo,
+        ChangedItsFiscalYearEnd,
+        RegistrantReportedLessThanAYearLater,
+        FiledAPortfolioReportSince,
+    }
+
     /// <summary>The ways other funds' reports can fail to place an issuer number with the lister.</summary>
     public enum LeiDoubt
     {
@@ -682,6 +699,79 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
         (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
         (await Reload(fund)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Theory]
+    [InlineData(EndedSeries.NamedByTheDirectory)]
+    [InlineData(EndedSeries.NamedByItsAnnualReport)]
+    [InlineData(EndedSeries.RegistrantReportedAnotherFiscalYearEndSince)]
+    public async Task Transfer_SeriesItsRegistrantHasSinceReportedWithout_LeavesTheClaimAndItsPositions(
+        EndedSeries ended
+    )
+    {
+        // A fund that closed keeps its last annual report, and the directory may keep its
+        // listing live: the trust holds the issuer number, and the symbol may by now be another
+        // issuer's. The trust reported a later year without the series, so it proves nothing.
+        var named = ended != EndedSeries.NamedByItsAnnualReport;
+        await Seed(named ? Doubt.None : Doubt.NoFundSeries);
+        await SeedAnnualReport(TrustCik, "S000006411", FundTicker, year: 2024);
+        if (ended == EndedSeries.RegistrantReportedAnotherFiscalYearEndSince)
+            await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker, month: 12);
+        else
+            await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker);
+        if (named)
+            await SetLatestPortfolioReport("S000006411", new DateOnly(2025, 1, 31));
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Theory]
+    [InlineData(LiveSeries.InTheRegistrantsLaterReportToo)]
+    [InlineData(LiveSeries.ChangedItsFiscalYearEnd)]
+    [InlineData(LiveSeries.RegistrantReportedLessThanAYearLater)]
+    [InlineData(LiveSeries.FiledAPortfolioReportSince)]
+    public async Task Transfer_SeriesNotShownToHaveEnded_MovesTheClaimAndItsPositions(
+        LiveSeries live
+    )
+    {
+        // The same trust and the same older portfolio report as the ended series; what differs
+        // is only what the annual reports, or a later portfolio report, say of the series.
+        await Seed(Doubt.None);
+        await SeedAnnualReport(TrustCik, "S000006411", FundTicker, year: 2024);
+        await SetLatestPortfolioReport("S000006411", new DateOnly(2025, 1, 31));
+        switch (live)
+        {
+            case LiveSeries.InTheRegistrantsLaterReportToo:
+                await SeedAnnualReport(TrustCik, "S000006411", FundTicker);
+                await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker);
+                break;
+            case LiveSeries.ChangedItsFiscalYearEnd:
+                // Its next report closes a short year, before its sibling's next October.
+                await SeedAnnualReport(TrustCik, "S000006411", FundTicker, month: 6);
+                await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker);
+                break;
+            case LiveSeries.RegistrantReportedLessThanAYearLater:
+                // A sibling's later fiscal year end is no report the series was due in.
+                await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker, month: 6);
+                break;
+            default:
+                // The annual report the series was due in never reached the store.
+                await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker);
+                await SetLatestPortfolioReport("S000006411", Quarter);
+                break;
+        }
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_trustId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_trustId);
     }
 
     [Theory]
@@ -1128,11 +1218,12 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         int year = 2025,
         bool superseded = false,
         string fundLei = null,
-        string registrantLei = null
+        string registrantLei = null,
+        int month = 10
     )
     {
         var accession = $"0002000000-26-{++_filings:D6}";
-        var period = new DateOnly(year, 10, 31);
+        var period = new DateOnly(year, month, DateTime.DaysInMonth(year, month));
         var report = new NCenRegistrantReport
         {
             AccessionNumber = accession,
@@ -1161,6 +1252,17 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         await using var seed = FreshContext();
         seed.Set<NCenRegistrantReport>().Add(report);
         await seed.SaveChangesAsync();
+    }
+
+    // The date of the newest portfolio report the fund-class directory holds for a series.
+    private async Task SetLatestPortfolioReport(string seriesId, DateOnly date)
+    {
+        await using var seed = FreshContext();
+        await seed.Set<FundSeries>()
+            .Where(series => series.SeriesId == seriesId)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(series => series.LatestReportPeriodDate, date)
+            );
     }
 
     // One N-PORT report: filed under a registrant's CIK, or by a tracked issuer when the CIK is
