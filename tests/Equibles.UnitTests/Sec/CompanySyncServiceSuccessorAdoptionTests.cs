@@ -9,7 +9,9 @@ using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
+using Equibles.Sec.Repositories;
 using FluentAssertions;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -302,6 +304,406 @@ public class CompanySyncServiceSuccessorAdoptionTests
         created.Presentation.Listing.Ticker.Should().Be(Ticker);
         created.Presentation.Listing.Active.Should().BeTrue();
     }
+
+    // What was proven for the predecessor's share leaves the successor's line: its CUSIP becomes an
+    // alias, and the ISIN numbered after it and the venue-stated kind clear.
+    [Theory]
+    [InlineData("US63938C1080", null)]
+    [InlineData("XS0000000001", "XS0000000001")]
+    public async Task AContinuedIssuer_ReleasesThePredecessorsIdentity(string isin, string keptIsin)
+    {
+        using var db = NewDb();
+        var incumbent = await Seed(db, PredecessorCik, "Navient Corp", active: true);
+        var held = incumbent.Presentation.Listing.Security;
+        held.Cusip = "63938C108";
+        held.Isin = isin;
+        held.SecurityType = EquitySecurityKind.TrustUnit;
+        await db.SaveChangesAsync();
+        var (sut, edgar, log) = BuildSut();
+        edgar.GetCompanyMetadata(SuccessorCik).Returns(Successor(Report(Today.AddDays(-3))));
+        var state = BuildState(db, [incumbent], SuccessorCik);
+
+        await Invoke(sut, "ReplaceObsoleteStock", SuccessorCompany(), state);
+
+        log.Errors.Should().BeEmpty();
+        db.ChangeTracker.Clear();
+        var issuer = await new EquityIssuerRepository(db).GetAll().SingleAsync();
+        issuer.Cik.Should().Be(SuccessorCik);
+        var security = issuer.Presentation.Listing.Security;
+        security.Cusip.Should().BeNull();
+        security.Isin.Should().Be(keptIsin);
+        security.SecurityType.Should().Be(EquitySecurityKind.Unknown);
+        (await db.Set<EquityIssuerCusipAlias>().ToListAsync())
+            .Should()
+            .ContainSingle(alias =>
+                alias.EquityIssuerId == incumbent.Id && alias.Cusip == "63938C108"
+            );
+    }
+
+    // Issuers adopted before adoption released the predecessor's identity are repaired once; one whose
+    // CUSIP already moved after the handover holds the successor's own and keeps it.
+    [Fact]
+    public async Task TheRepair_ReleasesOnlyIdentitiesCarriedAcrossTheHandover_Once()
+    {
+        using var db = NewDb();
+        var handover = Today.AddDays(-17);
+        var carried = await Adopted(
+            db,
+            "BIP",
+            "2155396",
+            "1406234",
+            handover,
+            "G16252101",
+            "BMG162521014"
+        );
+        var moved = await Adopted(
+            db,
+            "NAVI",
+            SuccessorCik,
+            PredecessorCik,
+            handover,
+            "63943R108",
+            "US63943R1086"
+        );
+        db.Add(
+            new EquityIssuerCusipAlias
+            {
+                EquityIssuerId = moved.Id,
+                Cusip = "63938C108",
+                CreationTime = handover.AddDays(15).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc),
+            }
+        );
+        await db.SaveChangesAsync();
+        var (sut, edgar, log) = BuildSut();
+        edgar
+            .GetCompanyMetadata(Arg.Any<string>())
+            .Returns(Successor(Report(handover.AddDays(-2))));
+        var state = BuildState(db, [carried, moved], "2155396", SuccessorCik);
+        var cursors = new Cursors(db);
+
+        await Repair(sut, state, cursors);
+
+        log.Errors.Should().BeEmpty();
+        db.ChangeTracker.Clear();
+        var issuers = await new EquityIssuerRepository(db).GetAll().ToListAsync();
+        var released = issuers
+            .Single(issuer => issuer.Id == carried.Id)
+            .Presentation.Listing.Security;
+        released.Cusip.Should().BeNull();
+        released.Isin.Should().BeNull();
+        released.SecurityType.Should().Be(EquitySecurityKind.Unknown);
+        var kept = issuers.Single(issuer => issuer.Id == moved.Id).Presentation.Listing.Security;
+        kept.Cusip.Should().Be("63943R108");
+        kept.Isin.Should().Be("US63943R1086");
+        (await db.Set<EquityIssuerCusipAlias>().Select(alias => alias.Cusip).ToListAsync())
+            .Should()
+            .BeEquivalentTo(["G16252101", "63938C108"]);
+
+        (await db.Set<EquityIssuerSuccession>().ToListAsync())
+            .Should()
+            .BeEquivalentTo(
+                [
+                    new
+                    {
+                        EquityIssuerId = carried.Id,
+                        ReleasedCusip = "G16252101",
+                        HandoverOn = handover,
+                    },
+                    new
+                    {
+                        EquityIssuerId = moved.Id,
+                        ReleasedCusip = (string)null,
+                        HandoverOn = handover,
+                    },
+                ],
+                options => options.ExcludingMissingMembers()
+            );
+
+        // A later identity the lanes prove for the successor is never released again, even by a
+        // worker that read no cursor: the recorded succession is decided under the locks.
+        var reproven = await db.Set<EquitySecurity>().SingleAsync(row => row.Id == released.Id);
+        reproven.Cusip = "G1625A107";
+        await db.SaveChangesAsync();
+        await Repair(sut, BuildState(db, issuers, "2155396", SuccessorCik), new Cursors(db));
+        db.ChangeTracker.Clear();
+        (await db.Set<EquitySecurity>().SingleAsync(row => row.Id == released.Id))
+            .Cusip.Should()
+            .Be("G1625A107");
+    }
+
+    // Finding: a co-registrant SEC listed a day before the parent reads like a succession in the
+    // ledger, but no successor-issuer report backs it, so the parent's valid identity stays.
+    [Theory]
+    [InlineData("no report", true)]
+    [InlineData("unreadable", false)]
+    public async Task TheRepair_LeavesACoRegistrantWithoutASuccessorReport(
+        string edgarAnswer,
+        bool stamped
+    )
+    {
+        using var db = NewDb();
+        var listedOn = Today.AddDays(-20);
+        var parent = await Adopted(
+            db,
+            "BIP",
+            "2155396",
+            "1406234",
+            listedOn.AddDays(1),
+            "G16252101",
+            "BMG162521014"
+        );
+        var (sut, edgar, log) = BuildSut();
+        edgar
+            .GetCompanyMetadata("2155396")
+            .Returns(edgarAnswer == "unreadable" ? null : Successor(null));
+        var cursors = new Cursors(db);
+
+        await Repair(sut, BuildState(db, [parent], "2155396"), cursors);
+
+        log.Errors.Should().BeEmpty();
+        db.ChangeTracker.Clear();
+        var security = await db.Set<EquitySecurity>().SingleAsync();
+        security.Cusip.Should().Be("G16252101");
+        security.Isin.Should().Be("BMG162521014");
+        security.SecurityType.Should().Be(EquitySecurityKind.TrustUnit);
+        (await db.Set<EquityIssuerSuccession>().AnyAsync()).Should().BeFalse();
+        (await cursors.GetByName(CompanySyncService.PredecessorIdentityReleaseCursor) != null)
+            .Should()
+            .Be(stamped, "an unanswered EDGAR index is asked again next cycle");
+    }
+
+    // Finding: the historical fails sweep records an older CUSIP of the same issuer number after the
+    // handover; that is no replacement, so the carried identity is still released.
+    [Fact]
+    public async Task TheRepair_ReleasesDespiteAnOlderAliasTheFailsSweepAddedAfterTheHandover()
+    {
+        using var db = NewDb();
+        var handover = Today.AddDays(-17);
+        var carried = await Adopted(
+            db,
+            "BIP",
+            "2155396",
+            "1406234",
+            handover,
+            "G16252101",
+            "BMG162521014"
+        );
+        db.Add(
+            new EquityIssuerCusipAlias
+            {
+                EquityIssuerId = carried.Id,
+                Cusip = "G16252200",
+                CreationTime = DateTime.UtcNow.AddDays(-1),
+            }
+        );
+        await db.SaveChangesAsync();
+        var (sut, edgar, log) = BuildSut();
+        edgar.GetCompanyMetadata("2155396").Returns(Successor(Report(handover.AddDays(-2))));
+
+        await Repair(sut, BuildState(db, [carried], "2155396"), new Cursors(db));
+
+        log.Errors.Should().BeEmpty();
+        db.ChangeTracker.Clear();
+        var security = await db.Set<EquitySecurity>().SingleAsync();
+        security.Cusip.Should().BeNull();
+        security.Isin.Should().BeNull();
+        (await db.Set<EquityIssuerCusipAlias>().Select(alias => alias.Cusip).ToListAsync())
+            .Should()
+            .BeEquivalentTo(["G16252101", "G16252200"]);
+    }
+
+    // Finding: with EDGAR unreadable the fails lane proved the successor's CUSIP while the issuer kept
+    // the predecessor's CIK; the later adoption keeps that CUSIP and clears the ISIN numbered after the
+    // retired one.
+    [Fact]
+    public async Task AnAdoptionAfterTheSuccessorsCusipWasProven_KeepsItAndClearsThePredecessorsIsin()
+    {
+        using var db = NewDb();
+        var incumbent = await Seed(db, PredecessorCik, "Navient Corp", active: true);
+        var held = incumbent.Presentation.Listing.Security;
+        held.Cusip = "63943R108";
+        held.Isin = "US63938C1080";
+        held.SecurityType = EquitySecurityKind.TrustUnit;
+        db.Add(new EquityIssuerCusipAlias { EquityIssuerId = incumbent.Id, Cusip = "63938C108" });
+        await db.SaveChangesAsync();
+        var (sut, edgar, log) = BuildSut();
+        edgar.GetCompanyMetadata(SuccessorCik).Returns(Successor(Report(Today.AddDays(-3))));
+
+        await Invoke(
+            sut,
+            "ReplaceObsoleteStock",
+            SuccessorCompany(),
+            BuildState(db, [incumbent], SuccessorCik)
+        );
+
+        log.Errors.Should().BeEmpty();
+        db.ChangeTracker.Clear();
+        var security = await db.Set<EquitySecurity>().SingleAsync(row => row.Id == held.Id);
+        security.Cusip.Should().Be("63943R108");
+        security.Isin.Should().BeNull();
+        security.SecurityType.Should().Be(EquitySecurityKind.Unknown);
+        var succession = await db.Set<EquityIssuerSuccession>().SingleAsync();
+        succession.ReleasedCusip.Should().BeNull();
+        succession.ReleasedIsin.Should().Be("US63938C1080");
+    }
+
+    // Finding: a successor that appeared briefly long before its takeover; the adoption dates the
+    // handover from the takeover, so a predecessor fails row settled in between proves nothing.
+    [Fact]
+    public async Task AnAdoption_RecordsTheTakeoverNotAnEarlierAppearanceOfTheSuccessor()
+    {
+        using var db = NewDb();
+        var incumbent = await Seed(db, PredecessorCik, "Navient Corp", active: true);
+        var takeover = Today.AddDays(-1);
+        db.AddRange(
+            Span(SuccessorCik, Ticker, Today.AddDays(-60), Today.AddDays(-59)),
+            Span(SuccessorCik, Ticker, takeover, Today)
+        );
+        await db.SaveChangesAsync();
+        var (sut, edgar, log) = BuildSut();
+        edgar.GetCompanyMetadata(SuccessorCik).Returns(Successor(Report(Today.AddDays(-3))));
+
+        await Invoke(
+            sut,
+            "ReplaceObsoleteStock",
+            SuccessorCompany(),
+            BuildState(db, [incumbent], SuccessorCik)
+        );
+
+        log.Errors.Should().BeEmpty();
+        var succession = await db.Set<EquityIssuerSuccession>().SingleAsync();
+        succession.HandoverOn.Should().Be(takeover);
+        succession.PredecessorCik.Should().Be(PredecessorCik);
+        succession.SuccessorCik.Should().Be(SuccessorCik);
+    }
+
+    // Finding: a CUSIP another security also claims resolves to nobody; releasing it would leave the
+    // other claim to win and route the predecessor's holdings to that issuer.
+    [Fact]
+    public async Task AnAdoption_KeepsACusipAnotherSecurityAlsoClaims()
+    {
+        using var db = NewDb();
+        var incumbent = await Seed(db, PredecessorCik, "Navient Corp", active: true);
+        incumbent.Presentation.Listing.Security.Cusip = "63938C108";
+        var other = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "9999999",
+            Ticker: "OTHR",
+            Name: "Other",
+            Cusip: "63938C108"
+        );
+        db.Add(other);
+        await db.SaveChangesAsync();
+        var repository = new EquityIssuerRepository(db);
+        Dictionary<string, CusipTarget> Resolve() =>
+            CusipResolution.Resolve(
+                CusipResolution
+                    .Load(repository, repository.GetAll(), ["63938C108"], default)
+                    .GetAwaiter()
+                    .GetResult(),
+                []
+            );
+        Resolve().Should().NotContainKey("63938C108");
+        var (sut, edgar, log) = BuildSut();
+        edgar.GetCompanyMetadata(SuccessorCik).Returns(Successor(Report(Today.AddDays(-3))));
+
+        await Invoke(
+            sut,
+            "ReplaceObsoleteStock",
+            SuccessorCompany(),
+            BuildState(db, [incumbent, other], SuccessorCik)
+        );
+
+        log.Errors.Should().BeEmpty();
+        db.ChangeTracker.Clear();
+        (await repository.GetAll().SingleAsync(issuer => issuer.Id == incumbent.Id))
+            .Cik.Should()
+            .Be(SuccessorCik);
+        Resolve().Should().NotContainKey("63938C108", "a contested CUSIP resolves to nobody");
+        (await db.Set<EquityIssuerSuccession>().SingleAsync()).ReleasedCusip.Should().BeNull();
+    }
+
+    private static Task Repair(CompanySyncService sut, object state, Cursors cursors)
+    {
+        var services = Substitute.For<IServiceProvider>();
+        services.GetService(typeof(BackfillStateRepository)).Returns(cursors);
+        return (Task)
+            typeof(CompanySyncService)
+                .GetMethod(
+                    "ReleaseAdoptedPredecessorIdentities",
+                    BindingFlags.NonPublic | BindingFlags.Instance
+                )
+                .Invoke(sut, [state, services]);
+    }
+
+    // The cursor table lives in the SEC module, whose vector columns the in-memory provider cannot map.
+    private sealed class Cursors(EquiblesFinancialDbContext db) : BackfillStateRepository(db)
+    {
+        private readonly Dictionary<string, BackfillState> _saved = [];
+        private readonly List<BackfillState> _pending = [];
+
+        public override Task<BackfillState> GetByName(string name) =>
+            Task.FromResult(_saved.GetValueOrDefault(name));
+
+        public override BackfillState Add(BackfillState entity)
+        {
+            _pending.Add(entity);
+            return entity;
+        }
+
+        public override Task SaveChanges()
+        {
+            foreach (var state in _pending)
+                _saved[state.Name] = state;
+            _pending.Clear();
+            return Task.CompletedTask;
+        }
+    }
+
+    // An issuer continued under successorCik on the handover day, still holding the identity it held
+    // before; the predecessor's span reappears once after the handover, as SEC's directory flaps.
+    private static async Task<EquityIssuer> Adopted(
+        EquiblesFinancialDbContext db,
+        string ticker,
+        string successorCik,
+        string predecessorCik,
+        DateOnly handover,
+        string cusip,
+        string isin
+    )
+    {
+        var seed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: successorCik,
+            Ticker: ticker,
+            Name: ticker,
+            SecondaryCiks: [predecessorCik],
+            Cusip: cusip,
+            Isin: isin
+        );
+        seed.Presentation.Listing.Security.SecurityType = EquitySecurityKind.TrustUnit;
+        db.Add(seed);
+        db.AddRange(
+            Span(predecessorCik, ticker, handover.AddDays(-30), handover),
+            Span(predecessorCik, ticker, handover.AddDays(1), handover.AddDays(1)),
+            Span(successorCik, ticker, handover, Today)
+        );
+        await db.SaveChangesAsync();
+        return seed;
+    }
+
+    private static SecTickerDirectoryObservation Span(
+        string cik,
+        string ticker,
+        DateOnly first,
+        DateOnly last
+    ) =>
+        new()
+        {
+            Cik = cik,
+            Ticker = ticker,
+            Exchange = "NYSE",
+            FirstObservedOn = first,
+            LastObservedOn = last,
+        };
 
     [Theory]
     [InlineData("unreadable")]

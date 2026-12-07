@@ -1586,11 +1586,23 @@ public class FtdImportService
             stocks.Select(stock => stock.Id).ToList(),
             cancellationToken
         );
+        var handovers = await stockRepo.GetHandovers(
+            stocks.Select(stock => stock.Id).ToList(),
+            cancellationToken
+        );
 
         var seeded = 0;
         foreach (EquityIssuer stock in stocks)
         {
             if (!tickerToCusip.TryGetValue(stock.Presentation.Listing.Ticker, out var resolved))
+                continue;
+            // A row settled before SEC handed a successor registrant the ticker identifies the
+            // predecessor's share, whose CUSIP adoption retired to an alias; only a later row re-proves it.
+            // SetCusip checks again under its lock, for an adoption committed after this read.
+            if (
+                handovers.TryGetValue(stock.Id, out var handover)
+                && resolved.SettlementDate < handover
+            )
                 continue;
             if (
                 string.Equals(
@@ -1610,12 +1622,15 @@ public class FtdImportService
                     stock.Presentation.Listing.Ticker,
                     StringComparison.OrdinalIgnoreCase
                 );
-            var displacedTicker = promotesExactListing
-                ? ResolveDisplacedListedTicker(stock, secondaryCusips)
-                : null;
+            // A security holding no CUSIP (released by a successor adoption) displaces no sibling.
+            var displaces = stock.Presentation.Listing.Security.Cusip != null;
+            var displacedTicker =
+                promotesExactListing && displaces
+                    ? ResolveDisplacedListedTicker(stock, secondaryCusips)
+                    : null;
             if (
                 (listedClaim != null && !promotesExactListing)
-                || (promotesExactListing && displacedTicker == null)
+                || (promotesExactListing && displaces && displacedTicker == null)
                 || (
                     cusipOwners.TryGetValue(resolved.Cusip, out var ownerIds)
                     && ownerIds.Any(ownerId => ownerId != stock.Id)
@@ -1644,7 +1659,8 @@ public class FtdImportService
                     stock,
                     resolved.Cusip,
                     displacedTicker,
-                    releasedSiblingTicker
+                    releasedSiblingTicker,
+                    resolved.SettlementDate
                 )
             )
             {
