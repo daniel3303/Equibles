@@ -96,7 +96,7 @@ public class DocumentProcessor : IDocumentProcessor
         var chunksByDocument = chunks.GroupBy(c => c.DocumentId);
 
         var totalChunks = 0;
-        var totalEmbedded = 0;
+        var embeddedDocuments = new List<EmbeddedDocument>();
 
         foreach (var group in chunksByDocument)
         {
@@ -110,14 +110,13 @@ public class DocumentProcessor : IDocumentProcessor
             totalChunks += documentChunks.Count;
             try
             {
-                var embedded = await GenerateEmbeddingsForChunks(documentChunks);
-                totalEmbedded += embedded;
-                _logger.LogInformation(
-                    "Generated embeddings for {Embedded}/{Count} chunks of document {DocumentId}",
-                    embedded,
-                    documentChunks.Count,
-                    group.Key
-                );
+                var embeddings = await GenerateEmbeddingsForChunks(documentChunks);
+                if (embeddings.Count > 0)
+                {
+                    embeddedDocuments.Add(
+                        new EmbeddedDocument(group.Key, documentChunks.Count, embeddings)
+                    );
+                }
             }
             catch (Exception ex)
             {
@@ -132,6 +131,8 @@ public class DocumentProcessor : IDocumentProcessor
                 );
             }
         }
+
+        var totalEmbedded = await SaveEmbeddings(embeddedDocuments);
 
         // Distinguish a few poison chunks (isolated above, so the backlog keeps
         // draining) from a systemic outage. If we attempted chunks but embedded
@@ -240,12 +241,11 @@ public class DocumentProcessor : IDocumentProcessor
     }
 
     /// <summary>
-    /// Embeds the given chunks and persists the successful ones. Returns the
-    /// number of embeddings actually written — entries the embedding client
-    /// could not produce (null, positionally aligned to the input) are skipped,
-    /// so a return of 0 means nothing in this document could be embedded.
+    /// Embeds the given chunks and stages the successful ones for the batch save. Entries
+    /// the embedding client could not produce (null, positionally aligned to the input) are
+    /// skipped, so an empty result means nothing in this document could be embedded.
     /// </summary>
-    private async Task<int> GenerateEmbeddingsForChunks(List<Chunk> chunks)
+    private async Task<List<Embedding>> GenerateEmbeddingsForChunks(List<Chunk> chunks)
     {
         var chunkContents = chunks.Select(c => c.Content).ToList();
 
@@ -256,7 +256,7 @@ public class DocumentProcessor : IDocumentProcessor
         // vector and Ollama 500'd). Skip those chunks instead of failing the
         // whole batch — they simply stay unembedded and can be retried later.
         var count = Math.Min(chunks.Count, embeddings.Count);
-        var added = 0;
+        var added = new List<Embedding>();
         for (int i = 0; i < count; i++)
         {
             if (embeddings[i] == null)
@@ -264,24 +264,85 @@ public class DocumentProcessor : IDocumentProcessor
                 continue;
             }
 
-            _embeddingRepository.Add(
-                new Embedding
-                {
-                    Chunk = chunks[i],
-                    Model = _embeddingConfig.ModelName,
-                    Vector = new Vector(embeddings[i]),
-                    VectorDimension = embeddings[i].Length,
-                    CreationTime = DateTime.UtcNow,
-                }
-            );
-            added++;
+            var embedding = new Embedding
+            {
+                Chunk = chunks[i],
+                Model = _embeddingConfig.ModelName,
+                Vector = new Vector(embeddings[i]),
+                VectorDimension = embeddings[i].Length,
+                CreationTime = DateTime.UtcNow,
+            };
+            added.Add(embedding);
         }
 
-        if (added > 0)
-        {
-            await _embeddingRepository.SaveChanges();
-        }
-
+        // Staged only once every row is built, so a document that fails midway leaves none behind.
+        added.ForEach(embedding => _embeddingRepository.Add(embedding));
         return added;
     }
+
+    // One save for the whole batch: a save per document cost a database round trip each, which
+    // halved this lane once the database sat 35 ms away. If that save fails, each document is
+    // saved on its own again, so one document's bad rows never cost the others theirs.
+    private async Task<int> SaveEmbeddings(List<EmbeddedDocument> documents)
+    {
+        if (documents.Count == 0)
+        {
+            return 0;
+        }
+
+        try
+        {
+            await _embeddingRepository.SaveChanges();
+            documents.ForEach(LogEmbedded);
+            return documents.Sum(document => document.Embeddings.Count);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(
+                ex,
+                "Saving embeddings for {Count} documents together failed; saving each on its own",
+                documents.Count
+            );
+        }
+
+        // Removing a row never saved only stops tracking it.
+        documents.ForEach(document => _embeddingRepository.Delete(document.Embeddings));
+        var saved = 0;
+        foreach (var document in documents)
+        {
+            document.Embeddings.ForEach(embedding => _embeddingRepository.Add(embedding));
+            try
+            {
+                await _embeddingRepository.SaveChanges();
+                LogEmbedded(document);
+                saved += document.Embeddings.Count;
+            }
+            catch (Exception ex)
+            {
+                _embeddingRepository.Delete(document.Embeddings);
+                _logger.LogWarning(
+                    ex,
+                    "Skipping embeddings for document {DocumentId} after an unexpected "
+                        + "error; continuing with the rest",
+                    document.DocumentId
+                );
+            }
+        }
+
+        return saved;
+    }
+
+    private void LogEmbedded(EmbeddedDocument document) =>
+        _logger.LogInformation(
+            "Generated embeddings for {Embedded}/{Count} chunks of document {DocumentId}",
+            document.Embeddings.Count,
+            document.ChunkCount,
+            document.DocumentId
+        );
+
+    private sealed record EmbeddedDocument(
+        Guid DocumentId,
+        int ChunkCount,
+        List<Embedding> Embeddings
+    );
 }
