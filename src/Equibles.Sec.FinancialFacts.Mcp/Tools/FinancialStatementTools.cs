@@ -43,6 +43,7 @@ public class FinancialStatementTools
     // Optional: without it, capital expenditures read only the lines the alias names.
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
+    private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
 
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
@@ -54,9 +55,11 @@ public class FinancialStatementTools
         DocumentRepository documentRepository = null,
         ReleaseStatementFigureRepository releaseFigureRepository = null,
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
-        IEnumerable<IStandInFactSource> standInSources = null
+        IEnumerable<IStandInFactSource> standInSources = null,
+        ReportedFinancialStatementRepository reportedStatementRepository = null
     )
     {
+        _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _standInSources = [.. standInSources ?? []];
         _documentRepository = documentRepository;
@@ -544,6 +547,37 @@ public class FinancialStatementTools
                             + "Use statement 'income' or 'balance' for the figures held.",
                     null
                 );
+            }
+        }
+
+        // The filer's own face lines the template has no place for (FilerStatementLines), each
+        // read for the exact period the lines above show.
+        var filerStatement =
+            _reportedStatementRepository == null
+                ? null
+                : await FilerStatementLineFacts.ForStatement(
+                    knownFacts,
+                    _financialConceptRepository,
+                    _reportedStatementRepository,
+                    stock.Id,
+                    statementType,
+                    selectedPeriod,
+                    statementLines,
+                    latestByConcept.Values,
+                    knownOn
+                );
+        if (filerStatement != null)
+        {
+            statementLines = filerStatement.Lines;
+            // The caller's lookup serves every period it tries; this period's filer lines stay its own.
+            conceptIdByKey = new(conceptIdByKey);
+            foreach (var (key, conceptId) in filerStatement.ConceptIdByKey)
+            {
+                conceptIdByKey.TryAdd(key, conceptId);
+            }
+            foreach (var (conceptId, fact) in filerStatement.Facts)
+            {
+                latestByConcept.TryAdd(conceptId, fact);
             }
         }
 

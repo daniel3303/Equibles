@@ -56,6 +56,7 @@ public class StockTabService
 
     // Optional: without it, capital expenditures read only the lines the alias names.
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // Data before the configured sync floor is partial — the scrapers only
@@ -102,9 +103,11 @@ public class StockTabService
         MarketActivityShareRestater marketActivityShareRestater = null,
         StockSplitRepository stockSplitRepository = null,
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
-        IEnumerable<IStandInFactSource> standInSources = null
+        IEnumerable<IStandInFactSource> standInSources = null,
+        ReportedFinancialStatementRepository reportedStatementRepository = null
     )
     {
+        _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _standInSources = [.. standInSources ?? []];
         _minSyncDate = workerOptions?.Value.MinSyncDate is { } floor
@@ -932,6 +935,34 @@ public class StockTabService
             facts,
             fiscalPeriod
         );
+
+        // The filer's own face lines the template has no place for (FilerStatementLines), each
+        // read for the exact period the lines above show, as the MCP statement tool reads them.
+        var filerStatement =
+            _reportedStatementRepository == null
+                ? null
+                : await FilerStatementLineFacts.ForStatement(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    _reportedStatementRepository,
+                    stock.Id,
+                    statementType,
+                    fiscalPeriod,
+                    statementLines,
+                    latestByConcept.Values
+                );
+        if (filerStatement != null)
+        {
+            statementLines = filerStatement.Lines;
+            foreach (var (key, conceptId) in filerStatement.ConceptIdByKey)
+            {
+                conceptIdByKey.TryAdd(key, conceptId);
+            }
+            foreach (var (conceptId, fact) in filerStatement.Facts)
+            {
+                latestByConcept.TryAdd(conceptId, fact);
+            }
+        }
 
         // The catalog is deliberately broad (71 lines across sectors); lines
         // whose concepts the company has NEVER reported are hidden entirely,

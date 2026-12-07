@@ -3,7 +3,8 @@ namespace Equibles.CommonStocks.BusinessLogic;
 /// <summary>
 /// The fiscal year end a registrant's own annual reports state. EDGAR's company record carries a
 /// year end no report confirms for some registrants (a December filer recorded as January 19), so
-/// two agreeing annual reports outrank it while they are current.
+/// two agreeing annual reports outrank it while they are current, and so does a single one whose
+/// surrounding quarterly reports the record's calendar cannot hold.
 /// </summary>
 public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPeriodEnd)
 {
@@ -61,6 +62,55 @@ public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPer
     }
 
     /// <summary>
+    /// The newest annual report's year end where its quarterly reports refute the company record:
+    /// a newly listed registrant has one annual report for a year, and the record states its
+    /// listing day or a default. Null unless a later quarterly report exists, none leaves the
+    /// annual report's calendar, and one closes off the record's quarter grid or on the record's
+    /// own year end, which only an annual report closes.
+    /// </summary>
+    private static ReportedFiscalYearEnd ReadAgainstRecord(
+        IEnumerable<DateOnly> annualPeriodEnds,
+        IEnumerable<DateOnly> quarterlyPeriodEnds,
+        int recordGridMonth
+    )
+    {
+        var annualEnds = annualPeriodEnds.Distinct().OrderDescending().Take(1).ToList();
+        if (annualEnds.Count == 0)
+            return null;
+
+        var newestEnd = annualEnds[0];
+        var newest = FiscalCalendar.YearEndOnMonthGrid(newestEnd.Month, newestEnd.Day);
+        if (newest.Month == recordGridMonth)
+            return null;
+
+        var quarterEnds = quarterlyPeriodEnds.Distinct().ToList();
+        if (
+            !quarterEnds.Any(end => end > newestEnd)
+            || LaterQuarterLeavesCalendar(newestEnd, quarterEnds)
+        )
+            return null;
+
+        // The year the annual report closes counts too: a quarterly report inside it that closes
+        // on the record's year end shows that year never ran on the record's calendar.
+        var reportedYearStart = newestEnd.AddYears(-1);
+        var refutesRecord = quarterEnds
+            .Where(end => end > reportedYearStart && end != newestEnd)
+            .Select(end =>
+                (
+                    Later: end > newestEnd,
+                    Month: FiscalCalendar.YearEndOnMonthGrid(end.Month, end.Day).Month
+                )
+            )
+            .Any(quarter =>
+                quarter.Month == recordGridMonth
+                || (quarter.Later && (quarter.Month - recordGridMonth) % 3 != 0)
+            );
+        return refutesRecord
+            ? new ReportedFiscalYearEnd(newest.Month, newest.Day.Value, newestEnd)
+            : null;
+    }
+
+    /// <summary>
     /// The year end to record from the company record's value and the registrant's listed report
     /// period ends; null leaves the recorded one alone.
     /// </summary>
@@ -81,7 +131,13 @@ public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPer
         var recordGridMonth = record is { } stated
             ? FiscalCalendar.YearEndOnMonthGrid(stated.Month, stated.Day).Month
             : (int?)null;
-        var reported = Read(annualPeriodEnds, quarterlyPeriodEnds);
+        var reported =
+            Read(annualPeriodEnds, quarterlyPeriodEnds)
+            ?? (
+                recordGridMonth is { } recordMonthOnGrid
+                    ? ReadAgainstRecord(annualPeriodEnds, quarterlyPeriodEnds, recordMonthOnGrid)
+                    : null
+            );
         if (reported != null && reported.Month != recordGridMonth)
         {
             if (today.DayNumber - reported.NewestAnnualPeriodEnd.DayNumber <= CurrentWithinDays)

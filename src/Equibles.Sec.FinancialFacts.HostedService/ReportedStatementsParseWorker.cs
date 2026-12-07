@@ -2,8 +2,10 @@ using System.Linq.Expressions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.Worker;
 using Microsoft.EntityFrameworkCore;
@@ -15,7 +17,8 @@ namespace Equibles.Sec.FinancialFacts.HostedService;
 /// (no EDGAR), version-stamped: a document qualifies while its
 /// <see cref="Document.ReportedStatementsParseVersion"/> is below
 /// <see cref="Document.ReportedStatementsParserVersion"/>, so bumping the parser re-derives the
-/// corpus. Per-document failures are attempt-capped so one unparseable bundle can't starve the queue.
+/// corpus, and again once its issuer's fiscal year end is corrected. Per-document failures are
+/// attempt-capped so one unparseable bundle can't starve the queue.
 /// </summary>
 public class ReportedStatementsParseWorker : BaseScraperWorker
 {
@@ -37,6 +40,26 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
                 || document.ReportedStatementsParseAttempts
                     < Document.MaxReportedStatementsParseAttempts
             );
+
+    /// <summary>
+    /// Captured documents whose statements were labelled before their issuer's fiscal year end was
+    /// corrected: a statement's fiscal year and period are read against that year end at parse, so
+    /// the correction leaves them under the old calendar until the bundle is parsed again. A parse
+    /// rewrites the statements, which takes the document out of this set.
+    /// </summary>
+    internal static IQueryable<Document> LabelledBeforeYearEndChange(
+        IQueryable<Document> captured,
+        IQueryable<ReportedFinancialStatement> statements
+    ) =>
+        captured.Where(document =>
+            document.Issuer.FiscalYearEndMonthChangedAt != null
+            && document.ReportedStatementsParseAttempts
+                < Document.MaxReportedStatementsParseAttempts
+            && statements.Any(statement =>
+                statement.DocumentId == document.Id
+                && statement.CreationTime < document.Issuer.FiscalYearEndMonthChangedAt
+            )
+        );
 
     // Foreign annual forms replay first, then 6-Ks, then everything else newest first: a foreign
     // issuer's statement readers wait until its whole annual corpus carries the current version.
@@ -128,13 +151,30 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
                 scope.ServiceProvider.GetRequiredService<ReportedStatementsParseService>();
 
             // Captured bundles whose parse is below the current parser version.
+            var captured = documentRepository.GetByReportedStatementsStatus(
+                XbrlCaptureStatus.Captured
+            );
             var batch = await NextReplayBatch(
-                documentRepository
-                    .GetByReportedStatementsStatus(XbrlCaptureStatus.Captured)
-                    .Where(NeedsCurrentParser),
+                captured.Where(NeedsCurrentParser),
                 batchSize,
                 stoppingToken
             );
+            if (batch.Count < batchSize)
+            {
+                var queued = batch.Select(document => document.Id).ToList();
+                batch.AddRange(
+                    await LabelledBeforeYearEndChange(
+                            captured,
+                            scope
+                                .ServiceProvider.GetRequiredService<ReportedFinancialStatementRepository>()
+                                .GetAll()
+                        )
+                        .Where(document => !queued.Contains(document.Id))
+                        .OrderByDescending(document => document.ReportingDate)
+                        .Take(batchSize - batch.Count)
+                        .ToListAsync(stoppingToken)
+                );
+            }
 
             if (batch.Count == 0)
             {
