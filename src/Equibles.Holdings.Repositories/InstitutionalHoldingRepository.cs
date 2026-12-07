@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Data.Models.Taxonomies;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
+using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Extensions;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories.Extensions;
@@ -64,6 +65,38 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         string listedTicker,
         DateOnly reportDate
     ) => Get13FByListing(stock, listedTicker, reportDate).Include(h => h.InstitutionalHolder);
+
+    /// <summary>
+    /// One listed security's 13F common-share rows at the given quarter ends, each with its filer.
+    /// The row key is read on purpose: no index carries it, so the planner seeks each label in the
+    /// listing index, where a covered read of a fund trust's own listing walks every sibling series.
+    /// </summary>
+    public IQueryable<ListingSharePosition> Get13FSharePositionsByListing(
+        EquityIssuer stock,
+        string listedTicker,
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        Get13FHistoryByListing(stock, listedTicker)
+            .Where(h =>
+                reportDates.Contains(h.ReportDate)
+                && h.ShareType == ShareType.Shares
+                && h.OptionType == null
+            )
+            .Select(h => new ListingSharePosition
+            {
+                HoldingId = h.Id,
+                InstitutionalHolderId = h.InstitutionalHolderId,
+                ReportDate = h.ReportDate,
+                ListedTicker = h.ListedTicker,
+                Shares = h.Shares,
+                Value = h.Value,
+                Unvalued = h.ValuePending || h.ValueUnavailable,
+                FilingDate = h.FilingDate,
+                AccessionNumber = h.AccessionNumber,
+                HolderCik = h.InstitutionalHolder.Cik,
+                HolderName = h.InstitutionalHolder.Name,
+                HolderStateOrCountry = h.InstitutionalHolder.StateOrCountry,
+            });
 
     /// <summary>
     /// Every filer's 13F common-share positions in these issuers at a quarter end, summed per
@@ -721,10 +754,10 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     // index. Rows with no ticker are sorted by the ticker before the quarter: a null test fixes no
     // value the planner can drop from the index order, so a sort by quarter alone walked the
     // issuer's quarters instead, through every sibling series of a trust.
-    private async Task<DateOnly?> GetLatest13FReportDateByListing(
+    public async Task<DateOnly?> GetLatest13FReportDateByListing(
         EquityIssuer stock,
         string listedTicker,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken = default
     )
     {
         var presentationTicker = stock.Presentation.Listing.Ticker;
@@ -2645,15 +2678,52 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             });
     }
 
+    // One listed security's badge. A primary listing's rows sit under no ticker or its own, and
+    // each label is read as its own range of the listing filing-activity index: a null test beside
+    // an equality is one filter over the issuer's whole window, every sibling series of a trust.
+    // The label is compared under that index's collation, the only way a label seeks it.
     public IQueryable<FilingActivitySummary> GetFilingActivitySummary(
         EquityIssuer stock,
         string listedTicker,
         DateOnly since
     )
     {
-        return Get13FHistoryByListing(stock, listedTicker)
-            .Where(h => h.FilingDate >= since)
-            .GroupBy(h => h.EquityIssuerId)
+        var presentationTicker = stock.Presentation.Listing.Ticker;
+        var isPrimary = string.Equals(
+            listedTicker,
+            presentationTicker,
+            StringComparison.OrdinalIgnoreCase
+        );
+        var label = isPrimary ? presentationTicker : listedTicker;
+        var filed = GetAll()
+            .Where(Is13F)
+            .Where(h => h.EquityIssuerId == stock.Id && h.FilingDate >= since);
+        var labelled = filed
+            .Where(h =>
+                EF.Functions.Collate(
+                    h.ListedTicker,
+                    HoldingsModuleConfiguration.ListingFilingActivityLabelCollation
+                ) == label
+            )
+            .Select(h => new
+            {
+                h.EquityIssuerId,
+                h.AccessionNumber,
+                h.InstitutionalHolderId,
+            });
+        var rows = isPrimary
+            ? labelled.Concat(
+                filed
+                    .Where(h => h.ListedTicker == null)
+                    .Select(h => new
+                    {
+                        h.EquityIssuerId,
+                        h.AccessionNumber,
+                        h.InstitutionalHolderId,
+                    })
+            )
+            : labelled;
+        return rows.GroupBy(h => h.EquityIssuerId)
             .Select(g => new FilingActivitySummary
             {
                 FilingCount = g.Select(h => h.AccessionNumber).Distinct().Count(),
