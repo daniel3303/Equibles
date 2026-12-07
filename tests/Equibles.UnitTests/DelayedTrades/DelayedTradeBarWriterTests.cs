@@ -1,7 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.DelayedTrades.BusinessLogic.Bars;
 using Equibles.DelayedTrades.BusinessLogic.Sessions;
-using Equibles.Yahoo.Data.Prices;
+using Equibles.Prices.Data.Prices;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.UnitTests.DelayedTrades;
@@ -69,7 +69,7 @@ public class DelayedTradeBarWriterTests
         var outcome = await Writer(db)
             .Write(db.Reference(issuer), Bar(), "EUR", LocalToday, CancellationToken.None);
 
-        outcome.Should().Be(DelayedTradeBarOutcome.OverwroteYahoo);
+        outcome.Should().Be(DelayedTradeBarOutcome.OverwroteFeedBar);
         var row = db.Prices(listing.Id).Single();
         row.SourceTicker.Should().Be("XLIS:PTPTC0AM0009");
         row.Close.Should().Be(0.0890m);

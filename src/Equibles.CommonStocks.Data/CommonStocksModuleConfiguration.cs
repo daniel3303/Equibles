@@ -39,6 +39,7 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .HasForeignKey(row => row.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<SecTickerDirectoryObservation>();
+        builder.Entity<SecListingEvidenceCheck>();
         ConfigureEquityIdentity(builder);
         builder.Entity<Industry>();
         builder.Entity<Sector>();
@@ -55,6 +56,12 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .OnDelete(DeleteBehavior.Restrict);
         builder
             .Entity<IsinLegalEntityLookup>()
+            .HasOne(row => row.SourceRecord)
+            .WithMany()
+            .HasForeignKey(row => row.SourceRecordId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<IsinShareClassLookup>()
             .HasOne(row => row.SourceRecord)
             .WithMany()
             .HasForeignKey(row => row.SourceRecordId)
@@ -138,6 +145,12 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .HasOne(alias => alias.Listing)
             .WithMany(listing => listing.TickerAliases)
             .HasForeignKey(alias => alias.EquityListingId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<EquityListingSymbolStart>()
+            .HasOne(start => start.Listing)
+            .WithMany()
+            .HasForeignKey(start => start.EquityListingId)
             .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<EquityListing>(listing =>
         {

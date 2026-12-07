@@ -9,12 +9,12 @@ using Equibles.Finra.Data;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Equibles.TestSupport;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
 using FluentAssertions;
 using Xunit;
 
@@ -36,7 +36,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
             new FinraModuleConfiguration(),
             new CommonStocksModuleConfiguration(),
             new FailToDeliverOnlyModule(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
         _manager = new ShortSqueezeScoreManager(
             new ShortInterestRepository(_dbContext),
@@ -476,7 +476,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
                     EffectiveDate = splitDate,
                     Numerator = 10m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await _dbContext.SaveChangesAsync();
@@ -515,7 +515,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
                     EffectiveDate = eventDate,
                     Numerator = 1907m,
                     Denominator = 2000m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                     ShareCountEvidence = StockSplitShareCountEvidence.Contradicted,
                 },
                 new StockSplit
@@ -526,7 +526,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
                     EffectiveDate = eventDate,
                     Numerator = 1m,
                     Denominator = 2m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                     ShareCountEvidence = StockSplitShareCountEvidence.Confirmed,
                 }
             );
@@ -578,7 +578,7 @@ public class ShortSqueezeScoreManagerTests : IDisposable
                     EffectiveDate = today.AddDays(1),
                     Numerator = 10m,
                     Denominator = 1m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         await _dbContext.SaveChangesAsync();

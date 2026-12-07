@@ -1,4 +1,5 @@
 using System.Data;
+using System.Linq.Expressions;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories.Models;
@@ -169,6 +170,68 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             );
     }
 
+    /// <summary>
+    /// Companies whose presented line the directory's presentation rule would move, in Id order: a withdrawn or
+    /// unverified non-US line of a company with no CIK beside a line that can present it, or an extended-session line
+    /// beside a regular line of its own share. It only nominates; the caller re-reads each company under the directory
+    /// lock before moving anything.
+    /// </summary>
+    public IQueryable<Guid> GetReplaceablePresentationIssuerIds(
+        IReadOnlyCollection<string> extendedSessionCodes
+    )
+    {
+        var codes = extendedSessionCodes.ToArray();
+        var presentedAbroad = DbContext
+            .Set<EquityIssuer>()
+            .Where(issuer =>
+                issuer.Presentation != null
+                && issuer.Presentation.Listing.MarketCountryCode != null
+                && issuer.Presentation.Listing.MarketCountryCode != "US"
+            );
+        var healthy = presentedAbroad.Where(issuer =>
+            issuer.Presentation.Listing.Active
+            && issuer.Presentation.Listing.IsDirectoryListed
+            && issuer.Presentation.Listing.IdentityState == EquityIdentityState.Verified
+        );
+        var broken = presentedAbroad
+            .Where(issuer =>
+                !issuer.Presentation.Listing.Active
+                || !issuer.Presentation.Listing.IsDirectoryListed
+                || issuer.Presentation.Listing.IdentityState != EquityIdentityState.Verified
+            )
+            .Where(issuer => issuer.Cik == null)
+            .Where(issuer =>
+                issuer.Securities.Any(security =>
+                    security.SecurityType != EquitySecurityKind.ExchangeTradedFund
+                    && security.SecurityType != EquitySecurityKind.ExchangeTradedNote
+                    && security.Listings.AsQueryable().Any(CanPresent(codes))
+                )
+            );
+        var extendedSession = healthy
+            .Where(issuer => codes.Contains(issuer.Presentation.Listing.MarketIdentifierCode))
+            .Where(issuer =>
+                issuer.Presentation.Listing.Security.SecurityType
+                    != EquitySecurityKind.ExchangeTradedFund
+                && issuer.Presentation.Listing.Security.SecurityType
+                    != EquitySecurityKind.ExchangeTradedNote
+            )
+            .Where(issuer =>
+                issuer.Presentation.Listing.Security.Listings.AsQueryable().Any(CanPresent(codes))
+            );
+        return broken
+            .Select(issuer => issuer.Id)
+            .Union(extendedSession.Select(issuer => issuer.Id))
+            .OrderBy(id => id);
+    }
+
+    // Active, directory-listed, verified and on a regular session; the security's kind is the caller's check.
+    private static Expression<Func<EquityListing, bool>> CanPresent(string[] codes) =>
+        listing =>
+            listing.Active
+            && listing.IsDirectoryListed
+            && listing.IdentityState == EquityIdentityState.Verified
+            && !codes.Contains(listing.MarketIdentifierCode);
+
     public virtual IQueryable<EquityIssuer> GetCurrentDirectoryByIds(IEnumerable<Guid> ids) =>
         GetCurrentDirectory().Where(issuer => ids.Contains(issuer.Id));
 
@@ -214,8 +277,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
 
     /// <summary>
     /// Another issuer's U.S. listings that hold a retired listing's symbol: active, retired without
-    /// a known date, or retired on or after the retired listing's own delisting date. Yahoo serves
-    /// a bare U.S. symbol as its current holder's series, so while such a claim exists no fetch of
+    /// a known date, or retired on or after the retired listing's own delisting date. A price feed
+    /// serves a bare U.S. symbol as its current holder's series, so while such a claim exists no fetch of
     /// that symbol is the retired listing's own history.
     /// </summary>
     public IQueryable<EquityListing> GetForeignSymbolClaims(
@@ -363,7 +426,19 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 || c.NameAliases.Any(name =>
                     EF.Functions.ILike(name, pattern, LikePattern.EscapeChar)
                 )
-                || EF.Functions.ILike(c.Description, pattern, LikePattern.EscapeChar)
+                // Every symbol a US directory states for the company finds it (a class ticker such
+                // as BAC-PB), not only its main listing; the description is the company's own text.
+                || c.Securities.Any(security =>
+                    security.Listings.Any(listing =>
+                        listing.MarketCountryCode == "US"
+                        && (
+                            includeInactive
+                            || listing.IsDirectoryListed
+                            || listing.IsReferenceListed
+                        )
+                        && EF.Functions.ILike(listing.Ticker, pattern, LikePattern.EscapeChar)
+                    )
+                )
                 || EF.Functions.ILike(c.Industry.Name, pattern, LikePattern.EscapeChar)
             );
         }
@@ -758,6 +833,16 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     public IQueryable<EquityIssuerTickerAlias> GetTickerAliases()
     {
         return DbContext.Set<EquityIssuerTickerAlias>().AsQueryable();
+    }
+
+    /// <summary>
+    /// The trading symbols each issuer stated on its filings' cover pages, one row per symbol and
+    /// filing. A filing around a ticker change can state the old and the new symbol of one security,
+    /// so two symbols on one filing are not proof of two securities.
+    /// </summary>
+    public IQueryable<EquityIssuerTickerEvidence> GetTickerEvidence()
+    {
+        return DbContext.Set<EquityIssuerTickerEvidence>().AsQueryable();
     }
 
     public EquityIssuerTickerAlias AddTickerAlias(EquityIssuerTickerAlias alias)

@@ -70,7 +70,7 @@ public class CorporateActionPriceReconciliationManagerSelectionTests
             EffectiveDate = effectiveDate,
             Numerator = 2m,
             Denominator = 1m,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
         };
 
     private static CashDividend PendingDividend(
@@ -84,7 +84,7 @@ public class CorporateActionPriceReconciliationManagerSelectionTests
             ExDate = exDate,
             AmountPerShare = amount,
             Currency = "USD",
-            Source = CashDividendSource.Yahoo,
+            Source = CashDividendSource.ChartFeed,
         };
 
     // These fixtures explicitly represent known primary payments and named split observations.
@@ -205,6 +205,52 @@ public class CorporateActionPriceReconciliationManagerSelectionTests
         var series = eligible.Series.Should().ContainSingle().Which;
         series.Splits.Should().ContainSingle();
         series.Dividends.Should().ContainSingle();
+    }
+
+    [Fact]
+    public async Task SelectPendingSeries_ServedMarkets_LeaveAnotherMarketsActionsUnselected()
+    {
+        await using var db = NewDb();
+        var (us, paris, saoPaulo) = (Guid.NewGuid(), Guid.NewGuid(), Guid.NewGuid());
+        db.AddRange(
+            Stock(us),
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Id: paris,
+                Ticker: "MC",
+                MarketCountryCode: "FR",
+                MarketIdentifierCode: "XPAR"
+            ),
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Id: saoPaulo,
+                Ticker: "PETR4",
+                MarketCountryCode: "BR",
+                MarketIdentifierCode: "BVMF"
+            )
+        );
+        db.AddRange(
+            PendingDividend(us, new DateOnly(2024, 1, 1)),
+            PendingDividend(paris, new DateOnly(2024, 1, 1)),
+            PendingDividend(saoPaulo, new DateOnly(2024, 1, 1)),
+            PendingSplit(saoPaulo, new DateOnly(2024, 2, 1), "PETR4")
+        );
+        await SaveFixture(db);
+
+        var manager = NewManager(db);
+        var selection = await manager.SelectPendingSeries(
+            50,
+            SettledBefore,
+            DateOnly.MinValue,
+            new PriceReconciliationMarkets(["US"], ["XPAR"])
+        );
+
+        selection
+            .Series.Select(series => series.EquityIssuerId)
+            .Should()
+            .BeEquivalentTo([us, paris]);
+        selection.TotalPending.Should().Be(2);
+        (await manager.SelectPendingSeries(50, SettledBefore))
+            .Series.Should()
+            .Contain(series => series.EquityIssuerId == saoPaulo);
     }
 
     [Fact]

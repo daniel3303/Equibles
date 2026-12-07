@@ -44,11 +44,11 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearEndMonthBeforeChange);
         builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearEndMonthChangedAt);
 
+        // Added by 20261115205700_AddFiscalYearLabelOffset.
+        builder.Entity<EquityIssuer>().Ignore(issuer => issuer.FiscalYearLabelOffset);
+
         // Added by 20261115031017_NportHoldingLendingCashCollateral.
         builder.Entity<NportHolding>().Ignore(holding => holding.LendingCashCollateralValue);
-
-        // Added by 20260916043012_AddDelayedTrades.
-        builder.Entity<EquityListing>().Ignore(listing => listing.YahooPriceSyncAttemptedAt);
 
         // Added by 20261115153855_AddEquityListingWasReferenceListed.
         builder.Entity<EquityListing>().Ignore(listing => listing.WasReferenceListed);

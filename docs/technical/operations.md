@@ -56,7 +56,7 @@ Each scraper has its own option section. All scraper option binds live in [`src/
 | `FtdScraper` | SEC Fails-To-Deliver worker cadence. |
 | `FinancialFactsScraper` | XBRL fact ingestion cadence. |
 | `FinancialFactsPersistence` | `InsertBatchSize` (default `1000`): rows per `FinancialFact` upsert for both the Company Facts importer and the dimensional-fact extractor. Peak memory scales with it; lower it (e.g. `FinancialFactsPersistence__InsertBatchSize=250`) on memory-constrained hosts. |
-| `YahooPriceScraper` | Yahoo price worker cadence + per-ticker backoff. |
+| `EquiblesPriceSync` | Price sync cadence from the Equibles account (`SleepIntervalHours`). |
 | `CftcScraper` | CFTC COT worker cadence + contract subset. |
 | `CboeScraper` | CBOE worker cadence. |
 | `FdaCatalystScraper` | FDA advisory-committee calendar worker cadence + source calendar URL. |
@@ -123,7 +123,7 @@ Bumping to `Information` is useful for diagnosing slow scraper cycles; `Debug` i
 
 | Service | Image | Ports | Role |
 |---|---|---|---|
-| `db` | `paradedb/paradedb:0.26.2-pg18` | `5432:5432` | Postgres + pgvector + pg_search. Required. |
+| `db` | `paradedb/paradedb:0.26.3-pg18` (override with `PARADEDB_IMAGE`) | `5432:5432` | Postgres + pgvector + pg_search. Required. |
 | `web` | built from `src/Equibles.Web/Dockerfile` | `8080:8080` | Web portal. Owns migration application. |
 | `mcp` | built from `src/Equibles.Mcp.Server/Dockerfile` | `8081:8080` | MCP transport at `/mcp`. Depends on `web` being healthy. |
 | `worker` | built from `src/Equibles.Worker.Host/Dockerfile` | — | Background scrapers. Depends on `web` being healthy. |

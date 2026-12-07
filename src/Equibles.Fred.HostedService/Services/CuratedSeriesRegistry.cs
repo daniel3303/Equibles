@@ -1,3 +1,4 @@
+using Equibles.Fred.Data;
 using Equibles.Fred.Data.Models;
 
 namespace Equibles.Fred.HostedService.Services;
@@ -8,16 +9,15 @@ namespace Equibles.Fred.HostedService.Services;
 // Curated rather than swept: FRED publishes around 800,000 series and almost all of them are a
 // county-level or vintage-specific slice nobody asks for. The list below is the set a reader
 // (or a model answering about the US economy) actually names, chosen against FRED's own
-// popularity score with a floor of 50, plus official series consumed by a product calculation,
-// and it deliberately fills out the families already here
-// rather than opening new ones. Two series that cleared the floor are excluded on purpose:
-// USSLIND stopped updating in April 2020, and FPCPITOTLZGUSA is an annual World Bank restatement
-// of CPI that lags the series we already carry. A frozen series is worse than a missing one; it
-// renders a current-looking page over a stale number, which is the same trap STLFSI2 sprang.
+// popularity score with a floor of 50, plus official series consumed by a product calculation.
+// It fills out the families already here before opening new ones. Two series that cleared the
+// floor are excluded on purpose: USSLIND stopped updating in April 2020, and FPCPITOTLZGUSA is an
+// annual World Bank restatement of CPI that lags the series we already carry. A frozen series is
+// worse than a missing one; it renders a current-looking page over a stale number, which is the
+// same trap STLFSI2 sprang.
 public static class CuratedSeriesRegistry
 {
-    public static readonly IReadOnlyList<CuratedSeries> Series =
-    [
+    public static readonly IReadOnlyList<CuratedSeries> Series = WithDollarRates([
         // Interest Rates
         new("FEDFUNDS", FredSeriesCategory.InterestRates),
         new("EFFR", FredSeriesCategory.InterestRates),
@@ -170,6 +170,14 @@ public static class CuratedSeriesRegistry
         new("DJIA", FredSeriesCategory.Market),
         new("NASDAQ100", FredSeriesCategory.Market),
         new("ANFCI", FredSeriesCategory.Market),
+        // Federal debt and deficits: the debt stock, its share of GDP, the part held outside the
+        // government, and the deficit by year, as a share of GDP and by month.
+        new("GFDEBTN", FredSeriesCategory.GovernmentFinance),
+        new("GFDEGDQ188S", FredSeriesCategory.GovernmentFinance),
+        new("FYGFDPUN", FredSeriesCategory.GovernmentFinance),
+        new("FYFSD", FredSeriesCategory.GovernmentFinance),
+        new("FYFSGDA188S", FredSeriesCategory.GovernmentFinance),
+        new("MTSDS133FMS", FredSeriesCategory.GovernmentFinance),
         // Canada. FRED's own Canadian CPI and policy-rate series stopped updating (2025 and 2023),
         // so those come from Statistics Canada and the Bank of Canada; FRED keeps the two Canadian
         // series it still carries current.
@@ -307,7 +315,7 @@ public static class CuratedSeriesRegistry
             "SAAR",
             "https://www150.statcan.gc.ca/t1/tbl1/en/tv.action?pid=3610010401"
         ),
-    ];
+    ]);
 
     private static CuratedSeries Canadian(
         string seriesId,
@@ -329,6 +337,18 @@ public static class CuratedSeriesRegistry
             SeasonalAdjustment = seasonalAdjustment,
             SourceUrl = sourceUrl,
         };
+
+    // Every rate UsdExchangeRates names is imported too, so a currency it converts never lacks observations.
+    private static IReadOnlyList<CuratedSeries> WithDollarRates(
+        IReadOnlyList<CuratedSeries> listed
+    ) =>
+        [
+            .. listed,
+            .. UsdExchangeRates
+                .SeriesByCurrency.Values.Select(rate => rate.SeriesId)
+                .Except(listed.Select(series => series.SeriesId))
+                .Select(seriesId => new CuratedSeries(seriesId, FredSeriesCategory.ExchangeRates)),
+        ];
 }
 
 // A series outside FRED states its own title, frequency, units and page, since its publisher's

@@ -23,9 +23,11 @@ public class SecDocumentHtmlNormalizer : ISecDocumentHtmlNormalizer
             new PositionedProseConversionStep(),
             new InlineXbrlProseConversionStep(),
             new XbrlStripStep(),
-            new TableNormalizationStep(_parser),
+            new TableNormalizationStep(),
             new PaginationRemovalStep(),
             new HeadingConversionStep(),
+            // After headings: the heading step judges a span by its parent, often the link target.
+            new NameAnchorRemovalStep(),
             new ListConversionStep(),
             new CurrencyConsolidationStep(),
         ];
@@ -53,6 +55,7 @@ public class SecDocumentHtmlNormalizer : ISecDocumentHtmlNormalizer
     private string RunSteps(string html)
     {
         var tempDoc = _parser.ParseDocument(html);
+        SecAsciiDocument.LiftBlocks(tempDoc);
 
         StylesheetProseConversionStep.Execute(tempDoc, html);
 
@@ -136,6 +139,11 @@ public class SecDocumentHtmlNormalizer : ISecDocumentHtmlNormalizer
 
             var content =
                 ExtractInnerContent(block, "XBRL") ?? ExtractInnerContent(block, "TEXT") ?? block;
+            if (
+                filename.EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
+                && SecAsciiDocument.IsPlainText(content)
+            )
+                content = SecAsciiDocument.ToHtml(content);
 
             finalHtml.Append(content);
         }

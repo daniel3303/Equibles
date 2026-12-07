@@ -109,7 +109,11 @@ public static class FinancialConceptAliases
             G("ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"),
             I("ResearchAndDevelopmentExpense"),
         ],
-        ["selling-general-and-administrative"] = [G("SellingGeneralAndAdministrativeExpense")],
+        ["selling-general-and-administrative"] =
+        [
+            G("SellingGeneralAndAdministrativeExpense"),
+            I("SellingGeneralAndAdministrativeExpense"),
+        ],
         ["selling-and-marketing"] =
         [
             G("SellingAndMarketingExpense"),
@@ -188,6 +192,8 @@ public static class FinancialConceptAliases
         ],
         ["eps-basic"] = [G("EarningsPerShareBasic"), I("BasicEarningsLossPerShare")],
         ["eps-diluted"] = [G("EarningsPerShareDiluted"), I("DilutedEarningsLossPerShare")],
+        // A registered fund's headline per-share figure; its shareholder reports tag no EPS.
+        ["nav-per-share"] = [G("NetAssetValuePerShare")],
         ["weighted-average-shares-basic"] =
         [
             G("WeightedAverageNumberOfSharesOutstandingBasic"),
@@ -195,6 +201,7 @@ public static class FinancialConceptAliases
             // securities) report only the combined tag; it fills the basic series
             // where the split-out basic tag is absent.
             G("WeightedAverageNumberOfShareOutstandingBasicAndDiluted"),
+            I("WeightedAverageShares"),
         ],
         ["weighted-average-shares-diluted"] =
         [
@@ -202,6 +209,7 @@ public static class FinancialConceptAliases
             // The same combined tag fills the diluted series for those filers, so
             // the basic-and-diluted vintage never lists as its own picker entry.
             G("WeightedAverageNumberOfShareOutstandingBasicAndDiluted"),
+            I("AdjustedWeightedAverageShares"),
         ],
 
         // ── Balance sheet ───────────────────────────────────────────────────
@@ -258,12 +266,16 @@ public static class FinancialConceptAliases
         [
             G("ContractWithCustomerLiabilityCurrent"),
             G("DeferredRevenueCurrent"),
+            I("CurrentContractLiabilities"),
         ],
         ["short-term-debt"] =
         [
             G("DebtCurrent"),
             G("LongTermDebtCurrent"),
             G("ShortTermBorrowings"),
+            // The IFRS total of short-term borrowings and the current portion of long-term ones, ahead of those
+            // two lines, which are parts of it.
+            I("CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings"),
             I("CurrentBorrowings"),
             I("CurrentPortionOfLongtermBorrowings"),
             I("ShorttermBorrowings"),
@@ -327,6 +339,9 @@ public static class FinancialConceptAliases
             // plain income-statement element instead of the DD&A variants.
             G("DepreciationAndAmortization"),
             I("DepreciationAndAmortisationExpense"),
+            // The cash-flow add-back of the same total, for IFRS filers that tag it only there; ahead of the
+            // depreciation-only and amortisation-only lines, which are parts of it.
+            I("AdjustmentsForDepreciationAndAmortisationExpense"),
             I("DepreciationExpense"),
             I("AdjustmentsForDepreciationExpense"),
             I("AdjustmentsForAmortisationExpense"),
@@ -356,6 +371,11 @@ public static class FinancialConceptAliases
             G("PaymentsToAcquirePropertyPlantAndEquipment"),
             G("PaymentsToAcquireProductiveAssets"),
             I("PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"),
+            // IFRS's one line for property, intangible and other noncurrent asset purchases, the counterpart of
+            // PaymentsToAcquireProductiveAssets, only where the filer states no property-only line.
+            I(
+                "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets"
+            ),
         ],
         ["acquisitions"] = [G("PaymentsToAcquireBusinessesNetOfCashAcquired")],
         ["investing-cash-flow"] =
@@ -457,6 +477,8 @@ public static class FinancialConceptAliases
         ["pp&e"] = "property-plant-and-equipment",
         ["aoci"] = "accumulated-oci",
         ["apic"] = "additional-paid-in-capital",
+        ["nav"] = "nav-per-share",
+        ["net-asset-value-per-share"] = "nav-per-share",
     };
 
     // Balance-sheet positions and share counts: each value is as of a date, so a series of
@@ -494,9 +516,56 @@ public static class FinancialConceptAliases
         "stockholders-equity",
         "total-liabilities-and-equity",
         "shares-outstanding",
+        "nav-per-share",
+    ];
+
+    // Flows whose discrete quarters add up to the fiscal year, so a quarter a filer reports only
+    // inside a cumulative figure can be worked out from that year's own figures. Per-share values,
+    // share counts, balances and lines that mix several measures never add up that way.
+    private static readonly HashSet<string> AdditiveFlowAliases =
+    [
+        "revenue",
+        "net-interest-income",
+        "noninterest-income",
+        "cost-of-revenue",
+        "gross-profit",
+        "operating-income",
+        "net-income",
+        "research-and-development",
+        "selling-general-and-administrative",
+        "interest-expense",
+        "pretax-income",
+        "income-tax",
+        "depreciation-and-amortization",
+        "share-based-compensation",
+        "deferred-income-taxes",
+        "operating-cash-flow",
+        "capital-expenditures",
+        "acquisitions",
+        "investing-cash-flow",
+        "share-repurchases",
+        "dividends-paid",
+        "debt-issued",
+        "debt-repaid",
+        "stock-issued",
+        "financing-cash-flow",
+        "fx-effect-on-cash",
+        "net-change-in-cash",
     ];
 
     public static IReadOnlyCollection<string> SupportedAliases => Map.Keys;
+
+    /// <summary>The alias's canonical name, its synonyms resolved; null for an unknown alias.</summary>
+    public static string Canonical(string alias)
+    {
+        var key = Normalize(alias);
+        key = Synonyms.GetValueOrDefault(key, key);
+        return Map.ContainsKey(key) ? key : null;
+    }
+
+    /// <summary>Whether the alias's discrete quarters add up to its fiscal year.</summary>
+    public static bool IsAdditiveFlow(string alias) =>
+        Canonical(alias) is { } key && AdditiveFlowAliases.Contains(key);
 
     /// <summary>Whether the alias names a value as of a date rather than a flow over a period.</summary>
     public static bool IsInstant(string alias)

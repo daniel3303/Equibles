@@ -7,6 +7,15 @@ namespace Equibles.Holdings.Data;
 
 public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
 {
+    // The stock shell's recent-filing badge; named here for the migration that builds it and the
+    // plan test that proves the planner reads it.
+    public const string FilingActivityIndex = "IX_InstitutionalHolding_FilingActivity";
+
+    // One listed security's rows inside an issuer, and an issuer's Schedule 13D and 13G rows; named
+    // here for the migration that builds them and the plan tests that prove the planner reads them.
+    public const string ListingQuarterIndex = "IX_InstitutionalHolding_ListingQuarter";
+    public const string Schedule13DGByIssuerIndex = "IX_InstitutionalHolding_Schedule13DGByIssuer";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
         builder
@@ -87,11 +96,12 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
             })
             .IsCreatedConcurrently();
 
-        // Partial covering index for the holder-rank aggregate on the single-holder /
-        // single-stock page. That query needs only common-share 13F rows for one
-        // stock+quarter, grouped by holder and summed by Value. Keeping the predicate
-        // in the index avoids heap-filtering FilingType / OptionType while ingestion is
-        // churning the 30M+ row holdings table (#6049).
+        // Partial covering index built for the holder-rank aggregate on the single-holder /
+        // single-stock page (#6049): 13F rows with no option type for one stock+quarter,
+        // grouped by holder and summed by Value. That aggregate now also leaves principal
+        // rows out (ShareType), which this index cannot answer without heap fetches, so it
+        // reads IX_InstitutionalHolding_StockQuarterExposure above, index-only. This index
+        // stays until production shows no scans of it, then a migration drops it.
         builder
             .Entity<InstitutionalHolding>()
             .HasIndex(h => new
@@ -105,18 +115,67 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
             .HasFilter("\"FilingType\" = 0 AND \"OptionType\" IS NULL")
             .IsCreatedConcurrently();
 
-        // Covering index for the stock shell's recent-filing badge:
-        // WHERE CommonStockId = @stock AND FilingDate >= @since, followed by
-        // COUNT(DISTINCT AccessionNumber/InstitutionalHolderId). The ReportDate
-        // index above made Postgres read every historical position for a stock and
-        // heap-filter FilingDate; during 13F ingest pressure this exhausted the
-        // portal's 30-second command timeout (#6049). Lead with the exact range
-        // predicate and carry both distinct-count keys so the query stays bounded
-        // to the recent filing window and can run index-only.
+        // Covering index for the stock shell's recent-filing badge (EquityIssuerId = @issuer AND
+        // FilingDate >= @since, counting distinct accessions and holders): the range predicate leads,
+        // so the read stays inside the recent filing window instead of every position the stock ever
+        // had, which exhausted the portal's command timeout under 13F ingest (#6049). It carries the
+        // count keys and the badge's filters (FilingType, ListedTicker), so a primary listing's badge
+        // and a secondary one's (ListedTicker = @ticker) both run index-only.
         builder
             .Entity<InstitutionalHolding>()
-            .HasIndex(h => new { h.EquityIssuerId, h.FilingDate })
-            .IncludeProperties(h => new { h.AccessionNumber, h.InstitutionalHolderId })
+            .HasIndex(h => new { h.EquityIssuerId, h.FilingDate }, FilingActivityIndex)
+            .HasDatabaseName(FilingActivityIndex)
+            .IncludeProperties(h => new
+            {
+                h.AccessionNumber,
+                h.InstitutionalHolderId,
+                h.FilingType,
+                h.ListedTicker,
+            })
+            .IsCreatedConcurrently();
+
+        // One listed security's rows inside an issuer (ListedTicker = @ticker), by filing type and
+        // quarter. A fund trust files hundreds of series under one issuer, and the issuer-keyed
+        // indexes above order them by quarter only: finding one series' newest 13F quarter walked
+        // every series' rows, the whole trust when the series held none, and outlived the command
+        // timeout. Key columns only, so the btree stores each listing and quarter once.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(
+                h => new
+                {
+                    h.EquityIssuerId,
+                    h.ListedTicker,
+                    h.FilingType,
+                    h.ReportDate,
+                },
+                ListingQuarterIndex
+            )
+            .HasDatabaseName(ListingQuarterIndex)
+            .IsCreatedConcurrently();
+
+        // An issuer's Schedule 13D and 13G rows, which are a few in every thousand holdings and
+        // otherwise read through the filing-type index: every such row of every issuer, a heap
+        // visit each. It carries what the beneficial-ownership read selects, so that read stays
+        // inside the index, and its filter is that read's own filing-type clause, which the
+        // planner must match to use it.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(h => new { h.EquityIssuerId, h.ListedTicker }, Schedule13DGByIssuerIndex)
+            .HasDatabaseName(Schedule13DGByIssuerIndex)
+            .IncludeProperties(h => new
+            {
+                h.InstitutionalHolderId,
+                h.FilingType,
+                h.ReportDate,
+                h.FilingDate,
+                h.AccessionNumber,
+                h.IsAmendment,
+                h.Shares,
+                h.PercentOfClass,
+                h.Id,
+            })
+            .HasFilter("\"FilingType\" IN (1, 2)")
             .IsCreatedConcurrently();
 
         // Covering index for the per-holder portfolio rollups on the holder page
@@ -309,6 +368,7 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<Form13FNotice>();
         builder.Entity<Form13FNoticeReporter>();
         builder.Entity<Form13FNoticeDataSet>();
+        builder.Entity<Form13FConfidentialFiling>();
         builder.Entity<ProcessedDataSet>();
         builder.Entity<ProcessedDataSetAccession>();
         builder.Entity<HoldingsCusipRescan>();

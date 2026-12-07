@@ -167,10 +167,14 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
             chunkContents: new[] { "We make consumer electronics.", "Smartphones drive revenue." }
         );
 
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
         var result = await Sut().SearchDocuments("blockchain cryptocurrency mining");
 
         // BM25 search returns no rows → RagManager.BuildContext returns the standard empty message.
         result.Should().Be("No relevant financial documents found.");
+        // A market-wide search names no identifier; the host still learns the search held nothing.
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, (string)null));
+        outcome.Query.Should().Be("blockchain cryptocurrency mining");
     }
 
     [Fact]
@@ -479,12 +483,34 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
         document.Content.FileContent.Bytes = Encoding.UTF8.GetBytes("Nothing relevant here.");
         await DbContext.SaveChangesAsync();
 
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
         var result = await Sut()
             .SearchDocument("Digital Media ARR", document.Id, searchMode: "exact");
 
         // The exact-mode empty outcome is the keyword scan's message, not the semantic
         // "no matching excerpts" one — the caller can tell which mode actually ran.
         result.Should().StartWith("No matches found for \"Digital Media ARR\"");
+        // Logged like a semantic miss: the document searched and the query it held nothing for.
+        outcome
+            .Read()
+            .Should()
+            .Be((Equibles.Core.Contracts.AnswerOutcome.NoData, document.Id.ToString()));
+        outcome.Query.Should().Be("Digital Media ARR");
+    }
+
+    [Fact]
+    public async Task SearchDocument_ExactModeUnknownDocument_IsMarkedAnUnknownIdentifier()
+    {
+        var missingId = Guid.NewGuid();
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+
+        var result = await Sut().SearchDocument("revenue", missingId, searchMode: "exact");
+
+        result.Should().Be($"Document {missingId} not found.");
+        outcome
+            .Read()
+            .Should()
+            .Be((Equibles.Core.Contracts.AnswerOutcome.UnknownIdentifier, missingId.ToString()));
     }
 
     [Fact]

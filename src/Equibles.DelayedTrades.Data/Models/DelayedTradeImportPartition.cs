@@ -44,7 +44,7 @@ public class DelayedTradeImportPartition
     public int CurrencyMismatchCount { get; set; }
 
     public int BarsInserted { get; set; }
-    public int BarsOverwroteYahoo { get; set; }
+    public int BarsOverwroteFeedBar { get; set; }
     public int BarsRederived { get; set; }
     public int BarsSkippedBasis { get; set; }
     public int BarsSkippedInvalid { get; set; }

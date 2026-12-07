@@ -37,7 +37,7 @@ public static class ServiceCollectionExtensions
         });
 
         // Runs upstream of IR discovery: fills CommonStock.Website from the
-        // registered IWebsiteSource implementations (filings, Wikidata, Yahoo, ...).
+        // registered IWebsiteSource implementations (filings, Wikidata, the Equibles account, ...).
         services.AddHostedService<WebsiteDiscoveryWorker>();
         services.AutoWireServicesFrom<Equibles.CommonStocks.BusinessLogic.Directory.EquityDirectoryIdentityImporter>();
 

@@ -15,7 +15,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
 // Resolves a stock's common shares outstanding from the authoritative SEC cover-page tag
 // (dei:EntityCommonStockSharesOutstanding) the financial-facts importer already ingests, rather
-// than the per-share-class figure Yahoo returns (which understates multi-class issuers ~2x and
+// than the per-share-class figure a price feed returns (which understates multi-class issuers ~2x and
 // lags corporate actions like reverse splits). A single-class issuer reports a consolidated fact,
 // read by GetReportedSharesOutstanding, giving the current entity total (#3575). A multi-class
 // issuer reports the count only per share class (dimensional facts on a class-of-stock axis,
@@ -153,6 +153,42 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         if (fact == null)
             return null;
         return await RestateToCurrentSplitBasis(stock, fact, cancellationToken);
+    }
+
+    public async Task<long?> GetCorroboratedSharesOutstanding(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var fact = await ResolveCurrentSharesFact(stock, cancellationToken);
+        if (fact == null)
+            return null;
+
+        // Two statements are needed. An issuer that never filed the cover-page tag resolves to
+        // its balance-sheet count, which would only agree with itself.
+        var coverPageConceptIds = await ResolveConceptIds(cancellationToken, FactTaxonomy.Dei);
+        var statedOnCoverPage = await _financialFactRepository
+            .GetByIssuerId(stock.Id)
+            .AnyAsync(
+                f =>
+                    coverPageConceptIds.Contains(f.FinancialConceptId)
+                    && f.AccessionNumber == fact.AccessionNumber,
+                cancellationToken
+            );
+        if (!statedOnCoverPage)
+            return null;
+
+        var balanceSheet = await GetSameFilingBalanceSheetCount(
+            stock,
+            fact.AccessionNumber,
+            cancellationToken
+        );
+        if (balanceSheet is not > 0 || balanceSheet > long.MaxValue)
+            return null;
+
+        return ShareBasisPlausibility.IsUnitMismatch(fact.Shares, (long)balanceSheet.Value)
+            ? null
+            : fact.Shares;
     }
 
     // A cover-page count is stated as-of a date inside its filing window, and the NEXT cover page

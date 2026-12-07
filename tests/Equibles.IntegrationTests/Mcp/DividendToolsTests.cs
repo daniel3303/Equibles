@@ -4,7 +4,12 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Mcp.Tools;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -22,6 +27,87 @@ public class DividendToolsTests : ParadeDbMcpTestBase
             ErrorManager,
             NullLogger<DividendTools>()
         );
+
+    private DividendTools SutReadingFilings() =>
+        new(
+            new CashDividendRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
+            ErrorManager,
+            NullLogger<DividendTools>(),
+            new FiledDividendEvidence(
+                new FinancialFactRepository(DbContext),
+                new IssuerSecurityRegistrationRepository(DbContext)
+            )
+        );
+
+    private async Task SeedRegistration(
+        EquityIssuer stock,
+        string symbol,
+        string title = "Common Stock, par value $0.01 per share"
+    )
+    {
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = stock.Id,
+                TradingSymbol = symbol,
+                Title = title,
+                AccessionNumber = "0000000000-26-000001",
+                FiledDate = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-2),
+            }
+        );
+        await DbContext.SaveChangesAsync();
+    }
+
+    private async Task SeedFact(
+        EquityIssuer stock,
+        string tag,
+        decimal value,
+        string dimensionsKey = "",
+        FactTaxonomy taxonomy = FactTaxonomy.UsGaap,
+        DocumentType form = null
+    )
+    {
+        var concept =
+            DbContext
+                .Set<FinancialConcept>()
+                .Local.FirstOrDefault(c => c.Tag == tag && c.Taxonomy == taxonomy)
+            ?? DbContext
+                .Set<FinancialConcept>()
+                .FirstOrDefault(c => c.Tag == tag && c.Taxonomy == taxonomy)
+            ?? DbContext
+                .Set<FinancialConcept>()
+                .Add(
+                    new FinancialConcept
+                    {
+                        Taxonomy = taxonomy,
+                        Tag = tag,
+                        Label = tag,
+                    }
+                )
+                .Entity;
+        var end = DateOnly.FromDateTime(DateTime.UtcNow).AddMonths(-3);
+        DbContext.Add(
+            new FinancialFact
+            {
+                EquityIssuerId = stock.Id,
+                FinancialConceptId = concept.Id,
+                Unit = "USD",
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = end.AddYears(-1).AddDays(1),
+                PeriodEnd = end,
+                Value = value,
+                FiscalYear = end.Year,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Form = form ?? DocumentType.TenK,
+                FiledDate = end.AddMonths(1),
+                AccessionNumber =
+                    $"0000000000-{Random.Shared.Next(10, 99)}-{Random.Shared.Next(100000, 999999)}",
+                DimensionsKey = dimensionsKey,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+    }
 
     private async Task<EquityIssuer> SeedStock(
         string ticker = "AAPL",
@@ -46,7 +132,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         EquityIssuer stock,
         DateOnly exDate,
         decimal amount,
-        CashDividendSource source = CashDividendSource.Yahoo,
+        CashDividendSource source = CashDividendSource.ChartFeed,
         string listedTicker = null
     )
     {
@@ -116,7 +202,10 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         var stock = await SeedStock("BRK-B", "Berkshire Hathaway Inc.", "BRK-A");
         await SeedDividend(stock, new DateOnly(2025, 2, 10), 0.25m);
 
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
         var withoutOwnPayments = await Sut().GetDividendHistory("BRK.A");
+        // A listed line with no dividend rows is the host's gap, named by the listing asked for.
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "BRK-A"));
         await SeedDividend(stock, new DateOnly(2025, 3, 10), 375m, listedTicker: "BRK-A");
         var ownPayments = await Sut().GetDividendHistory("BRK.A");
         var primary = await Sut().GetDividendHistory("BRK-B");
@@ -127,6 +216,167 @@ public class DividendToolsTests : ParadeDbMcpTestBase
         ownPayments.Should().NotContain("2025-02-10");
         primary.Should().Contain("2025-02-10 | $0.25");
         primary.Should().NotContain("2025-03-10");
+    }
+
+    // A company whose own statements report a common dividend we do not store is a gap in our data.
+    [Fact]
+    public async Task GetDividendHistory_FiledCommonDividendNotStored_IsMarkedNoData()
+    {
+        var stock = await SeedStock("KO", "Coca-Cola Co");
+        await SeedRegistration(stock, "KO");
+        await SeedFact(stock, "CommonStockDividendsPerShareDeclared", 1.94m);
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await SutReadingFilings().GetDividendHistory("KO");
+
+        result.Should().Contain("No cash-dividend records are stored for KO.");
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "KO"));
+    }
+
+    // A company whose statements are on record but report no dividend on its common shares pays none:
+    // its empty answer is correct, including one that pays only preferred dividends.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetDividendHistory_NoCommonDividendFiled_IsNotMarked(bool preferredOnly)
+    {
+        var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.");
+        await SeedRegistration(stock, "BHF");
+        await SeedFact(stock, "Revenues", 8_000_000_000m);
+        if (preferredOnly)
+        {
+            await SeedFact(stock, "PaymentsOfDividends", 100_000_000m);
+            await SeedFact(stock, "PreferredStockDividendsIncomeStatementImpact", 100_000_000m);
+        }
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await SutReadingFilings().GetDividendHistory("BHF");
+
+        result.Should().Contain("No cash-dividend records are stored for BHF.");
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
+
+    // The total over every class counts when no preferred dividend sits beside it; an IFRS owners'
+    // total counts undimensioned; a company with no statement on record keeps the mark.
+    [Theory]
+    [InlineData("PaymentsOfDividends", FactTaxonomy.UsGaap, "")]
+    [InlineData("DividendsPaidClassifiedAsFinancingActivities", FactTaxonomy.IfrsFull, "")]
+    [InlineData(null, FactTaxonomy.UsGaap, "")]
+    public async Task GetDividendHistory_TotalsAndMissingStatements_AreMarked(
+        string tag,
+        FactTaxonomy taxonomy,
+        string dimensionsKey
+    )
+    {
+        var stock = await SeedStock("ASML", "ASML Holding N.V.");
+        await SeedRegistration(stock, "ASML", "Ordinary shares, nominal value EUR 0.09 per share");
+        if (tag != null)
+            await SeedFact(stock, tag, 2_000_000_000m, dimensionsKey, taxonomy);
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        await SutReadingFilings().GetDividendHistory("ASML");
+
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "ASML"));
+    }
+
+    // A US line the issuer's own registration does not name as common shares (a preferred series,
+    // or no registration at all) is never judged by the common shares' dividends.
+    [Theory]
+    [InlineData(
+        "Depositary Shares, each representing a 1/1,000th interest in a share of 6.600% Non-Cumulative Preferred Stock, Series A"
+    )]
+    [InlineData(null)]
+    public async Task GetDividendHistory_LineNotRegisteredAsCommonShares_IsMarked(string title)
+    {
+        var stock = await SeedStock("BHF", "Brighthouse Financial, Inc.", "BHFAP");
+        await SeedRegistration(stock, "BHF");
+        if (title != null)
+            await SeedRegistration(stock, "BHFAP", title);
+        await SeedFact(stock, "Revenues", 8_000_000_000m);
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        await SutReadingFilings().GetDividendHistory("BHFAP");
+
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "BHFAP"));
+    }
+
+    // Only an operating company's own reports say it pays nothing: a fund's reports are no evidence.
+    [Fact]
+    public async Task GetDividendHistory_OnlyFundReportsOnRecord_IsMarked()
+    {
+        var stock = await SeedStock("GOF", "Guggenheim Strategic Opportunities Fund");
+        await SeedRegistration(stock, "GOF");
+        await SeedFact(stock, "Revenues", 150_000_000m, form: DocumentType.NCsr);
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        await SutReadingFilings().GetDividendHistory("GOF");
+
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "GOF"));
+    }
+
+    // A venue line is judged by its issuer's reports only when its regulator records ordinary shares.
+    [Theory]
+    [InlineData(EquitySecurityKind.OrdinaryShare, false)]
+    [InlineData(EquitySecurityKind.ExchangeTradedFund, true)]
+    public async Task GetDividendHistory_VenueLine_IsJudgedOnlyWhenOrdinaryShares(
+        EquitySecurityKind kind,
+        bool marked
+    )
+    {
+        EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ABC",
+            Name: "Venue Holding N.V.",
+            MarketCountryCode: "NL",
+            MarketIdentifierCode: "XAMS",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m
+        );
+        issuer.Presentation.Listing.IdentitySourceUrl = "https://example.test/afm-register";
+        issuer.Presentation.Listing.Security.SecurityType = kind;
+        DbContext.Add(issuer);
+        await DbContext.SaveChangesAsync();
+        await SeedFact(
+            issuer,
+            "Revenue",
+            1_000_000_000m,
+            taxonomy: FactTaxonomy.IfrsFull,
+            form: DocumentType.EsefAnnualReport
+        );
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        await SutReadingFilings().GetDividendHistory("XAMS:ABC");
+
+        outcome
+            .Read()
+            .Should()
+            .Be(
+                marked
+                    ? (Equibles.Core.Contracts.AnswerOutcome.NoData, "XAMS:ABC")
+                    : ((string)null, (string)null)
+            );
+    }
+
+    // A date range that misses the listing's stored dividends is a correct empty answer.
+    [Fact]
+    public async Task GetDividendHistory_RangeMissingStoredDividends_IsNotMarked()
+    {
+        var stock = await SeedStock();
+        await SeedFact(stock, "CommonStockDividendsPerShareDeclared", 1m);
+        await SeedDividend(stock, new DateOnly(2025, 2, 10), 0.25m);
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await SutReadingFilings()
+            .GetDividendHistory(
+                "AAPL",
+                startDate: new DateTime(2020, 1, 1),
+                endDate: new DateTime(2020, 12, 31)
+            );
+
+        result
+            .Should()
+            .Contain("No stored cash-dividend records match the ex-date range for AAPL.");
+        outcome.Read().Should().Be(((string)null, (string)null));
     }
 
     [Fact]
@@ -214,7 +464,7 @@ public class DividendToolsTests : ParadeDbMcpTestBase
                 Currency = "EUR",
                 ExDate = new DateOnly(2025, 4, 24),
                 AmountPerShare = 7.5m,
-                Source = CashDividendSource.Yahoo,
+                Source = CashDividendSource.ChartFeed,
             }
         );
         await DbContext.SaveChangesAsync();
@@ -224,5 +474,141 @@ public class DividendToolsTests : ParadeDbMcpTestBase
 
         (await Sut().GetDividendHistory("MC.PA")).Should().Contain("LVMH (XPAR:MC)");
         (await Sut().GetDividendHistory("MC")).Should().NotContain("LVMH");
+    }
+
+    // Where a line's source classifies its payments the table names each row's kinds and states the part that
+    // returns capital, with the note that it is no income; a line whose source classifies nothing shows neither.
+    [Fact]
+    public async Task GetDividendHistory_ClassifiedPayments_NameTheirKindsAndTheCapitalReturned()
+    {
+        EquityIssuer fund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "HGLG11",
+            Name: "Logistics Fund",
+            MarketCountryCode: "BR",
+            MarketIdentifierCode: "BVMF",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "BRL",
+            QuoteUnitMultiplier: 1m
+        );
+        fund.Presentation.Listing.IdentitySourceUrl = "https://example.test/exchange-directory";
+        DbContext.Add(fund);
+        DbContext.Add(
+            new CashDividend
+            {
+                EquityIssuerId = fund.Id,
+                EquityListingId = fund.Presentation.Listing.Id,
+                Currency = "BRL",
+                ExDate = new DateOnly(2026, 3, 2),
+                AmountPerShare = 2m,
+                Kinds = CashDividendKinds.Amortization | CashDividendKinds.Income,
+                ReturnOfCapitalPerShare = 1.2m,
+                Source = CashDividendSource.External,
+            }
+        );
+        DbContext.Add(
+            new CashDividend
+            {
+                EquityIssuerId = fund.Id,
+                EquityListingId = fund.Presentation.Listing.Id,
+                Currency = "BRL",
+                ExDate = new DateOnly(2026, 2, 2),
+                AmountPerShare = 0.8m,
+                Kinds = CashDividendKinds.Income,
+                ReturnOfCapitalPerShare = 0m,
+                Source = CashDividendSource.External,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        EquityIssuer plain = await SeedStock();
+        await SeedDividend(plain, new DateOnly(2025, 2, 10), 0.25m);
+
+        var result = await Sut().GetDividendHistory("BVMF:HGLG11");
+
+        result.Should().Contain("Amount Per Share | Kind | Of Which Return Of Capital");
+        result.Should().Contain("2026-03-02 | 2.00 BRL | Income, Amortization | 1.20 BRL");
+        result.Should().Contain("2026-02-02 | 0.80 BRL | Income | -");
+        result.Should().Contain("A return of capital is cash paid to holders that is no income");
+        var unclassified = await Sut().GetDividendHistory("AAPL");
+        unclassified.Should().NotContain("| Kind").And.NotContain("return of capital");
+    }
+
+    // A payment no source states in dollars shows the declared amount and the official rate it was converted at, with
+    // the note that it is converted; a line with no converted payment shows neither.
+    [Fact]
+    public async Task GetDividendHistory_ConvertedPayments_ShowWhatTheyWereConvertedFrom()
+    {
+        EquityIssuer stock = await SeedStock("ENB", "Enbridge Inc.");
+        await SeedDividend(stock, new DateOnly(2026, 8, 14), 0.68m);
+        DbContext.Add(
+            new CashDividend
+            {
+                EquityIssuerId = stock.Id,
+                EquityListingId = stock.Presentation.Listing.Id,
+                Currency = "USD",
+                ExDate = new DateOnly(2026, 11, 14),
+                AmountPerShare = 0.690931m,
+                ConvertedFromCurrency = "CAD",
+                ConvertedFromAmountPerShare = 0.97m,
+                ConversionRate = 0.7123m,
+                ConversionRateDate = new DateOnly(2026, 12, 1),
+                Source = CashDividendSource.External,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        EquityIssuer plain = await SeedStock();
+        await SeedDividend(plain, new DateOnly(2025, 2, 10), 0.25m);
+
+        var result = await Sut().GetDividendHistory("ENB");
+
+        result.Should().Contain("Amount Per Share | Converted From");
+        result.Should().Contain("2026-11-14 | $0.690931 | 0.97 CAD at 0.7123 (2026-12-01)");
+        result.Should().Contain("2026-08-14 | $0.68 | -");
+        result
+            .Should()
+            .Contain("A converted amount is the declared amount at the official exchange rate");
+        var stated = await Sut().GetDividendHistory("AAPL");
+        stated.Should().NotContain("Converted From").And.NotContain("converted amount");
+    }
+
+    // A bare ticker only a listing abroad uses names that MIC:TICKER spelling to retry with.
+    [Fact]
+    public async Task GetDividendHistory_BareTickerListedOnlyAbroad_NamesItsMicTickerSpelling()
+    {
+        EquityIssuer bcp = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BCP",
+            Name: "Banco Comercial Portugues",
+            MarketCountryCode: "PT",
+            MarketIdentifierCode: "XLIS",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m
+        );
+        bcp.Presentation.Listing.IdentitySourceUrl = "https://example.test/cmvm-register";
+        DbContext.Add(bcp);
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetDividendHistory("BCP"))
+            .Should()
+            .StartWith("Stock 'BCP' not found.")
+            .And.Contain("listed as XLIS:BCP");
+
+        // Two current US claimants make the ticker ambiguous, not missing, so no venue is offered for it.
+        DbContext.AddRange(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "BCP",
+                Name: "First US Claimant",
+                Cik: "0000000101",
+                MarketIdentifierCode: "XNYS"
+            ),
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "BCP",
+                Name: "Second US Claimant",
+                Cik: "0000000102",
+                MarketIdentifierCode: "XNAS"
+            )
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetDividendHistory("BCP")).Should().Be("Stock 'BCP' not found.");
     }
 }

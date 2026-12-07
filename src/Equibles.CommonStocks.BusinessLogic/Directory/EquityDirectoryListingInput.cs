@@ -14,8 +14,14 @@ public class EquityDirectoryListingInput
     public string SourceListingIdentifier { get; set; }
 
     // An existing security the source proved is this same share, such as an interlisted line's home-market
-    // security; the listing joins it, and any identifier naming another security or issuer refuses the row.
+    // security; the listing joins it, and any identifier naming another security or issuer refuses the row. A proven
+    // security recorded without an ISIN takes Isin when it records no CUSIP either, or when Isin embeds its CUSIP.
     public Guid? ProvenSecurityId { get; set; }
+
+    // An existing issuer the source proved is this company, such as a registrant whose own regulatory filings state
+    // the company's national registration number; the listing joins it, and any identifier naming another issuer
+    // refuses the row.
+    public Guid? ProvenIssuerId { get; set; }
     public string IssuerName { get; set; }
     public List<string> IssuerNameAliases { get; set; } = [];
 
@@ -24,13 +30,18 @@ public class EquityDirectoryListingInput
     public string LegalEntityIdentifier { get; set; }
     public List<string> RelatedIsins { get; set; } = [];
     public string Isin { get; set; }
+
+    // The source proved Isin now numbers the security SourceSecurityIdentifier is bound to, as when a numbering agency
+    // renumbers a share on its company's rename; the bound security takes it in place of the one it recorded.
+    public bool IsinSupersedesRecorded { get; set; }
     public EquitySecurityKind? SecurityType { get; set; }
     public DateOnly? ListedOn { get; set; }
     public string Ticker { get; set; }
     public string MarketIdentifierCode { get; set; }
     public string MarketCountryCode { get; set; }
 
-    // The market's extended-session venue codes; a line on one never keeps the presentation from its regular line.
+    // Every extended-session venue code in the catalog; a line on one never keeps the presentation from a regular line of
+    // its share, and never takes it from a broken line.
     public List<string> ExtendedSessionMarketIdentifierCodes { get; set; } = [];
     public string TradingCurrency { get; set; }
     public decimal? QuoteUnitMultiplier { get; set; }

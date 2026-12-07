@@ -22,6 +22,7 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
     private readonly EquiblesFinancialDbContext _dbContext;
     private readonly ISecEdgarClient _secEdgarClient = Substitute.For<ISecEdgarClient>();
     private readonly IFileManager _fileManager = Substitute.For<IFileManager>();
+    private readonly EsefVisualReportTestHandler _visualReports = new();
     private readonly IDocumentPersistenceService _persistenceService =
         Substitute.For<IDocumentPersistenceService>();
     private readonly EquityIssuer _company;
@@ -211,6 +212,30 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
             .GetDocumentContent("0001045810-26-000021", _company.Cik, Arg.Any<CancellationToken>());
     }
 
+    // A holding-company reorganization gave the issuer a new CIK; EDGAR still serves the 2023
+    // filing only under the CIK that filed it, which its stored address names.
+    [Fact]
+    public async Task Backfill_FilingStoredUnderAnEarlierCik_IsFetchedUnderTheCikOfItsAddress()
+    {
+        var document = SeedDocument(normalizedContentVersion: 0);
+        document.AccessionNumber = "0001654954-23-004613";
+        document.SourceUrl =
+            "https://www.sec.gov/Archives/edgar/data/0001593538/0001654954-23-004613.txt";
+        _company.Cik = "2152623";
+        _dbContext.SaveChanges();
+        _secEdgarClient
+            .GetDocumentContent("0001654954-23-004613", "1593538", Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+        _secEdgarClient
+            .GetDocumentContent("0001654954-23-004613", "2152623", Arg.Any<CancellationToken>())
+            .Returns<Task<string>>(_ => throw new HttpRequestException("404 (Not Found)"));
+
+        var result = await BuildSut().Backfill(batchSize: 1);
+
+        result.Replaced.Should().Be(1);
+        result.Failed.Should().Be(0);
+    }
+
     [Fact]
     public async Task Backfill_NonPeriodicDocument_IsOnlySelectedWhenPrioritized()
     {
@@ -231,6 +256,139 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
 
         stagedResult.Processed.Should().Be(0);
         priorityResult.Replaced.Should().Be(1);
+    }
+
+    // Two registrants filed one submission, and both copies were stored before accessions were kept. Rebuilding the
+    // first writes its accession, so only the match on the address can still find the second.
+    [Fact]
+    public async Task Backfill_TwoCopiesStoredWithoutTheirAccession_EachTakesAPriorityTurn()
+    {
+        var coRegistrant = new EquityIssuer
+        {
+            Id = Guid.NewGuid(),
+            Name = "NVIDIA Finance",
+            Cik = "0001999999",
+        };
+        _dbContext.Add(coRegistrant);
+        var first = SeedDocument(normalizedContentVersion: 0);
+        var second = SeedDocument(normalizedContentVersion: 0);
+        second.EquityIssuerId = coRegistrant.Id;
+        foreach (var copy in new[] { first, second })
+        {
+            copy.DocumentType = DocumentType.EightK;
+            copy.AccessionNumber = "";
+        }
+        _dbContext.SaveChanges();
+        StoreWhatARebuildWrites();
+        _secEdgarClient
+            .GetDocumentContent(
+                "0001045810-26-000021",
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(NvidiaSubmission);
+
+        var firstTurn = await BuildSut()
+            .Backfill(batchSize: 1, priorityAccessions: ["0001045810-26-000021"]);
+        var secondTurn = await BuildSut()
+            .Backfill(batchSize: 1, priorityAccessions: ["0001045810-26-000021"]);
+        var thirdTurn = await BuildSut()
+            .Backfill(batchSize: 1, priorityAccessions: ["0001045810-26-000021"]);
+
+        (firstTurn.Replaced, firstTurn.PrioritiesSelected).Should().Be((1, 1));
+        (secondTurn.Replaced, secondTurn.PrioritiesSelected).Should().Be((1, 1));
+        (thirdTurn.Processed, thirdTurn.PrioritiesSelected).Should().Be((0, 0));
+        _dbContext
+            .Set<Document>()
+            .Should()
+            .OnlyContain(d =>
+                d.AccessionNumber == "0001045810-26-000021"
+                && d.NormalizedContentVersion == Document.NormalizedContentBuilderVersion
+            );
+    }
+
+    // The worker rests the address match on this count, so a staged filing must never raise it.
+    [Fact]
+    public async Task Backfill_APriorityNoDocumentCarries_SelectsNoneWhileTheStagedQueueStillRuns()
+    {
+        var staged = SeedDocument(normalizedContentVersion: 0);
+        _secEdgarClient
+            .GetDocumentContent(staged.AccessionNumber, _company.Cik, Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+
+        var result = await BuildSut()
+            .Backfill(batchSize: 1, priorityAccessions: ["0000000000-26-000000"]);
+
+        (result.Processed, result.PrioritiesSelected).Should().Be((1, 0));
+    }
+
+    // What the worker asks for while the address match rests: the accession's index alone.
+    [Theory]
+    [InlineData("0001045810-26-000021", 1)]
+    [InlineData("", 0)]
+    public async Task Backfill_WithoutTheAddressMatch_SelectsOnlyAPriorityStoredWithItsAccession(
+        string storedAccession,
+        int selected
+    )
+    {
+        var document = SeedDocument(normalizedContentVersion: 0);
+        document.DocumentType = DocumentType.EightK;
+        document.AccessionNumber = storedAccession;
+        _dbContext.SaveChanges();
+        _secEdgarClient
+            .GetDocumentContent("0001045810-26-000021", _company.Cik, Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+
+        var result = await BuildSut()
+            .Backfill(
+                batchSize: 1,
+                priorityAccessions: ["0001045810-26-000021"],
+                matchPriorityAddresses: false
+            );
+
+        (result.PrioritiesSelected, result.Replaced).Should().Be((selected, selected));
+    }
+
+    [Fact]
+    public async Task Backfill_ByDocumentId_RebuildsThatDocumentAndNothingFromTheStagedQueue()
+    {
+        var staged = SeedDocument(normalizedContentVersion: 0);
+        var named = SeedDocument(normalizedContentVersion: 0);
+        named.DocumentType = DocumentType.EightK;
+        named.AccessionNumber = "";
+        named.SourceUrl =
+            "https://www.sec.gov/Archives/edgar/data/1045810/0001045810-26-000034.txt";
+        _dbContext.SaveChanges();
+        _secEdgarClient
+            .GetDocumentContent("0001045810-26-000034", _company.Cik, Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+
+        var result = await BuildSut().Backfill([named.Id]);
+
+        result.Processed.Should().Be(1);
+        result.Replaced.Should().Be(1);
+        await _secEdgarClient
+            .DidNotReceive()
+            .GetDocumentContent(
+                staged.AccessionNumber,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    // By accession, a filing that was no longer pending gave its place in the batch to the staged queue.
+    [Fact]
+    public async Task Backfill_ByDocumentId_LeavesADocumentThatIsNotPendingAlone()
+    {
+        SeedDocument(normalizedContentVersion: 0);
+        var current = SeedDocument(Document.NormalizedContentBuilderVersion);
+
+        var result = await BuildSut().Backfill([current.Id]);
+
+        result.Processed.Should().Be(0);
+        await _secEdgarClient
+            .DidNotReceiveWithAnyArgs()
+            .GetDocumentContent(default, default, default);
     }
 
     [Fact]
@@ -344,7 +502,8 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
             .ReplaceContent(
                 Arg.Is<Document>(d =>
                     d.Id == document.Id
-                    && d.NormalizedContentVersion == Document.EsefContentBuilderVersion
+                    && d.NormalizedContentVersion
+                        == Document.ContentBuilderVersion(DocumentType.EsefAnnualReport)
                 ),
                 Arg.Is<byte[]>(b => Encoding.UTF8.GetString(b).Contains("Retained annual report")),
                 Arg.Any<CancellationToken>()
@@ -379,7 +538,8 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
             .ReplaceContent(
                 Arg.Is<Document>(d =>
                     d.Id == document.Id
-                    && d.NormalizedContentVersion == Document.EsefContentBuilderVersion
+                    && d.NormalizedContentVersion
+                        == Document.ContentBuilderVersion(DocumentType.EsefAnnualReport)
                     && d.NormalizedContentAttempts == 0
                 ),
                 Arg.Is<byte[]>(b => b.Length == 0),
@@ -404,6 +564,81 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         await _persistenceService
             .DidNotReceiveWithAnyArgs()
             .ReplaceContent(default, default, default);
+    }
+
+    // Reports before 2022 tag no notes, so a JSON report without them takes the text of the visual report
+    // the index states beside its JSON address.
+    [Fact]
+    public async Task Backfill_JsonWithoutNotes_TakesItsVisualReportText()
+    {
+        var document = SeedJsonWithoutNotes("2549001EPXH6NK7I2R78");
+        _visualReports.StateFiling(
+            "2549001EPXH6NK7I2R78",
+            "2025-12-31",
+            "/2549001EPXH6NK7I2R78/2025-12-31/ESEF/BE/0/report.json",
+            "/2549001EPXH6NK7I2R78/2025-12-31/ESEF/BE/0/report/reports/report.xhtml",
+            EsefVisualReportTestHandler.Report(
+                "2549001EPXH6NK7I2R78",
+                "2025-12-31",
+                "Margins widened in 2025."
+            )
+        );
+        byte[] stored = null;
+        await _persistenceService.ReplaceContent(
+            document,
+            Arg.Do<byte[]>(content => stored = content),
+            Arg.Any<CancellationToken>()
+        );
+
+        var result = await BuildSut().Backfill(1);
+
+        result.Replaced.Should().Be(1);
+        Encoding.UTF8.GetString(stored).Should().Contain("Margins widened in 2025.");
+        document
+            .NormalizedContentVersion.Should()
+            .Be(Document.ContentBuilderVersion(DocumentType.EsefAnnualReport));
+    }
+
+    // Each visual report is a large download over the server's one link, so a batch takes only a few.
+    [Fact]
+    public async Task Backfill_ManyJsonReportsWithoutNotes_TakesOnlyTheVisualReportsABatchAllows()
+    {
+        for (
+            var index = 0;
+            index < DocumentNormalizationBackfillService.MaxVisualReportsPerBatch + 2;
+            index++
+        )
+            SeedJsonWithoutNotes("2549001EPXH6NK7I2R78");
+
+        var result = await BuildSut().Backfill(16);
+
+        result.Processed.Should().Be(DocumentNormalizationBackfillService.MaxVisualReportsPerBatch);
+    }
+
+    private Document SeedJsonWithoutNotes(string lei)
+    {
+        var document = SeedEsef();
+        document.XbrlType = XbrlType.JsonXbrl;
+        document.NormalizedContentVersion = 8;
+        document.Content.Size = 0;
+        document.SourceUrl = $"https://filings.xbrl.org/{lei}/2025-12-31/ESEF/BE/0/report.json";
+        document.ReportingForDate = new DateOnly(2025, 12, 31);
+        _company.LegalEntityIdentifier = lei;
+        var json =
+            "{\"documentInfo\":{\"documentType\":\"https://xbrl.org/2021/xbrl-json\",\"namespaces\":{"
+            + "\"ifrs-full\":\"https://xbrl.ifrs.org/taxonomy/2024-03-27/ifrs-full\","
+            + "\"scheme\":\"http://standards.iso.org/iso/17442\",\"iso4217\":\"http://www.xbrl.org/2003/iso4217\"},"
+            + "\"taxonomy\":[\"https://example.test/taxonomy.xsd\"]},\"facts\":{\"assets\":{\"value\":\"100\","
+            + $"\"dimensions\":{{\"concept\":\"ifrs-full:Assets\",\"entity\":\"scheme:{lei}\","
+            + "\"period\":\"2026-01-01T00:00:00\",\"unit\":\"iso4217:EUR\"}}}}";
+        var original = GzipCompressor.Compress(Encoding.UTF8.GetBytes(json));
+        document.XbrlContent.FileContent.Bytes = original;
+        _dbContext.SaveChanges();
+        _fileManager
+            .OpenRead(document.XbrlContent)
+            .Returns(_ => new MemoryStream(original, writable: false));
+        _fileManager.GetContent(document.Content).Returns(Array.Empty<byte>());
+        return document;
     }
 
     [Theory]
@@ -450,7 +685,7 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         result.Failed.Should().Be(failed ? 1 : 0);
         document
             .NormalizedContentVersion.Should()
-            .Be(failed ? 4 : Document.EsefContentBuilderVersion);
+            .Be(failed ? 4 : Document.ContentBuilderVersion(DocumentType.EsefAnnualReport));
         document.NormalizedContentAttempts.Should().Be(failed ? 1 : 0);
         document.XbrlContentId.Should().Be(originalId);
         document.XbrlContent.FileContent.Bytes.Should().Equal(original);
@@ -519,7 +754,13 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
     [InlineData("EsefAnnualReport", 20, 4, true)]
     [InlineData("EsefAnnualReport", 0, 5, true)]
     [InlineData("EsefAnnualReport", 20, 5, true)]
-    [InlineData("EsefAnnualReport", 0, 6, false)]
+    // An empty report below generation 9 is built again: its text is now written past the conversion
+    // limit, a byte-order mark or not, and a JSON one reads its visual report. A readable one stays settled.
+    [InlineData("EsefAnnualReport", 0, 6, true)]
+    [InlineData("EsefAnnualReport", 0, 8, true)]
+    [InlineData("EsefAnnualReport", 0, 9, false)]
+    [InlineData("EsefAnnualReport", 20, 6, false)]
+    [InlineData("EsefAnnualReport", 20, 8, false)]
     [InlineData("EsefReport", 20, 6, false)]
     [InlineData("TenK", 0, 1, false)]
     public void Pending_InlineEsefReplay_ReopensStaleTextButKeepsCurrentDocumentsSettled(
@@ -565,7 +806,9 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
 
         result.Replaced.Should().Be(1);
         result.Failed.Should().Be(0);
-        document.NormalizedContentVersion.Should().Be(Document.EsefContentBuilderVersion);
+        document
+            .NormalizedContentVersion.Should()
+            .Be(Document.ContentBuilderVersion(DocumentType.EsefAnnualReport));
         await _secEdgarClient
             .DidNotReceiveWithAnyArgs()
             .GetDocumentContent(default, default, default);
@@ -616,7 +859,12 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
     [InlineData(1, 20, false)]
     [InlineData(4, 20, false)]
     [InlineData(4, 0, true)]
-    [InlineData(5, 0, false)]
+    [InlineData(5, 0, true)]
+    [InlineData(6, 0, true)]
+    [InlineData(8, 0, true)]
+    [InlineData(9, 0, false)]
+    [InlineData(6, 20, false)]
+    [InlineData(8, 20, false)]
     public void Pending_JsonRecovery_RemainsLimitedToPriorEmptyReports(
         int version,
         long size,
@@ -658,7 +906,9 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         result.Failed.Should().Be(0);
         _dbContext.ChangeTracker.Clear();
         var saved = _dbContext.Set<Document>().Single(row => row.Id == document.Id);
-        saved.NormalizedContentVersion.Should().Be(Document.EsefContentBuilderVersion);
+        saved
+            .NormalizedContentVersion.Should()
+            .Be(Document.ContentBuilderVersion(DocumentType.EsefAnnualReport));
         saved.NormalizedContentAttempts.Should().Be(0);
         saved.ChunkedAt.Should().Be(chunkedAt);
         saved.ChunkAttempts.Should().Be(2);
@@ -731,9 +981,9 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
             .ReplaceContent(
                 document,
                 Arg.Is<byte[]>(bytes =>
-                    bytes.Length == 586181
+                    bytes.Length == 584638
                     && Convert.ToHexStringLower(SHA256.HashData(bytes))
-                        == "0741059b65e3784ce64a6a40d3896f09bb037835ef0bffce6b772a8c4a6acd49"
+                        == "3adbf26bc784e81e71bf82adab8dc21544219ef480c613e9ca141d6189bff2f2"
                 ),
                 Arg.Any<CancellationToken>()
             );
@@ -835,6 +1085,57 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
                 .ReplaceContent(default, default, default);
     }
 
+    // An original whose envelope is past the limit cannot be proven again, so the envelope proven
+    // and stored at import is read instead, and the report reaches the current generation.
+    [Fact]
+    public async Task Backfill_RetainedOriginalPastTheEnvelopeLimit_ReadsTheEnvelopeStoredAtImport()
+    {
+        var document = SeedEsef();
+        document.NormalizedContentVersion = 1;
+        var prose = new StringBuilder("<html xmlns=\"http://www.w3.org/1999/xhtml\"><body>");
+        while (prose.Length <= EsefReportEnvelope.MaximumEnvelopeBytes)
+            prose.Append("<p class=\"").Append('a', 200).Append("\">Unproven original</p>");
+        var original = Encoding.UTF8.GetBytes(prose.Append("</body></html>").ToString());
+        var compressed = GzipCompressor.Compress(original);
+        var file = new Equibles.Media.Data.Models.File
+        {
+            Name = "original",
+            Extension = "gz",
+            ContentType = "application/gzip",
+            Size = compressed.Length,
+            ContentHash = "sha256:" + Convert.ToHexStringLower(SHA256.HashData(compressed)),
+            FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = compressed },
+        };
+        document.AsFiledHtmlContent = file;
+        document.AsFiledHtmlUncompressedSize = original.Length;
+        _dbContext.Add(file);
+        _dbContext.SaveChanges();
+        _fileManager.OpenRead(file).Returns(_ => new MemoryStream(compressed, writable: false));
+        _fileManager
+            .OpenRead(document.XbrlContent)
+            .Returns(_ => new MemoryStream(
+                document.XbrlContent.FileContent.Bytes,
+                writable: false
+            ));
+
+        var result = await BuildSut().Backfill(1);
+
+        result.Failed.Should().Be(0);
+        result.Replaced.Should().Be(1);
+        document
+            .NormalizedContentVersion.Should()
+            .Be(Document.ContentBuilderVersion(DocumentType.EsefAnnualReport));
+        await _persistenceService
+            .Received(1)
+            .ReplaceContent(
+                document,
+                Arg.Is<byte[]>(bytes =>
+                    Encoding.UTF8.GetString(bytes).Contains("Retained annual report")
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     private Document SeedEsef()
     {
         var document = SeedDocument(0);
@@ -863,6 +1164,16 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         return document;
     }
 
+    // The persistence service is a substitute; a test that calls the rebuild again needs what the real one saves.
+    private void StoreWhatARebuildWrites() =>
+        _persistenceService
+            .ReplaceContent(default, default, default)
+            .ReturnsForAnyArgs(_ =>
+            {
+                _dbContext.SaveChanges();
+                return Task.CompletedTask;
+            });
+
     private DocumentNormalizationBackfillService BuildSut() =>
         new(
             new DocumentRepository(_dbContext),
@@ -871,6 +1182,7 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
             new SecDocumentHtmlToMarkdownConverter(),
             _fileManager,
             _persistenceService,
+            _visualReports.Service(),
             Substitute.For<ILogger<DocumentNormalizationBackfillService>>()
         );
 

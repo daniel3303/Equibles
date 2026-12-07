@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Models;
 
@@ -11,7 +12,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// heuristic, which the data-accuracy rules forbid.
 ///
 /// <para>
-/// Three ordered rules, each matching whole words only:
+/// Three ordered rules, matching whole words except "preferred", which filers run
+/// into the word beside it:
 /// <list type="number">
 /// <item>Rider clauses are stripped first — parenthetical segments, trailing
 /// "associated …" language ("Common Stock (and associated Preferred Share
@@ -24,7 +26,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// so that wrapper wins. The phrase requires the wrapper immediately after
 /// "purchase": "Warrants to purchase Common Units" does not fire it.</item>
 /// <item>Otherwise the kind whose keyword appears EARLIEST in the remaining
-/// title wins — titles lead with the security's own noun and then describe
+/// title wins (and a depositary share whose remainder names none is preferred when
+/// the parenthetical right after it represents preferred shares) — titles lead with the security's own noun and then describe
 /// what they bundle ("Units, each consisting of one share of Class A Common
 /// Stock and one Warrant") or convert into ("Warrants to purchase Common
 /// Units").</item>
@@ -48,9 +51,20 @@ public static class ListedSecurityClassifier
         (Pattern("warrants?"), ListedSecurityType.Warrants),
         (Pattern("rights?"), ListedSecurityType.Rights),
         (Pattern("units?"), ListedSecurityType.Units),
-        (Pattern("preferred|preference"), ListedSecurityType.PreferredShares),
+        // Filers run "preferred" into its neighbours ("PerpetualPreferred Stock", "PreferredShares")
+        // and abbreviate it; "TruPS" are trust preferred securities.
+        (
+            new Regex(
+                @"preferred|\b(?:preference|prefs?|pfds?|trups)\b",
+                RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
+            ),
+            ListedSecurityType.PreferredShares
+        ),
         // "ETN" is the exchange-traded note's own abbreviation, which issuers file as the title's head noun.
-        (Pattern("notes?|debentures?|bonds?|etns?"), ListedSecurityType.DebtSecurities),
+        (
+            Pattern("notes?|debentures?|bonds?|etns?|(?:debt|subordinated|capital) securities"),
+            ListedSecurityType.DebtSecurities
+        ),
         (
             Pattern(
                 "common (stock|shares?)|ordinary shares?|american depositary (shares?|receipts?)|shares? of beneficial interest"
@@ -59,9 +73,17 @@ public static class ListedSecurityClassifier
         ),
     ];
 
+    // A depositary share of the issuer's own security can say what it represents only in the
+    // parenthetical right after it, which Classify strips; an American or global one is the listed
+    // form of ordinary shares.
+    private static readonly Regex OwnDepositary = new(
+        @"(?<!\b(?:american|global)\s+)\bdeposit[ao]ry\s+(?:shares?|shrs?)\s*\((?<represented>[^)]*)\)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
+    );
+
     // Rider language: a parenthetical segment, or a clause from "associated"
     // (optionally led by ", and" / "together with") to the end of the title.
-    // Both always describe something attached to the listed security.
+    // Both describe something attached to the listed security, except the parenthetical OwnDepositary reads.
     private static readonly Regex Parenthetical = new(
         @"\([^)]*\)",
         RegexOptions.CultureInvariant | RegexOptions.Compiled
@@ -129,15 +151,48 @@ public static class ListedSecurityClassifier
     public static bool IsAmericanDepositary(string securityTitle) =>
         !string.IsNullOrWhiteSpace(securityTitle) && AmericanDepositary.IsMatch(securityTitle);
 
+    // "each representing 900 Class A ordinary shares", "each ADS represents 15 ordinary shares":
+    // a whole number in digits straight after the verb. A fraction ("one half of", "0.4",
+    // "1/1,000th") and the inverse form ("each twenty ADSs representing one share") never match,
+    // so a receipt worth less than one share reads as no ratio.
+    private static readonly Regex SharesPerReceipt = Pattern(
+        @"represent(?:s|ing)\s+(?<count>\d{1,3}(?:,\d{3})+|\d+)\s+(?:[a-z][a-z\-]*\s+){0,4}?shares?"
+    );
+
+    /// <summary>
+    /// The whole number of underlying shares one American Depositary Share stands for, as the
+    /// issuer's registered title states it in digits. False when the title names no receipt or
+    /// states no such number.
+    /// </summary>
+    ///
+    /// <remarks>
+    /// A title is registered once and a deposit ratio changes without it, so the number is
+    /// evidence of scale only: enough to tell a count of receipts from a count of the shares
+    /// behind them, never a divisor for a stored figure.
+    /// </remarks>
+    public static bool TryReadSharesPerReceipt(string securityTitle, out long sharesPerReceipt)
+    {
+        sharesPerReceipt = 0;
+        if (!IsAmericanDepositary(securityTitle))
+            return false;
+
+        var match = SharesPerReceipt.Match(securityTitle);
+        return match.Success
+            && long.TryParse(
+                match.Groups["count"].Value.Replace(",", ""),
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out sharesPerReceipt
+            )
+            && sharesPerReceipt > 0;
+    }
+
     public static ListedSecurityType Classify(string securityTitle)
     {
         if (string.IsNullOrWhiteSpace(securityTitle))
             return ListedSecurityType.Unknown;
 
-        var title = IncludedRightsTail.Replace(
-            AssociatedTail.Replace(Parenthetical.Replace(securityTitle, " "), " "),
-            " "
-        );
+        var title = WithoutRiderTails(Parenthetical.Replace(securityTitle, " "));
         if (string.IsNullOrWhiteSpace(title))
             return ListedSecurityType.Other;
 
@@ -147,9 +202,41 @@ public static class ListedSecurityClassifier
                 return type;
         }
 
+        var kind = EarliestKind(title, Kinds);
+        return kind == ListedSecurityType.Other && RepresentsPreferred(securityTitle)
+            ? ListedSecurityType.PreferredShares
+            : kind;
+    }
+
+    // Only shares can be represented, so "the right to receive one preferred share" is a preferred,
+    // and a purchase right beside an unnamed share says nothing about that share.
+    private static bool RepresentsPreferred(string securityTitle)
+    {
+        var represented = WithoutRiderTails(
+            OwnDepositary.Match(securityTitle).Groups["represented"].Value
+        );
+        return !PurchaseWrappers.Any(wrapper => wrapper.Pattern.IsMatch(represented))
+            && EarliestKind(
+                represented,
+                Kinds.Where(kind =>
+                    kind.Type
+                        is ListedSecurityType.PreferredShares
+                            or ListedSecurityType.CommonShares
+                )
+            ) == ListedSecurityType.PreferredShares;
+    }
+
+    private static string WithoutRiderTails(string title) =>
+        IncludedRightsTail.Replace(AssociatedTail.Replace(title, " "), " ");
+
+    private static ListedSecurityType EarliestKind(
+        string title,
+        IEnumerable<(Regex Pattern, ListedSecurityType Type)> kinds
+    )
+    {
         var best = ListedSecurityType.Other;
         var bestIndex = int.MaxValue;
-        foreach (var (pattern, type) in Kinds)
+        foreach (var (pattern, type) in kinds)
         {
             var match = pattern.Match(title);
             // Strict '<': on the (unobserved) chance two kinds match at the same

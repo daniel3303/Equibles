@@ -15,9 +15,53 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
                 row.RemovedAt == null && (row.TerminationDate == null || row.TerminationDate > asOf)
             );
 
-    // Ordinary and preference shares; receipts, convertibles, units and structured products are not stocks.
-    public IQueryable<FirdsInstrumentRecord> GetLiveShares(DateTime asOf) =>
-        GetLive(asOf).Where(row => row.Cfi.StartsWith("ES") || row.Cfi.StartsWith("EP"));
+    // "authority|venue|relevant venue|class" for every other equity class a market names as its companies' own listed
+    // equity (EquityMarket.OtherEquityClasses): a line of the market's own register, on one of its FIRDS venues, that
+    // FIRDS homes on the market. No other market can then count the line or home it. A market may name a class another
+    // market names too: the venue and its relevant venue still belong to one market.
+    private static readonly List<string> OtherEquityLines =
+    [
+        .. EquityMarketCatalog
+            .All.Where(market => market.FirdsAuthority != null)
+            .SelectMany(market =>
+                from equityClass in market.OtherEquityClasses
+                from venue in market.FirdsVenueCodes
+                from home in market.HomeVenueCodes
+                select $"{market.FirdsAuthority}|{venue}|{home}|{equityClass}"
+            ),
+    ];
+
+    // Ordinary and preference shares, and a class a market names as its own listed equity where FIRDS homes the line on
+    // that market and no register lists a share of the line's issuer under another ISIN; any other receipt,
+    // convertible, unit or structured product is not a stock. A line that names no issuer cannot show it is the
+    // issuer's only one, and a share row of the line's own ISIN (registers can class one ISIN differently) is no
+    // second line.
+    public IQueryable<FirdsInstrumentRecord> GetLiveShares(DateTime asOf)
+    {
+        var live = GetLive(asOf);
+        // A local, so the list travels as one array parameter; read from the field it is written into every query that
+        // composes this filter, once per use, and planning each of them reads it again.
+        var otherEquityLines = OtherEquityLines;
+        return live.Where(row =>
+            row.Cfi.StartsWith("ES")
+            || row.Cfi.StartsWith("EP")
+            || otherEquityLines.Contains(
+                row.Authority
+                    + "|"
+                    + row.Mic
+                    + "|"
+                    + row.RelevantTradingVenue
+                    + "|"
+                    + row.Cfi.Substring(0, 2)
+            )
+                && row.Lei != null
+                && !live.Any(share =>
+                    share.Lei == row.Lei
+                    && share.Isin != row.Isin
+                    && (share.Cfi.StartsWith("ES") || share.Cfi.StartsWith("EP"))
+                )
+        );
+    }
 
     // The universe check a directory row must pass: a live share line the market's authority records on one of
     // its venues, the line filed on the relevant venue itself first when there is one.
@@ -61,6 +105,34 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
         DateTime asOf,
         CancellationToken cancellationToken = default
     ) => GetLiveShares(asOf).Where(row => row.Isin == isin).ToListAsync(cancellationToken);
+
+    // The line each of the ISINs' own relevant venue files in one register. That row states the issuer the venue
+    // admitted; a row another venue files names whoever reported it, at times the reporting firm itself.
+    public Task<List<FirdsInstrumentRecord>> GetRelevantVenueLines(
+        string authority,
+        IReadOnlyCollection<string> isins,
+        DateTime asOf,
+        CancellationToken cancellationToken = default
+    ) =>
+        GetLive(asOf)
+            .Where(row =>
+                row.Authority == authority
+                && isins.Contains(row.Isin)
+                && row.Mic == row.RelevantTradingVenue
+            )
+            .ToListAsync(cancellationToken);
+
+    // The depositary receipts any register names the issuer for.
+    public Task<List<string>> GetReceiptIsins(
+        string lei,
+        DateTime asOf,
+        CancellationToken cancellationToken = default
+    ) =>
+        GetLive(asOf)
+            .Where(row => row.Lei == lei && row.Cfi.StartsWith("ED"))
+            .Select(row => row.Isin)
+            .Distinct()
+            .ToListAsync(cancellationToken);
 
     // Live shares homed on the market: by relevant venue, or by the issuer's own request where FIRDS names a relevant
     // venue the issuer never sought (EquityMarketDirectoryGate.IsHomedByIssuerRequest, by the same conditions).

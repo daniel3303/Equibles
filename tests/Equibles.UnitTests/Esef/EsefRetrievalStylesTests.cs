@@ -37,8 +37,8 @@ public class EsefRetrievalStylesTests
     [InlineData(
         "bff-2025",
         34_672_821,
-        2_048_711,
-        "C599CD1356A8F79910CFCA43F03DD28D085BF77BD144421D17C36ABF703BA474",
+        2_046_744,
+        "382AD316AAE77A4852B2B76F82275AC69D2FDCC42E1CF66453799591A2D44B17",
         "Debiti verso banche"
     )]
     public void Build_RecordedOversizedReport_RetainsTheCompleteNormalizedText(
@@ -267,6 +267,40 @@ public class EsefRetrievalStylesTests
             )
             .Should()
             .BeEmpty();
+    }
+
+    // Envelopes as filed open with a byte-order mark and an XML declaration, and UTF-8 decoding keeps
+    // the mark. One report compacts under the limit; the other stays over it, so its text is streamed.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Build_EnvelopeOpeningWithAByteOrderMark_ReadsAsWithoutIt(bool staysOverTheLimit)
+    {
+        var body = staysOverTheLimit
+            ? string.Concat(
+                Enumerable.Repeat(
+                    "<span>w </span>",
+                    EsefReportContent.MaxRetrievalHtmlChars / "<span>w </span>".Length + 1
+                )
+            )
+            : "<p>Complete text</p>";
+        var source = "<?xml version=\"1.0\" encoding=\"utf-8\"?>" + LargeReport(body);
+        var withoutMark = EsefReportContent.Build(
+            source,
+            new SecDocumentHtmlNormalizer(),
+            new SecDocumentHtmlToMarkdownConverter(),
+            out var pastLimit
+        );
+
+        var withMark = EsefReportContent.Build(
+            "\uFEFF" + source,
+            new SecDocumentHtmlNormalizer(),
+            new SecDocumentHtmlToMarkdownConverter()
+        );
+
+        pastLimit.Should().Be(staysOverTheLimit);
+        Encoding.UTF8.GetString(withMark).Should().Contain("End 202");
+        withMark.Should().Equal(withoutMark);
     }
 
     private static string LargeReport(string body) =>

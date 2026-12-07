@@ -105,6 +105,24 @@ public class StockSplitCaptureManager
             expectedDelistedOn
         );
 
+    // A listing the install's directory retired, read once more for its last splits: matched by its id, whatever
+    // delisting date the directory recorded (none, when the SEC directory dropped it).
+    public Task<int> CaptureForRetiredListing(
+        Guid equityIssuerId,
+        Guid equityListingId,
+        string sourceTicker,
+        IReadOnlyCollection<CapturedSplit> splits,
+        CancellationToken cancellationToken = default
+    ) =>
+        CaptureListing(
+            equityIssuerId,
+            equityListingId,
+            sourceTicker,
+            splits,
+            cancellationToken,
+            retired: true
+        );
+
     private async Task<int> CaptureListing(
         Guid commonStockId,
         Guid? listingId,
@@ -114,7 +132,8 @@ public class StockSplitCaptureManager
         DateOnly? expectedDelistedOn = null,
         EquityListingSourceBinding expectedSourceBinding = null,
         DateOnly? reportedFrom = null,
-        bool captureReported = true
+        bool captureReported = true,
+        bool retired = false
     )
     {
         if (splits == null || splits.Count == 0)
@@ -134,7 +153,7 @@ public class StockSplitCaptureManager
                     (
                         expectedDelistedOn.HasValue
                             ? !listing.Active && listing.DelistedOn == expectedDelistedOn
-                            : listing.Active
+                            : listing.Active != retired
                     )
                     && listing.Ticker == requestedTicker
                     && (
@@ -343,7 +362,7 @@ public class StockSplitCaptureManager
     }
 
     // A lower-precedence source can keep serving a definition the higher source has revised:
-    // Yahoo's chart still lists MGN's withdrawn 1:40 nine days before the feed's 1:30. Inside the
+    // one price feed's chart still listed MGN's withdrawn 1:40 nine days before another feed's 1:30. Inside the
     // same-event window a different ratio moving the share count the same way is that event's
     // stale definition, so it is not captured as a second split. Rows already stored are left to
     // their own source.

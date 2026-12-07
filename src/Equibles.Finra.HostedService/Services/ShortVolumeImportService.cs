@@ -28,7 +28,7 @@ public class ShortVolumeImportService
     // (bounded per cycle) and the upsert REPLACES the corrupted sums.
     // v3 carries exact listing identity, so ETF and other reference tickers no longer collapse
     // into the filer's primary row. The new partition key replays the bounded history.
-    private const string Dataset = "daily-short-volume-files-v3";
+    public const string Dataset = "daily-short-volume-files-v3";
     private const int CorrectionLookbackDays = 7;
     private static readonly DateOnly FirstConsolidatedFileDate = new(2018, 8, 1);
     private static readonly TimeSpan RecentPartitionRefreshInterval = TimeSpan.FromHours(24);
@@ -133,10 +133,21 @@ public class ShortVolumeImportService
             scopeKey
         );
 
+        // The map holds today's symbols, but a recycled symbol named another security before its
+        // listing's recorded start; those dates skip it so the earlier holder's volume is never
+        // filed under the listing that holds the symbol now. Kept out of the scope hash: the
+        // starts change no listing identity, and the consumers rebuild the hash without them.
+        var symbolStarts = await _tickerMapService.LoadSymbolStarts(cancellationToken);
         foreach (var date in dates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await ImportSingleDay(date, tickerMap, scopeKey, now.UtcDateTime, cancellationToken);
+            await ImportSingleDay(
+                date,
+                symbolStarts.Admitted(tickerMap, date),
+                scopeKey,
+                now.UtcDateTime,
+                cancellationToken
+            );
         }
     }
 

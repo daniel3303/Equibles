@@ -65,6 +65,10 @@ public static class StatementQuarterDerivation
         return result;
     }
 
+    /// <summary>Whether a derived quarter of the canonical alias is dropped when it comes out negative.</summary>
+    public static bool IsNonNegative(string canonicalAlias) =>
+        NonNegativeAliases.Contains(canonicalAlias);
+
     public static bool IsDerived(FinancialFact fact) =>
         fact.Form == null && string.IsNullOrEmpty(fact.AccessionNumber);
 
@@ -81,9 +85,15 @@ public static class StatementQuarterDerivation
             )
             .Where(id => id != Guid.Empty)
             .ToHashSet();
-        // The line's summed stand-in is a charge like the concepts it stands in for.
+        // The line's stand-ins are charges like the concepts they stand in for.
         if (nonNegative.Any(line => DepreciationTotal.IsFamily(line.Concepts)))
-            ids.Add(DepreciationTotal.ConceptId);
+            ids.UnionWith(DepreciationTotal.StandInConceptIds);
+        ids.UnionWith(
+            nonNegative
+                .Select(line => AnchoredStandIns.For(line.Concepts))
+                .OfType<AnchoredStandIn>()
+                .Select(standIn => standIn.ConceptId)
+        );
         return ids;
     }
 
@@ -133,6 +143,7 @@ public static class StatementQuarterDerivation
                 s.Identity.FiscalYear == current.Identity.FiscalYear
                 && s.Identity.FiscalPeriod == priorPeriod
                 && s.Fact.PeriodStart == current.Fact.PeriodStart
+                && OneBasis(s.Fact, current.Fact)
                 && HasExpectedPriorSpan(s, priorPeriod.Value)
                 && IsQuarterRemainder(s.Fact.PeriodEnd, current.Fact.PeriodEnd)
             )
@@ -182,7 +193,17 @@ public static class StatementQuarterDerivation
                     ? current.Fact.FiledDate
                     : prior.Fact.FiledDate,
             DimensionsKey = current.Fact.DimensionsKey,
+            Source = current.Fact.Source,
         };
+
+    /// <summary>
+    /// Whether two figures may be subtracted: an interim statement table can follow other accounting
+    /// standards than the tagged annual report (TSMC's 6-K and 20-F), so a figure read from one never
+    /// combines with a tagged figure.
+    /// </summary>
+    public static bool OneBasis(FinancialFact left, FinancialFact right) =>
+        (left.Source == FinancialFactSource.ReportedStatement)
+        == (right.Source == FinancialFactSource.ReportedStatement);
 
     private static bool IsQuarterSpan(FinancialFact fact) =>
         Span(fact) is >= MinQuarterDays and <= MaxQuarterDays;

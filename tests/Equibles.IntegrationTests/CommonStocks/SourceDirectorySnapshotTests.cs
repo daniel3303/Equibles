@@ -4,7 +4,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -148,6 +148,102 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await Active(shareId)).Should().BeTrue();
     }
 
+    // One source can capture a venue's shares and its exchange-traded products separately; each capture states only its
+    // own half, so it must leave the other half's per-line listed flags as they are.
+    [Fact]
+    public async Task ShareAndProductCapturesOfOneSource_KeepTheOtherHalfsLinesListed()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var share = SourceLine("share", "VALE3", EquitySecurityKind.OrdinaryShare);
+        var fund = SourceLine("fund", "BOVA11", EquitySecurityKind.ExchangeTradedFund);
+        share.DirectorySnapshotId = await snapshots.Reconcile(SourceSnapshot(0, false, share));
+        await importer.ImportListing(share);
+        fund.DirectorySnapshotId = await snapshots.Reconcile(SourceSnapshot(0, true, fund));
+        await importer.ImportListing(fund);
+
+        await snapshots.Reconcile(SourceSnapshot(1, false, share));
+        await snapshots.Reconcile(SourceSnapshot(1, true, fund));
+
+        var flags = await DbContext
+            .Set<EquityListingSourceIdentifier>()
+            .AsNoTracking()
+            .Where(row => row.Source == "official-directory")
+            .ToDictionaryAsync(row => row.Identifier, row => row.IsDirectoryListed);
+        flags.Should().Equal(new Dictionary<string, bool> { ["share"] = true, ["fund"] = true });
+
+        // A product capture that drops the fund unlists its line and leaves the share's.
+        await snapshots.Reconcile(
+            SourceSnapshot(
+                2,
+                true,
+                SourceLine("other-fund", "IVVB11", EquitySecurityKind.ExchangeTradedFund)
+            )
+        );
+        (
+            await DbContext
+                .Set<EquityListingSourceIdentifier>()
+                .AsNoTracking()
+                .Where(row => row.Source == "official-directory")
+                .ToDictionaryAsync(row => row.Identifier, row => row.IsDirectoryListed)
+        )
+            .Should()
+            .Equal(new Dictionary<string, bool> { ["share"] = true, ["fund"] = false });
+    }
+
+    private static EquityDirectoryListingInput SourceLine(
+        string id,
+        string ticker,
+        EquitySecurityKind kind
+    ) =>
+        new()
+        {
+            Source = "official-directory",
+            SourceIssuerIdentifier = "issuer-" + id,
+            IssuerName = "Source issuer " + id,
+            SourceSecurityIdentifier = "security-" + id,
+            SourceListingIdentifier = id,
+            Ticker = ticker,
+            MarketCountryCode = "BR",
+            MarketIdentifierCode = "BVMF",
+            TradingCurrency = "BRL",
+            QuoteUnitMultiplier = 1m,
+            SecurityType = kind,
+            SourceUrl = "https://example.org/instruments/" + id,
+            PayloadJson = JsonSerializer.Serialize(new { id, ticker }),
+        };
+
+    private static EquityDirectorySnapshotInput SourceSnapshot(
+        int revision,
+        bool products,
+        params EquityDirectoryListingInput[] listings
+    ) =>
+        new()
+        {
+            Source = "official-directory",
+            EvidenceSource = "official-directory-snapshot",
+            SourceRecordKey = products
+                ? "https://example.org/products"
+                : "https://example.org/shares",
+            PayloadJson = JsonSerializer.Serialize(new { revision, products }),
+            ObservedAt = new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc).AddDays(revision),
+            MarketCountryCode = "BR",
+            MarketIdentifierCodes = ["BVMF"],
+            ExchangeTradedProducts = products,
+            Listings = listings
+                .Select(row => new EquityDirectoryListingKey(
+                    row.Isin,
+                    row.MarketIdentifierCode,
+                    row.Ticker,
+                    row.TradingCurrency,
+                    row.SourceSecurityIdentifier,
+                    row.SourceListingIdentifier
+                ))
+                .ToList(),
+        };
+
     private async Task<bool> Active(Guid listingId) =>
         (
             await DbContext
@@ -252,6 +348,134 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .SourceRecordId.Should()
             .Be(currentId);
         (await DbContext.Set<EquityDirectorySourceRecord>().CountAsync()).Should().Be(1);
+    }
+
+    // One company's two Xetra shares, as Commerzbank's old and new ISINs are: both carry its source identifier and LEI.
+    private static EquityDirectoryListingInput CompanyLine(string isin, string ticker)
+    {
+        var line = XetraLine(isin, ticker);
+        line.SourceIssuerIdentifier = "company";
+        line.IssuerName = "Source company";
+        line.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        line.RelatedIsins = ["DE000A41YE64", "DE000CBK1001"];
+        return line;
+    }
+
+    private async Task<Guid?> CurrentPresentation(Guid listingId)
+    {
+        DbContext.ChangeTracker.Clear();
+        var issuerId = await DbContext
+            .Set<EquityListing>()
+            .Where(row => row.Id == listingId)
+            .Select(row => row.Security.EquityIssuerId)
+            .SingleAsync();
+        return await new EquityIssuerRepository(DbContext)
+            .GetCurrentDirectory()
+            .Where(issuer => issuer.Id == issuerId)
+            .Select(issuer => (Guid?)issuer.Presentation.EquityListingId)
+            .SingleOrDefaultAsync();
+    }
+
+    [Fact]
+    public async Task ACaptureThatWithdrawsThePresentedLine_KeepsTheCompanyUnderItsRemainingLine()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var old = CompanyLine("DE000A41YE64", "CBK0");
+        old.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(0, false, old));
+        var oldId = await importer.ImportListing(old);
+        var current = CompanyLine("DE000CBK1001", "CBK");
+        current.DirectorySnapshotId = await snapshots.Reconcile(
+            XetraSnapshot(1, false, old, current)
+        );
+        var currentId = await importer.ImportListing(current);
+        (await CurrentPresentation(oldId))
+            .Should()
+            .Be(oldId, "a healthy presented line is never displaced");
+
+        await snapshots.Reconcile(XetraSnapshot(2, false, current));
+
+        (await Active(oldId)).Should().BeFalse();
+        (await CurrentPresentation(oldId)).Should().Be(currentId);
+    }
+
+    [Fact]
+    public async Task ALineImportedAfterThePresentedLineWasWithdrawn_TakesThePresentation()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var old = CompanyLine("DE000A41YE64", "CBK");
+        old.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(0, false, old));
+        var oldId = await importer.ImportListing(old);
+        // The venue renumbers the share: the same ticker now trades under a new ISIN.
+        var reissued = CompanyLine("DE000CBK1001", "CBK");
+        reissued.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(1, false, reissued));
+        (await CurrentPresentation(oldId))
+            .Should()
+            .BeNull("nothing can present the company until its new line is written");
+
+        var reissuedId = await importer.ImportListing(reissued);
+
+        (await CurrentPresentation(oldId)).Should().Be(reissuedId);
+    }
+
+    [Fact]
+    public async Task TheRecurringReconcile_MovesAStrandedPresentationOnce()
+    {
+        var stranded = StrandedIssuer(cik: null, out var strandedLive);
+        var filer = StrandedIssuer(cik: "0009990001", out _);
+        DbContext.AddRange(stranded, filer);
+        await DbContext.SaveChangesAsync();
+        await using var services = Services();
+        var reconciler = new EquityPresentationReconciler(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+
+        (await reconciler.Reconcile(["MTAH"])).Should().Be(1);
+        (await reconciler.Reconcile(["MTAH"])).Should().Be(0);
+
+        DbContext.ChangeTracker.Clear();
+        var presentations = await DbContext
+            .Set<EquityIssuerPresentation>()
+            .ToDictionaryAsync(row => row.EquityIssuerId, row => row.EquityListingId);
+        presentations[stranded.Id].Should().Be(strandedLive.Id);
+        presentations[filer.Id]
+            .Should()
+            .Be(filer.Presentation.EquityListingId, "the SEC sync owns a filer's presentation");
+    }
+
+    private static EquityIssuer StrandedIssuer(string cik, out EquityListing live)
+    {
+        var issuer = new EquityIssuer { Name = "Stranded " + (cik ?? "company"), Cik = cik };
+        EquityListing Line(string isin, string ticker, bool active)
+        {
+            var security = new EquitySecurity { Issuer = issuer, Isin = isin };
+            var listing = new EquityListing
+            {
+                Security = security,
+                Ticker = ticker,
+                MarketIdentifierCode = "XETR",
+                MarketCountryCode = "DE",
+                TradingCurrency = "EUR",
+                QuoteUnitMultiplier = 1m,
+                IdentityState = EquityIdentityState.Verified,
+                IdentitySourceUrl = "https://www.xetra.com/instruments.csv",
+                Active = active,
+                IsDirectoryListed = active,
+            };
+            security.Listings.Add(listing);
+            issuer.Securities.Add(security);
+            return listing;
+        }
+        var withdrawn =
+            cik == null ? Line("DE000A41YE64", "CBK0", false) : Line("DE0007164600", "SAP0", false);
+        live = cik == null ? Line("DE000CBK1001", "CBK", true) : Line("DE0007236101", "SIE", true);
+        issuer.Presentation = new EquityIssuerPresentation { Issuer = issuer, Listing = withdrawn };
+        return issuer;
     }
 
     [Fact]

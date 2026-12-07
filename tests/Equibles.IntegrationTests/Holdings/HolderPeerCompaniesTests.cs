@@ -88,16 +88,26 @@ public class HolderPeerCompaniesTests : IAsyncLifetime
             Cik = "1000003",
             Name = "Already Holds Capital",
         };
-        seed.AddRange(bothClasses, noteOnly, alreadyHolds);
+        // A filer whose rows carry a value but no share count: its book leaves them out.
+        var zeroShares = new InstitutionalHolder { Cik = "1000004", Name = "Zero Share Capital" };
+        // A filer whose stored book is smaller than positions it holds.
+        var staleBook = new InstitutionalHolder { Cik = "1000005", Name = "Stale Book Capital" };
+        seed.AddRange(bothClasses, noteOnly, alreadyHolds, zeroShares, staleBook);
         seed.AddRange(
             Holding(_alphabet, null, bothClasses, 100_000_000),
             Holding(_alphabet, "GOOG", bothClasses, 50_000_000),
             Holding(_bank, "AMJ", noteOnly, 70_000_000),
             Holding(_alphabet, null, alreadyHolds, 90_000_000),
             Holding(_nvidia, null, alreadyHolds, 10_000_000),
+            Holding(_nvidia, null, zeroShares, 38_000_000, shares: 0),
+            Holding(_alphabet, null, zeroShares, 80_000_000, shares: 0),
+            Holding(_nvidia, null, staleBook, 20_000_000),
+            Holding(_alphabet, null, staleBook, 30_000_000),
             Metrics(bothClasses, 600_000_000),
             Metrics(noteOnly, 100_000_000),
             Metrics(alreadyHolds, 400_000_000),
+            Metrics(zeroShares, 1_955),
+            Metrics(staleBook, 10_000_000),
             new HolderStockPresence
             {
                 InstitutionalHolderId = alreadyHolds.Id,
@@ -170,6 +180,30 @@ public class HolderPeerCompaniesTests : IAsyncLifetime
         target.PeerValue.Should().Be(150_000_000);
         target.PeersHeld.Should().Be(1, "both Alphabet classes are one company");
         target.TopPeers.Should().Equal("GOOGL");
+    }
+
+    [Fact]
+    public async Task Read_WeighsConvictionHoldersOnlyAgainstABookThatHoldsTheirPosition()
+    {
+        await using var context = _fixture.CreateDbContext();
+
+        var view = await SignalsReader(context).Read(_nvidia, "NVDA");
+
+        var holder = view.ConvictionHolders.Should().ContainSingle().Which;
+        holder.Name.Should().Be("Already Holds Capital");
+        holder.Weight.Should().Be(0.025m);
+    }
+
+    [Fact]
+    public async Task Read_TargetsOnlyHoldersWhoseBookHoldsTheirPeers()
+    {
+        await using var context = _fixture.CreateDbContext();
+
+        var targets = await TargetsReader(context).Read(_nvidia, "NVDA");
+
+        var target = targets.Targets.Should().ContainSingle().Which;
+        target.Name.Should().Be("Both Classes Capital");
+        target.PeerWeight.Should().Be(0.25m);
     }
 
     [Fact]
@@ -246,7 +280,8 @@ public class HolderPeerCompaniesTests : IAsyncLifetime
         EquityIssuer issuer,
         string listedTicker,
         InstitutionalHolder holder,
-        long value
+        long value,
+        long? shares = null
     ) =>
         new()
         {
@@ -255,7 +290,7 @@ public class HolderPeerCompaniesTests : IAsyncLifetime
             InstitutionalHolderId = holder.Id,
             ReportDate = Quarter,
             FilingDate = new DateOnly(2026, 5, 10),
-            Shares = value / 100,
+            Shares = shares ?? value / 100,
             Value = value,
             ShareType = ShareType.Shares,
             InvestmentDiscretion = InvestmentDiscretion.Sole,

@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -36,6 +37,37 @@ public class RecipientResolver
             .Select(s => new { s.Id, s.Name })
             .ToListAsync(cancellationToken);
         return ToLookup(stocks.Select(stock => (stock.Id, stock.Name)));
+    }
+
+    /// <summary>
+    /// The lookup of <see cref="BuildLookup"/> with each company's domicile beside it, for the
+    /// subaward parties: a party's own name names a company only when EDGAR gives that company
+    /// a business address in the United States.
+    /// </summary>
+    public async Task<SubcontractIssuerDirectory> BuildSubcontractDirectory(
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        EquityIssuerRepository repository =
+            scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var issuers = await repository
+            .GetCurrentUsDirectory()
+            .Where(issuer => issuer.Name != null)
+            .Select(issuer => new
+            {
+                issuer.Id,
+                issuer.Name,
+                issuer.BusinessStateOrCountry,
+            })
+            .ToListAsync(cancellationToken);
+        return new SubcontractIssuerDirectory(
+            ToLookup(issuers.Select(issuer => (issuer.Id, issuer.Name))),
+            issuers
+                .Where(issuer => EdgarStateCodes.IsUnitedStates(issuer.BusinessStateOrCountry))
+                .Select(issuer => issuer.Id)
+                .ToHashSet()
+        );
     }
 
     /// <summary>

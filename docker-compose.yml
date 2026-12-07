@@ -18,7 +18,10 @@ services:
     # pg_search provides no downgrade scripts. Deploying a pin older than the
     # installed extension is a one-way downgrade against bm25 indexes the newer
     # version wrote. Keep this equal to the pg_search in the tag you deploy.
-    image: paradedb/paradedb:0.26.3-pg18
+    #
+    # A database created by a newer image keeps that image: set PARADEDB_IMAGE in .env to
+    # the tag the web service names when it stops at startup.
+    image: ${PARADEDB_IMAGE:-paradedb/paradedb:0.26.3-pg18}
     ports:
       - "5432:5432"
     environment:
@@ -75,6 +78,10 @@ services:
       Sec__ContactEmail: ${SEC_CONTACT_EMAIL:-}
       Finra__ClientId: ${Finra__ClientId:-}
       Fred__ApiKey: ${Fred__ApiKey:-}
+      # The Equibles account page needs to know whether the worker syncs from the account and how it signs in.
+      EquiblesApi__Enabled: ${EquiblesApi__Enabled:-true}
+      EquiblesApi__ApiKey: ${EquiblesApi__ApiKey:-}
+      EquiblesApi__AccountBaseUrl: ${EquiblesApi__AccountBaseUrl:-}
       MinimumLogLevel: ${MINIMUM_LOG_LEVEL:-Warning}
       CheckForUpdates: ${CHECK_FOR_UPDATES:-true}
       # Same backfill floor the worker uses — historical charts/tables clamp to it.

@@ -16,7 +16,8 @@
     <ProjectReference Include="..\Equibles.Sec.Data\Equibles.Sec.Data.csproj" />
     <ProjectReference Include="..\Equibles.Media.Data\Equibles.Media.Data.csproj" />
     <ProjectReference Include="..\Equibles.Errors.Data\Equibles.Errors.Data.csproj" />
-    <ProjectReference Include="..\Equibles.Yahoo.Data\Equibles.Yahoo.Data.csproj" />
+    <ProjectReference Include="..\Equibles.Prices.Data\Equibles.Prices.Data.csproj" />
+    <ProjectReference Include="..\Equibles.EquiblesApi.Data\Equibles.EquiblesApi.Data.csproj" />
     <ProjectReference Include="..\Equibles.Cftc.Data\Equibles.Cftc.Data.csproj" />
     <ProjectReference Include="..\Equibles.Cboe.Data\Equibles.Cboe.Data.csproj" />
     <ProjectReference Include="..\Equibles.CorporateActions.Data\Equibles.CorporateActions.Data.csproj" />

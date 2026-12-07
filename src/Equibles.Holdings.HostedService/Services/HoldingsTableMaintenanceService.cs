@@ -10,8 +10,7 @@ namespace Equibles.Holdings.HostedService.Services;
 /// map until a VACUUM runs. Until then the index-only scans behind the holdings dashboards fall
 /// back to a heap fetch per row: a cold /holdings/activity read was measured at ~66s, dominated
 /// by that random heap I/O over millions of not-yet-all-visible rows. Running VACUUM (ANALYZE)
-/// right after a productive sweep restores true index-only scans and refreshes planner statistics
-/// before the snapshot rebuild and user reads touch the new rows.
+/// after ingestion refreshes the visibility map and planner statistics for readers and rebuilds.
 ///
 /// VACUUM cannot run inside a transaction block, so this takes its own scope/connection with no
 /// ambient transaction. Plain VACUUM is online — it does not block concurrent reads or writes.
@@ -19,8 +18,8 @@ namespace Equibles.Holdings.HostedService.Services;
 [Service]
 public class HoldingsTableMaintenanceService
 {
-    // VACUUM only processes pages changed since the last run, so a post-sweep pass is cheap — but
-    // cap it generously so a one-off large pass can never hang the ingestion worker indefinitely.
+    // Replacing filed positions leaves dead index entries. Even when most heap pages can be
+    // skipped, vacuuming the indexes can be expensive.
     private static readonly TimeSpan VacuumTimeout = TimeSpan.FromMinutes(30);
 
     private readonly IServiceScopeFactory _scopeFactory;

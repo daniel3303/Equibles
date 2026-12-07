@@ -11,6 +11,7 @@ using Equibles.Integrations.Sec.Models;
 using Equibles.Integrations.Sec.Models.Responses;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Newtonsoft.Json;
 
@@ -41,6 +42,7 @@ public class SecEdgarClient : ISecEdgarClient
     private readonly HttpClient _httpClient;
     private readonly ILogger<SecEdgarClient> _logger;
     private readonly ISecRateLimitNotifier _rateLimitNotifier;
+    private readonly CancellationToken _hostStopping;
 
     // Caches the current company's submissions artifacts (main CIK*.json plus its
     // paginated CIK*-submissions-*.json archive pages) keyed by URL. The scraper
@@ -60,12 +62,14 @@ public class SecEdgarClient : ISecEdgarClient
         HttpClient httpClient,
         ILogger<SecEdgarClient> logger,
         IConfiguration configuration,
-        ISecRateLimitNotifier rateLimitNotifier = null
+        ISecRateLimitNotifier rateLimitNotifier = null,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         _httpClient = httpClient;
         _logger = logger;
         _rateLimitNotifier = rateLimitNotifier ?? NullSecRateLimitNotifier.Instance;
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
 
         var contactEmail = configuration["Sec:ContactEmail"];
         if (!string.IsNullOrWhiteSpace(contactEmail))
@@ -115,6 +119,16 @@ public class SecEdgarClient : ISecEdgarClient
             _logger.LogError(ex, "Error retrieving active companies");
             throw;
         }
+    }
+
+    public async Task<List<CompanyInfo>> GetUnlistedTickerRegistrants()
+    {
+        var url = $"{FilesBaseUrl}/files/company_tickers_exchange.json";
+        _logger.LogInformation("Requesting: {Url}", url);
+        var content = await FetchStringAsync(url);
+        return ParseUnlistedRegistrantsFromResponse(
+            JsonConvert.DeserializeObject<CompanyTickersResponse>(content)
+        );
     }
 
     public async Task<List<FundClassTicker>> GetFundClassTickers()
@@ -250,9 +264,13 @@ public class SecEdgarClient : ISecEdgarClient
             _logger.LogError(ex, "HTTP error retrieving metadata for CIK: {Cik}", cik);
             throw;
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException ex)
         {
-            // No caller token reaches this read, so a cancellation is the HttpClient timeout: a
+            // No caller token reaches this read, so any other cancellation is the HttpClient timeout: a
             // failed read like any HTTP error, never the "not found" a null stands for.
             _logger.LogError(ex, "Timed out retrieving metadata for CIK: {Cik}", cik);
             throw new HttpRequestException(
@@ -293,9 +311,13 @@ public class SecEdgarClient : ISecEdgarClient
             _logger.LogError(ex, "HTTP error retrieving company facts for CIK: {Cik}", cik);
             throw;
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (OperationCanceledException ex)
         {
-            // No caller token reaches this read, so a cancellation is the HttpClient timeout: a
+            // No caller token reaches this read, so any other cancellation is the HttpClient timeout: a
             // failed read like any HTTP error, never the "not found" a null stands for.
             _logger.LogError(ex, "Timed out retrieving company facts for CIK: {Cik}", cik);
             throw new HttpRequestException(
@@ -440,6 +462,10 @@ public class SecEdgarClient : ISecEdgarClient
                 .Select(f => (DateOnly?)f.ReportDate)
                 .FirstOrDefault();
         }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (HttpRequestException)
         {
             throw;
@@ -547,7 +573,9 @@ public class SecEdgarClient : ISecEdgarClient
             );
             return content;
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        catch (OperationCanceledException)
+            when (cancellationToken.IsCancellationRequested || _hostStopping.IsCancellationRequested
+            )
         {
             throw;
         }
@@ -959,6 +987,36 @@ public class SecEdgarClient : ISecEdgarClient
             ?? [];
     }
 
+    public async Task<string> GetFilingIndexPage(
+        string cik,
+        string accessionNumber,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (string.IsNullOrEmpty(cik) || string.IsNullOrEmpty(accessionNumber))
+            throw new ArgumentException("cik and accessionNumber are required");
+
+        // The page is named by the dashed accession number, whichever spelling the caller holds.
+        var digits = accessionNumber.Replace("-", string.Empty);
+        if (digits.Length != 18 || !digits.All(char.IsAsciiDigit))
+            throw new ArgumentException($"'{accessionNumber}' is not an accession number");
+        var url = BuildArchiveUrl(
+            cik,
+            accessionNumber,
+            $"{digits[..10]}-{digits[10..12]}-{digits[12..]}-index.htm"
+        );
+
+        using var response = await SendWithRetryAsync(url, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.NotFound)
+        {
+            _logger.LogWarning("Filing index page not found at {Url}", url);
+            return null;
+        }
+
+        response.EnsureSuccessStatusCode();
+        return await response.Content.ReadAsStringAsync(cancellationToken);
+    }
+
     public async Task<bool> FilingExists(
         string cik,
         string accessionNumber,
@@ -1001,6 +1059,14 @@ public class SecEdgarClient : ISecEdgarClient
         Action<HttpRequestMessage> configureRequest = null
     )
     {
+        // Many callers pass no token, so without the host's stop a backoff (up to five minutes)
+        // or a rate-limit pause would hold the whole host's shutdown open until it is killed.
+        using var stopOrCaller = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken,
+            _hostStopping
+        );
+        cancellationToken = stopOrCaller.Token;
+
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
             await RateLimiter.WaitAsync(cancellationToken);
@@ -1308,6 +1374,59 @@ public class SecEdgarClient : ISecEdgarClient
         }
 
         return companiesByCik.Values.ToList();
+    }
+
+    // The registrants whose every row has a blank exchange, the ones ParseCompaniesFromResponse
+    // skips entirely; a registrant with any exchange-listed row is not one of them.
+    private static List<CompanyInfo> ParseUnlistedRegistrantsFromResponse(
+        CompanyTickersResponse response
+    )
+    {
+        if (response?.Fields == null || response.Data == null)
+            return [];
+
+        var cikIndex = response.Fields.IndexOf("cik");
+        var nameIndex = response.Fields.IndexOf("name");
+        var tickerIndex = response.Fields.IndexOf("ticker");
+        var exchangeIndex = response.Fields.IndexOf("exchange");
+        if (cikIndex == -1 || nameIndex == -1 || tickerIndex == -1 || exchangeIndex == -1)
+            return [];
+
+        var unlisted = new Dictionary<string, CompanyInfo>();
+        var listedCiks = new HashSet<string>();
+        foreach (var row in response.Data)
+        {
+            if (
+                !TryExtractCompanyRow(
+                    row,
+                    cikIndex,
+                    nameIndex,
+                    tickerIndex,
+                    out var cik,
+                    out var name,
+                    out var ticker
+                )
+            )
+                continue;
+
+            var exchange =
+                row.Count > exchangeIndex ? row[exchangeIndex]?.ToString()?.Trim() : null;
+            if (!string.IsNullOrEmpty(exchange))
+            {
+                listedCiks.Add(cik);
+                continue;
+            }
+
+            if (!unlisted.TryGetValue(cik, out var company))
+            {
+                company = new CompanyInfo { Cik = cik, Name = name ?? string.Empty };
+                unlisted[cik] = company;
+            }
+            if (!company.Tickers.Contains(ticker))
+                company.Tickers.Add(ticker);
+        }
+
+        return unlisted.Values.Where(company => !listedCiks.Contains(company.Cik)).ToList();
     }
 
     private static bool TryExtractCompanyRow(

@@ -122,6 +122,24 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
         saved.NormalizedContentVersion.Should().Be(0);
     }
 
+    // The by-id entry has its own pending read, so it runs where the provider translates it.
+    [Fact]
+    public async Task Backfill_ByDocumentId_RebuildsTheNamedDocument()
+    {
+        var document = await SeedLegacyDocument("NVDAI");
+        var secClient = Substitute.For<ISecEdgarClient>();
+        secClient
+            .GetDocumentContent(Accession, "0001045810", Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+
+        var result = await BuildSut(secClient).Backfill([document.Id]);
+
+        result.Replaced.Should().Be(1);
+        await using var verify = Fixture.CreateDbContext();
+        var saved = await verify.Set<Document>().SingleAsync(d => d.Id == document.Id);
+        saved.NormalizedContentVersion.Should().Be(Document.NormalizedContentBuilderVersion);
+    }
+
     [Fact]
     public async Task Backfill_PersistenceFailurePersistsAttemptsAndStopsAtRetryCeiling()
     {
@@ -293,7 +311,9 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
         else
             text.Should().Contain("Retained annual report");
         saved.ChunkedAt.Should().BeNull();
-        saved.NormalizedContentVersion.Should().Be(Document.EsefContentBuilderVersion);
+        saved
+            .NormalizedContentVersion.Should()
+            .Be(Document.ContentBuilderVersion(DocumentType.EsefAnnualReport));
         (await sut.Backfill(1)).Processed.Should().Be(0);
         await client.DidNotReceiveWithAnyArgs().GetDocumentContent(default, default, default);
     }
@@ -354,7 +374,9 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
         saved.ContentId.Should().Be(contentId);
         saved.ChunkedAt.Should().BeCloseTo(chunkedAt.Value, TimeSpan.FromMilliseconds(1));
         saved.ChunkAttempts.Should().Be(2);
-        saved.NormalizedContentVersion.Should().Be(Document.EsefContentBuilderVersion);
+        saved
+            .NormalizedContentVersion.Should()
+            .Be(Document.ContentBuilderVersion(DocumentType.EsefAnnualReport));
         saved.NormalizedContentAttempts.Should().Be(0);
         (await verify.Set<Chunk>().SingleAsync(row => row.DocumentId == document.Id))
             .Id.Should()
@@ -463,6 +485,7 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
             new SecDocumentHtmlToMarkdownConverter(),
             fileManager,
             persistenceService ?? CreatePersistence(fileManager),
+            new EsefVisualReportTestHandler().Service(),
             Substitute.For<ILogger<DocumentNormalizationBackfillService>>()
         );
     }

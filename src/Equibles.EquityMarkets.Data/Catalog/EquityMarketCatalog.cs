@@ -1,9 +1,17 @@
 namespace Equibles.EquityMarkets.Data.Catalog;
 
 // Code-owned like the index catalog: a market exists here before any row can name it, and every
-// suffix, exchange code and time zone below was verified against the provider before being written.
+// suffix and time zone below was verified against the venue before being written.
 public static class EquityMarketCatalog
 {
+    // What Euronext and Nasdaq Nordic list as a company's only equity line, read from their FIRDS rows: the equity
+    // certificates of Norwegian savings banks, French cooperative banks' certificates and Finnish cooperatives' shares
+    // (EM), Dutch certificates of shares and the Norwegian and Swedish receipts of companies registered abroad (ED),
+    // and a share the register classes as convertible (EC). London and the German venues quote thousands of receipts
+    // of companies listed outside FIRDS, which the register cannot tell from these, so they name none.
+    // Declared before All, which reads it while the markets are built.
+    private static readonly string[] OnlyLineEquityClasses = ["EC", "ED", "EM"];
+
     public static readonly IReadOnlyList<EquityMarket> All =
     [
         Euronext(
@@ -12,7 +20,6 @@ public static class EquityMarketCatalog
             "FR",
             ["XPAR", "ALXP", "XMLI", "XPMC"],
             ".PA",
-            "PAR",
             "Europe/Paris",
             "PAR"
         ),
@@ -22,7 +29,6 @@ public static class EquityMarketCatalog
             "NL",
             ["XAMS", "TNLA", "XAMC"],
             ".AS",
-            "AMS",
             "Europe/Amsterdam",
             "AMS"
         ),
@@ -32,7 +38,6 @@ public static class EquityMarketCatalog
             "BE",
             ["XBRU", "ALXB", "ENXB", "MLXB", "TNLB"],
             ".BR",
-            "BRU",
             "Europe/Brussels",
             "BRU"
         ),
@@ -42,7 +47,6 @@ public static class EquityMarketCatalog
             "IE",
             ["XMSM", "XESM", "XACD", "XATL"],
             ".IR",
-            "ISE",
             "Europe/Dublin",
             "DUB",
             open: new(8, 0),
@@ -55,7 +59,6 @@ public static class EquityMarketCatalog
             "NO",
             ["XOSL", "XOAS", "MERK"],
             ".OL",
-            "OSL",
             "Europe/Oslo",
             "OSL",
             "NOK",
@@ -68,7 +71,6 @@ public static class EquityMarketCatalog
             "IT",
             ["MTAA", "MTAH", "EXGM", "ETLX", "BGEM", "MIVX"],
             ".MI",
-            "MIL",
             "Europe/Rome",
             "MIL"
         ) with
@@ -82,7 +84,6 @@ public static class EquityMarketCatalog
             "PT",
             ["XLIS", "ENXL", "ALXL"],
             ".LS",
-            "LIS",
             "Europe/Lisbon",
             "LIS",
             open: new(8, 0),
@@ -98,7 +99,6 @@ public static class EquityMarketCatalog
             ["XETR"],
             "EUR",
             ".DE",
-            "GER",
             "Europe/Berlin",
             new(9, 0),
             new(17, 30),
@@ -183,7 +183,6 @@ public static class EquityMarketCatalog
             ["XSTO", "DSTO", "MSTO", "FNSE", "DNSE", "MNSE", "SSME"],
             "SEK",
             ".ST",
-            "STO",
             "Europe/Stockholm",
             new(9, 0),
             new(17, 25),
@@ -197,7 +196,6 @@ public static class EquityMarketCatalog
             ["XHEL", "DHEL", "MHEL", "FNFI", "DNFI", "MNFI", "FSME"],
             "EUR",
             ".HE",
-            "HEL",
             "Europe/Helsinki",
             new(10, 0),
             new(18, 25),
@@ -211,7 +209,6 @@ public static class EquityMarketCatalog
             ["XCSE", "DCSE", "MCSE", "FNDK", "DNDK", "MNDK", "DSME"],
             "DKK",
             ".CO",
-            "CPH",
             "Europe/Copenhagen",
             new(9, 0),
             new(16, 55),
@@ -225,7 +222,6 @@ public static class EquityMarketCatalog
             ["XMAD"],
             "EUR",
             ".MC",
-            "MCE",
             "Europe/Madrid",
             new(9, 0),
             new(17, 30),
@@ -243,7 +239,6 @@ public static class EquityMarketCatalog
             ["XWAR"],
             "PLN",
             ".WA",
-            "WSE",
             "Europe/Warsaw",
             new(9, 0),
             new(17, 0),
@@ -260,7 +255,6 @@ public static class EquityMarketCatalog
             ["XSHG"],
             "CNY",
             ".SS",
-            "SHH",
             "Asia/Shanghai",
             new(9, 30),
             new(14, 57),
@@ -277,7 +271,6 @@ public static class EquityMarketCatalog
             ["XSHE"],
             "CNY",
             ".SZ",
-            "SHZ",
             "Asia/Shanghai",
             new(9, 30),
             new(14, 57),
@@ -293,8 +286,7 @@ public static class EquityMarketCatalog
             "CN",
             ["BJSE"],
             "CNY",
-            YahooSuffix: null,
-            YahooExchangeCode: null,
+            SymbolSuffix: null,
             "Asia/Shanghai",
             new(9, 30),
             new(14, 57),
@@ -311,7 +303,6 @@ public static class EquityMarketCatalog
             ["XHKG"],
             "HKD",
             ".HK",
-            "HKG",
             "Asia/Hong_Kong",
             new(9, 30),
             new(16, 0),
@@ -320,10 +311,9 @@ public static class EquityMarketCatalog
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null,
             FirdsAuthority: null,
-            YahooNumericSymbolWidth: 4,
             NumericTickerWidth: 5
         ),
-        // Japan has no FIRDS register either; the JPX list of TSE-listed issues states every listing. Yahoo's regular
+        // Japan has no FIRDS register either; the JPX list of TSE-listed issues states every listing. The regular
         // period runs 09:00 to 15:30 Tokyo time, continuous trading prints until 15:24 and the closing auction
         // uncrosses at 15:30. Ahead of London, so a Tokyo line holds the presentation over a London line of its share.
         new(
@@ -333,7 +323,6 @@ public static class EquityMarketCatalog
             ["XTKS"],
             "JPY",
             ".T",
-            "JPX",
             "Asia/Tokyo",
             new(9, 0),
             new(15, 25),
@@ -345,16 +334,39 @@ public static class EquityMarketCatalog
         ),
         // Canada has no FIRDS register, so a host-owned venue directory states every listing. Continuous trading
         // prints from 09:30 to 15:59 on each venue; only TSX runs a closing call, which prints at 16:00.
-        Canadian("tsx", "Toronto Stock Exchange", "XTSE", ".TO", "TOR"),
-        Canadian("tsx-venture", "TSX Venture Exchange", "XTSX", ".V", "VAN"),
-        Canadian("cse", "Canadian Securities Exchange", "XCNQ", ".CN", "CNQ"),
-        Canadian("cboe-canada", "Cboe Canada", "NEOE", ".NE", "NEO"),
+        Canadian("tsx", "Toronto Stock Exchange", "XTSE", ".TO"),
+        Canadian("tsx-venture", "TSX Venture Exchange", "XTSX", ".V"),
+        Canadian("cse", "Canadian Securities Exchange", "XCNQ", ".CN"),
+        Canadian("cboe-canada", "Cboe Canada", "NEOE", ".NE"),
         // India has no FIRDS register either; each exchange's own list states its listings, and one ISIN names a
         // share on both venues. Continuous trading runs 09:15 to 15:30 India time with no closing auction: the
         // close is the last half hour's volume-weighted price. NSE precedes BSE, so an NSE line holds the
         // presentation when a share trades on both.
-        Indian("nse", "National Stock Exchange of India", "XNSE", ".NS", "NSI"),
-        Indian("bse", "BSE", "XBOM", ".BO", "BSE"),
+        Indian("nse", "National Stock Exchange of India", "XNSE", ".NS"),
+        Indian("bse", "BSE", "XBOM", ".BO"),
+        // Brazil has no FIRDS register either; a host-owned directory states B3's listings. Continuous trading
+        // opens at 10:00 in São Paulo and ends at 15:55 in New York, with the closing call uncrossing five
+        // minutes later, so the São Paulo close moves an hour with US daylight saving. ".SA" is the suffix
+        // people write after a B3 ticker.
+        new(
+            "sao-paulo",
+            "B3",
+            "BR",
+            ["BVMF"],
+            "BRL",
+            ".SA",
+            "America/Sao_Paulo",
+            new(10, 0),
+            new(17, 55),
+            new(18, 0),
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            FirdsAuthority: null
+        )
+        {
+            CloseTimeZoneId = "America/New_York",
+        },
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON.
@@ -365,7 +377,6 @@ public static class EquityMarketCatalog
             ["XLON", "AIMX"],
             "GBP",
             ".L",
-            "LSE",
             "Europe/London",
             new(8, 0),
             new(16, 30),
@@ -397,6 +408,13 @@ public static class EquityMarketCatalog
             .Distinct(StringComparer.Ordinal),
     ];
 
+    // Every market's extended-session codes: a company's presentation may sit on any market, so the presentation rule
+    // reads them all.
+    public static readonly IReadOnlyList<string> ExtendedSessionCodes =
+    [
+        .. All.SelectMany(market => market.ExtendedSessionCodes).Distinct(StringComparer.Ordinal),
+    ];
+
     public static EquityMarket TryGet(string code) =>
         code != null && ByCode.TryGetValue(code, out var market) ? market : null;
 
@@ -421,7 +439,6 @@ public static class EquityMarketCatalog
         string country,
         string[] mics,
         string suffix,
-        string exchange,
         string timeZone,
         string location,
         string currency = "EUR",
@@ -436,7 +453,6 @@ public static class EquityMarketCatalog
             mics,
             currency,
             suffix,
-            exchange,
             timeZone,
             open ?? new(9, 0),
             close ?? new(17, 30),
@@ -444,15 +460,12 @@ public static class EquityMarketCatalog
             DirectorySource: "euronext",
             DelayedTradeSource: "euronext",
             DelayedTradeLocationCode: location
-        );
+        )
+        {
+            OtherEquityClasses = OnlyLineEquityClasses,
+        };
 
-    private static EquityMarket Canadian(
-        string code,
-        string name,
-        string mic,
-        string suffix,
-        string exchange
-    ) =>
+    private static EquityMarket Canadian(string code, string name, string mic, string suffix) =>
         new(
             code,
             name,
@@ -460,7 +473,6 @@ public static class EquityMarketCatalog
             [mic],
             "CAD",
             suffix,
-            exchange,
             "America/Toronto",
             new(9, 30),
             new(16, 0),
@@ -471,13 +483,7 @@ public static class EquityMarketCatalog
             FirdsAuthority: null
         );
 
-    private static EquityMarket Indian(
-        string code,
-        string name,
-        string mic,
-        string suffix,
-        string exchange
-    ) =>
+    private static EquityMarket Indian(string code, string name, string mic, string suffix) =>
         new(
             code,
             name,
@@ -485,7 +491,6 @@ public static class EquityMarketCatalog
             [mic],
             "INR",
             suffix,
-            exchange,
             "Asia/Kolkata",
             new(9, 15),
             new(15, 30),
@@ -506,7 +511,6 @@ public static class EquityMarketCatalog
         string[] venues,
         string currency,
         string suffix,
-        string exchange,
         string timeZone,
         TimeOnly open,
         TimeOnly close,
@@ -519,7 +523,6 @@ public static class EquityMarketCatalog
             mics,
             currency,
             suffix,
-            exchange,
             timeZone,
             open,
             close,
@@ -529,5 +532,8 @@ public static class EquityMarketCatalog
             DelayedTradeLocationCode: null,
             FirdsVenueCodes: venues,
             HomeVenueCodes: venues
-        );
+        )
+        {
+            OtherEquityClasses = OnlyLineEquityClasses,
+        };
 }

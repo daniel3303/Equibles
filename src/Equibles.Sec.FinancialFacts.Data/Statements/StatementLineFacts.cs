@@ -336,8 +336,8 @@ public static class StatementLineFacts
     /// or partial (<see cref="BankTopLine.PickForPeriod"/>); that sum has no concept variant. A
     /// gross profit holding the period's operating income reads Revenue − Cost of Revenue
     /// (<see cref="MistaggedGrossProfitReplacement"/>). The depreciation-and-amortization line
-    /// reads the sum of its two parts where the caller folded one in and no concept states the
-    /// period (<see cref="DepreciationTotal.ForStatement"/>). <paramref name="operatingCostsClaimant"/>
+    /// reads the stand-in the caller folded in, the sum of its two parts or the line that includes
+    /// impairment, where no concept states the period (<see cref="DepreciationTotal.ForStatement"/>). <paramref name="operatingCostsClaimant"/>
     /// is the line the issuer's operating costs continue (<see cref="OperatingCostsContinuation"/>):
     /// that line reads the operating costs where it has no fact, and their own line is omitted.
     /// <paramref name="derivedOperatingIncomeRounding"/> is
@@ -375,12 +375,30 @@ public static class StatementLineFacts
                     is { } replaced
                 ? (picked.Concept, replaced)
                 : picked;
+        if (picked.Fact == null && DepreciationTotal.IsFamily(line.Concepts))
+            foreach (var standInId in DepreciationTotal.StandInConceptIds)
+                if (factByConceptId.TryGetValue(standInId, out var standIn))
+                    return (null, standIn);
+        // A line with an anchored stand-in reads the one the caller folded in where none of its concepts states the
+        // period (AnchoredStandIn.ForStatement).
         if (
             picked.Fact == null
-            && DepreciationTotal.IsFamily(line.Concepts)
-            && factByConceptId.TryGetValue(DepreciationTotal.ConceptId, out var summed)
+            && AnchoredStandIns.For(line.Concepts) is { } anchoredStandIn
+            && factByConceptId.TryGetValue(anchoredStandIn.ConceptId, out var anchored)
         )
-            return (null, summed);
+            return (null, anchored);
+        // A statement holds a continuing operations' figure only where its filing proves it the
+        // whole (ContinuingOperationsEps.ForStatement), and the diluted EPS line reads it there.
+        if (picked.Fact == null && ContinuingOperationsEps.IsFamily(line.Concepts))
+        {
+            var continuing = PickVariant(
+                [ContinuingOperationsEps.ContinuingRef],
+                conceptIdByKey,
+                factByConceptId
+            );
+            if (continuing.Fact != null)
+                return continuing;
+        }
         if (line.Alias != BankTopLine.RevenueAlias)
             return picked;
 

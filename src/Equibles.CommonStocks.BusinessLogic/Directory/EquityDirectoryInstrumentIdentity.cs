@@ -135,8 +135,15 @@ internal sealed class EquityDirectoryInstrumentIdentity(
             return true;
         if (proven != null && proven.Id != security.Id)
             return true;
-        // A proven share recorded without an ISIN takes a stated one only when that ISIN embeds its own CUSIP.
-        if (proven != null && security.Isin == null && input.Isin != null && !EmbedsCusip(security))
+        // A proven share recorded without an ISIN takes a stated one only when nothing recorded can contradict it: the
+        // share records no CUSIP either, or the ISIN embeds its CUSIP.
+        if (
+            proven != null
+            && security.Isin == null
+            && security.Cusip != null
+            && input.Isin != null
+            && !EmbedsCusip(security)
+        )
             return true;
         return security.Isin != null
             && input.Isin != null
@@ -146,17 +153,23 @@ internal sealed class EquityDirectoryInstrumentIdentity(
 
     // ISO 6166 embeds the national CUSIP only in US and CA ISINs.
     private bool EmbedsCusip(EquitySecurity security) =>
-        security.Cusip != null
-        && (
+        (
             input.Isin.StartsWith("US", StringComparison.Ordinal)
             || input.Isin.StartsWith("CA", StringComparison.Ordinal)
         )
         && input.Isin.Substring(2, 9) == security.Cusip;
 
-    // Only a security bound to this venue code may take the code's reissued ISIN.
+    // Only a security bound to this venue code may take the code's reissued ISIN: one under the same issuer number, or
+    // one the source itself proved replaced the recorded number.
     private bool Reissued(EquitySecurity security) =>
         securityIdentifier?.Security == security
-        && EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin);
+        && (
+            EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
+            || input.IsinSupersedesRecorded
+                && security.Isin != null
+                && input.Isin != null
+                && security.Isin != input.Isin
+        );
 
     public void Bind(EquityIssuerRepository repository, EquityListing listing, Guid recordId)
     {

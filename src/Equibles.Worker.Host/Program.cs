@@ -11,6 +11,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
 using Equibles.Data.Extensions;
 using Equibles.DelayedTrades.HostedService.Extensions;
+using Equibles.EquiblesApi.HostedService.Extensions;
 using Equibles.EquityMarkets.HostedService.Configuration;
 using Equibles.EquityMarkets.HostedService.Extensions;
 using Equibles.Errors.Data.Extensions;
@@ -25,17 +26,17 @@ using Equibles.GovernmentContracts.HostedService.Extensions;
 using Equibles.Holdings.Data.Extensions;
 using Equibles.Holdings.HostedService.Extensions;
 using Equibles.InsiderTrading.Data.Extensions;
+using Equibles.Integrations.EquiblesApi.Configuration;
 using Equibles.Media.Data.Extensions;
 using Equibles.Media.HostedService.Extensions;
 using Equibles.Messaging.Extensions;
+using Equibles.Prices.Data.Extensions;
 using Equibles.Sec.Data.Extensions;
 using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Extensions;
 using Equibles.Sec.HostedService.Configuration;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Worker.Extensions;
-using Equibles.Yahoo.Data.Extensions;
-using Equibles.Yahoo.HostedService.Extensions;
 using Serilog;
 using Serilog.Events;
 
@@ -117,14 +118,22 @@ builder.Services.Configure<Equibles.Sec.FinancialFacts.HostedService.Configurati
 builder.Services.Configure<Equibles.Sec.FinancialFacts.HostedService.Configuration.ReportedStatementsParseOptions>(
     builder.Configuration.GetSection("ReportedStatementsParse")
 );
+builder.Services.Configure<Equibles.Sec.FinancialFacts.HostedService.Configuration.ReleaseStatementsOptions>(
+    builder.Configuration.GetSection("ReleaseStatements")
+);
 builder.Services.Configure<Equibles.Fred.HostedService.Configuration.FredScraperOptions>(
     builder.Configuration.GetSection("FredScraper")
 );
 builder.Services.Configure<Equibles.Integrations.Fred.Configuration.FredOptions>(
     builder.Configuration.GetSection("Fred")
 );
-builder.Services.Configure<Equibles.Yahoo.HostedService.Configuration.YahooPriceScraperOptions>(
-    builder.Configuration.GetSection("YahooPriceScraper")
+builder.Services.Configure<EquiblesApiOptions>(
+    builder.Configuration.GetSection(EquiblesApiOptions.SectionName)
+);
+builder.Services.Configure<Equibles.EquiblesApi.HostedService.Configuration.EquiblesPriceSyncOptions>(
+    builder.Configuration.GetSection(
+        Equibles.EquiblesApi.HostedService.Configuration.EquiblesPriceSyncOptions.SectionName
+    )
 );
 builder.Services.Configure<Equibles.Cftc.HostedService.Configuration.CftcScraperOptions>(
     builder.Configuration.GetSection("CftcScraper")
@@ -178,7 +187,20 @@ builder.Services.AddSecWorker();
 builder.Services.AddSecFinancialFactsWorker();
 builder.Services.AddFinraWorker();
 builder.Services.AddFredWorker();
-builder.Services.AddYahooWorker();
+
+// Prices, dividends and splits come from the install's Equibles account (an API key, or the Status page's Connect
+// button); until one is connected the sync is idle. EquiblesApi:Enabled=false turns it off.
+var equiblesApiOptions =
+    builder.Configuration.GetSection(EquiblesApiOptions.SectionName).Get<EquiblesApiOptions>()
+    ?? new EquiblesApiOptions();
+if (equiblesApiOptions.Enabled)
+    builder.Services.AddEquiblesApiPriceWorker();
+
+// Holdings valuation reads the stored closes.
+builder.Services.AddScoped<
+    Equibles.Core.Contracts.IStockPriceProvider,
+    Equibles.Prices.Repositories.StoredStockPriceProvider
+>();
 builder.Services.AddCftcWorker();
 builder.Services.AddCboeWorker();
 builder.Services.AddCongressWorker();

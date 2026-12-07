@@ -827,7 +827,7 @@ public class HoldingsImportService
     }
 
     /// <summary>
-    /// Pre-fetches Yahoo closing prices for all (stock, reportDate) pairs in this dataset.
+    /// Pre-fetches the stored closing prices for all (stock, reportDate) pairs in this dataset.
     /// Holdings without an available price will be marked as ValuePending during import.
     /// </summary>
     private async Task BuildPriceMap(ImportContext context, CancellationToken cancellationToken)
@@ -853,7 +853,7 @@ public class HoldingsImportService
         );
 
         _logger.LogInformation(
-            "Fetched Yahoo prices for {Found}/{Requested} (stock, date) pairs",
+            "Read stored closing prices for {Found}/{Requested} (stock, date) pairs",
             context.StockPrices.Count,
             requests.Count
         );
@@ -2097,7 +2097,8 @@ public class HoldingsImportService
     }
 
     // A duplicated or swapped share-count column is a property of the filing, never of one row,
-    // so both repairs read the whole buffered table before any row merges.
+    // so both repairs read the whole buffered table before any row merges; a zeroed count is
+    // repaired per row, before a merge can add it to a filed count of the same position.
     internal static List<SplitBasisCorrection> RepairFiling(
         string accession,
         List<BufferedHoldingRow> bufferedRows,
@@ -2137,6 +2138,22 @@ public class HoldingsImportService
                 "Filing {Accession} swaps its share-count and value columns; swapped {Repaired} row(s) back",
                 accession,
                 repaired
+            );
+        }
+
+        // Rows the corrupt and swapped repairs never touch: their share column holds zero.
+        var zeroedRepaired = Zeroed13FShareCountRepairer.Repair(
+            bufferedRows,
+            holding => FilingBasisPrice(holding, context),
+            row => Revalue(row, context)
+        );
+        if (zeroedRepaired > 0)
+        {
+            logger.LogWarning(
+                "Filing {Accession} leaves the share count at zero and states it in voting "
+                    + "authority; recovered {Repaired} row(s) from the voting total",
+                accession,
+                zeroedRepaired
             );
         }
 
@@ -3506,7 +3523,7 @@ public class HoldingsImportService
             h.ListedTicker
         );
 
-    private static bool IsYes(string raw) =>
+    internal static bool IsYes(string raw) =>
         !string.IsNullOrEmpty(raw)
         && (
             raw.Equals("Y", StringComparison.OrdinalIgnoreCase)

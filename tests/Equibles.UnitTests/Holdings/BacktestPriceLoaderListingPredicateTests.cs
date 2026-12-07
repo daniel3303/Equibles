@@ -2,8 +2,8 @@ using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.UnitTests.Holdings;
@@ -43,7 +43,7 @@ public class BacktestPriceLoaderListingPredicateTests
             new IModuleConfiguration[]
             {
                 new CommonStocksModuleConfiguration(),
-                new YahooModuleConfiguration(),
+                new PricesModuleConfiguration(),
             }
         );
         var keys = Enumerable

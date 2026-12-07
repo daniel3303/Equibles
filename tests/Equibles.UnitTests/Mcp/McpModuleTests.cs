@@ -9,8 +9,8 @@ using Equibles.Holdings.Mcp.Extensions;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.InsiderTrading.Mcp.Tools;
 using Equibles.Mcp;
+using Equibles.Prices.Mcp.Tools;
 using Equibles.Sec.Mcp.Tools;
-using Equibles.Yahoo.Mcp.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
 using NSubstitute;
@@ -388,6 +388,7 @@ public class McpModuleToolDiscoveryTests
                     "GetInstitutionStyleHistory",
                     "GetHolderMix",
                     "GetHolderTypeFlows",
+                    "GetLatest13FFilings",
                     "GetInstitutionSectorAllocation",
                     "GetInstitutionBeneficialOwnership",
                     "GetInstitutionQuarterlyActivity",
@@ -468,10 +469,8 @@ public class McpModuleToolDiscoveryTests
                     "GetStockPrices",
                     "GetLatestClosingPrices",
                     "GetDividendHistory",
-                    "GetStochasticOscillator",
-                    "GetAverageTrueRange",
-                    "GetOnBalanceVolume",
-                    "GetBollingerBands",
+                    "GetTechnicalIndicators",
+                    "ListTechnicalIndicators",
                 }
             },
         };

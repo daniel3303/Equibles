@@ -17,14 +17,14 @@ using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
 using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.Web.Extensions;
 using Equibles.Web.ViewModels.Stocks;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -53,6 +53,10 @@ public class StockTabService
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly MarketActivityShareRestater _marketActivityShareRestater;
     private readonly StockSplitRepository _stockSplitRepository;
+
+    // Optional: without it, capital expenditures read only the lines the alias names.
+    private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // Data before the configured sync floor is partial — the scrapers only
     // backfill from it — so historical series clamp to it rather than render
@@ -96,9 +100,13 @@ public class StockTabService
         EquityIssuerRepository commonStockRepository,
         IOptions<WorkerOptions> workerOptions = null,
         MarketActivityShareRestater marketActivityShareRestater = null,
-        StockSplitRepository stockSplitRepository = null
+        StockSplitRepository stockSplitRepository = null,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
+        IEnumerable<IStandInFactSource> standInSources = null
     )
     {
+        _financialConceptAnchorRepository = financialConceptAnchorRepository;
+        _standInSources = [.. standInSources ?? []];
         _minSyncDate = workerOptions?.Value.MinSyncDate is { } floor
             ? DateOnly.FromDateTime(floor)
             : null;
@@ -761,7 +769,7 @@ public class StockTabService
             .Select(p => new FinancialsPeriodOption(
                 p.FiscalYear,
                 p.FiscalPeriod,
-                $"FY{p.FiscalYear} {p.FiscalPeriod.NameForHumans()}"
+                $"FY{FiscalYearLabel.For(p.FiscalYear, stock)} {p.FiscalPeriod.NameForHumans()}"
             ))
             .ToList();
     }
@@ -839,6 +847,60 @@ public class StockTabService
                 facts,
                 fiscalYear
             );
+        // A line with an anchored stand-in reads it, labelled, where its own concepts state nothing, the figure
+        // the MCP statement tool shows (AnchoredStandIn).
+        foreach (
+            var standIn in AnchoredStandIns.All.Where(s =>
+                statementLines.Any(line => s.IsFamily(line.Concepts))
+                && AnchoredStandInFacts.CanLoad(
+                    s,
+                    _financialConceptAnchorRepository,
+                    _standInSources
+                )
+            )
+        )
+            facts = await AnchoredStandInFacts.ForStatement(
+                standIn,
+                _financialFactRepository,
+                _financialConceptRepository,
+                _financialConceptAnchorRepository,
+                stock.Id,
+                facts,
+                fiscalYear,
+                balanceSheetDate: balanceSheetDate,
+                sources: _standInSources
+            );
+        // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
+        // figure the fact series shows for the period (ContinuingOperationsEps).
+        if (statementLines.Any(line => ContinuingOperationsEps.IsFamily(line.Concepts)))
+            facts = await ContinuingOperationsEpsFacts.ForStatement(
+                _financialFactRepository,
+                _financialConceptRepository,
+                stock.Id,
+                facts,
+                fiscalYear,
+                conceptIdByKey
+            );
+        // A foreign filer's owners' profit tagged with the opposite sign reads the sign its filing
+        // proves, as the MCP statement tool reads it (OwnersProfitSign).
+        if (
+            statementLines.FirstOrDefault(line => OwnersProfitSign.IsNetIncome(line.Concepts)) is
+            { } netIncomeLine
+        )
+            facts = (
+                await OwnersProfitSignFacts.Read(
+                    _financialFactRepository,
+                    _financialConceptRepository,
+                    [stock.Id],
+                    facts,
+                    netIncomeLine
+                        .Concepts.Where(concept =>
+                            conceptIdByKey.ContainsKey((concept.Taxonomy, concept.Tag))
+                        )
+                        .Select(concept => conceptIdByKey[(concept.Taxonomy, concept.Tag)])
+                        .ToHashSet()
+                )
+            ).Facts;
 
         if (statementType != FinancialStatementType.BalanceSheet)
         {
@@ -913,6 +975,8 @@ public class StockTabService
                     row.FiledDate = fact.FiledDate;
                     row.Derived = StatementQuarterDerivation.IsDerived(fact);
                     row.Summed = DepreciationTotal.IsSum(fact);
+                    row.WithImpairment = DepreciationTotal.IsImpairmentInclusive(fact);
+                    row.StandIn = AnchoredStandIns.Of(fact);
                 }
                 return row;
             })

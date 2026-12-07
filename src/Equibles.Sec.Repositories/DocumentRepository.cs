@@ -58,6 +58,23 @@ public class DocumentRepository : BaseRepository<Document>
         return GetAll().Where(d => d.EquityIssuerId == issuerId);
     }
 
+    // An earnings release is a current report under Item 2.02, Results of Operations and
+    // Financial Condition; the item is the filer's own classification of the 8-K.
+    public IQueryable<Document> GetEarningsReleasesByIssuerId(Guid issuerId) =>
+        GetByIssuerId(issuerId)
+            .Where(d =>
+                d.DocumentType == DocumentType.EightK || d.DocumentType == DocumentType.EightKa
+            )
+            .ReportingItem("2.02");
+
+    public IQueryable<Document> GetEarningsReleasesSince(DateOnly since) =>
+        GetAll()
+            .Where(d =>
+                d.ReportingDate >= since
+                && (d.DocumentType == DocumentType.EightK || d.DocumentType == DocumentType.EightKa)
+            )
+            .ReportingItem("2.02");
+
     public IQueryable<Document> GetByTicker(string ticker) =>
         GetAll().ForListingSymbol(ticker, DbContext);
 
@@ -104,11 +121,31 @@ public class DocumentRepository : BaseRepository<Document>
     /// content replacement or chunk reset authoritative: the worker skips that document until the
     /// reset commits instead of waiting and then writing a stale completion marker over it.
     /// </summary>
+    // A chunking transaction is rolled back whole on any failure, so the savepoint EF sets around each save inside
+    // it rescues nothing and costs two round trips a document. Disposing restores the setting.
+    public IDisposable WithoutAutoSavepoints()
+    {
+        var database = DbContext.Database;
+        var previous = database.AutoSavepointsEnabled;
+        database.AutoSavepointsEnabled = false;
+        return new AutoSavepointsRestore(database, previous);
+    }
+
+    private sealed class AutoSavepointsRestore(
+        Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade database,
+        bool previous
+    ) : IDisposable
+    {
+        public void Dispose() => database.AutoSavepointsEnabled = previous;
+    }
+
     public async Task<Document> GetPendingForUpdate(
         Guid documentId,
         CancellationToken cancellationToken = default
     )
     {
+        // One round trip takes the lock and everything chunking reads: the issuer's listed ticker, the content file
+        // and any chunks. Loaded one by one, as before, they cost five more round trips a document.
         var documents = await GetDbSet()
             .FromSqlInterpolated(
                 $"""
@@ -120,16 +157,15 @@ public class DocumentRepository : BaseRepository<Document>
                 FOR UPDATE OF d SKIP LOCKED
                 """
             )
+            .Include(d => d.Issuer)
+                .ThenInclude(i => i.Presentation)
+                    .ThenInclude(p => p.Listing)
+            .Include(d => d.Content)
+            .Include(d => d.Chunks)
+            .AsSingleQuery()
             .ToListAsync(cancellationToken);
 
-        var document = documents.SingleOrDefault();
-        if (document == null)
-            return null;
-
-        await DbContext.Entry(document).Reference(d => d.Issuer).LoadAsync(cancellationToken);
-        await DbContext.Entry(document).Reference(d => d.Content).LoadAsync(cancellationToken);
-        await DbContext.Entry(document).Collection(d => d.Chunks).LoadAsync(cancellationToken);
-        return document;
+        return documents.SingleOrDefault();
     }
 
     public IQueryable<Document> GetByXbrlStatus(XbrlCaptureStatus status)

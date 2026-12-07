@@ -16,6 +16,7 @@ using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Options;
 using Polly;
 using Polly.Retry;
@@ -34,6 +35,10 @@ public class DocumentScraper : IDocumentScraper
     private readonly ErrorReporter _errorReporter;
     private readonly ResiliencePipeline _retryPipeline;
 
+    // A host stop cancels the SEC calls in flight; a scrape it cuts is neither a sync nor an
+    // error, so each catch-all lets that cancellation through instead of stamping the company.
+    private readonly CancellationToken _hostStopping;
+
     // Annual foreign-filer forms tried (in order) when SEC metadata and 10-Ks are both
     // absent. 20-F first, then 40-F — Canadian cross-listed companies file 40-F instead.
     private static readonly DocumentType[] ForeignFilerAnnualForms =
@@ -47,6 +52,17 @@ public class DocumentScraper : IDocumentScraper
     // seconds — an unthrottled sync would re-fetch company_tickers each time.
     private static DateTime _lastCompanySyncAtUtc;
 
+    // Event-driven cycles only; legacy full sweeps have no feed to poll.
+    private FreshFilingPreemption _preemption;
+
+    // Deeper than the latest-filings feed walk reaches across a weekend, so a fresh pass reads every
+    // filing the feed could have flagged.
+    internal const int FreshFilingWindowDays = 7;
+
+    // Set only during a fresh pass; fresh passes never nest, so one pair of fields serves them.
+    private DateOnly? _freshFilingsFrom;
+    private bool _olderFilingsLeft;
+
     public DocumentScraper(
         IServiceScopeFactory serviceScopeFactory,
         ICompanySyncService companySyncService,
@@ -55,7 +71,8 @@ public class DocumentScraper : IDocumentScraper
         IOptions<DocumentScraperOptions> options,
         IOptions<WorkerOptions> workerOptions,
         ILogger<DocumentScraper> logger,
-        ErrorReporter errorReporter
+        ErrorReporter errorReporter,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         _serviceScopeFactory = serviceScopeFactory;
@@ -66,6 +83,7 @@ public class DocumentScraper : IDocumentScraper
         _workerOptions = workerOptions.Value;
         _logger = logger;
         _errorReporter = errorReporter;
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
         _retryPipeline = BuildRetryPipeline();
     }
 
@@ -89,15 +107,20 @@ public class DocumentScraper : IDocumentScraper
                     companiesUntracked,
                     cancellationToken
                 );
-                await ProcessPreemptingReconciliation(
-                    discovered,
-                    reconciliation,
+                _preemption = new FreshFilingPreemption(
                     () =>
                         _filingDiscoveryService.DiscoverCompaniesFromRecentFeed(
                             companiesUntracked,
                             cancellationToken
                         ),
                     company => ProcessTarget(company, stampSyncState: true, result),
+                    company => ProcessFreshTarget(company, result),
+                    cancellationToken
+                );
+                await ProcessPreemptingReconciliation(
+                    discovered,
+                    reconciliation,
+                    _preemption,
                     cancellationToken
                 );
             }
@@ -128,6 +151,10 @@ public class DocumentScraper : IDocumentScraper
                 result.DocumentsSkipped,
                 result.Errors
             );
+        }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -209,40 +236,33 @@ public class DocumentScraper : IDocumentScraper
     }
 
     /// <summary>
-    /// Processes the discovered companies, then the reconciliation batch with fresh filings preempting it:
-    /// a re-sweep can ingest years of filings, so newly flagged companies run before each one, and a company
-    /// already processed this cycle is not re-swept.
+    /// Reads the discovered companies' recent filings first, then their older ones, then the reconciliation
+    /// batch, with fresh filings preempting every full pass: a re-sweep can ingest years of filings, and a
+    /// company already processed this cycle is not re-swept.
     /// </summary>
     internal static async Task ProcessPreemptingReconciliation(
         IEnumerable<EquityIssuer> discovered,
         IEnumerable<EquityIssuer> reconciliation,
-        Func<Task<List<EquityIssuer>>> pollFresh,
-        Func<EquityIssuer, Task> process,
+        FreshFilingPreemption preemption,
         CancellationToken cancellationToken
     )
     {
-        var processed = new HashSet<Guid>();
-
-        async Task Run(IEnumerable<EquityIssuer> companies)
+        foreach (var company in discovered)
         {
-            foreach (var company in companies)
-            {
-                if (cancellationToken.IsCancellationRequested)
-                    return;
-                processed.Add(company.Id);
-                await process(company);
-            }
+            if (cancellationToken.IsCancellationRequested)
+                return;
+            await preemption.ProcessFresh(company);
         }
-
-        await Run(discovered);
         foreach (var company in reconciliation)
         {
             if (cancellationToken.IsCancellationRequested)
                 return;
-            await Run(await pollFresh());
-            if (!processed.Contains(company.Id))
-                await Run([company]);
+            await preemption.RunFresh();
+            await preemption.DrainFullPasses();
+            if (!preemption.WasProcessed(company))
+                await preemption.Process(company);
         }
+        await preemption.DrainFullPasses();
     }
 
     private async Task ProcessTarget(
@@ -258,6 +278,30 @@ public class DocumentScraper : IDocumentScraper
             await StampFilingSyncState(company);
 
         result.CompaniesProcessed++;
+    }
+
+    // A pass that left older filings unread is no sync: stamping it would park that backlog behind the
+    // whole reconciliation queue.
+    private async Task<bool> ProcessFreshTarget(EquityIssuer company, ScrapingResult result)
+    {
+        _freshFilingsFrom = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-FreshFilingWindowDays);
+        _olderFilingsLeft = false;
+        bool found;
+        try
+        {
+            found = await ProcessCompanyDocumentsWithScope(company, result);
+        }
+        finally
+        {
+            _freshFilingsFrom = null;
+        }
+        if (!found)
+            return false;
+
+        if (!_olderFilingsLeft)
+            await StampFilingSyncState(company);
+        result.CompaniesProcessed++;
+        return _olderFilingsLeft;
     }
 
     private async Task<List<EquityIssuer>> SelectReconciliationBatch(
@@ -439,6 +483,8 @@ public class DocumentScraper : IDocumentScraper
                     );
                     continue;
                 }
+                if (!secForm.SyncsFor(company))
+                    continue;
 
                 await ProcessDocumentTypeForCompany(
                     company,
@@ -468,6 +514,10 @@ public class DocumentScraper : IDocumentScraper
                 result.DocumentsSkipped,
                 result.Errors
             );
+        }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -673,10 +723,24 @@ public class DocumentScraper : IDocumentScraper
 
             result.DocumentsSkipped += filings.Count - newFilings.Count;
 
+            if (_freshFilingsFrom is { } freshFrom)
+            {
+                var recent = newFilings.Where(f => f.FilingDate >= freshFrom).ToList();
+                if (recent.Count < newFilings.Count)
+                    _olderFilingsLeft = true;
+                newFilings = recent;
+            }
+
             foreach (var filing in newFilings)
             {
+                if (_preemption != null)
+                    await _preemption.RunFresh();
                 await ProcessFiling(company, filing, documentType, result, persistenceService);
             }
+        }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -914,6 +978,10 @@ public class DocumentScraper : IDocumentScraper
                 $"Filing {(company.Presentation?.Listing?.Ticker ?? company.Cik)}/{filing.AccessionNumber}",
                 ex
             );
+        }
+        catch (OperationCanceledException) when (_hostStopping.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -1206,13 +1274,23 @@ public class DocumentScraper : IDocumentScraper
                         return false;
                 }
 
+                // EDGAR's index leaves some fund reports' period blank; their cover states it.
+                var reportingForDate = filing.ReportDate;
+                if (
+                    reportingForDate == DateOnly.MinValue
+                    && FundReportCoverPeriod.AppliesTo(documentType)
+                )
+                    reportingForDate =
+                        FundReportCoverPeriod.Read(markdownDocument, filing.FilingDate)
+                        ?? DateOnly.MinValue;
+
                 await persistenceService.Save(
                     company,
                     Encoding.UTF8.GetBytes(markdownDocument),
                     $"{(company.Presentation?.Listing?.Ticker ?? company.Cik)}_{documentType.DisplayName}_{filing.FilingDate:yyyy-MM-dd}.txt",
                     documentType,
                     filing.FilingDate,
-                    filing.ReportDate,
+                    reportingForDate,
                     filing.DocumentUrl,
                     filing.AccessionNumber,
                     filing.Items,
@@ -1335,7 +1413,13 @@ public class DocumentScraper : IDocumentScraper
             .AddRetry(
                 new RetryStrategyOptions
                 {
-                    ShouldHandle = new PredicateBuilder().Handle<Exception>(),
+                    // Retrying a host stop's cancellation would only hold the stop for the backoff.
+                    ShouldHandle = new PredicateBuilder().Handle<Exception>(exception =>
+                        !(
+                            exception is OperationCanceledException
+                            && _hostStopping.IsCancellationRequested
+                        )
+                    ),
                     BackoffType = DelayBackoffType.Exponential,
                     UseJitter = true,
                     MaxRetryAttempts = maxRetryAttempts,

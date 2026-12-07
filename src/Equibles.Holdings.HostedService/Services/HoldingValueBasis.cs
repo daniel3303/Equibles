@@ -9,8 +9,8 @@ namespace Equibles.Holdings.HostedService.Services;
 /// <remarks>
 /// <para>
 /// A holding's <c>Value</c> is derived as shares × a stored period close. The share count is as
-/// filed, while the stored close has no basis metadata: Yahoo full-history reconciliation can
-/// serve either an adjusted or as-traded series. <see cref="SplitBasisResolver"/> therefore proves
+/// filed, while the stored close has no basis metadata: a price feed's full-history reconciliation
+/// can serve either an adjusted or as-traded series. <see cref="SplitBasisResolver"/> therefore proves
 /// only the captured split factor and pending-marker state, not the close's actual basis.
 /// </para>
 /// <para>

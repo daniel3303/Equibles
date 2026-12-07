@@ -18,6 +18,7 @@ public class FilingDiscoveryService : IFilingDiscoveryService
     // CompanySyncService's blank-website memo). The worker is single-threaded;
     // the concurrent dictionary is for safety, not contention.
     private static DateTime _lastFeedPollAtUtc;
+    private static DateTime _lastReleaseSweepAtUtc;
     private static readonly ConcurrentDictionary<string, DateTime> SeenFeedEntries = new();
     private static readonly TimeSpan SeenFeedEntryRetention = TimeSpan.FromHours(12);
 
@@ -39,24 +40,36 @@ public class FilingDiscoveryService : IFilingDiscoveryService
 
     private const int FeedPageSize = 100;
 
+    // EDGAR holds what it accepts after 17:30 ET and releases it at 06:00 ET on the next filing day.
+    private static readonly TimeSpan ReleaseTime = TimeSpan.FromHours(6);
+    private static readonly TimeSpan HoldCutoff = new(17, 30, 0);
+    private static readonly TimeSpan ReleaseSweepWindow = TimeSpan.FromHours(4);
+    private static readonly TimeSpan ReleaseSweepInterval = TimeSpan.FromMinutes(10);
+
     private static readonly TimeZoneInfo EasternTimeZone = ResolveEasternTimeZone();
 
     private readonly ISecEdgarClient _secEdgarClient;
     private readonly BackfillStateRepository _backfillStateRepository;
     private readonly DocumentScraperOptions _options;
     private readonly ILogger<FilingDiscoveryService> _logger;
+    private readonly IReadOnlyList<IRecentFilingSink> _recentFilingSinks;
+    private readonly TimeProvider _clock;
 
     public FilingDiscoveryService(
         ISecEdgarClient secEdgarClient,
         BackfillStateRepository backfillStateRepository,
         IOptions<DocumentScraperOptions> options,
-        ILogger<FilingDiscoveryService> logger
+        ILogger<FilingDiscoveryService> logger,
+        IEnumerable<IRecentFilingSink> recentFilingSinks = null,
+        TimeProvider clock = null
     )
     {
+        _clock = clock ?? TimeProvider.System;
         _secEdgarClient = secEdgarClient;
         _backfillStateRepository = backfillStateRepository;
         _options = options.Value;
         _logger = logger;
+        _recentFilingSinks = [.. recentFilingSinks ?? []];
     }
 
     public Task<List<EquityIssuer>> DiscoverCompaniesWithNewFilings(
@@ -83,7 +96,7 @@ public class FilingDiscoveryService : IFilingDiscoveryService
         // Captured before the collectors run so entries seeded during this
         // pass's feed poll can never look retry-due in this same pass, even
         // when a slow multi-page poll makes the pass span minutes.
-        var utcNow = DateTime.UtcNow;
+        var utcNow = _clock.GetUtcNow().UtcDateTime;
 
         await CollectFromRecentFeed(cikToCompany, syncedForms, dirty, cancellationToken);
         if (includeDailyIndex)
@@ -125,7 +138,7 @@ public class FilingDiscoveryService : IFilingDiscoveryService
                     "Feed-flagged filing {AccessionNumber} appeared in CIK {Cik}'s submissions enumeration {Minutes:F1} minutes after its feed flag",
                     accessionNumber,
                     numericCik,
-                    (DateTime.UtcNow - pending.FirstSeenAtUtc).TotalMinutes
+                    (_clock.GetUtcNow().UtcDateTime - pending.FirstSeenAtUtc).TotalMinutes
                 );
             }
         }
@@ -237,12 +250,72 @@ public class FilingDiscoveryService : IFilingDiscoveryService
         CancellationToken cancellationToken
     )
     {
-        var utcNow = DateTime.UtcNow;
+        var fresh = new List<EdgarRecentFilingEntry>();
+        await PollRecentFeed(cikToCompany, syncedForms, dirty, fresh, cancellationToken);
+        await OfferToSinks(fresh, cancellationToken);
+    }
+
+    // A sink sees each entry once, on the poll that first reads it, whatever its form or filer.
+    // A failing sink only loses those entries' early notice: its own lane's index sweep backstops.
+    private async Task OfferToSinks(
+        List<EdgarRecentFilingEntry> fresh,
+        CancellationToken cancellationToken
+    )
+    {
+        if (fresh.Count == 0)
+            return;
+        foreach (var sink in _recentFilingSinks)
+        {
+            try
+            {
+                await sink.Offer(fresh, cancellationToken);
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                _logger.LogWarning(
+                    ex,
+                    "Latest-filings sink {Sink} failed on {Count} entries",
+                    sink.GetType().Name,
+                    fresh.Count
+                );
+            }
+        }
+    }
+
+    private async Task PollRecentFeed(
+        Dictionary<long, EquityIssuer> cikToCompany,
+        HashSet<string> syncedForms,
+        Dictionary<Guid, EquityIssuer> dirty,
+        List<EdgarRecentFilingEntry> fresh,
+        CancellationToken cancellationToken
+    )
+    {
+        var utcNow = _clock.GetUtcNow().UtcDateTime;
         if (utcNow - _lastFeedPollAtUtc < TimeSpan.FromSeconds(_options.RecentFeedPollSeconds))
             return;
         _lastFeedPollAtUtc = utcNow;
 
+        // The 06:00 ET release lists the held filings by acceptance time among the evening entries an earlier poll
+        // read, so the overlap stop ended the walk on its first page and a released 8-K waited hours for a restart's
+        // full walk (2026-11-27). After a release the walk goes on to the previous filing day's 17:30 ET.
+        var release = LatestReleaseUtc(utcNow);
+        var releaseSweep =
+            utcNow - release < ReleaseSweepWindow
+            && (
+                _lastReleaseSweepAtUtc < release
+                || utcNow - _lastReleaseSweepAtUtc >= ReleaseSweepInterval
+            );
+        var releaseDay = TimeZoneInfo.ConvertTimeFromUtc(release, EasternTimeZone).Date;
+        DateTimeOffset? holdFloor = null;
+        var reachedHoldFloor = false;
+        var sawAnyKnownEntry = false;
+
         PruneSeenFeedEntries(utcNow);
+
+        // EDGAR lists some filings twice under one filer (a fund's 485 filings), so an entry this
+        // poll already read is a repeat, never the overlap with an earlier poll: counting it as
+        // overlap ended the walk on its page, and after a restart every later page went unread.
+        var readThisPoll = new HashSet<string>();
 
         for (var page = 0; page < _options.RecentFeedMaxPages; page++)
         {
@@ -275,15 +348,35 @@ public class FilingDiscoveryService : IFilingDiscoveryService
             var sawKnownEntry = false;
             foreach (var entry in entries)
             {
+                // The newest evening entry of an earlier weekday dates the filing day whose evening was released.
+                // Entries the release day holds before 06:00 (the 00:15 ET effectiveness notices) are no filing day's
+                // evening, and nor is any other entry outside one: EDGAR accepts the odd filing while it is closed, and
+                // a floor dated by one (a Saturday morning's, 2026-11-28) ended Monday's sweep on its first page, above
+                // the 8-Ks held since Friday evening.
+                if (
+                    releaseSweep
+                    && entry.Updated is { } accepted
+                    && TimeZoneInfo.ConvertTime(accepted, EasternTimeZone).Date < releaseDay
+                )
+                {
+                    if (holdFloor == null && IsHeldEvening(accepted))
+                        holdFloor = HoldFloorOf(accepted);
+                    if (holdFloor is { } floor)
+                        reachedHoldFloor |= accepted < floor;
+                }
+
                 // The same accession appears once per associated entity (filer,
                 // subject, reporting owner), each with its own CIK — key on both
                 // so a page boundary can't hide the tracked side of a filing.
                 var seenKey = $"{entry.AccessionNumber}|{entry.Cik}";
+                var firstReadThisPoll = readThisPoll.Add(seenKey);
                 if (!SeenFeedEntries.TryAdd(seenKey, utcNow))
                 {
-                    sawKnownEntry = true;
+                    if (firstReadThisPoll)
+                        sawKnownEntry = true;
                     continue;
                 }
+                fresh.Add(entry);
 
                 if (!syncedForms.Contains(entry.FormType))
                     continue;
@@ -291,6 +384,7 @@ public class FilingDiscoveryService : IFilingDiscoveryService
                 if (
                     !long.TryParse(entry.Cik, out var numericCik)
                     || !cikToCompany.TryGetValue(numericCik, out EquityIssuer company)
+                    || !Syncs(entry.FormType, company)
                 )
                     continue;
 
@@ -317,10 +411,20 @@ public class FilingDiscoveryService : IFilingDiscoveryService
 
             // Overlap with the previous poll (or a short page) means the window
             // between polls is fully covered — stop paging.
-            if (sawKnownEntry || entries.Count < FeedPageSize)
+            // Past the floor nothing was held, and its entries may be older than the seen-entry memo, so a sweep that
+            // has met read entries stops there; one that has met none (after a restart) walks on as any first poll.
+            sawAnyKnownEntry |= sawKnownEntry;
+            var covered = releaseSweep ? reachedHoldFloor && sawAnyKnownEntry : sawKnownEntry;
+            if (covered || entries.Count < FeedPageSize)
+            {
+                if (releaseSweep)
+                    EndReleaseSweep(utcNow, page + 1, holdFloor, fresh.Count);
                 return;
+            }
         }
 
+        if (releaseSweep)
+            EndReleaseSweep(utcNow, _options.RecentFeedMaxPages, holdFloor, fresh.Count);
         _logger.LogWarning(
             "Latest-filings feed poll exhausted {Pages} pages without overlapping the previous poll — a burst may have scrolled entries out; the daily index will catch them",
             _options.RecentFeedMaxPages
@@ -343,7 +447,7 @@ public class FilingDiscoveryService : IFilingDiscoveryService
         CancellationToken cancellationToken
     )
     {
-        var latestFinalDay = LatestFinalIndexDay(DateTime.UtcNow);
+        var latestFinalDay = LatestFinalIndexDay(_clock.GetUtcNow().UtcDateTime);
         var state = await _backfillStateRepository.GetByName(DailyIndexStateName);
 
         if (state?.Floor == null)
@@ -407,7 +511,10 @@ public class FilingDiscoveryService : IFilingDiscoveryService
                 if (!syncedForms.Contains(entry.FormType))
                     continue;
 
-                if (TryResolveCompany(cikToCompany, entry.Cik, out EquityIssuer company))
+                if (
+                    TryResolveCompany(cikToCompany, entry.Cik, out EquityIssuer company)
+                    && Syncs(entry.FormType, company)
+                )
                     dirty[company.Id] = company;
             }
 
@@ -479,6 +586,11 @@ public class FilingDiscoveryService : IFilingDiscoveryService
         return forms;
     }
 
+    // The scraper skips a form the company is not followed for (SecForm.SyncsFor); flagging one would
+    // only re-dirty the company until the pending accession expires.
+    private static bool Syncs(string edgarForm, EquityIssuer company) =>
+        SecForms.ForEdgarForm(edgarForm)?.SyncsFor(company) != false;
+
     private static bool TryResolveCompany(
         Dictionary<long, EquityIssuer> cikToCompany,
         string cik,
@@ -503,6 +615,42 @@ public class FilingDiscoveryService : IFilingDiscoveryService
         }
     }
 
+    private void EndReleaseSweep(DateTime utcNow, int pages, DateTimeOffset? holdFloor, int fresh)
+    {
+        StampReleaseSweep(utcNow);
+        _logger.LogInformation(
+            "Latest-filings release sweep read {Pages} pages back to {HoldFloor:u} and found {Fresh} new entries",
+            pages,
+            holdFloor,
+            fresh
+        );
+    }
+
+    private static void StampReleaseSweep(DateTime utcNow) => _lastReleaseSweepAtUtc = utcNow;
+
+    // The latest 06:00 ET at or before the instant, in UTC.
+    private static DateTime LatestReleaseUtc(DateTime utcNow)
+    {
+        var eastern = TimeZoneInfo.ConvertTimeFromUtc(utcNow, EasternTimeZone);
+        var day = eastern.TimeOfDay >= ReleaseTime ? eastern.Date : eastern.Date.AddDays(-1);
+        return TimeZoneInfo.ConvertTimeToUtc(day + ReleaseTime, EasternTimeZone);
+    }
+
+    // EDGAR holds what it accepts from 17:30 ET on a weekday; it is closed at weekends.
+    private static bool IsHeldEvening(DateTimeOffset accepted)
+    {
+        var eastern = TimeZoneInfo.ConvertTime(accepted, EasternTimeZone);
+        return eastern.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday)
+            && eastern.TimeOfDay >= HoldCutoff;
+    }
+
+    // 17:30 ET on the Eastern day of the acceptance.
+    private static DateTimeOffset HoldFloorOf(DateTimeOffset accepted)
+    {
+        var day = TimeZoneInfo.ConvertTime(accepted, EasternTimeZone).Date;
+        return TimeZoneInfo.ConvertTimeToUtc(day + HoldCutoff, EasternTimeZone);
+    }
+
     private static TimeZoneInfo ResolveEasternTimeZone()
     {
         try
@@ -520,6 +668,7 @@ public class FilingDiscoveryService : IFilingDiscoveryService
     internal static void ResetCrossCycleStateForTests()
     {
         _lastFeedPollAtUtc = default;
+        _lastReleaseSweepAtUtc = default;
         SeenFeedEntries.Clear();
         PendingFeedAccessions.Clear();
     }

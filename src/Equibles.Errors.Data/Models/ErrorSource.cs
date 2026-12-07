@@ -16,7 +16,7 @@ public sealed class ErrorSource
     public static readonly ErrorSource DocumentProcessor = new("DocumentProcessor");
     public static readonly ErrorSource CongressScraper = new("CongressScraper");
     public static readonly ErrorSource FredScraper = new("FredScraper");
-    public static readonly ErrorSource YahooPriceScraper = new("YahooPriceScraper");
+    public static readonly ErrorSource EquiblesPriceSync = new("EquiblesPriceSync");
     public static readonly ErrorSource CftcScraper = new("CftcScraper");
     public static readonly ErrorSource CboeScraper = new("CboeScraper");
     public static readonly ErrorSource GovernmentContractsScraper = new(
@@ -62,7 +62,7 @@ public sealed class ErrorSource
             DocumentProcessor,
             CongressScraper,
             FredScraper,
-            YahooPriceScraper,
+            EquiblesPriceSync,
             CftcScraper,
             CboeScraper,
             GovernmentContractsScraper,

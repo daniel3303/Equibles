@@ -152,7 +152,6 @@
 ## Native daily-price readers and writers
 
 - Current price consumers read `EquityDailyStockPrice` by stable listing ID; issuer-level consumers explicitly select the presentation listing.
-- Yahoo resolves each registered source listing under the ownership lock, preserving resettlement, split-basis, complete-history, and concurrent-writer checks.
 - `EnableNativePriceWriters` mirrors registered legacy series into `ListedDailyStockPrice` for retiring readers; every field, ID, update, deletion, and rollback shares the original transaction.
 - Native-only foreign series remain isolated even when they share an issuer and ticker with a U.S. series.
 - The finite retirement cohort is every exact legacy price and every unattributed legacy price; `scripts/verify-native-equity-prices.sql` compares complete rows in both directions before retirement.
@@ -202,22 +201,19 @@
 - New cash dividends carry the exact native listing and an explicit major-unit currency; capture locks directory ownership and validates the current symbol, denomination, and lifecycle.
 - Historical issuer-only dividends retain every original field and marker. A source recapture creates a separate native observation; no issuer/ex-date match can claim the original row.
 - Same-date components require one currency and positive amounts throughout; a partial or conflicting group is refused as a whole.
-- The U.S. Yahoo boundary requires the returned exact symbol plus USD/exchange/timezone metadata. The U.S. reference adapter supplies explicitly USD amounts. Neither boundary guesses foreign dividend units.
+- The U.S. reference adapter supplies explicitly USD amounts and never guesses foreign dividend units.
 - Native reconciliation selects both action types by stable listing ID and advances a durable listing-ID cursor. Currency and identity are part of the selected dividend snapshot; primary designation never transfers the payment or its marker.
 - A renamed symbol invalidates an in-flight response; a later request follows the same listing ID under its current symbol. Historical capture and stamping revalidate the exact retirement cutoff.
 - Current dividend history and derived dividend inputs read only the requested/presentation listing's attributed USD payments. Preserve the original issuer-only rows as evidence; complete source replay and coverage/value comparison before deploying these readers.
 - `KeyCorporateActionCursorByListing` adds the native cursor without removing old fields; retire their physical columns with the final contract only after the retiring worker is gone.
 - Historical reconciliation targets carry native listing IDs and retain the retirement-evidence ID separately; exact lifecycle and cutoff checks guard the selected series before fetching and writing.
 
-- Yahoo price targets retain the pre-fetch native listing ID through quotation evidence, action capture, and price-write revalidation; a ticker reassignment during the request cannot attach the old response to its new owner.
 - Existing-payment currency conflicts fail without changing the original amount, source, or reconciliation markers.
 
 ## Verified Lisbon daily prices
 
 - Queue active verified PT listings on XLIS, ENXL or ALXL with explicit EUR major units and an ISIN.
-- Yahoo's published `.LS` suffix supplies only a candidate; exact returned symbol, EUR, LIS, EQUITY and Europe/Lisbon metadata gate prices and actions.
 - A competing active ticker claim in any of the three source MICs blocks capture, including unverified claims.
-- Retain immutable `yahoo-euronext-lisbon-chart-v1` metadata evidence (rows captured before the market catalog carry `yahoo-lisbon-chart-v1` and stay as written) and revalidate native identity, ISIN, MIC and units under the directory lock.
 - Incremental writes and full-history corporate-action reconciliation retain native listing IDs without requiring issuer presentation or legacy stock rows.
 - Returned settled dates establish observations; no U.S. holidays, inferred Lisbon sessions or synthetic gap bars apply.
 - Explicit worker filters use `MIC:TICKER` for catalog markets; unqualified filters remain U.S.-only.
@@ -250,6 +246,7 @@
 - The current snapshot record fences every subsequent product import, so superseded work cannot reactivate an old symbol.
 - A returning exact security/venue reuses its sole undated inactive listing; explicit retirement dates and ambiguous episodes never collapse.
 - Source snapshots, original listing IDs and attached prices survive disappearance and symbol reuse.
+- A venue's share capture and its exchange-traded product capture each withdraw only their own half's absentees and rewrite only that half's per-line listed flags, also when one source states both (pinned by `SourceDirectorySnapshotTests`).
 
 ## Price history during directory retirement
 

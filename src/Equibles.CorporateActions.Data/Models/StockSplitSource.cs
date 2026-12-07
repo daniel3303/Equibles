@@ -4,10 +4,15 @@ namespace Equibles.CorporateActions.Data.Models;
 
 public enum StockSplitSource
 {
-    // Persisted values also define capture precedence: Manual > SecFiling > External > Yahoo.
+    // Declaration order also defines capture precedence: Manual > SecFiling > External > EquiblesApi > ChartFeed.
     // A lower-priority refresh must never undo a corrected action definition.
-    [Display(Name = "Yahoo")]
-    Yahoo,
+    // Read from a price chart's event list.
+    [Display(Name = "Chart feed")]
+    ChartFeed,
+
+    // The install's Equibles account, the primary price feed of a self-hosted install that mirrors it.
+    [Display(Name = "Equibles API")]
+    EquiblesApi,
 
     // A non-primary external data integration configured by the hosting deployment.
     [Display(Name = "External")]

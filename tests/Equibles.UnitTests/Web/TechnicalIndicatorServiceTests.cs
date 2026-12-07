@@ -1,4 +1,4 @@
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Repositories;
 
 namespace Equibles.UnitTests.Web;
 
@@ -741,7 +741,7 @@ public class TechnicalIndicatorServiceTests
         signal[3].Should().BeNull();
         signal[4].Should().BeNull();
         signal[5].Should().Be(1.0833m);
-        signal[6].Should().Be(0.9166m);
+        signal[6].Should().Be(0.9167m);
         signal[7].Should().Be(1.0833m);
 
         // Histogram:
@@ -749,7 +749,7 @@ public class TechnicalIndicatorServiceTests
         //   [6]=0.75-0.9167=-0.1667
         //   [7]=1.25-1.0833=0.1667
         histogram[5].Should().Be(0.1667m);
-        histogram[6].Should().Be(-0.1666m);
+        histogram[6].Should().Be(-0.1667m);
         histogram[7].Should().Be(0.1667m);
     }
 

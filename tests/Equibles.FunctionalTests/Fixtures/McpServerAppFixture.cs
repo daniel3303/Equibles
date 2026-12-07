@@ -18,9 +18,9 @@ using Equibles.Mcp.Server;
 using Equibles.Media.Data;
 using Equibles.Messaging;
 using Equibles.ParadeDB.EntityFrameworkCore;
+using Equibles.Prices.Data;
 using Equibles.Sec.Data;
 using Equibles.Sec.FinancialFacts.Data;
-using Equibles.Yahoo.Data;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Hosting.Server;
@@ -204,7 +204,8 @@ public class McpServerAppFixture : IAsyncLifetime
             new CongressModuleConfiguration(),
             new FinraModuleConfiguration(),
             new FredModuleConfiguration(),
-            new YahooModuleConfiguration(),
+            new PricesModuleConfiguration(),
+            new Equibles.EquiblesApi.Data.EquiblesApiModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),

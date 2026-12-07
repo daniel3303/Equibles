@@ -76,7 +76,7 @@ public class CorporateActionPriceReconciliationManagerResponseStampTests : IAsyn
                         Currency = "USD",
                         ExDate = exDate,
                         AmountPerShare = 0.21219057m,
-                        Source = CashDividendSource.Yahoo,
+                        Source = CashDividendSource.ChartFeed,
                     },
                 ]
             );
@@ -95,7 +95,7 @@ public class CorporateActionPriceReconciliationManagerResponseStampTests : IAsyn
                             Currency = "USD",
                             ExDate = exDate,
                             AmountPerShare = 0.21219057m,
-                            Source = CashDividendSource.Yahoo,
+                            Source = CashDividendSource.ChartFeed,
                         },
                     ],
                     SettledBefore,
@@ -107,7 +107,7 @@ public class CorporateActionPriceReconciliationManagerResponseStampTests : IAsyn
 
         await using var verification = _fixture.CreateDbContext();
         var stored = await verification.Set<CashDividend>().SingleAsync();
-        stored.Source.Should().Be(CashDividendSource.Yahoo);
+        stored.Source.Should().Be(CashDividendSource.ChartFeed);
         stored.PriceAdjustmentAppliedAmountPerShare.Should().Be(0.21219057m);
         stored.PriceAdjustmentAppliedTime.Should().Be(appliedTime);
 
@@ -131,7 +131,7 @@ public class CorporateActionPriceReconciliationManagerResponseStampTests : IAsyn
 
         var afterReplay = await verification.Set<CashDividend>().SingleAsync();
         afterReplay.AmountPerShare.Should().Be(0.21219057m);
-        afterReplay.Source.Should().Be(CashDividendSource.Yahoo);
+        afterReplay.Source.Should().Be(CashDividendSource.ChartFeed);
         afterReplay.PriceAdjustmentAppliedAmountPerShare.Should().Be(0.21219057m);
         afterReplay.PriceAdjustmentAppliedTime.Should().Be(appliedTime);
     }

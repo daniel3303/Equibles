@@ -17,6 +17,9 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
 
     [Theory]
     [InlineData(0, "EightK", "2020-01-01", true)]
+    // A filing a combined copy's withdrawal sent back rejoins whatever its form or date.
+    [InlineData(XbrlFactExtractionService.CoverRestatementVersion, "EightK", "2020-01-01", true)]
+    [InlineData(XbrlFactExtractionService.CoverRestatementVersion, "TenQ", "2020-01-01", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2026-07-29", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenKa", "2026-02-24", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2025-10-29", false)]
@@ -24,8 +27,10 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "EightK", "2026-07-29", false)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "SixK", "2026-07-29", false)]
     // A recent quarterly read by the previous version rejoins, so its cover statement is recorded.
-    [InlineData(XbrlFactExtractionService.CurrentVersion - 1, "TenQ", "2026-07-29", true)]
-    [InlineData(XbrlFactExtractionService.CurrentVersion - 1, "EightK", "2026-07-29", false)]
+    [InlineData(XbrlFactExtractionService.PeriodicReplayVersion - 1, "TenQ", "2026-07-29", true)]
+    [InlineData(XbrlFactExtractionService.PeriodicReplayVersion - 1, "EightK", "2026-07-29", false)]
+    // A later targeted bump leaves the periodic set read at its replay version alone.
+    [InlineData(XbrlFactExtractionService.PeriodicReplayVersion, "TenQ", "2026-07-29", false)]
     [InlineData(XbrlFactExtractionService.CurrentVersion, "TenQ", "2026-07-29", false)]
     public void SelectDueDocuments_PicksOnlyTheTargetedReplay(
         int version,
@@ -71,9 +76,9 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     // Every standalone instance parsed to zero facts before the current version, whatever its form
     // or age; an inline filing of the same form and date was read correctly and stays put.
     [Theory]
-    [InlineData(XbrlType.StandaloneXbrl, XbrlFactExtractionService.CurrentVersion - 1, true)]
-    [InlineData(XbrlType.StandaloneXbrl, XbrlFactExtractionService.CurrentVersion, false)]
-    [InlineData(XbrlType.InlineIxbrl, XbrlFactExtractionService.CurrentVersion - 1, false)]
+    [InlineData(XbrlType.StandaloneXbrl, XbrlFactExtractionService.PeriodicReplayVersion - 1, true)]
+    [InlineData(XbrlType.StandaloneXbrl, XbrlFactExtractionService.PeriodicReplayVersion, false)]
+    [InlineData(XbrlType.InlineIxbrl, XbrlFactExtractionService.PeriodicReplayVersion - 1, false)]
     public void SelectDueDocuments_StandaloneInstanceBelowTheCurrentVersion_IsReplayed(
         XbrlType type,
         int version,
@@ -93,6 +98,72 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
 
         XbrlFactsExtractionWorker
             .SelectDueDocuments(new[] { document }.AsQueryable(), checkpoints.AsQueryable())
+            .Should()
+            .HaveCount(due ? 1 : 0);
+    }
+
+    // An xBRL-JSON report read before the filer's own concepts were kept is read again, whatever its form or age;
+    // an inline report of the same version kept them already and stays put.
+    [Theory]
+    [InlineData(XbrlType.JsonXbrl, XbrlFactExtractionService.JsonReplayVersion - 1, true)]
+    [InlineData(XbrlType.JsonXbrl, XbrlFactExtractionService.JsonReplayVersion, false)]
+    [InlineData(XbrlType.InlineIxbrl, XbrlFactExtractionService.JsonReplayVersion - 1, false)]
+    public void SelectDueDocuments_JsonReportBelowTheReplayVersion_IsReplayed(
+        XbrlType type,
+        int version,
+        bool due
+    )
+    {
+        var document = Filing(version, "EsefAnnualReport", "2025-04-15");
+        document.XbrlType = type;
+        var checkpoints = new[]
+        {
+            new FinancialFactsSyncStatus
+            {
+                EquityIssuerId = IssuerId,
+                LastFiledDateSeen = new DateOnly(2025, 11, 15),
+            },
+        };
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(new[] { document }.AsQueryable(), checkpoints.AsQueryable())
+            .Should()
+            .HaveCount(due ? 1 : 0);
+    }
+
+    // A combined filing stored under each co-registrant re-reads its cover rows' attribution,
+    // whatever its form or age; a filing only one issuer stores stays put.
+    [Theory]
+    [InlineData(XbrlFactExtractionService.CoRegistrantReplayVersion - 1, true, true)]
+    [InlineData(XbrlFactExtractionService.CoRegistrantReplayVersion - 1, false, false)]
+    [InlineData(XbrlFactExtractionService.CoRegistrantReplayVersion, true, false)]
+    public void SelectDueDocuments_CoRegistrantCopy_IsReplayed(
+        int version,
+        bool storedByAnotherIssuer,
+        bool due
+    )
+    {
+        var copy = Filing(version, "EightK", "2019-03-01");
+        copy.AccessionNumber = "0001193125-19-000001";
+        var documents = new List<Document> { copy };
+        if (storedByAnotherIssuer)
+        {
+            var filerCopy = Filing(
+                XbrlFactExtractionService.CurrentVersion,
+                "EightK",
+                "2019-03-01"
+            );
+            filerCopy.EquityIssuerId = Guid.NewGuid();
+            filerCopy.AccessionNumber = copy.AccessionNumber;
+            documents.Add(filerCopy);
+        }
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                documents.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+            )
+            .Where(document => document.EquityIssuerId == IssuerId)
             .Should()
             .HaveCount(due ? 1 : 0);
     }

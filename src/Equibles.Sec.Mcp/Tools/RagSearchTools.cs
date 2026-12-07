@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
@@ -170,6 +171,12 @@ public class RagSearchTools
                     );
                 }
 
+                if (outcome.Chunks.Count == 0)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, ticker);
+                    AnswerOutcome.MarkQuery(query);
+                }
+
                 var context = await _ragManager.BuildContext(
                     outcome.Chunks,
                     includeDocumentIds: true,
@@ -224,7 +231,8 @@ public class RagSearchTools
                         documentId,
                         query,
                         maxResults,
-                        _excerptLinkBuilder
+                        _excerptLinkBuilder,
+                        maxExcerptChars
                     );
                 if (mode != "semantic")
                     return $"Unknown searchMode \"{searchMode}\" — pass 'semantic' (default) or 'exact'.";
@@ -247,7 +255,13 @@ public class RagSearchTools
                     // about the topic" — tell the caller the ID itself is wrong.
                     var document = await _documentRepository.Get(documentId);
                     if (document == null)
+                    {
+                        AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
                         return $"Document {documentId} not found — obtain a valid document ID from ListFilings.";
+                    }
+
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
+                    AnswerOutcome.MarkQuery(query);
 
                     return $"No matching excerpts found in this document ({document.DocumentType} filed {McpFormat.Invariant(document.ReportingDate, "yyyy-MM-dd")}). Try searchMode 'exact' for literal-term matches.";
                 }
@@ -269,7 +283,7 @@ public class RagSearchTools
 
     [McpServerTool(Name = "ListFilings", Title = "List Filings", ReadOnly = true)]
     [Description(
-        "List stored SEC filings and earnings-call transcripts newest first. Omit ticker for a market-wide feed or provide one ticker for a company-specific list. Returns company identity, document IDs, types, filing and reporting dates, SEC item numbers, line counts, EDGAR accession numbers and acceptance times (UTC; blank for filings stored before October 2026), and page totals. Supports date, document-type, and exact SEC item-number filters. Hidden document types remain excluded unless explicitly requested. When the deployment summarizes documents, each row adds a one- or two-sentence summary of what the document says, and when it has a public document viewer, each row adds the filing's page URL to share with the user. Pass a returned ID to SearchDocument or ReadDocumentLines."
+        "List stored SEC filings and earnings-call transcripts newest first. Omit ticker for a market-wide feed or provide one ticker for a company-specific list. Returns company identity, document IDs, types, filing and reporting dates, SEC item numbers, line counts, EDGAR accession numbers and acceptance times (UTC; blank for filings stored before October 2026), and page totals. Supports date, document-type, and exact SEC item-number filters. Hidden document types remain excluded unless explicitly requested. When the deployment summarizes documents, each row adds a short summary of what the document says, and when it has a public document viewer, each row adds the filing's page URL to share with the user. Pass a returned ID to SearchDocument or ReadDocumentLines."
     )]
     public Task<string> ListFilings(
         [Description(
@@ -357,9 +371,12 @@ public class RagSearchTools
                         || parsedType != null
                         || normalizedItemNumber != null;
                     if (!hasFilters)
+                    {
+                        AnswerOutcome.Mark(AnswerOutcome.NoData, filer);
                         return stock == null
                             ? "No filings are stored."
                             : $"No documents found for ticker {filer}";
+                    }
 
                     var scope = stock == null ? "the market-wide corpus" : filer;
                     var unfiltered = await _secDocumentService.CountDocuments(filer);
@@ -504,13 +521,12 @@ public class RagSearchTools
         if (stock != null)
             return (stock, stock.Presentation.Listing.Ticker, null);
 
-        var notFound = McpToolExecutor.StockNotFound(ticker);
         var (suffixStock, suffixVenue, _) = await _commonStockRepository.ResolveSuffixAfterUsMiss(
             ticker,
-            notFound
+            McpToolExecutor.StockNotFoundText(ticker)
         );
         return suffixVenue == null
-            ? (null, null, notFound)
+            ? (null, null, McpToolExecutor.StockNotFound(ticker))
             : (suffixStock, EquityListingSymbol.Display(suffixVenue), null);
     }
 

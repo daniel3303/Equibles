@@ -28,7 +28,12 @@ public class DocumentNormalizationBackfillService
     private readonly ISecDocumentHtmlToMarkdownConverter _converter;
     private readonly IFileManager _fileManager;
     private readonly IDocumentPersistenceService _persistenceService;
+    private readonly EsefVisualReportText _visualReports;
     private readonly ILogger<DocumentNormalizationBackfillService> _logger;
+
+    // A JSON report pending here has no text, so building it downloads its visual report, which runs to
+    // 160 MB from a public host over the server's one wireless link; a few a batch keeps that link usable.
+    internal const int MaxVisualReportsPerBatch = 4;
 
     public DocumentNormalizationBackfillService(
         DocumentRepository documentRepository,
@@ -37,6 +42,7 @@ public class DocumentNormalizationBackfillService
         ISecDocumentHtmlToMarkdownConverter converter,
         IFileManager fileManager,
         IDocumentPersistenceService persistenceService,
+        EsefVisualReportText visualReports,
         ILogger<DocumentNormalizationBackfillService> logger
     )
     {
@@ -46,13 +52,44 @@ public class DocumentNormalizationBackfillService
         _converter = converter;
         _fileManager = fileManager;
         _persistenceService = persistenceService;
+        _visualReports = visualReports;
         _logger = logger;
     }
 
+    /// <summary>
+    /// Rebuilds exactly these documents, in the order given, and nothing from the staged queue. A caller that already
+    /// holds its documents names them here, which costs no lookup. A document that is not pending is left alone.
+    /// </summary>
+    public async Task<DocumentNormalizationBackfillResult> Backfill(
+        IReadOnlyCollection<Guid> documentIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var result = new DocumentNormalizationBackfillResult();
+        var requested = documentIds?.Distinct().ToList() ?? [];
+        if (requested.Count == 0)
+            return result;
+
+        var pending = await _documentRepository
+            .GetPendingNormalizedContent()
+            .Where(d => requested.Contains(d.Id))
+            .Select(d => d.Id)
+            .ToListAsync(cancellationToken);
+        await Rebuild(requested.Where(pending.Contains), result, cancellationToken);
+        return result;
+    }
+
+    /// <summary>
+    /// Rebuilds the priority filings that are pending, then the staged queue up to the batch size. A priority is found
+    /// by its accession, on that column's index. A filing stored without its accession can only be matched on the end
+    /// of its address, which reads the whole table for each accession: <paramref name="matchPriorityAddresses"/> turns
+    /// that second match off for a caller that knows it finds nothing (see <see cref="PriorityAddressMatchRest"/>).
+    /// </summary>
     public async Task<DocumentNormalizationBackfillResult> Backfill(
         int batchSize,
         bool includeAllDocumentTypes = false,
         IReadOnlyCollection<string> priorityAccessions = null,
+        bool matchPriorityAddresses = true,
         CancellationToken cancellationToken = default
     )
     {
@@ -71,42 +108,96 @@ public class DocumentNormalizationBackfillService
         var priorityIds = new List<Guid>();
         foreach (var accession in priorities.Take(batchSize))
         {
-            var sourceSuffix = $"/{accession}.txt";
-            var priorityId = await pending
-                .Where(d =>
-                    !priorityIds.Contains(d.Id)
-                    && (
-                        d.AccessionNumber == accession
-                        || (
-                            (d.AccessionNumber == null || d.AccessionNumber == "")
-                            && d.SourceUrl != null
-                            && d.SourceUrl.EndsWith(sourceSuffix)
-                        )
-                    )
-                )
-                .Select(d => (Guid?)d.Id)
-                .FirstOrDefaultAsync(cancellationToken);
+            // Two statements, not one with both arms: joined by OR, the address arm kept the accession's index out of
+            // the plan, so a priority that was already current cost a read of the whole table on every call.
+            var priorityId =
+                await PriorityByAccession(pending, accession, priorityIds)
+                    .FirstOrDefaultAsync(cancellationToken)
+                ?? (
+                    matchPriorityAddresses
+                        ? await PriorityByAddress(pending, accession, priorityIds)
+                            .FirstOrDefaultAsync(cancellationToken)
+                        : null
+                );
             if (priorityId.HasValue)
             {
                 priorityIds.Add(priorityId.Value);
             }
         }
+        result.PrioritiesSelected = priorityIds.Count;
 
         var remaining = batchSize - priorityIds.Count;
         var stagedIds = new List<Guid>();
         if (remaining > 0)
         {
-            stagedIds = await _documentRepository
+            var ordered = _documentRepository
                 .GetOrderedPendingNormalizedContent(includeAllDocumentTypes)
-                .Where(d => !priorityIds.Contains(d.Id))
-                .Take(remaining)
+                .Where(d => !priorityIds.Contains(d.Id));
+            stagedIds = await ordered
+                .Where(d =>
+                    d.XbrlType == XbrlType.JsonXbrl
+                    && (
+                        d.DocumentType == DocumentType.EsefAnnualReport
+                        || d.DocumentType == DocumentType.EsefReport
+                    )
+                )
+                .Take(Math.Min(remaining, MaxVisualReportsPerBatch))
                 .Select(d => d.Id)
                 .ToListAsync(cancellationToken);
+            stagedIds.AddRange(
+                await ordered
+                    .Where(d =>
+                        d.XbrlType != XbrlType.JsonXbrl
+                        || (
+                            d.DocumentType != DocumentType.EsefAnnualReport
+                            && d.DocumentType != DocumentType.EsefReport
+                        )
+                    )
+                    .Take(remaining - stagedIds.Count)
+                    .Select(d => d.Id)
+                    .ToListAsync(cancellationToken)
+            );
         }
 
-        var batchIds = priorityIds.Concat(stagedIds);
+        await Rebuild(priorityIds.Concat(stagedIds), result, cancellationToken);
+        return result;
+    }
 
-        foreach (var documentId in batchIds)
+    internal static IQueryable<Guid?> PriorityByAccession(
+        IQueryable<Document> pending,
+        string accession,
+        IReadOnlyCollection<Guid> taken
+    ) =>
+        pending
+            .Where(d => !taken.Contains(d.Id) && d.AccessionNumber == accession)
+            .Select(d => (Guid?)d.Id);
+
+    // A filing stored before accessions were kept names its accession only at the end of its address; rebuilding it
+    // writes the accession, so the next call finds the filing's other copies the same way until none is left.
+    internal static IQueryable<Guid?> PriorityByAddress(
+        IQueryable<Document> pending,
+        string accession,
+        IReadOnlyCollection<Guid> taken
+    )
+    {
+        var sourceSuffix = $"/{accession}.txt";
+        return pending
+            .Where(d =>
+                !taken.Contains(d.Id)
+                && (d.AccessionNumber == null || d.AccessionNumber == "")
+                && d.SourceUrl != null
+                && d.SourceUrl.EndsWith(sourceSuffix)
+            )
+            .Select(d => (Guid?)d.Id);
+    }
+
+    private async Task Rebuild(
+        IEnumerable<Guid> documentIds,
+        DocumentNormalizationBackfillResult result,
+        CancellationToken cancellationToken
+    )
+    {
+        foreach (var documentId in documentIds)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
@@ -216,8 +307,6 @@ public class DocumentNormalizationBackfillService
                 await RevertAndPersistAttempt(document, cancellationToken);
             }
         }
-
-        return result;
     }
 
     // Size refusals and JSON without eligible note text are terminal empty retrieval outcomes.
@@ -230,7 +319,7 @@ public class DocumentNormalizationBackfillService
         {
             var source = await _secEdgarClient.GetDocumentContent(
                 document.AccessionNumber,
-                document.Issuer.Cik,
+                EdgarSubmissionAddress.Cik(document),
                 cancellationToken
             );
             // The submission's own header is the acceptance authority, so a filing stored before
@@ -257,17 +346,31 @@ public class DocumentNormalizationBackfillService
             && captured.AsFiledHtmlContentId != null
         )
         {
-            var envelope = await EsefRetainedOriginal.ReadEnvelope(
-                captured,
-                _fileManager,
-                cancellationToken
-            );
-            var originalHtml = Encoding.UTF8.GetString(envelope);
-            var originalContent = EsefReportContent.Build(originalHtml, _normalizer, _converter);
-            return (
-                originalContent,
-                originalContent.Length == 0 && EsefReportContent.ExceedsRetrievalLimit(originalHtml)
-            );
+            byte[] envelope = null;
+            try
+            {
+                envelope = await EsefRetainedOriginal.ReadEnvelope(
+                    captured,
+                    _fileManager,
+                    cancellationToken
+                );
+            }
+            catch (InvalidDataException exception)
+                when (EsefReportEnvelope.IsPastEnvelopeLimit(exception))
+            {
+                // An original whose envelope is past the limit cannot be proven again, so the
+                // envelope proven and stored at import is read instead, below.
+            }
+            if (envelope != null)
+            {
+                var originalContent = EsefReportContent.Build(
+                    Encoding.UTF8.GetString(envelope),
+                    _normalizer,
+                    _converter,
+                    out var originalPastLimit
+                );
+                return (originalContent, originalContent.Length == 0 && originalPastLimit);
+            }
         }
 
         const int maxEnvelopeBytes = EsefReportEnvelope.MaximumEnvelopeBytes;
@@ -302,10 +405,20 @@ public class DocumentNormalizationBackfillService
                 _normalizer,
                 _converter
             );
-            return (notes, notes.Length == 0);
+            if (notes.Length > 0)
+                return (notes, false);
+            return (
+                await _visualReports.FromJsonAddress(
+                    document.Issuer.LegalEntityIdentifier,
+                    document.ReportingForDate,
+                    document.SourceUrl,
+                    cancellationToken
+                ),
+                true
+            );
         }
-        var content = EsefReportContent.Build(html, _normalizer, _converter);
-        return (content, content.Length == 0 && EsefReportContent.ExceedsRetrievalLimit(html));
+        var content = EsefReportContent.Build(html, _normalizer, _converter, out var pastLimit);
+        return (content, content.Length == 0 && pastLimit);
     }
 
     private async Task<bool> ContentMatches(Document document, byte[] normalizedContent)

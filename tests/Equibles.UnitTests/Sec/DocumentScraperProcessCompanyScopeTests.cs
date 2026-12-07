@@ -10,6 +10,7 @@ using Equibles.Errors.Data;
 using Equibles.Errors.Data.Models;
 using Equibles.Errors.Repositories;
 using Equibles.Integrations.Sec.Contracts;
+using Equibles.Integrations.Sec.Models;
 using Equibles.Media.Data;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService;
@@ -21,6 +22,7 @@ using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -64,7 +66,8 @@ public class DocumentScraperProcessCompanyScopeTests
     private DocumentScraper BuildScraper(
         EquiblesFinancialDbContext dbContext,
         DocumentScraperOptions options,
-        EquityIssuerRepository companyRepository = null
+        EquityIssuerRepository companyRepository = null,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         var services = new ServiceCollection();
@@ -96,7 +99,8 @@ public class DocumentScraperProcessCompanyScopeTests
             Options.Create(options),
             Options.Create(new WorkerOptions()),
             Substitute.For<ILogger<DocumentScraper>>(),
-            new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>())
+            new ErrorReporter(scopeFactory, Substitute.For<ILogger<ErrorReporter>>()),
+            hostLifetime
         );
     }
 
@@ -123,6 +127,50 @@ public class DocumentScraperProcessCompanyScopeTests
             BindingFlags.NonPublic | BindingFlags.Instance
         );
         return await (Task<bool>)m.Invoke(scraper, [company, result]);
+    }
+
+    // An IPO registrant with no listing yet is read for its registration statements only, so no
+    // periodic, current or ownership filing reaches a company without a listing.
+    [Fact]
+    public async Task ProcessCompanyDocumentsWithScope_FilerWithNoListing_ReadsOnlyRegistrationForms()
+    {
+        using var db = NewDbContext();
+        var registrant = new EquityIssuer { Name = "Anthropic, PBC", Cik = "2130357" };
+        db.Set<EquityIssuer>().Add(registrant);
+        db.SaveChanges();
+        _secEdgarClient
+            .GetCompanyFilings(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>()
+            )
+            .Returns(new List<FilingData>());
+        var scraper = BuildScraper(
+            db,
+            new DocumentScraperOptions
+            {
+                UseEventDrivenDiscovery = false,
+                DocumentTypesToSync =
+                [
+                    DocumentType.TenK,
+                    DocumentType.EightK,
+                    DocumentType.FormFour,
+                    DocumentType.SOne,
+                    DocumentType.SOneA,
+                    DocumentType.FinalProspectus,
+                ],
+            }
+        );
+
+        await InvokeProcess(scraper, registrant, new ScrapingResult());
+
+        var readForms = _secEdgarClient
+            .ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ISecEdgarClient.GetCompanyFilings))
+            .Select(call => (string)call.GetArguments()[1])
+            .ToList();
+        readForms.Should().BeEquivalentTo(["S-1", "S-1/A", "424B4"]);
     }
 
     [Fact]
@@ -230,5 +278,42 @@ public class DocumentScraperProcessCompanyScopeTests
         var error = db.Set<Error>().Should().ContainSingle().Subject;
         error.Context.Should().Be("DocumentScraper.ProcessCompany");
         error.RequestSummary.Should().Contain("ticker: AAPL").And.Contain(company.Id.ToString());
+    }
+
+    // A deploy stops the host mid-scrape: the company is neither stamped as synced nor
+    // reported as failing, so it is read again after the restart.
+    [Fact]
+    public async Task ProcessCompanyDocumentsWithScope_HostStopsDuringFilingsRead_StopsWithoutProcessingOrError()
+    {
+        using var db = NewDbContext();
+        EquityIssuer company = SeedCompany(db);
+        using var stopping = new CancellationTokenSource();
+        stopping.Cancel();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(stopping.Token);
+        _secEdgarClient
+            .GetCompanyFilings(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<DateOnly?>(),
+                Arg.Any<DateOnly?>()
+            )
+            .Returns(Task.FromCanceled<List<FilingData>>(stopping.Token));
+        var scraper = BuildScraper(
+            db,
+            new DocumentScraperOptions
+            {
+                UseEventDrivenDiscovery = false,
+                DocumentTypesToSync = [DocumentType.TenK],
+            },
+            hostLifetime: lifetime
+        );
+        var result = new ScrapingResult();
+
+        var act = async () => await InvokeProcess(scraper, company, result);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        result.Errors.Should().Be(0);
+        db.Set<Error>().Should().BeEmpty();
     }
 }

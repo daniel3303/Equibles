@@ -9,44 +9,48 @@ namespace Equibles.UnitTests.Holdings;
 // Pins the stock shell's recent-filing access path. Without a stock+filing-date
 // covering index, Postgres scans every historical holding for the stock through
 // the ReportDate index, heap-filters the 30-day window, and times out under 13F
-// ingest pressure (#6049).
+// ingest pressure (#6049). The badge also filters on the filing type and the listed
+// ticker, so the index it reads carries both. Indexes on this key are matched by name,
+// never by their columns, now that two share them.
 public class HoldingsModuleStockFilingActivityCoveringIndexTests
 {
     private const string IndexIncludeAnnotation = "Npgsql:IndexInclude";
     private const string IndexConcurrentAnnotation = "Npgsql:CreatedConcurrently";
 
     [Fact]
-    public void StockFilingDateIndex_CoversBothDistinctCountKeys()
+    public void FilingActivityIndex_CoversTheBadgesCountKeysAndFilters()
     {
         using var db = NewDb();
 
         var entity = db.Model.FindEntityType(typeof(InstitutionalHolding));
         entity.Should().NotBeNull();
 
-        var stockFilingDateIndex = entity
+        var filingActivityIndex = entity
             .GetIndexes()
-            .Single(i =>
-                i.Properties.Select(p => p.Name)
-                    .SequenceEqual(
-                        new[]
-                        {
-                            nameof(InstitutionalHolding.EquityIssuerId),
-                            nameof(InstitutionalHolding.FilingDate),
-                        }
-                    )
+            .Single(i => i.GetDatabaseName() == HoldingsModuleConfiguration.FilingActivityIndex);
+
+        filingActivityIndex
+            .Properties.Select(p => p.Name)
+            .Should()
+            .Equal(
+                nameof(InstitutionalHolding.EquityIssuerId),
+                nameof(InstitutionalHolding.FilingDate)
             );
+        filingActivityIndex.GetFilter().Should().BeNull("both listing shapes read the same window");
 
         var includedColumns =
-            stockFilingDateIndex.FindAnnotation(IndexIncludeAnnotation)?.Value
+            filingActivityIndex.FindAnnotation(IndexIncludeAnnotation)?.Value
             as IReadOnlyList<string>;
 
         includedColumns
             .Should()
             .NotBeNull("the recent-filing aggregate must avoid heap reads under ingest pressure")
             .And.Contain(nameof(InstitutionalHolding.AccessionNumber))
-            .And.Contain(nameof(InstitutionalHolding.InstitutionalHolderId));
+            .And.Contain(nameof(InstitutionalHolding.InstitutionalHolderId))
+            .And.Contain(nameof(InstitutionalHolding.FilingType))
+            .And.Contain(nameof(InstitutionalHolding.ListedTicker));
 
-        stockFilingDateIndex
+        filingActivityIndex
             .FindAnnotation(IndexConcurrentAnnotation)
             ?.Value.Should()
             .Be(true, "a multi-million-row holdings index must not block live ingest writes");

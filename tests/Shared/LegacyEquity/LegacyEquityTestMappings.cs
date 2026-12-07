@@ -1,6 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.TestSupport;

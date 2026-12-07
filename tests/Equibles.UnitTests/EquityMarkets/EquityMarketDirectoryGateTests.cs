@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.EquityMarkets.BusinessLogic.Directory;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
+using Equibles.Integrations.Gleif.Models;
 
 namespace Equibles.UnitTests.EquityMarkets;
 
@@ -265,6 +266,152 @@ public class EquityMarketDirectoryGateTests
     [InlineData(null, null)]
     public void ProductKind_ComesFromTheCfiAlone(string cfi, EquitySecurityKind? kind) =>
         EquityMarketDirectoryGate.ProductKind(cfi).Should().Be(kind);
+
+    [Theory]
+    [InlineData("EDSXDR", EquitySecurityKind.DepositaryReceipt)]
+    [InlineData("EMXXXR", null)]
+    [InlineData("ECVUFB", null)]
+    [InlineData("ESVUFR", null)]
+    [InlineData(null, null)]
+    public void ShareKind_NamesOnlyADepositaryReceipt(string cfi, EquitySecurityKind? kind) =>
+        EquityMarketDirectoryGate.ShareKind(cfi).Should().Be(kind);
+
+    // The Oslo receipts of three companies registered abroad, as ESMA's register and GLEIF stated them on 2026-12-02:
+    // GLEIF maps each ISIN to the registrar that keeps the receipts, the register names each company.
+    private const string Registrar = "6367005P4D1VRKCB0O07";
+    private const string OmcTankers = "213800UN25ILPRUQVA75";
+    private const string OmcTankersReceipt = "NO0013759159";
+
+    private static readonly string[] RegistrarIsins =
+    [
+        "NO0012785098",
+        "NO0013597419",
+        "NO0013036814",
+        "NO0013758250",
+        "NO0012843079",
+        "NO0012748609",
+        "NO0013759159",
+        "NO0013326033",
+        "NO0012751991",
+    ];
+
+    private static FirdsInstrumentRecord Receipt(
+        string isin,
+        string venue,
+        string lei,
+        string cfi = "EDSXDR"
+    ) =>
+        new()
+        {
+            Authority = "ESMA",
+            Isin = isin,
+            Mic = venue,
+            RelevantTradingVenue = venue,
+            Cfi = cfi,
+            Lei = lei,
+        };
+
+    private static List<FirdsInstrumentRecord> RegistrarLines() =>
+        [
+            Receipt("NO0013036814", "MERK", "2138002THGIF5AGMVR57"),
+            Receipt("NO0013597419", "XOSL", "5493005YJTU769NW5I10"),
+            Receipt(OmcTankersReceipt, "MERK", OmcTankers),
+        ];
+
+    private static GleifIssuerIdentity RegisteredTo(string lei = Registrar) =>
+        new()
+        {
+            RequestedIsin = OmcTankersReceipt,
+            LegalEntityIdentifier = lei,
+            RelatedIsins = [.. RegistrarIsins],
+            RelatedIsinCount = RegistrarIsins.Length,
+        };
+
+    [Fact]
+    public void AReceiptGleifRegistersToItsRegistrar_IsKeptByARegistrar() =>
+        EquityMarketDirectoryGate
+            .IsReceiptKeptByARegistrar(
+                Receipt(OmcTankersReceipt, "MERK", OmcTankers),
+                RegisteredTo(),
+                RegistrarLines(),
+                [OmcTankersReceipt]
+            )
+            .Should()
+            .BeTrue();
+
+    // Each case moves one fact of the real set, and each leaves the two sources in plain disagreement.
+    [Theory]
+    [InlineData("the register names its issuer for another receipt, as it would a depositary")]
+    [InlineData("the register names GLEIF's entity for one of its ISINs")]
+    [InlineData("the register holds the entity's ISINs under one issuer only")]
+    [InlineData("one of the entity's ISINs is a share")]
+    [InlineData("GLEIF's list of the entity's ISINs is not the whole set")]
+    [InlineData("the line is a share")]
+    [InlineData("the relevant venue's own row names another issuer")]
+    [InlineData("the register holds a line outside GLEIF's list")]
+    [InlineData("GLEIF names the same issuer")]
+    [InlineData("the register holds one of the entity's ISINs twice")]
+    [InlineData("a row of the entity's ISINs is off its relevant venue")]
+    [InlineData("a row of the entity's ISINs names no issuer")]
+    [InlineData("another register holds one of the rows")]
+    [InlineData("no register names a receipt of the issuer")]
+    public void AReceiptWhoseSourcesDisagreeAnyOtherWay_IsNotKeptByARegistrar(string change)
+    {
+        var line = Receipt(OmcTankersReceipt, "MERK", OmcTankers);
+        var registered = RegisteredTo();
+        var lines = RegistrarLines();
+        var issuerReceipts = new List<string> { OmcTankersReceipt };
+        switch (change)
+        {
+            case "the register names its issuer for another receipt, as it would a depositary":
+                issuerReceipts.Add("SE0011115963");
+                break;
+            case "the register names GLEIF's entity for one of its ISINs":
+                lines[0].Lei = Registrar;
+                break;
+            case "the register holds the entity's ISINs under one issuer only":
+                lines.RemoveRange(0, 2);
+                break;
+            case "one of the entity's ISINs is a share":
+                lines[0].Cfi = "ESVUFR";
+                break;
+            case "GLEIF's list of the entity's ISINs is not the whole set":
+                registered.RelatedIsinCount = 2_400;
+                break;
+            case "the line is a share":
+                line.Cfi = "ESVUFR";
+                break;
+            case "the relevant venue's own row names another issuer":
+                lines[2].Lei = "2138002THGIF5AGMVR57";
+                break;
+            case "the register holds a line outside GLEIF's list":
+                lines.Add(Receipt("SE0011115963", "MNSE", "21380063ZX54EUEMBR73"));
+                break;
+            case "GLEIF names the same issuer":
+                registered = RegisteredTo(OmcTankers);
+                break;
+            case "the register holds one of the entity's ISINs twice":
+                lines.Add(Receipt("NO0013036814", "MERK", "5493005YJTU769NW5I10"));
+                break;
+            case "a row of the entity's ISINs is off its relevant venue":
+                lines[0].Mic = "XOSL";
+                break;
+            case "a row of the entity's ISINs names no issuer":
+                lines[0].Lei = null;
+                break;
+            case "another register holds one of the rows":
+                lines[0].Authority = "FCA";
+                break;
+            case "no register names a receipt of the issuer":
+                issuerReceipts.Clear();
+                break;
+        }
+
+        EquityMarketDirectoryGate
+            .IsReceiptKeptByARegistrar(line, registered, lines, issuerReceipts)
+            .Should()
+            .BeFalse();
+    }
 
     private static FirdsInstrumentRecord Line(
         string mic,

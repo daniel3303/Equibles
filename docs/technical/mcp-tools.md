@@ -98,7 +98,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 `FinancialFactsTools`:
 
 - `GetFinancialFact` — time series for one XBRL concept (e.g. `us-gaap:Revenues`) on one ticker, with the exact period start/end and a coverage warning when the alias materially trails the company's other structured facts.
-- `CompareFinancialFact` — same concept compared across multiple tickers.
+- `CompareFinancialFact` — same concept compared across multiple tickers, by fiscal year or (`basis` `calendar`) lined up by calendar year.
 
 `FinancialStatementTools`:
 
@@ -121,12 +121,12 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `FredTools`:
 
-- `GetEconomicIndicator` — observations for a FRED series (e.g. `DGS10`, `UNRATE`), with units, frequency, and seasonal-adjustment metadata.
+- `GetEconomicIndicator` — observations for a FRED series (e.g. `DGS10`, `UNRATE`), with units, frequency, and seasonal-adjustment metadata; `transform` `yoy` adds each observation's change from a year earlier.
 - `GetLatestEconomicIndicators` — latest snapshot across the curated macro indicators.
 - `SearchEconomicIndicators` — punctuation-independent all-token search across tracked series IDs, titles, and categories with a sparse any-token fallback, plus standard aliases such as fed funds rate, jobless claims, payrolls, yield curve, and core CPI. Each result includes seasonal adjustment, latest observation date, and exact UTC series-sync time; an empty result says only that the curated tracked set has no match.
 - `GetEconomicCalendar` — scheduled and recent US and Canadian macro release dates (CPI, Employment Situation, GDP, …), narrowed by `country` and the FRED series each updates; defaults to the next 30 days.
 
-### `mcp.AddStockPrices()` — Yahoo OHLCV + technical indicators
+### `mcp.AddStockPrices()` — daily OHLCV + technical indicators
 
 `StockPriceTools`:
 
@@ -136,11 +136,9 @@ never substitutes `BRK-B`; dot share-class spelling such as `BRK.A` resolves to 
 
 - `GetStockPrices` — daily OHLCV + `AdjustedClose` for a ticker over a date range.
 - `GetLatestClosingPrices` — latest close for one or more tickers.
-- `GetDividendHistory` — declared cash-dividend history by ex-date for an exact stock or ETF listing; share classes and fund series of one filer never share payments.
-- `GetStochasticOscillator` — Stochastic Oscillator (%K and %D) for a ticker over a date range.
-- `GetAverageTrueRange` — Wilder's Average True Range (ATR) volatility measure for a ticker over a date range.
-- `GetOnBalanceVolume` — On-Balance Volume (OBV) cumulative-flow indicator for a ticker over a date range.
-- `GetBollingerBands` — Bollinger Bands for a ticker over a date range: a middle SMA of close with upper and lower bands set a number of standard deviations above and below it; bands widen as volatility rises.
+- `GetDividendHistory` — declared cash-dividend history by ex-date for an exact stock or ETF listing; share classes and fund series of one filer never share payments. Where the source classifies its payments, each row names its kinds and the part that returns capital. A payment converted from the currency it was declared in shows the declared amount and the official rate in a "Converted From" column.
+- `GetTechnicalIndicators` — up to 10 technical indicators for a ticker over a date range, in one table aligned by date: `indicators` takes ids with optional parameters, such as `rsi, sma(50), macd(12,26,9), bbands(period=20,stdDev=2)`. Each indicator warms up on its own fixed span of earlier history, so a value never depends on the range's start or on the other indicators asked for; a value whose look-back crosses a captured split is left out. The catalogue lives in `TechnicalIndicatorCatalog` (`Equibles.Prices.Repositories.Technicals`). `market` (default `stock`) reads another daily market, by its name or one of its aliases, when a deployment registers an `ITechnicalIndicatorMarket` for it; this repository registers none.
+- `ListTechnicalIndicators` — every indicator `GetTechnicalIndicators` serves, with its parameters, bounds, defaults and columns.
 
 ### `mcp.AddShortData()` — FINRA + SEC FTD
 

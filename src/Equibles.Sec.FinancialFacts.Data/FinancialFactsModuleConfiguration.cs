@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Microsoft.EntityFrameworkCore;
@@ -24,7 +25,8 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
                 .WithMany()
                 .HasForeignKey(row => row.EquityIssuerId)
                 .OnDelete(DeleteBehavior.Restrict);
-            b.Property(e => e.Form).HasConversion(docTypeConversion);
+            b.Property(e => e.Form)
+                .HasConversion(v => v.Value, v => StatementTableForms.FromStored(v));
             // Issuer-and-concept fact reads (valuation universe, statements, ratio inputs) select
             // these columns, so carrying them serves those reads index-only instead of fetching a
             // heap page of a table far larger than memory for every fact.
@@ -59,6 +61,29 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<FinancialDimensionSet>();
         builder.Entity<FinancialDimensionSetMember>();
 
+        // Anchors belong to the report that states them; the concepts they join outlive any one report.
+        builder.Entity<FinancialConceptAnchor>(b =>
+        {
+            b.HasOne(anchor => anchor.Document)
+                .WithMany()
+                .HasForeignKey(anchor => anchor.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.HasOne(anchor => anchor.FinancialConcept)
+                .WithMany()
+                .HasForeignKey(anchor => anchor.FinancialConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(anchor => anchor.IfrsConcept)
+                .WithMany()
+                .HasForeignKey(anchor => anchor.IfrsConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+        builder
+            .Entity<EsefTaxonomyRead>()
+            .HasOne(read => read.Document)
+            .WithMany()
+            .HasForeignKey(read => read.DocumentId)
+            .OnDelete(DeleteBehavior.Cascade);
+
         builder.Entity<ReportedFinancialStatement>(b =>
         {
             b.HasOne(row => row.Issuer)
@@ -67,6 +92,26 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
                 .OnDelete(DeleteBehavior.Restrict);
             b.Property(e => e.Form).HasConversion(docTypeConversion);
         });
+
+        builder
+            .Entity<ReleaseStatementRead>()
+            .HasOne(read => read.Issuer)
+            .WithMany()
+            .HasForeignKey(read => read.EquityIssuerId)
+            .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<ReleaseStatementFigure>()
+            .HasOne(figure => figure.Read)
+            .WithMany(read => read.Figures)
+            .HasForeignKey(figure => figure.ReleaseStatementReadId)
+            .OnDelete(DeleteBehavior.Cascade);
+        // The key the issuer merge follows: a figure moves with its reading when two issuers fold.
+        builder
+            .Entity<ReleaseStatementFigure>()
+            .HasOne<EquityIssuer>()
+            .WithMany()
+            .HasForeignKey(figure => figure.EquityIssuerId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         builder
             .Entity<FinancialFactsSyncStatus>()

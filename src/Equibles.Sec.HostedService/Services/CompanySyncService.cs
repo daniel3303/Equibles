@@ -12,9 +12,10 @@ using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.Messaging.Contracts.CommonStocks;
+using Equibles.Prices.Data.Models;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Data.Models;
-using Equibles.Yahoo.Data.Models;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
@@ -70,6 +71,7 @@ public class CompanySyncService : ICompanySyncService
             );
 
             await MaintainFiledEvidence(secCompanies);
+            secCompanies.AddRange(await AdmitOnListingEvidence());
 
             if (_workerOptions.TickersToSync?.Count > 0)
             {
@@ -88,6 +90,7 @@ public class CompanySyncService : ICompanySyncService
             using var scope = _serviceScopeFactory.CreateScope();
             var state = await BuildSyncState(secCompanies, scope);
             await DropFilingSuffixesFromDepartedRegistrants(state);
+            await ClearTickerPlaceholders(state);
 
             foreach (var secCompany in secCompanies)
             {
@@ -146,6 +149,14 @@ public class CompanySyncService : ICompanySyncService
                         !string.Equals(ticker, primaryTicker, StringComparison.OrdinalIgnoreCase)
                     )
                     .ToList();
+                secondaryTickers = await WithoutYieldedTickers(
+                    secCompany,
+                    state.IssuerIdByCik.TryGetValue(canonicalCik, out var issuerId)
+                        ? issuerId
+                        : null,
+                    secondaryTickers,
+                    state
+                );
 
                 if (state.ExistingCiks.Contains(canonicalCik))
                 {
@@ -166,6 +177,8 @@ public class CompanySyncService : ICompanySyncService
                         await CreateNewStock(secCompany, primaryTicker, secondaryTickers, state);
                 }
             }
+
+            await WithdrawYieldedDepartedClaims(state);
 
             _logger.LogInformation("Company synchronization completed successfully");
         }
@@ -218,6 +231,47 @@ public class CompanySyncService : ICompanySyncService
         }
     }
 
+    // SEC's directory can show a newly listed registrant with a blank exchange for days after it
+    // starts trading; those rows are admitted only on filed listing evidence (SecListingEvidence).
+    // A failure here admits nobody and never stops the sync.
+    private async Task<List<CompanyInfo>> AdmitOnListingEvidence()
+    {
+        try
+        {
+            var unlisted = await _secEdgarClient.GetUnlistedTickerRegistrants() ?? [];
+            if (_workerOptions.TickersToSync?.Count > 0)
+                unlisted = unlisted
+                    .Where(c =>
+                        c.Tickers.Any(ticker => _workerOptions.TickersToSync.Contains(ticker))
+                    )
+                    .ToList();
+            if (unlisted.Count == 0)
+                return [];
+
+            using var scope = _serviceScopeFactory.CreateScope();
+            var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+            var admitted = await SecListingAdmission.Admit(
+                dbContext,
+                _secEdgarClient,
+                unlisted,
+                DateTime.UtcNow,
+                _logger
+            );
+            _logger.LogInformation(
+                "Admitted {Admitted} of {Unlisted} blank-exchange SEC registrants on listing evidence",
+                admitted.Count,
+                unlisted.Count
+            );
+            return admitted;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error admitting blank-exchange SEC registrants");
+            await ReportError("CompanySync.AdmitOnListingEvidence", ex, "");
+            return [];
+        }
+    }
+
     // A registrant SEC no longer lists keeps the name the sync last gave it, so the filing-suffix rule
     // reaches it here. Only the suffix goes: re-casing a name another source wrote is not this pass's call.
     private async Task DropFilingSuffixesFromDepartedRegistrants(StockSyncState state)
@@ -238,6 +292,164 @@ public class CompanySyncService : ICompanySyncService
             "Dropped SEC filing suffixes from {Count} registrants SEC no longer lists",
             renamed
         );
+    }
+
+    // Older rows hold their SEC tickers as the description, which every profile showed as the company's own text. The
+    // SEC tickers file has no description and issuer search matches every directory symbol, so each sync clears them,
+    // a departed registrant's and one an older release wrote included.
+    private async Task ClearTickerPlaceholders(StockSyncState state)
+    {
+        var placeholders = state
+            .ExistingStocks.Concat(state.DepartedRegistrants)
+            .Where(stock =>
+                stock.Description?.StartsWith(TickerPlaceholderPrefix, StringComparison.Ordinal)
+                == true
+            )
+            .ToList();
+        foreach (var stock in placeholders)
+        {
+            stock.Description = null;
+        }
+        var cleared = placeholders.Count;
+        if (cleared == 0)
+            return;
+        await state.CommonStockRepository.SaveChanges();
+        _logger.LogInformation(
+            "Cleared the SEC ticker placeholder from {Count} issuer descriptions",
+            cleared
+        );
+    }
+
+    // SEC's directory may list a symbol another issuer's active listing holds; the claimant keeps it
+    // unless the covers give it to the other (ContestedTickerYield).
+    private async Task<List<string>> WithoutYieldedTickers(
+        CompanyInfo secCompany,
+        Guid? issuerId,
+        List<string> tickers,
+        StockSyncState state
+    )
+    {
+        var kept = new List<string>();
+        foreach (var ticker in tickers)
+        {
+            if (await YieldsContestedTicker(issuerId, ticker, state))
+            {
+                _logger.LogInformation(
+                    "CIK {Cik} leaves {Ticker} to another issuer's listing: its own covers do not register that symbol",
+                    secCompany.Cik,
+                    ticker
+                );
+                continue;
+            }
+            kept.Add(ticker);
+        }
+        return kept;
+    }
+
+    // A registrant SEC no longer lists keeps its directory claims, since nothing re-reads them, so a
+    // symbol it shares with another issuer's active listing is withdrawn here when the covers give it to
+    // the other. Its identity and price history stay; no delisting date is invented.
+    private async Task WithdrawYieldedDepartedClaims(StockSyncState state)
+    {
+        foreach (var stock in state.DepartedRegistrants)
+        {
+            var claims = stock
+                .Securities.SelectMany(security => security.Listings)
+                .Where(listing => IsWithdrawableClaim(stock, listing))
+                .Select(listing => (listing.Id, listing.Ticker))
+                .ToList();
+            foreach (var (listingId, ticker) in claims)
+            {
+                if (!await YieldsContestedTicker(stock.Id, ticker, state))
+                    continue;
+                if (!await WithdrawClaim(stock.Id, listingId, state))
+                    continue;
+                _logger.LogInformation(
+                    "Withdrew {Ticker} from CIK {Cik}, which SEC no longer lists: another issuer's cover registers it",
+                    ticker,
+                    stock.Cik
+                );
+            }
+        }
+    }
+
+    private static bool IsWithdrawableClaim(EquityIssuer issuer, EquityListing listing) =>
+        listing.MarketCountryCode == "US"
+        && listing.Active
+        && !listing.IsReferenceListed
+        && (listing.IsDirectoryListed || listing.Id == issuer.Presentation?.EquityListingId);
+
+    private static async Task<bool> WithdrawClaim(
+        Guid issuerId,
+        Guid listingId,
+        StockSyncState state
+    )
+    {
+        await using var transaction =
+            await state.CommonStockRepository.BeginDirectoryIdentityWrite();
+        var locked = await state.CommonStockRepository.GetForUpdate(issuerId);
+        var listing = locked
+            ?.Securities.SelectMany(security => security.Listings)
+            .FirstOrDefault(candidate => candidate.Id == listingId);
+        if (listing == null || !IsWithdrawableClaim(locked, listing))
+            return false;
+        listing.IsDirectoryListed = false;
+        listing.Active = false;
+        listing.PriceHistoryBackfilled = false;
+        listing.HistoricalPriceBackfillAttemptedAt = null;
+        await state.CommonStockRepository.SaveChanges();
+        if (transaction != null)
+            await transaction.CommitAsync();
+        return true;
+    }
+
+    private static async Task<bool> YieldsContestedTicker(
+        Guid? claimantId,
+        string ticker,
+        StockSyncState state
+    )
+    {
+        var key = TickerNormalizer.NormalizeDashListed(ticker);
+        if (key == null || !state.UsClaimants.TryGetValue(key, out var claimants))
+            return false;
+        var otherHolders = new List<IReadOnlyCollection<RegisteredSymbol>>();
+        foreach (var holderId in claimants.Where(holder => holder != claimantId))
+            otherHolders.Add(await RegisteredSymbols(holderId, state));
+        if (otherHolders.Count == 0)
+            return false;
+        List<RegisteredSymbol> own = claimantId is { } claimant
+            ? await RegisteredSymbols(claimant, state)
+            : [];
+        return ContestedTickerYield.Yields(ticker, own, otherHolders);
+    }
+
+    private static async Task<List<RegisteredSymbol>> RegisteredSymbols(
+        Guid issuerId,
+        StockSyncState state
+    )
+    {
+        if (state.RegisteredSymbolsByIssuer.TryGetValue(issuerId, out var cached))
+            return cached;
+        var rows = await state
+            .DbContext.Set<IssuerSecurityRegistration>()
+            .AsNoTracking()
+            .Where(row => row.EquityIssuerId == issuerId)
+            .Select(row => new
+            {
+                row.TradingSymbol,
+                row.Title,
+                row.FiledDate,
+            })
+            .ToListAsync();
+        var symbols = rows.Select(row => new RegisteredSymbol(
+                TickerNormalizer.NormalizeIdentity(row.TradingSymbol),
+                row.Title,
+                row.FiledDate
+            ))
+            .Where(row => row.Symbol != null)
+            .ToList();
+        state.RegisteredSymbolsByIssuer[issuerId] = symbols;
+        return symbols;
     }
 
     private async Task<StockSyncState> BuildSyncState(
@@ -305,8 +517,43 @@ public class CompanySyncService : ICompanySyncService
 
         var filedSecurityTypesByCik = await LoadFiledSecurityTypes(dbContext);
 
+        var issuerIdByCik = existingStocks
+            .Select(stock => (Cik: CikNormalizer.Canonicalize(stock.Cik), stock.Id))
+            .Where(pair => pair.Cik != null)
+            .DistinctBy(pair => pair.Cik)
+            .ToDictionary(pair => pair.Cik, pair => pair.Id, StringComparer.Ordinal);
+        var usClaimants = allExistingStocks
+            .SelectMany(stock =>
+                stock
+                    .Securities.SelectMany(security => security.Listings)
+                    .Where(listing =>
+                        listing.MarketCountryCode == "US"
+                        && listing.Active
+                        && (
+                            listing.IsDirectoryListed
+                            || listing.IsReferenceListed
+                            || listing.Id == stock.Presentation?.EquityListingId
+                        )
+                    )
+                    .Select(listing =>
+                        (
+                            Key: TickerNormalizer.NormalizeDashListed(listing.Ticker),
+                            IssuerId: stock.Id
+                        )
+                    )
+            )
+            .Where(claim => claim.Key != null)
+            .GroupBy(claim => claim.Key, StringComparer.Ordinal)
+            .ToDictionary(
+                group => group.Key,
+                group => group.Select(claim => claim.IssuerId).ToHashSet(),
+                StringComparer.Ordinal
+            );
+
         return new StockSyncState
         {
+            IssuerIdByCik = issuerIdByCik,
+            UsClaimants = usClaimants,
             SecCiks = secCiks,
             ExistingStocks = existingStocks,
             DepartedRegistrants = departedRegistrants,
@@ -476,21 +723,15 @@ public class CompanySyncService : ICompanySyncService
                 .ToHashSet(StringComparer.Ordinal)
                 .SetEquals(combinedSecondaryTickers);
 
-        var staleDescription = HasStaleTickerPlaceholder(existingStock.Description, secCompany);
-        if (!directoryChanged && !missingWebsite && !staleDescription)
+        if (!directoryChanged && !missingWebsite)
             return;
 
         // Ask EDGAR BEFORE taking the directory-write lock: the call can stall for minutes
-        // and every other identity writer (Yahoo quotations, holdings) waits on that lock.
+        // and every other identity writer (price quotations, holdings) waits on that lock.
         var fetchedWebsite = missingWebsite ? await FetchWebsite(secCompany.Cik) : null;
         // A refill that answered nothing for a row already holding null is a no-op; do not
         // take the lock for it.
-        if (
-            !directoryChanged
-            && !staleDescription
-            && fetchedWebsite == null
-            && existingStock.Website == null
-        )
+        if (!directoryChanged && fetchedWebsite == null && existingStock.Website == null)
             return;
 
         if (!await TryClearPrimaryTickerCollision(secCompany, existingStock, primaryTicker, state))
@@ -511,6 +752,8 @@ public class CompanySyncService : ICompanySyncService
                 .ToList()
         );
         var directorySnapshot = new EquityDirectorySnapshot(state.DbContext, existingStock);
+        var firstListing = existingStock.Presentation == null;
+        var listed = false;
         // Save old values for change detection.
         var oldUsListing = existingStock.Presentation?.Listing
             is { MarketCountryCode: "US" } usListing
@@ -538,13 +781,9 @@ public class CompanySyncService : ICompanySyncService
             .ToList()
             .ToList();
         var oldWebsite = existingStock.Website;
-        var oldDescription = existingStock.Description;
 
         try
         {
-            if (HasStaleTickerPlaceholder(existingStock.Description, secCompany))
-                existingStock.Description = TickerPlaceholder(secCompany);
-
             if (
                 missingWebsite
                 && (
@@ -596,7 +835,6 @@ public class CompanySyncService : ICompanySyncService
                             .ToList()
                     )
                 && existingStock.Website == oldWebsite
-                && existingStock.Description == oldDescription
             )
                 return;
 
@@ -609,6 +847,7 @@ public class CompanySyncService : ICompanySyncService
             await state.CommonStockManager.Update(existingStock);
             if (identityTransaction != null)
                 await identityTransaction.CommitAsync();
+            listed = firstListing;
 
             if (oldTicker != primaryTicker)
             {
@@ -662,6 +901,40 @@ public class CompanySyncService : ICompanySyncService
                 "CompanySync.UpdateStock",
                 ex,
                 $"ticker: {primaryTicker}, cik: {secCompany.Cik}"
+            );
+        }
+
+        if (listed)
+            await ResetFilingSync(state, existingStock);
+    }
+
+    // A filer followed before it listed was synced for its registration statements only (SecForm.SyncsFor).
+    // Dropping its sync stamp puts it first in the scraper's next reconciliation, so its other forms (Form 3s,
+    // the closing 8-K) arrive within minutes of the listing, as a newly created company's do.
+    private async Task ResetFilingSync(StockSyncState state, EquityIssuer issuer)
+    {
+        List<CompanyFilingSyncState> stamps = [];
+        try
+        {
+            stamps = await state
+                .DbContext.Set<CompanyFilingSyncState>()
+                .Where(stamp => stamp.EquityIssuerId == issuer.Id)
+                .ToListAsync();
+            if (stamps.Count == 0)
+                return;
+            state.DbContext.RemoveRange(stamps);
+            await state.DbContext.SaveChangesAsync();
+        }
+        catch (Exception ex)
+        {
+            // A kept stamp only delays the other forms to the 24-hour reconciliation. The queued delete must
+            // not ride the run's next save, which would fail it if this one landed and only its reply was lost.
+            foreach (var stamp in stamps)
+                state.DbContext.Entry(stamp).State = EntityState.Detached;
+            _logger.LogWarning(
+                ex,
+                "Could not reset the filing sync of newly listed {IssuerId}",
+                issuer.Id
             );
         }
     }
@@ -1290,17 +1563,6 @@ public class CompanySyncService : ICompanySyncService
 
     private const string TickerPlaceholderPrefix = "Company with tickers: ";
 
-    // Until a real description arrives the issuer carries its SEC tickers as one, and issuer search
-    // matches it (a class ticker such as BAC-PB has no listing of its own). A ticker change must
-    // refresh it, or the profile keeps naming the retired symbol.
-    internal static string TickerPlaceholder(CompanyInfo secCompany) =>
-        TickerPlaceholderPrefix + string.Join(", ", secCompany.Tickers);
-
-    internal static bool HasStaleTickerPlaceholder(string description, CompanyInfo secCompany) =>
-        description != null
-        && description.StartsWith(TickerPlaceholderPrefix, StringComparison.Ordinal)
-        && description != TickerPlaceholder(secCompany);
-
     private static Task<EquityIssuer> CreateCommonStock(
         CompanyInfo secCompany,
         string primaryTicker,
@@ -1313,7 +1575,6 @@ public class CompanySyncService : ICompanySyncService
         {
             Name = NormalizeCompanyName(secCompany.Name),
             Cik = secCompany.Cik,
-            Description = TickerPlaceholder(secCompany),
             Website = website,
         };
         UsEquityDirectory.ReplaceDirectorySymbols(
@@ -1479,5 +1740,13 @@ public class CompanySyncService : ICompanySyncService
         public EquityIssuerRepository CommonStockRepository { get; init; }
         public EquityIdentityManager CommonStockManager { get; init; }
         public DbContext DbContext { get; init; }
+
+        // Canonical CIK -> the issuer stored under it when the cycle began.
+        public Dictionary<string, Guid> IssuerIdByCik { get; init; } = [];
+
+        // Exact dash-form ticker -> issuers whose active US listing held it when the cycle began.
+        public Dictionary<string, HashSet<Guid>> UsClaimants { get; init; } = [];
+
+        public Dictionary<Guid, List<RegisteredSymbol>> RegisteredSymbolsByIssuer { get; } = [];
     }
 }

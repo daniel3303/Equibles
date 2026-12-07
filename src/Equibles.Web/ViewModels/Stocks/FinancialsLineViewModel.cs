@@ -1,3 +1,5 @@
+using Equibles.Sec.FinancialFacts.Data.Statements;
+
 namespace Equibles.Web.ViewModels.Stocks;
 
 /// <summary>
@@ -20,6 +22,15 @@ public class FinancialsLineViewModel
     /// (<c>DepreciationTotal</c>), which is no derived quarter.
     /// </summary>
     public bool Summed { get; set; }
+
+    /// <summary>
+    /// True for a depreciation and amortization read from a line that includes impairment
+    /// (<c>DepreciationTotal</c>).
+    /// </summary>
+    public bool WithImpairment { get; set; }
+
+    /// <summary>The anchored stand-in the figure is, or null for a stated one.</summary>
+    public AnchoredStandIn StandIn { get; set; }
 
     public string Unit { get; set; }
 

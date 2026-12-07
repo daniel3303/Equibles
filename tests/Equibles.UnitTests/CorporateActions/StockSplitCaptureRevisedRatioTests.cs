@@ -239,7 +239,7 @@ public class StockSplitCaptureRevisedRatioTests
         (await context.Set<StockSplit>().CountAsync()).Should().Be(2);
     }
 
-    // Yahoo's chart still lists the withdrawn 1:40 on 8 September beside the feed's 1:30.
+    // One feed's chart still listed the withdrawn 1:40 on 8 September beside another feed's 1:30.
     [Fact]
     public async Task CaptureForListing_LowerSourceStillServingTheRevisedRatio_IsNotCaptured()
     {
@@ -256,8 +256,8 @@ public class StockSplitCaptureRevisedRatioTests
                     stock.Presentation.EquityListingId,
                     "MGN",
                     [
-                        Reported(new DateOnly(2026, 9, 8), 1m, 40m, StockSplitSource.Yahoo),
-                        Reported(new DateOnly(2026, 9, 17), 1m, 30m, StockSplitSource.Yahoo),
+                        Reported(new DateOnly(2026, 9, 8), 1m, 40m, StockSplitSource.ChartFeed),
+                        Reported(new DateOnly(2026, 9, 17), 1m, 30m, StockSplitSource.ChartFeed),
                     ]
                 )
         )
@@ -285,7 +285,7 @@ public class StockSplitCaptureRevisedRatioTests
                     stock.Id,
                     stock.Presentation.EquityListingId,
                     "MGN",
-                    [Reported(new DateOnly(2026, 9, 14), 3m, 1m, StockSplitSource.Yahoo)]
+                    [Reported(new DateOnly(2026, 9, 14), 3m, 1m, StockSplitSource.ChartFeed)]
                 )
         )
             .Should()

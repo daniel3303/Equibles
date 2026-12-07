@@ -2,7 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Finra.Data.Models;
 using Equibles.Holdings.Data.Models;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
@@ -67,7 +67,7 @@ public static class FinancialEquityRetirementProbe
                 EffectiveDate = new DateOnly(2025, 1, 1),
                 Numerator = 2,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
                 CreationTime = at,
                 PriceAdjustmentAppliedTime = at,
             },
@@ -78,7 +78,7 @@ public static class FinancialEquityRetirementProbe
                 Currency = "USD",
                 ExDate = new DateOnly(2025, 1, 1),
                 AmountPerShare = 1.234567m,
-                Source = CashDividendSource.Yahoo,
+                Source = CashDividendSource.ChartFeed,
                 CreationTime = at,
                 PriceAdjustmentAppliedTime = at,
                 PriceAdjustmentAppliedAmountPerShare = 1.234567m,

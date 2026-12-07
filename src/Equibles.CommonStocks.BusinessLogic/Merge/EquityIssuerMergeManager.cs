@@ -52,8 +52,9 @@ public class EquityIssuerMergeManager
             )
         );
 
-    // A successor's own figures come from the same SEC source as the predecessor's, so they follow the fold.
-    private EquityReferencePolicy SuccessorPolicy() =>
+    // Figures follow the merge where they stay the company's one source: a successor's come from the same SEC
+    // source as the predecessor's, and a survivor holding none takes the retired issuer's.
+    private EquityReferencePolicy FiguresFollowPolicy() =>
         new(Policy().Rules.Where(rule => rule.Table != "FinancialFact"));
 
     /// <summary>Runs the merge; a request that does not execute, or any refusal, rolls everything back.</summary>
@@ -153,15 +154,61 @@ public class EquityIssuerMergeManager
             $"DELETE FROM \"EquityIssuerPresentation\" WHERE \"EquityIssuerId\" = {retiredId}",
             cancellationToken
         );
+        // No bound withdraws every period; a bound leaves the later ones to follow the merge.
+        var through = request.SurvivorFiguresGovernThrough;
         foreach (var prefix in request.WithdrawnFactPrefixes.Distinct(StringComparer.Ordinal))
         {
-            report.WithdrawnFacts += await _context.Database.ExecuteSqlInterpolatedAsync(
-                $"DELETE FROM \"FinancialFact\" WHERE \"EquityIssuerId\" = {retiredId} AND starts_with(\"AccessionNumber\", {prefix})",
-                cancellationToken
-            );
+            report.WithdrawnFacts += through is { } bound
+                ? await _context.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM \"FinancialFact\" WHERE \"EquityIssuerId\" = {retiredId} AND starts_with(\"AccessionNumber\", {prefix}) AND \"PeriodEnd\" <= {bound}",
+                    cancellationToken
+                )
+                : await _context.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM \"FinancialFact\" WHERE \"EquityIssuerId\" = {retiredId} AND starts_with(\"AccessionNumber\", {prefix})",
+                    cancellationToken
+                );
         }
 
-        var policy = request.SuccessorFold ? SuccessorPolicy() : Policy();
+        foreach (var form in request.WithdrawnFactForms.Distinct(StringComparer.Ordinal))
+        {
+            report.WithdrawnFacts += through is { } bound
+                ? await _context.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM \"FinancialFact\" WHERE \"EquityIssuerId\" = {retiredId} AND \"Form\" = {form} AND \"PeriodEnd\" <= {bound}",
+                    cancellationToken
+                )
+                : await _context.Database.ExecuteSqlInterpolatedAsync(
+                    $"DELETE FROM \"FinancialFact\" WHERE \"EquityIssuerId\" = {retiredId} AND \"Form\" = {form}",
+                    cancellationToken
+                );
+        }
+
+        // The governed range keeps one source: a retired figure the withdrawals did not name would follow into it.
+        if (
+            through is { } governed
+            && await _context
+                .Database.SqlQuery<bool>(
+                    $"""SELECT EXISTS (SELECT 1 FROM "FinancialFact" WHERE "EquityIssuerId" = {retiredId} AND "PeriodEnd" <= {governed}) AS "Value" """
+                )
+                .SingleAsync(cancellationToken)
+        )
+        {
+            report.Refusals.Add(
+                "The retired issuer keeps figures of a period the survivor's figures govern."
+            );
+            return;
+        }
+
+        // Checked after the withdrawals: figures left on both sides are two governing sources, which refuse,
+        // unless the survivor's govern only the periods before the retired issuer's.
+        var figuresFollow =
+            request.SuccessorFold
+            || through != null
+            || !await _context
+                .Database.SqlQuery<bool>(
+                    $"""SELECT EXISTS (SELECT 1 FROM "FinancialFact" WHERE "EquityIssuerId" = {survivorId}) AS "Value" """
+                )
+                .SingleAsync(cancellationToken);
+        var policy = figuresFollow ? FiguresFollowPolicy() : Policy();
         var rekeyer = await EquityReferenceRekeyer.Create(
             _context.Database,
             policy,
@@ -207,6 +254,13 @@ public class EquityIssuerMergeManager
             cancellationToken
         );
         await Enrich(survivor, retired, request.SuccessorFold, cancellationToken);
+        // Beside the survivor's own figures its calendar stays: Validate refused two that differ.
+        if (
+            !request.SuccessorFold
+            && (request.SurvivorFiguresGovernThrough == null || survivor.FiscalYearEndMonth == null)
+            && report.Changes.Any(change => change.Table == "FinancialFact" && change.Moved > 0)
+        )
+            await AdoptFiscalCalendar(survivor, retired, cancellationToken);
         if (request.SuccessorFold)
             await AdoptRegistrant(survivor, retired, cancellationToken);
     }
@@ -454,10 +508,25 @@ public class EquityIssuerMergeManager
             || string.IsNullOrWhiteSpace(request.MergedBy)
         )
             refusals.Add("A merge records its evidence kind and operator.");
+        if (request.WithdrawnFactForms.Any(string.IsNullOrWhiteSpace))
+            refusals.Add("A withdrawn fact form must name a report form.");
         if (request.WithdrawnFactPrefixes.Any(string.IsNullOrWhiteSpace))
             refusals.Add(
                 "A withdrawn fact prefix must name a source; a blank one matches every fact."
             );
+        if (request.SurvivorFiguresGovernThrough != null)
+        {
+            if (request.SuccessorFold)
+                refusals.Add("A successor fold moves every figure; it takes no governed range.");
+            // The figures that follow carry the retired issuer's fiscal labels beside the survivor's own.
+            if (
+                retired.FiscalYearEndMonth != null
+                && survivor.FiscalYearEndMonth != null
+                && (retired.FiscalYearEndMonth, retired.FiscalYearEndDay)
+                    != (survivor.FiscalYearEndMonth, survivor.FiscalYearEndDay)
+            )
+                refusals.Add("The two issuers record different fiscal year ends.");
+        }
         if (request.SuccessorFold)
         {
             if (retired.Cik == null || survivor.Cik == null)
@@ -509,7 +578,29 @@ public class EquityIssuerMergeManager
             refusals.Add("Every merge cites stored source evidence.");
     }
 
-    // Names stay searchable, and only empty survivor fields are filled; fiscal calendars never transfer.
+    // Figures that followed the merge were labelled against the retired issuer's fiscal year end, so that calendar
+    // follows them; the survivor's own came from a registration that supplied no figures.
+    private async Task AdoptFiscalCalendar(
+        EquityIssuer survivor,
+        EquityIssuer retired,
+        CancellationToken token
+    )
+    {
+        if (retired.FiscalYearEndMonth == null)
+            return;
+        await _context.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "EquityIssuer" SET
+                "FiscalYearEndMonth" = {retired.FiscalYearEndMonth},
+                "FiscalYearEndDay" = {retired.FiscalYearEndDay}
+            WHERE "Id" = {survivor.Id}
+            """,
+            token
+        );
+    }
+
+    // Names stay searchable, and only empty survivor fields are filled; a fiscal calendar transfers only with
+    // the figures it labelled.
     // A successor fold takes the retired issuer's name, the registrant's current one, and keeps the old
     // name as an alias.
     private async Task Enrich(
@@ -563,6 +654,7 @@ public class EquityIssuerMergeManager
             issuer.IndustryId,
             issuer.FiscalYearEndMonth,
             issuer.FiscalYearEndDay,
+            issuer.FiscalYearLabelOffset,
             Securities = issuer.Securities.Select(security => new
             {
                 security.Id,

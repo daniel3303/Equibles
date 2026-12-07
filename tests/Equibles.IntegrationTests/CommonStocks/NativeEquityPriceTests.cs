@@ -1,8 +1,8 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.CommonStocks;
@@ -245,7 +245,7 @@ public class NativeEquityPriceTests : ParadeDbMcpTestBase
             .Be(10m);
         (await repository.GetByListing(abroad.Id).SingleAsync()).Close.Should().Be(90m);
         (await DbContext.Set<DailyStockPrice>().CountAsync()).Should().Be(1);
-        var provider = new Equibles.Yahoo.HostedService.Services.YahooStockPriceProvider(DbContext);
+        var provider = new Equibles.Prices.Repositories.StoredStockPriceProvider(DbContext);
         var prices = await provider.GetClosingPrices([(stock.Id, null, date)]);
         prices[(stock.Id, null, date)].Should().Be(10m);
         await VerifyConservation();

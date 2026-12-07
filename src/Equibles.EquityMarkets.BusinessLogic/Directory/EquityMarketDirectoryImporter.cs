@@ -125,6 +125,7 @@ public class EquityMarketDirectoryImporter(
                 MarketCountryCode = market.CountryCode,
                 MarketIdentifierCodes = market.MarketIdentifierCodes,
                 ExchangeTradedProducts = products,
+                ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
                 Listings = snapshot
                     .Rows.Select(row => new EquityDirectoryListingKey(
                         row.Isin,
@@ -222,6 +223,44 @@ public class EquityMarketDirectoryImporter(
                     if (umbrella == issuer.LegalEntityIdentifier)
                         subFund = await gleifClient.GetIssuerForLei(firds.Lei, attempt.Token);
                 }
+                // A receipt a registrar keeps: GLEIF maps its ISIN to the registrar while FIRDS names the company.
+                GleifIssuerIdentity receiptIssuer = null;
+                ReceiptRegistrarEvidence registrar = null;
+                if (
+                    !products
+                    && firdsIssuer == null
+                    && issuer.LegalEntityIdentifier != null
+                    && issuer.LegalEntityIdentifier != firds.Lei
+                    && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
+                    && EquityMarketDirectoryGate.ShareKind(firds.Cfi)
+                        == EquitySecurityKind.DepositaryReceipt
+                )
+                {
+                    using var scope = scopeFactory.CreateScope();
+                    var records =
+                        scope.ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>();
+                    var evidence = new ReceiptRegistrarEvidence(
+                        await records.GetRelevantVenueLines(
+                            firds.Authority,
+                            issuer.RelatedIsins,
+                            now,
+                            attempt.Token
+                        ),
+                        await records.GetReceiptIsins(firds.Lei, now, attempt.Token)
+                    );
+                    if (
+                        EquityMarketDirectoryGate.IsReceiptKeptByARegistrar(
+                            firds,
+                            issuer,
+                            evidence.RegisteredLines,
+                            evidence.IssuerReceipts
+                        )
+                    )
+                    {
+                        registrar = evidence;
+                        receiptIssuer = await gleifClient.GetIssuerForLei(firds.Lei, attempt.Token);
+                    }
+                }
                 var input = CreateInput(
                     market,
                     sourceKey,
@@ -233,7 +272,9 @@ public class EquityMarketDirectoryImporter(
                     lines,
                     products,
                     subFund,
-                    umbrella
+                    umbrella,
+                    receiptIssuer,
+                    registrar
                 );
                 input.DirectorySnapshotId = snapshotId;
                 await identityImporter.ImportListing(input, attempt.Token);
@@ -349,7 +390,9 @@ public class EquityMarketDirectoryImporter(
         IReadOnlyCollection<FirdsInstrumentRecord> firdsLines = null,
         bool exchangeTradedProduct = false,
         GleifIssuerIdentity subFund = null,
-        string subFundUmbrella = null
+        string subFundUmbrella = null,
+        GleifIssuerIdentity receiptIssuer = null,
+        ReceiptRegistrarEvidence registrar = null
     )
     {
         ArgumentNullException.ThrowIfNull(market);
@@ -389,7 +432,31 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "A sub-fund issuer requires the fund FIRDS names under the umbrella GLEIF maps the ISIN to."
             );
-        var confirmedIssuer = subFund ?? firdsIssuer ?? issuer;
+        // The company FIRDS names is a receipt's issuer only where the register proves that GLEIF maps the ISIN to the
+        // registrar keeping it, and GLEIF confirms that exact company.
+        if (
+            receiptIssuer != null
+            && (
+                exchangeTradedProduct
+                || firdsIssuer != null
+                || subFund != null
+                || registrar == null
+                || receiptIssuer.RequestedLei != firds.Lei
+                || receiptIssuer.LegalEntityIdentifier != firds.Lei
+                || receiptIssuer.RequestedIsin != null
+                || receiptIssuer.RelatedIsins.Count != 0
+                || !EquityMarketDirectoryGate.IsReceiptKeptByARegistrar(
+                    firds,
+                    issuer,
+                    registrar.RegisteredLines,
+                    registrar.IssuerReceipts
+                )
+            )
+        )
+            throw new InvalidDataException(
+                "A receipt issuer requires the company FIRDS names beside a registrar GLEIF maps the ISIN to."
+            );
+        var confirmedIssuer = subFund ?? receiptIssuer ?? firdsIssuer ?? issuer;
         if (
             row.SourceUrl == null
             || product.SourceUrl != row.SourceUrl
@@ -429,22 +496,25 @@ public class EquityMarketDirectoryImporter(
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .ToList(),
             LegalEntityIdentifier = confirmedIssuer.LegalEntityIdentifier,
-            // A fund issuer's GLEIF ISINs are its sibling funds (an umbrella lists every sub-fund), never this
-            // product's own securities, so a product line claims only its ISIN.
+            // A fund issuer's GLEIF ISINs are its sibling funds (an umbrella lists every sub-fund), and a registrar's
+            // are other companies' receipts, never this line's own securities, so such a line claims only its ISIN.
             RelatedIsins =
-                firdsIssuer == null && subFund == null && !exchangeTradedProduct
+                firdsIssuer == null
+                && subFund == null
+                && receiptIssuer == null
+                && !exchangeTradedProduct
                     ? issuer.RelatedIsins
                     : [row.Isin],
             Isin = row.Isin,
             Ticker = row.Symbol,
             MarketIdentifierCode = row.MarketIdentifierCode,
             MarketCountryCode = market.CountryCode,
-            ExtendedSessionMarketIdentifierCodes = [.. market.ExtendedSessionCodes],
+            ExtendedSessionMarketIdentifierCodes = [.. EquityMarketCatalog.ExtendedSessionCodes],
             TradingCurrency = quoted ? currency : null,
             QuoteUnitMultiplier = quoted ? multiplier : null,
             SecurityType = exchangeTradedProduct
                 ? EquityMarketDirectoryGate.ProductKind(firds.Cfi)
-                : null,
+                : EquityMarketDirectoryGate.ShareKind(firds.Cfi),
             SourceUrl = product.SourceUrl.AbsoluteUri,
             PayloadJson = JsonSerializer.Serialize(
                 new
@@ -471,6 +541,20 @@ public class EquityMarketDirectoryImporter(
                     FirdsIssuer = firdsIssuer,
                     SubFund = subFund,
                     SubFundUmbrella = subFundUmbrella,
+                    ReceiptIssuer = receiptIssuer,
+                    Registrar = registrar == null
+                        ? null
+                        : new
+                        {
+                            Lines = registrar.RegisteredLines.Select(line => new
+                            {
+                                line.Isin,
+                                line.Mic,
+                                line.Cfi,
+                                line.Lei,
+                            }),
+                            registrar.IssuerReceipts,
+                        },
                 }
             ),
         };

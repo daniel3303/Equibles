@@ -14,4 +14,8 @@ public enum IndicatorSource
 
     [Display(Name = "Statistics Canada")]
     StatisticsCanada,
+
+    // Stored as its number, so a new publisher goes last.
+    [Display(Name = "European Central Bank")]
+    Ecb,
 }

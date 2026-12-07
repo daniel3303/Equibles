@@ -68,6 +68,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     /// <summary>
     /// Every filer's 13F common-share positions in these issuers at a quarter end, summed per
     /// listing, without put/call or principal legs: the peer holdings shareholder targeting reads.
+    /// A row without a share count is left out, as the filer's book (<c>EquityAum</c>) these
+    /// values are weighed against leaves it out.
     /// </summary>
     public IQueryable<HolderListingValue> Get13FListingValuesAt(
         IReadOnlyCollection<Guid> issuerIds,
@@ -80,6 +82,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 && h.ReportDate == reportDate
                 && h.ShareType == ShareType.Shares
                 && h.OptionType == null
+                && h.Shares > 0
             )
             .GroupBy(h => new
             {
@@ -1143,15 +1146,26 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
     // table. A brand-new filer entity (often a CIK migration of an existing manager)
     // shows its whole book as a "buy"; flagging first-time filers lets the consumer
     // tell a genuinely new position from a filer-identity artifact.
+    // One seek per holder on (InstitutionalHolderId, ReportDate): grouping the holders' rows instead
+    // read every 13F position the largest filers ever reported (millions of rows, past the API's
+    // statement timeout) to keep one date each.
     public IQueryable<KeyValuePair<Guid, DateOnly>> GetEarliest13FReportDates(
         IReadOnlyCollection<Guid> holderIds
     )
     {
-        return GetAll()
-            .Where(Is13F)
-            .Where(h => holderIds.Contains(h.InstitutionalHolderId))
-            .GroupBy(h => h.InstitutionalHolderId)
-            .Select(g => new KeyValuePair<Guid, DateOnly>(g.Key, g.Min(h => h.ReportDate)));
+        var holdings = GetAll().Where(Is13F);
+        return DbContext
+            .Set<InstitutionalHolder>()
+            .Where(holder => holderIds.Contains(holder.Id))
+            .Select(holder => new
+            {
+                holder.Id,
+                First = holdings
+                    .Where(h => h.InstitutionalHolderId == holder.Id)
+                    .Min(h => (DateOnly?)h.ReportDate),
+            })
+            .Where(row => row.First != null)
+            .Select(row => new KeyValuePair<Guid, DateOnly>(row.Id, row.First.Value));
     }
 
     // Per-stock churn between two 13F quarters: how many filers initiated a position
@@ -2131,6 +2145,82 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     .Select(f => f.AccessionNumber)
             );
 
+    /// <summary>
+    /// The date the stock's listing was delisted, or null while it is listed: the presentation
+    /// listing for an issuer-wide read, otherwise the exact listed ticker, which counts as listed
+    /// while any of its listings is.
+    /// </summary>
+    public async Task<DateOnly?> GetDelistedOn(
+        EquityIssuer stock,
+        string listedTicker,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var presentation = stock.Presentation.Listing;
+        if (
+            listedTicker == null
+            || string.Equals(listedTicker, presentation.Ticker, StringComparison.OrdinalIgnoreCase)
+        )
+            return presentation.DelistedOn;
+        var delistings = await DbContext
+            .Set<EquityListing>()
+            .Where(listing =>
+                listing.Security.EquityIssuerId == stock.Id && listing.Ticker == listedTicker
+            )
+            .Select(listing => listing.DelistedOn)
+            .ToListAsync(cancellationToken);
+        return delistings.Count == 0 || delistings.Any(delistedOn => delistedOn == null)
+            ? null
+            : delistings.Max();
+    }
+
+    /// <summary>
+    /// The given holders that disclosed a 13F for a quarter strictly between the two: stored
+    /// positions or a zero-holdings restatement. Each holder is probed for one row, as
+    /// <see cref="GetFiledHolderIdsAmong"/> does; reading quarters off positions scans whole books.
+    /// </summary>
+    public IQueryable<Guid> GetHolderIdsDisclosing13FBetween(
+        IReadOnlyCollection<Guid> holderIds,
+        DateOnly after,
+        DateOnly before
+    )
+    {
+        var between = GetAll()
+            .Where(Is13F)
+            .Where(h => h.ReportDate > after && h.ReportDate < before);
+        return DbContext
+            .Set<InstitutionalHolder>()
+            .Where(holder =>
+                holderIds.Contains(holder.Id)
+                && between.Any(h => h.InstitutionalHolderId == holder.Id)
+            )
+            .Select(holder => holder.Id)
+            .Union(
+                Zero13FRestatements()
+                    .Where(f =>
+                        f.ReportDate > after
+                        && f.ReportDate < before
+                        && holderIds.Contains(f.InstitutionalHolderId)
+                    )
+                    .Select(f => f.InstitutionalHolderId)
+            );
+    }
+
+    /// <summary>The given 13F accessions whose rows, or zero-holdings restatement, are stored.</summary>
+    public IQueryable<string> GetRetained13FAccessionsAmong(
+        IReadOnlyCollection<string> accessions
+    ) =>
+        GetAll()
+            .Where(h =>
+                h.FilingType == FilingType.Form13F && accessions.Contains(h.AccessionNumber)
+            )
+            .Select(h => h.AccessionNumber)
+            .Union(
+                Zero13FRestatements()
+                    .Where(f => accessions.Contains(f.AccessionNumber))
+                    .Select(f => f.AccessionNumber)
+            );
+
     public IQueryable<InstitutionalFiling> GetFilingsByHolder(
         InstitutionalHolder holder,
         DateOnly reportDate
@@ -2488,13 +2578,15 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             : rows;
     }
 
+    // 13F-only, like the listing overload: the summary is labelled 13F activity, and a Schedule
+    // 13D/G stake would add a filing and a filer the 13F count never had.
     public IQueryable<FilingActivitySummary> GetFilingActivitySummary(
         EquityIssuer stock,
         DateOnly since
     )
     {
-        return GetAll()
-            .Where(h => h.EquityIssuerId == stock.Id && h.FilingDate >= since)
+        return Get13FHistoryByStock(stock)
+            .Where(h => h.FilingDate >= since)
             .GroupBy(h => h.EquityIssuerId)
             .Select(g => new FilingActivitySummary
             {
@@ -2650,6 +2742,90 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     .Select(f => f.InstitutionalHolderId)
             );
     }
+
+    /// <summary>
+    /// Every holder's quarter, among the given ones, whose book is withheld and still undisclosed:
+    /// its 13F declares omitted positions and discloses none, and no 13F of the holder for that
+    /// quarter is stored. The later filing that discloses the book ends it.
+    /// </summary>
+    public IQueryable<WithheldBook> GetUndisclosedWithheldBooks(
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        DbContext
+            .Set<Form13FConfidentialFiling>()
+            .Where(filing =>
+                reportDates.Contains(filing.ReportDate) && filing.DisclosedPositionCount == 0
+            )
+            .Join(
+                DbContext.Set<InstitutionalHolder>(),
+                filing => filing.FilerCik,
+                holder => holder.Cik,
+                (filing, holder) =>
+                    new WithheldBook
+                    {
+                        ReportDate = filing.ReportDate,
+                        HolderId = holder.Id,
+                        Name = holder.Name,
+                        Cik = holder.Cik,
+                    }
+            )
+            .Where(book =>
+                !GetAll()
+                    .Where(Is13F)
+                    .Any(h =>
+                        h.InstitutionalHolderId == book.HolderId && h.ReportDate == book.ReportDate
+                    )
+                && !Zero13FRestatements()
+                    .Any(f =>
+                        f.InstitutionalHolderId == book.HolderId && f.ReportDate == book.ReportDate
+                    )
+            )
+            .Distinct();
+
+    /// <summary>
+    /// The quarters after <paramref name="after"/> for which the holder's 13F withholds its whole
+    /// book under a confidential treatment request, newest first. After the holder's newest stored
+    /// quarter, these are quarters it reported whose positions are not public yet.
+    /// </summary>
+    public IQueryable<DateOnly> GetWithheldQuartersAfter(
+        InstitutionalHolder holder,
+        DateOnly after
+    ) =>
+        DbContext
+            .Set<Form13FConfidentialFiling>()
+            .Where(filing =>
+                filing.FilerCik == holder.Cik
+                && filing.ReportDate > after
+                && filing.DisclosedPositionCount == 0
+            )
+            .Select(filing => filing.ReportDate)
+            .Distinct()
+            .OrderByDescending(date => date);
+
+    /// <summary>
+    /// The quarters, among the given ones, in which each given holder's 13F withholds its whole
+    /// book under a confidential treatment request: it declares omitted positions and discloses
+    /// none. For a holder with no observed 13F that quarter, this is the proof it filed rather
+    /// than stopped reporting. A report that omits some positions and discloses others never
+    /// counts: its missing rows are an import still pending.
+    /// </summary>
+    public IQueryable<WithheldBook> GetWithheldBooks(
+        IReadOnlyCollection<DateOnly> reportDates,
+        IReadOnlyCollection<Guid> holderIds
+    ) =>
+        DbContext
+            .Set<Form13FConfidentialFiling>()
+            .Where(filing =>
+                reportDates.Contains(filing.ReportDate) && filing.DisclosedPositionCount == 0
+            )
+            .Join(
+                DbContext.Set<InstitutionalHolder>().Where(holder => holderIds.Contains(holder.Id)),
+                filing => filing.FilerCik,
+                holder => holder.Cik,
+                (filing, holder) =>
+                    new WithheldBook { ReportDate = filing.ReportDate, HolderId = holder.Id }
+            )
+            .Distinct();
 
     // Combined-quarter variant of GetQuarterlyActivity. The "current" side aggregates
     // the combined view (current filers + previous-quarter fallback for non-filers).

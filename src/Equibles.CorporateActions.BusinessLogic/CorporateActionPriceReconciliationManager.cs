@@ -51,10 +51,22 @@ public class CorporateActionPriceReconciliationManager
     /// bar before it, so each such payment would cost a fetch to settle nothing. A lowered floor
     /// admits it again.
     /// </summary>
+    public Task<PendingPriceReconciliationSelection> SelectPendingSeries(
+        int maxPerCycle,
+        DateOnly settledBefore,
+        DateOnly historyFloor,
+        CancellationToken cancellationToken = default
+    ) => SelectPendingSeries(maxPerCycle, settledBefore, historyFloor, null, cancellationToken);
+
+    /// <summary>
+    /// As above, for a reconciler that fetches only the <paramref name="served"/> markets' histories; null serves every
+    /// market.
+    /// </summary>
     public async Task<PendingPriceReconciliationSelection> SelectPendingSeries(
         int maxPerCycle,
         DateOnly settledBefore,
         DateOnly historyFloor,
+        PriceReconciliationMarkets served,
         CancellationToken cancellationToken = default
     )
     {
@@ -63,8 +75,13 @@ public class CorporateActionPriceReconciliationManager
             cancellationToken
         );
         var cursor = await GetCursorForUpdate(cancellationToken);
-        var splits = await LoadPendingSplits(settledBefore, cancellationToken);
-        var dividends = await LoadPendingDividends(settledBefore, historyFloor, cancellationToken);
+        var splits = await LoadPendingSplits(settledBefore, cancellationToken, served: served);
+        var dividends = await LoadPendingDividends(
+            settledBefore,
+            historyFloor,
+            cancellationToken,
+            served: served
+        );
         var pendingSeries = splits
             .Keys.Concat(dividends.Keys)
             .Distinct()
@@ -95,6 +112,37 @@ public class CorporateActionPriceReconciliationManager
             pendingSeries.Count,
             pendingSeries.Count - selected.Count
         );
+    }
+
+    /// <summary>
+    /// The pending actions of one listing, as <see cref="SelectPendingSeries(int, DateOnly, DateOnly, CancellationToken)"/>
+    /// selects them, without reading the whole install's queue or moving its cursor.
+    /// </summary>
+    public async Task<IReadOnlyList<PendingPriceReconciliationSeries>> SelectPendingSeries(
+        EquityListing listing,
+        DateOnly settledBefore,
+        DateOnly historyFloor,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var splits = await LoadPendingSplits(settledBefore, cancellationToken, listing.Id);
+        var dividends = await LoadPendingDividends(
+            settledBefore,
+            historyFloor,
+            cancellationToken,
+            listing.Id
+        );
+        return splits
+            .Keys.Concat(dividends.Keys)
+            .Distinct()
+            .Select(key => new PendingPriceReconciliationSeries(
+                key.EquityIssuerId,
+                key.ListedTicker,
+                splits.TryGetValue(key, out var pendingSplits) ? pendingSplits : [],
+                dividends.TryGetValue(key, out var pendingDividends) ? pendingDividends : [],
+                key.EquityListingId
+            ))
+            .ToList();
     }
 
     private async Task<CorporateActionPriceReconciliationCursor> GetCursorForUpdate(
@@ -358,11 +406,26 @@ public class CorporateActionPriceReconciliationManager
 
     private async Task<
         Dictionary<PriceReconciliationKey, IReadOnlyList<PendingSplitSnapshot>>
-    > LoadPendingSplits(DateOnly settledBefore, CancellationToken cancellationToken)
+    > LoadPendingSplits(
+        DateOnly settledBefore,
+        CancellationToken cancellationToken,
+        Guid? listingId = null,
+        PriceReconciliationMarkets served = null
+    )
     {
-        var rows = await _splitRepository
+        var pending = _splitRepository
             .GetPendingPriceAdjustment()
             .Where(split => split.EquityListingId != null && split.EffectiveDate < settledBefore)
+            .Where(split => listingId == null || split.EquityListingId == listingId);
+        if (served != null)
+        {
+            var (countries, markets) = Markets(served);
+            pending = pending.Where(split =>
+                countries.Contains(split.Listing.MarketCountryCode)
+                || markets.Contains(split.Listing.MarketIdentifierCode)
+            );
+        }
+        var rows = await pending
             .Select(split => new
             {
                 split.Id,
@@ -405,18 +468,30 @@ public class CorporateActionPriceReconciliationManager
     > LoadPendingDividends(
         DateOnly settledBefore,
         DateOnly historyFloor,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Guid? listingId = null,
+        PriceReconciliationMarkets served = null
     )
     {
-        var rows = await _dividendRepository
+        var pending = _dividendRepository
             .GetPendingPriceAdjustment()
+            .Where(dividend => listingId == null || dividend.EquityListingId == listingId)
             .Where(dividend =>
                 dividend.EquityListingId != null
                 && dividend.Currency != null
                 && dividend.ExDate < settledBefore
                 && dividend.ExDate > historyFloor
                 && dividend.PriceAdjustmentUnservedTime == null
-            )
+            );
+        if (served != null)
+        {
+            var (countries, markets) = Markets(served);
+            pending = pending.Where(dividend =>
+                countries.Contains(dividend.Listing.MarketCountryCode)
+                || markets.Contains(dividend.Listing.MarketIdentifierCode)
+            );
+        }
+        var rows = await pending
             .Select(dividend => new
             {
                 dividend.Id,
@@ -452,6 +527,10 @@ public class CorporateActionPriceReconciliationManager
                             .ToList()
             );
     }
+
+    private static (string[] Countries, string[] Markets) Markets(
+        PriceReconciliationMarkets served
+    ) => ([.. served.CountryCodes], [.. served.MarketIdentifierCodes]);
 
     private async Task<List<StockSplit>> LoadUnchangedSplits(
         PendingPriceReconciliationSeries selectedSeries,
@@ -521,11 +600,14 @@ public class CorporateActionPriceReconciliationManager
         CancellationToken cancellationToken
     )
     {
-        if (priceSeriesDividends.Count == 0)
+        // A converted payment is in no provider's adjusted history, whatever a response lists beside its prices, so it
+        // is never stamped applied and stays unserved.
+        var stated = priceSeriesDividends.Where(dividend => dividend.Conversion == null).ToList();
+        if (stated.Count == 0)
             return [];
 
         var expectedByDate = CashDividendCaptureManager
-            .CombineSameDateDividends(priceSeriesDividends)
+            .CombineSameDateDividends(stated)
             .Where(dividend => dividend.ExDate < settledBefore)
             .ToDictionary(dividend => dividend.ExDate);
         if (expectedByDate.Count == 0)
@@ -546,6 +628,7 @@ public class CorporateActionPriceReconciliationManager
             )
             .Where(dividend =>
                 dividend.EquityListingId == selectedSeries.EquityListingId
+                && dividend.ConvertedFromCurrency == null
                 && expectedByDate.TryGetValue(dividend.ExDate, out var expected)
                 && dividend.AmountPerShare == expected.AmountPerShare
                 && dividend.Currency == expected.Currency

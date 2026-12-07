@@ -350,6 +350,11 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         // images on a re-stitch). Persisted in the same unit of work as the document/version stamp.
         await _documentImageService.SyncImages(document, result.Images, cancellationToken);
 
-        document.AsFiledHtmlVersion = AsFiledHtmlCaptureService.CurrentVersion;
+        // A page missing an image that failed to download stays pending: stamped current it would
+        // never be captured again. The backfill's attempt ceiling bounds the retries.
+        if (!result.ImagesIncomplete)
+        {
+            document.AsFiledHtmlVersion = AsFiledHtmlCaptureService.CurrentVersion;
+        }
     }
 }

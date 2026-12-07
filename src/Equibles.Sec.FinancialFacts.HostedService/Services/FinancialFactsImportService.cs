@@ -157,16 +157,21 @@ public class FinancialFactsImportService
             return;
         var attemptId = claim.Value;
 
-        var incomingAnnualPeriods = responses
+        var annualSpanValues = responses
             .SelectMany(response => response.Facts.Values)
             .SelectMany(concepts => concepts.Values)
             .SelectMany(concept => concept.Units.Values)
             .SelectMany(values => values)
             .Where(value =>
                 value.Start.HasValue
-                && value.Form is "10-K" or "20-F" or "40-F"
+                && value.Form is "10-K" or "20-F" or "40-F" or "N-CSR"
                 && value.End.DayNumber - value.Start.Value.DayNumber is >= 350 and <= 380
             )
+            .ToList();
+        // A registered fund's N-CSR closes its fiscal year as a 10-K does, so its span places the calendar; SEC states
+        // no fiscal year for it, so only the company annual reports name years.
+        var annualReportValues = annualSpanValues.Where(value => value.Form != "N-CSR").ToList();
+        var incomingAnnualPeriods = annualSpanValues
             .Select(value => (Start: value.Start.Value, End: value.End))
             .Distinct()
             .ToArray();
@@ -196,6 +201,10 @@ public class FinancialFactsImportService
             );
             return;
         }
+        // Ahead of every return below: a company that files nothing new is still read, so the
+        // naming fills on the first sync after this ships and needs no replay of stored facts.
+        await RecordFiscalYearNaming(stock, annualReportValues, calendar, cancellationToken);
+
         var parsed = responses
             .SelectMany(response => ParseFacts(response, stock, calendar))
             .ToList();
@@ -232,7 +241,7 @@ public class FinancialFactsImportService
         {
             // Nothing filed since the last successful sync — record the check
             // and skip the (expensive) re-upsert of the full history. Still re-source the share
-            // count: an already-ingested cover-page fact may post-date the stale Yahoo figure
+            // count: an already-ingested cover-page fact may post-date the stale price-feed figure
             // (and this corrects existing rows the first cycle after the change ships).
             await UpdateSharesOutstanding(stock, cancellationToken);
             await _attempts.Complete(
@@ -256,8 +265,76 @@ public class FinancialFactsImportService
         );
     }
 
+    // Stores how the company names its fiscal year (FiscalYearNaming), read from the annual
+    // reports in the payload. A payload without one says nothing, so a stored naming stands;
+    // reports that contradict each other clear it, and readers then print the stored year.
+    private async Task RecordFiscalYearNaming(
+        EquityIssuer stock,
+        IReadOnlyCollection<CompanyFactValue> annualReportValues,
+        HistoricalFiscalCalendar calendar,
+        CancellationToken cancellationToken
+    )
+    {
+        var reports = AnnualReportFiscalYears(annualReportValues, calendar);
+        if (reports.Count == 0)
+            return;
+        var naming = FiscalYearNaming.Read(reports);
+        if (naming == stock.FiscalYearLabelOffset)
+            return;
+
+        using var scope = _scopeFactory.CreateScope();
+        var stockRepository = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var tracked = await stockRepository
+            .GetByIds([stock.Id])
+            .FirstOrDefaultAsync(cancellationToken);
+        if (tracked == null)
+            return;
+        tracked.FiscalYearLabelOffset = naming;
+        await stockRepository.SaveChanges();
+        stock.FiscalYearLabelOffset = naming;
+    }
+
+    // One entry per annual report: the fiscal year SEC records for the filing against the year
+    // this importer stamps on the report's own period, its latest-ending full-year span. Every
+    // value of a filing carries the filing's fiscal year, comparatives included, so the read is
+    // by accession and never by span. A report whose own period this importer cannot place as a
+    // full year, or that states two fiscal years, is no evidence. A span ending after its filing
+    // date is a schedule for a later year (the quality filter drops it from the stored facts too),
+    // so it can never be the report's own period: taken as one, it read the next year against the
+    // filing's fiscal year and named an end-year filer for its start.
+    internal static List<AnnualReportFiscalYear> AnnualReportFiscalYears(
+        IEnumerable<CompanyFactValue> annualReportValues,
+        HistoricalFiscalCalendar calendar
+    ) =>
+        annualReportValues
+            .Where(value =>
+                value.Fy.HasValue
+                && !string.IsNullOrWhiteSpace(value.Accn)
+                && (value.Filed == default || value.End <= value.Filed)
+            )
+            .GroupBy(value => value.Accn)
+            .Select(filing =>
+            {
+                var periodEnd = filing.Max(value => value.End);
+                var own = filing.Where(value => value.End == periodEnd).ToList();
+                var years = own.Select(value => value.Fy.Value).Distinct().ToList();
+                var stored = calendar.Resolve(own.Min(value => value.Start.Value), periodEnd);
+                return years.Count == 1 && stored is { Period: SecFiscalPeriod.FullYear }
+                    ? new AnnualReportFiscalYear(
+                        filing.Key,
+                        own.Max(value => value.Filed),
+                        periodEnd,
+                        years[0],
+                        stored.Value.Year
+                    )
+                    : (AnnualReportFiscalYear?)null;
+            })
+            .Where(report => report != null)
+            .Select(report => report.Value)
+            .ToList();
+
     // Sets the stock's share count from the authoritative SEC cover-page fact the import just
-    // ingested, so the lagging per-share-class Yahoo figure no longer drives market cap and
+    // ingested, so the lagging per-share-class price-feed figure no longer drives market cap and
     // ownership percentages (#3575/#2503). Takes the more-recently-filed of the single-class
     // consolidated fact (#3575) and the summed per-class facts (#2503), so a dual-class issuer
     // whose classless series ended years ago is not frozen on a stale consolidated value (#5158).
@@ -282,7 +359,7 @@ public class FinancialFactsImportService
         // A foreign private issuer (20-F/40-F filer) reports its cover-page count in ordinary
         // shares — a different unit from the US-listed ADR that price feeds quote and that FINRA
         // reports short interest against. Writing that count here would overwrite the correct ADR
-        // share base the Yahoo importer maintains (which drops the EDGAR figure for these issuers
+        // share base the price importer maintains (which drops the EDGAR figure for these issuers
         // for exactly this reason, #3575/#2503) with an ordinary count off by the ADR ratio —
         // inflating shares outstanding e.g. ~2000x for Latam Airlines and burying (or exploding)
         // every ratio derived from it. Leave the ADR figure in place; the reconciliation stays in
@@ -294,7 +371,7 @@ public class FinancialFactsImportService
         // status files 10-K/10-Q while its US listing stays a depositary receipt, so the form
         // says domestic and the cover page still counts ordinary shares. Its registered 12(b)
         // title says what it listed, so ask that before writing. Without this the count goes back
-        // onto the ordinary base every facts cycle while the Yahoo importer keeps the market cap
+        // onto the ordinary base every facts cycle while the price importer keeps the market cap
         // on the ADS base, and the two writers undo each other forever.
         if (
             ListedSecurityClassifier.IsAmericanDepositary(
@@ -317,7 +394,7 @@ public class FinancialFactsImportService
         // The FPI guard above can't see a DOMESTIC filer whose US listing is still an ADS (a
         // former FPI that lost the status files 10-K/10-Q while its cover page keeps counting
         // ordinary shares — AKTX: 91.6B ordinary against ~1.1M listed ADSs). Writing that count
-        // would put the share count back on the ordinary base while the market cap the Yahoo
+        // would put the share count back on the ordinary base while the market cap the price
         // importer maintains stays on the ADS base, re-breaking the pair every facts cycle. So
         // when the stored figures credibly sit on the listed-security basis (their implied
         // per-share price is one a real listing could trade at) and the cover-page count is too
@@ -325,7 +402,7 @@ public class FinancialFactsImportService
         // count that is itself garbage (nominal 1/100/1000-share placeholder, or a count whose
         // implied price collapses to fractions of a cent) fails the plausibility test and is
         // still repaired here, and a refusal that goes stale after a large legitimate issuance is
-        // corrected by the Yahoo importer, which writes the EDGAR count once Yahoo's own share
+        // corrected by the price importer, which writes the EDGAR count once the feed's own share
         // base confirms it plausible.
         if (
             ShareBasisPlausibility.IsUnitMismatch(

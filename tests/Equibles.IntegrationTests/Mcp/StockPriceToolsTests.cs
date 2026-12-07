@@ -2,9 +2,9 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -171,7 +171,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                 EffectiveDate = new DateOnly(2026, 3, 3),
                 Numerator = 1m,
                 Denominator = 5m,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         await DbContext.SaveChangesAsync();
@@ -228,6 +228,36 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         var result = await Sut().GetStockPrices("XPAR:ZZZZ");
 
         result.Should().Contain("Listing 'XPAR:ZZZZ' not found").And.Contain("MIC:TICKER");
+    }
+
+    // A bare ticker only a listing abroad uses (Xetra's SXR8) names that MIC:TICKER spelling to retry with.
+    [Fact]
+    public async Task BareTickerListedOnlyAbroad_NamesItsMicTickerSpelling()
+    {
+        EquityIssuer xetra = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SXR8",
+            Name: "iShares Core S&P 500",
+            MarketCountryCode: "DE",
+            MarketIdentifierCode: "XETR",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m
+        );
+        xetra.Presentation.Listing.IdentitySourceUrl = "https://example.test/xetra-directory";
+        DbContext.Add(xetra);
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("SXR8"))
+            .Should()
+            .StartWith("Stock 'SXR8' not found.")
+            .And.Contain("listed as XETR:SXR8");
+
+        var latest = await Sut().GetLatestClosingPrices(["SXR8", "ZZZZ"]);
+        latest.Should().Contain("| SXR8 | — | Not found |").And.Contain("| ZZZZ | — | Not found |");
+        latest
+            .Should()
+            .Contain("SXR8 → XETR:SXR8 (iShares Core S&P 500).")
+            .And.NotContain("ZZZZ →");
     }
 
     [Fact]
@@ -468,7 +498,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                     EffectiveDate = splitDate,
                     Numerator = 1m,
                     Denominator = 5m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         DbContext
@@ -515,7 +545,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                     EffectiveDate = splitDate,
                     Numerator = numerator,
                     Denominator = denominator,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                     PriceAdjustmentAppliedTime = new DateTime(
                         2026,
                         8,
@@ -563,7 +593,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                     EffectiveDate = splitDate,
                     Numerator = 1m,
                     Denominator = 5m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         DbContext

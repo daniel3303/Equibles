@@ -73,6 +73,50 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         paris.Error.Should().BeNull();
     }
 
+    // A short ticker abroad can be two companies, so each spelling carries its issuer; an unverified or after-hours
+    // line is never named, and any reply other than a plain US miss passes through.
+    [Fact]
+    public async Task NameVenueSpellingsAfterUsMiss_NamesEachVerifiedLineWithItsCompany()
+    {
+        Venue("BCP", "XLIS", "PT", "Banco Comercial Portugues");
+        Venue("BCP", "XBOM", "IN", "B.C. Power Controls");
+        Venue("BCP", "XAMS", "NL", "Unverified line", EquityIdentityState.Legacy);
+        Venue("UCG", "MTAH", "IT", "UniCredit after hours");
+        await _dbContext.SaveChangesAsync();
+
+        (
+            await _repository.NameVenueSpellingsAfterUsMiss(
+                "bcp",
+                CommonStockRepositoryExtensions.NotFound("bcp")
+            )
+        )
+            .Should()
+            .Be(
+                "Stock 'bcp' not found. A bare ticker reads US listings; outside the US 'bcp' is listed as "
+                    + "XBOM:BCP (B.C. Power Controls), XLIS:BCP (Banco Comercial Portugues). "
+                    + "Pass the MIC:TICKER spelling of the one you mean."
+            );
+        (
+            await _repository.NameVenueSpellingsAfterUsMiss(
+                "BCP",
+                "Listed security 'BCP' is ambiguous."
+            )
+        )
+            .Should()
+            .Be("Listed security 'BCP' is ambiguous.");
+        (await _repository.FindVenuesForBareTicker("UCG")).Venues.Should().BeEmpty();
+        (await _repository.FindVenuesForBareTicker("XLIS:BCP")).Venues.Should().BeEmpty();
+        (
+            await _repository.FindVenuesForBareTicker(
+                "BCP",
+                listing => Task.FromResult(listing.MarketIdentifierCode == "XLIS")
+            )
+        )
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XLIS:BCP");
+    }
+
     // Milan stores its lines under segment codes, and an after-hours line repeats the share's ticker.
     [Fact]
     public async Task OperatingOrSiblingCode_ReachesTheMarketsRegularLine()
@@ -128,7 +172,21 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         usWins.Venue.Should().BeNull();
     }
 
-    // NSE spells a few companies with an ampersand; the venue symbol and the provider suffix reach it.
+    // B3's ".SA" reaches its venue listings like any other market's suffix.
+    [Fact]
+    public async Task SymbolSuffix_ReachesB3VenueListings()
+    {
+        Venue("PETR4", "BVMF", "BR", "Petrobras");
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _repository.ResolveListing("petr4.sa");
+
+        result.Stock.Name.Should().Be("Petrobras");
+        result.Venue.MarketIdentifierCode.Should().Be("BVMF");
+        (await _repository.ResolveListing("VALE3.SA")).Error.Should().Contain("not found");
+    }
+
+    // NSE spells a few companies with an ampersand; the venue symbol and the market suffix reach it.
     [Fact]
     public async Task AmpersandSpelling_ReachesTheStoredVenueTicker()
     {

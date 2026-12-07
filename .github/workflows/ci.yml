@@ -60,7 +60,6 @@ jobs:
 
       - name: Test
         # Functional tests need Playwright + a ParadeDB container and live in functional.yml.
-        # Live (contract/smoke) tests hit real upstream APIs and run nightly in smoke.yml.
         # Do not pin LogFileName: with multiple test projects in the sln, a fixed
         # filename makes each project overwrite the previous TRX so only the last
         # project's results survive. Letting dotnet test auto-name produces one

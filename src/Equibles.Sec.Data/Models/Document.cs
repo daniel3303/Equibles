@@ -116,7 +116,7 @@ public class Document
     /// Current stored-text pipeline version. Bump after a normalization or conversion change
     /// that must be applied to already-ingested EDGAR documents.
     /// </summary>
-    public const int NormalizedContentBuilderVersion = 2;
+    public const int NormalizedContentBuilderVersion = 4;
 
     /// <summary>
     /// The first version any content builder stamps; a document below it never had its text
@@ -124,13 +124,20 @@ public class Document
     /// </summary>
     public const int FirstContentBuilderVersion = 1;
 
-    // JSON recovery remains limited to empty text; inline reports also replay prose-layout fixes.
-    public const int EsefEmptyContentRecoveryVersion = 5;
+    // Inline reports below this generation replay the prose-layout fixes, readable ones included.
     public const int EsefContentBuilderVersion = 6;
 
+    // A report stored with no text below this generation is built again, inline or JSON: from 7 a
+    // report past the conversion limit has its text written as its markup is read, from 8 one whose
+    // envelope opens with a byte-order mark too, and from 9 a JSON report without notes takes its
+    // visual report's text. A report with text is never replayed for it, so this may run ahead of the
+    // generation above.
+    public const int EsefEmptyContentRecoveryVersion = 9;
+
+    // What a build stamps: the latest ESEF generation, so a report built again is settled for both.
     public static int ContentBuilderVersion(DocumentType documentType) =>
         documentType?.IsEsef() == true
-            ? EsefContentBuilderVersion
+            ? Math.Max(EsefContentBuilderVersion, EsefEmptyContentRecoveryVersion)
             : NormalizedContentBuilderVersion;
 
     [MaxLength(2000)]
@@ -355,8 +362,8 @@ public class Document
     /// backoffice "pending" metric can reference it without depending on the hosted-service
     /// assembly. Bump after a parser change to re-derive the corpus.
     /// </summary>
-    // Version 5: a figure printed behind its currency marker keeps its value and its sign.
-    public const int ReportedStatementsParserVersion = 5;
+    // Version 6: a column footnote's header cell is no period column, so rows match their columns again.
+    public const int ReportedStatementsParserVersion = 6;
 
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 }

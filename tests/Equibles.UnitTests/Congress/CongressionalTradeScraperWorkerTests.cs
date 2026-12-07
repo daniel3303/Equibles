@@ -60,7 +60,6 @@ public class CongressionalTradeScraperWorkerTests
         //   • CboeScraperWorker.ErrorSource (#279)
         //   • FredScraperWorker.ErrorSource (#281)
         //   • FinraScraperWorker.ErrorSource (#283)
-        //   • YahooPriceScraperWorker.ErrorSource (#285)
         // With this pin, the entire scraper-tagging contract is locked. Any
         // future refactor that decided to "centralize" ErrorSource through a
         // single property on BaseScraperWorker (and broke ALL the workers'
@@ -82,7 +81,7 @@ public class CongressionalTradeScraperWorkerTests
     public void WorkerName_IsCongressionalTradeScraper()
     {
         // Ninth WorkerName pin in the natural-extension family (CBOE, Holdings,
-        // SEC filing, FTD, Document processor, FRED, Yahoo price, FINRA, and now
+        // SEC filing, FTD, Document processor, FRED, daily price, FINRA, and now
         // Congressional trade). WorkerName flows into BaseScraperWorker's
         // structured log scope and shows up in every Serilog line — on-call
         // greps `data/worker/logs/log<date>.txt` for "Congressional trade
