@@ -1,8 +1,11 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Npgsql;
 using Xunit;
 
 namespace Equibles.IntegrationTests.InsiderTrading;
@@ -10,7 +13,9 @@ namespace Equibles.IntegrationTests.InsiderTrading;
 /// <summary>
 /// The rows of each insider's newest filing at an issuer, read on PostgreSQL, where the newest
 /// row is ranked in SQL: a row without an accession number sorts ahead of one with it, which an
-/// in-memory provider does not reproduce.
+/// in-memory provider does not reproduce. The command the repository sends is re-run under
+/// EXPLAIN to prove the ranking is one window pass over the issuer's rows: looked up per row, it
+/// re-read an insider's history at every issuer for each row and took seconds on a large holder.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLifetime
@@ -72,7 +77,10 @@ public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLi
             await seed.SaveChangesAsync();
         }
 
-        await using var context = fixture.CreateDbContext();
+        var capture = new CommandCapture();
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(capture)
+        );
         var rows = await new InsiderTransactionRepository(context)
             .GetCurrentPositionRows(issuer.Id)
             .AsNoTracking()
@@ -92,6 +100,12 @@ public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLi
                     ("Optionee", "0000000905-26-000001", 0),
                 }
             );
+        var command = capture
+            .Commands.Should()
+            .ContainSingle(c => c.Text.Contains("\"InsiderTransaction\""))
+            .Subject;
+        var plan = await Explain(command);
+        plan.Should().Contain("WindowAgg", plan);
     }
 
     private static InsiderOwner Owner(string cik, string name) =>
@@ -122,4 +136,45 @@ public class InsiderCurrentPositionRowsTests(ParadeDbFixture fixture) : IAsyncLi
             TransactionOrder = order,
             SecurityKind = kind,
         };
+
+    private async Task<string> Explain(CapturedCommand command)
+    {
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using var explain = new NpgsqlCommand("EXPLAIN " + command.Text, connection);
+        foreach (var parameter in command.Parameters)
+        {
+            explain.Parameters.Add(parameter.Clone());
+        }
+        await using var reader = await explain.ExecuteReaderAsync();
+        var lines = new List<string>();
+        while (await reader.ReadAsync())
+        {
+            lines.Add(reader.GetString(0));
+        }
+        return string.Join('\n', lines);
+    }
+
+    private sealed record CapturedCommand(string Text, List<NpgsqlParameter> Parameters);
+
+    private sealed class CommandCapture : DbCommandInterceptor
+    {
+        public List<CapturedCommand> Commands { get; } = [];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Commands.Add(
+                new CapturedCommand(
+                    command.CommandText,
+                    command.Parameters.Cast<NpgsqlParameter>().Select(p => p.Clone()).ToList()
+                )
+            );
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
 }
