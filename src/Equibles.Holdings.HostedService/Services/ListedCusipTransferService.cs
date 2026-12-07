@@ -32,7 +32,8 @@ namespace Equibles.Holdings.HostedService.Services;
 /// families, so where no series carries the symbol there, the fund's own annual report decides:
 /// exactly one series names the symbol as its exchange ticker in its newest N-CEN report, and the
 /// listing issuer's CIK filed that report. A report is superseded within its registrant only, so
-/// a series two registrants report for the same period has no newest report and proves nothing.
+/// a series two registrants report for the same period has no newest report: it still counts
+/// among the series naming the symbol, and proves nothing.
 /// </para>
 /// <para>
 /// The issuer number is what keeps a recycled symbol out. The earlier issuer can hold two claims
@@ -41,10 +42,11 @@ namespace Equibles.Holdings.HostedService.Services;
 /// so the earlier security's positions stay where they are. The listing issuer holds a number
 /// through a security, an alias or another claim, or, for a trust whose every claim was recorded
 /// elsewhere, through N-PORT: other funds' reports name a claimed CUSIP of that number with the
-/// LEI of its issuer. Such a CUSIP counts only when every LEI reported for it is one the listing
-/// issuer alone gives as its own, in N-CEN or in its own N-PORT reports; two reporting
-/// registrants must agree, and a number whose CUSIPs are given to two registrants, as after a
-/// fund moved between trusts, is neither's. Two claims that merely share a number prove nothing:
+/// LEI of its issuer. The number is the listing issuer's only when every LEI reported for any
+/// claimed CUSIP of it is one the listing issuer alone gives as its own, in N-CEN or in its own
+/// N-PORT reports, and two reporting registrants say so; one CUSIP of the number given another
+/// registrant's LEI, or one nobody states, as after a fund moved between trusts, leaves the
+/// whole number unproven. Two claims that merely share a number prove nothing:
 /// two notes of one bank corroborate each other and neither is the fund's. However the number
 /// is held, a claim whose own CUSIP a report gives a LEI that is not the listing issuer's alone
 /// stays: a sibling can prove the number, never overrule what is reported of the claim itself.
@@ -87,7 +89,9 @@ public class ListedCusipTransferService
     /// for the claimed CUSIPs of issuer numbers the listing issuer does not hold. The N-PORT
     /// tests depend on the claim, its number and the issuer alone, never on another candidate,
     /// so a fund's re-read under the locks answers as the pass did. CIKs are compared without
-    /// leading zeros: the directory may store them padded and the SEC data sets do not.
+    /// leading zeros: the directory may store them padded and the SEC data sets do not. N-PORT
+    /// holdings are read inside a grouped lateral, one index read per CUSIP: joined flat, the
+    /// planner may prefer one scan of the whole holdings table.
     /// </remarks>
     internal static IQueryable<ListedCusipTransferCandidate> BuildCandidateQuery(
         EquiblesFinancialDbContext dbContext,
@@ -148,16 +152,22 @@ public class ListedCusipTransferService
                 ) AS directory
                 LEFT JOIN LATERAL (
                     SELECT count(DISTINCT r."SeriesId") AS "Series",
-                           bool_and(ltrim(r."RegistrantCik", '0') = live."ToCik") AS "Listed"
+                           bool_and(
+                               ltrim(r."RegistrantCik", '0') = live."ToCik"
+                               AND NOT EXISTS (
+                                   SELECT 1 FROM "NCenFundReport" AS twin
+                                   WHERE twin."SeriesId" = r."SeriesId"
+                                     AND NOT twin."IsSuperseded" AND twin."Id" <> r."Id"
+                                     AND twin."ReportEndingPeriod" = r."ReportEndingPeriod")
+                           ) AS "Listed"
                     FROM "NCenFundExchangeListing" AS x
                     JOIN "NCenFundReport" AS r ON r."Id" = x."FundReportId"
                     WHERE x."Ticker" = live."ListedTicker"
                       AND NOT r."IsSuperseded" AND r."SeriesId" <> ''
                       AND NOT EXISTS (
-                          SELECT 1 FROM "NCenFundReport" AS other
-                          WHERE other."SeriesId" = r."SeriesId" AND NOT other."IsSuperseded"
-                            AND other."Id" <> r."Id"
-                            AND other."ReportEndingPeriod" >= r."ReportEndingPeriod")
+                          SELECT 1 FROM "NCenFundReport" AS newer
+                          WHERE newer."SeriesId" = r."SeriesId" AND NOT newer."IsSuperseded"
+                            AND newer."ReportEndingPeriod" > r."ReportEndingPeriod")
                 ) AS report ON directory."Series" = 0
                 WHERE (directory."Series" = 1 AND directory."Listed" = 1)
                    OR (directory."Series" = 0 AND report."Series" = 1 AND report."Listed")
@@ -188,17 +198,20 @@ public class ListedCusipTransferService
                 UNION
                 SELECT numbered."IssuerNumber", upper(numbered."Cusip") FROM numbered
             ), said AS MATERIALIZED (
-                SELECT peer."IssuerNumber", peer."Cusip", upper(h."Lei") AS "Lei",
-                       coalesce(
-                           nullif(ltrim(f."RegistrantCik", '0'), ''),
-                           nullif(ltrim(filer."Cik", '0'), ''),
-                           f."EquityIssuerId"::text) AS "Reporter"
+                SELECT peer."IssuerNumber", peer."Cusip", named."Lei", named."Reporter"
                 FROM peer
-                JOIN "NportHolding" AS h ON h."Cusip" = peer."Cusip"
-                JOIN "NportFiling" AS f ON f."Id" = h."NportFilingId"
-                LEFT JOIN "EquityIssuer" AS filer ON filer."Id" = f."EquityIssuerId"
-                WHERE length(h."Lei") = 20
-                GROUP BY 1, 2, 3, 4
+                CROSS JOIN LATERAL (
+                    SELECT upper(h."Lei") AS "Lei",
+                           coalesce(
+                               nullif(ltrim(f."RegistrantCik", '0'), ''),
+                               nullif(ltrim(filer."Cik", '0'), ''),
+                               f."EquityIssuerId"::text) AS "Reporter"
+                    FROM "NportHolding" AS h
+                    JOIN "NportFiling" AS f ON f."Id" = h."NportFilingId"
+                    LEFT JOIN "EquityIssuer" AS filer ON filer."Id" = f."EquityIssuerId"
+                    WHERE h."Cusip" = peer."Cusip" AND length(h."Lei") = 20
+                    GROUP BY 1, 2
+                ) AS named
             ), lei AS MATERIALIZED (
                 SELECT DISTINCT "Lei" FROM said
             ), lei_owner AS MATERIALIZED (
@@ -215,18 +228,18 @@ public class ListedCusipTransferService
                 LEFT JOIN "EquityIssuer" AS i ON i."Id" = n."EquityIssuerId"
                 WHERE upper(n."SeriesLei") IN (SELECT "Lei" FROM lei)
             ), stated AS MATERIALIZED (
-                SELECT said."IssuerNumber", said."Cusip", min(o."Cik") AS "Cik",
-                       array_agg(DISTINCT said."Reporter") AS "Reporters"
+                SELECT said."Cusip", min(o."Cik") AS "Cik"
                 FROM said
                 LEFT JOIN lei_owner AS o ON o."Lei" = said."Lei"
-                GROUP BY 1, 2
+                GROUP BY 1
                 HAVING count(DISTINCT o."Cik") = 1 AND bool_and(o."Cik" IS NOT NULL)
             ), witness AS MATERIALIZED (
-                SELECT stated."IssuerNumber", min(stated."Cik") AS "Cik"
-                FROM stated
-                CROSS JOIN LATERAL unnest(stated."Reporters") AS reporter(id)
+                SELECT said."IssuerNumber", min(o."Cik") AS "Cik"
+                FROM said
+                LEFT JOIN lei_owner AS o ON o."Lei" = said."Lei"
                 GROUP BY 1
-                HAVING count(DISTINCT stated."Cik") = 1 AND count(DISTINCT reporter.id) >= 2
+                HAVING count(DISTINCT o."Cik") = 1 AND bool_and(o."Cik" IS NOT NULL)
+                   AND count(DISTINCT said."Reporter") >= 2
             )
             SELECT n."Id" AS "EvidenceId", n."EquityIssuerId" AS "FromIssuerId",
                    n."ToIssuerId", n."ListedTicker", n."Cusip"

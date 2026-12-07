@@ -579,6 +579,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         NewestReportNamesAnotherSymbol,
         OnlyASupersededReportNamesTheSymbol,
         AnotherRegistrantReportsTheSeriesForTheSamePeriod,
+        TwoSeriesNameTheSymbolAndTwoRegistrantsReportOne,
         DirectoryGivesTheSymbolToAnotherIssuer,
     }
 
@@ -624,6 +625,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     [InlineData(ReportDoubt.NewestReportNamesAnotherSymbol)]
     [InlineData(ReportDoubt.OnlyASupersededReportNamesTheSymbol)]
     [InlineData(ReportDoubt.AnotherRegistrantReportsTheSeriesForTheSamePeriod)]
+    [InlineData(ReportDoubt.TwoSeriesNameTheSymbolAndTwoRegistrantsReportOne)]
     [InlineData(ReportDoubt.DirectoryGivesTheSymbolToAnotherIssuer)]
     public async Task Transfer_AnnualReportsLeaveTheFundInDoubt_LeaveTheClaimAndItsPositions(
         ReportDoubt doubt
@@ -657,6 +659,13 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
                 // of one series and period both stand and neither is the newer.
                 await SeedAnnualReport(TrustCik, "S000006411", FundTicker);
                 await SeedAnnualReport(OtherCik, "S000006411", SiblingTicker);
+                break;
+            case ReportDoubt.TwoSeriesNameTheSymbolAndTwoRegistrantsReportOne:
+                // The doubtful series still counts among those naming the symbol: dropping it
+                // would leave the other as the only one.
+                await SeedAnnualReport(TrustCik, "S000006411", FundTicker);
+                await SeedAnnualReport(OtherCik, "S000006411", SiblingTicker);
+                await SeedAnnualReport(TrustCik, "S000009999", FundTicker);
                 break;
             default:
                 // The directory names a series for the symbol, so the annual report is not asked.
@@ -915,11 +924,11 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Transfer_FundThatLeftTheTrust_StaysWhileItsSiblingProvesTheIssuerNumber()
+    public async Task Transfer_FundThatLeftTheTrust_LeavesTheIssuerNumberUnprovenForItsSiblingToo()
     {
         // The fund reorganised into another trust and kept its CUSIP: reports give it the old
-        // trust's LEI and the new one's. Its sibling proves the number for the trust and moves;
-        // the fund stays on this pass and on the next, when the trust holds the number.
+        // trust's LEI and the new one's. The number then spans two trusts, so the sibling every
+        // report gives the trust alone proves nothing either, on this pass or the next.
         await Seed(Doubt.ListerCarriesNoSuchIssuerNumber, siblingParkedToo: true);
         var siblingClaim = await SeedClaim(_sponsorId, SiblingTicker, SiblingCusip);
         await SeedAnnualReport(TrustCik, "S000006411", FundTicker, fundLei: TrustLei);
@@ -938,10 +947,10 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         var first = await CreateService().Transfer(CancellationToken.None);
         var second = await CreateService().Transfer(CancellationToken.None);
 
-        first.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
+        first.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
         second.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
-        (await ClaimOwner(siblingClaim)).Should().Be(_trustId);
-        (await Reload(sibling)).EquityIssuerId.Should().Be(_trustId);
+        (await ClaimOwner(siblingClaim)).Should().Be(_sponsorId);
+        (await Reload(sibling)).EquityIssuerId.Should().Be(_sponsorId);
         (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
         (await Reload(fund)).EquityIssuerId.Should().Be(_sponsorId);
     }
