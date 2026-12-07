@@ -62,23 +62,39 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
         var byStock = GetByIssuerId(stock)
             .Where(t => t.SecurityKind == InsiderSecurityKind.NonDerivative);
         var currentByStock = byStock.OrderCurrentPositionFirst();
-        return GetByIssuerIdWithOwner(stock)
-            .Where(t => t.SecurityKind == InsiderSecurityKind.NonDerivative)
-            .Where(t =>
-                t.Id
-                    == currentByStock
-                        .Where(t2 => t2.InsiderOwnerId == t.InsiderOwnerId)
-                        .Select(t2 => t2.Id)
-                        .First()
-                || (
-                    t.AccessionNumber != null
-                    && t.AccessionNumber
-                        == currentByStock
-                            .Where(t2 => t2.InsiderOwnerId == t.InsiderOwnerId)
-                            .Select(t2 => t2.AccessionNumber)
-                            .First()
-                )
+        // The newest row is ranked once per insider and joined to. Looked up per row instead, it
+        // re-read an insider's history at every issuer for each of that insider's rows here, which
+        // took seconds for an issuer whose large holder files thousands of rows.
+        var newestByInsider = byStock
+            .Select(t => t.InsiderOwnerId)
+            .Distinct()
+            .SelectMany(insider =>
+                currentByStock
+                    .Where(t => t.InsiderOwnerId == insider)
+                    .Select(t => new
+                    {
+                        t.InsiderOwnerId,
+                        t.Id,
+                        t.AccessionNumber,
+                    })
+                    .Take(1)
             );
+        return byStock
+            .Join(
+                newestByInsider,
+                t => t.InsiderOwnerId,
+                newest => newest.InsiderOwnerId,
+                (t, newest) => new { Row = t, Newest = newest }
+            )
+            .Where(pair =>
+                pair.Row.Id == pair.Newest.Id
+                || (
+                    pair.Row.AccessionNumber != null
+                    && pair.Row.AccessionNumber == pair.Newest.AccessionNumber
+                )
+            )
+            .Select(pair => pair.Row)
+            .Include(t => t.InsiderOwner);
     }
 
     /// <summary>
