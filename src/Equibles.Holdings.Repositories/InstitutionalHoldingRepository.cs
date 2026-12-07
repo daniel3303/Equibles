@@ -683,10 +683,11 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         // Exact listings (ETF series, sibling classes) read their own snapshot rows under the
         // stock spine's rules: bounded by the listing's newest live 13F date, which is kept
         // while the refresh lags. A quarter whose row predates the figures is resolved live.
-        var latestLiveDate = await Get13FHistoryByListing(stock, listedTicker)
-            .OrderByDescending(h => h.ReportDate)
-            .Select(h => (DateOnly?)h.ReportDate)
-            .FirstOrDefaultAsync(cancellationToken);
+        var latestLiveDate = await GetLatest13FReportDateByListing(
+            stock,
+            listedTicker,
+            cancellationToken
+        );
         if (latestLiveDate is not { } latest)
             return [];
         var rows = await GetListingActivitySnapshots(stock, listedTicker)
@@ -713,6 +714,39 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             );
         dates.Add(latest);
         return dates.OrderByDescending(date => date).ToList();
+    }
+
+    // The newest quarter among one listing's live 13F rows, null when it has none. A primary
+    // listing's rows sit under no ticker or its own, and each label is one seek of the listing
+    // index. Rows with no ticker are sorted by the ticker before the quarter: a null test fixes no
+    // value the planner can drop from the index order, so a sort by quarter alone walked the
+    // issuer's quarters instead, through every sibling series of a trust.
+    private async Task<DateOnly?> GetLatest13FReportDateByListing(
+        EquityIssuer stock,
+        string listedTicker,
+        CancellationToken cancellationToken
+    )
+    {
+        var presentationTicker = stock.Presentation.Listing.Ticker;
+        var isPrimary = string.Equals(
+            listedTicker,
+            presentationTicker,
+            StringComparison.OrdinalIgnoreCase
+        );
+        var label = isPrimary ? presentationTicker : listedTicker;
+        var rows = GetAll().Where(Is13F).Where(h => h.EquityIssuerId == stock.Id);
+        var labelled = rows.Where(h => h.ListedTicker == label)
+            .OrderByDescending(h => h.ReportDate)
+            .Select(h => (DateOnly?)h.ReportDate)
+            .Take(1);
+        if (!isPrimary)
+            return await labelled.FirstOrDefaultAsync(cancellationToken);
+        var unlabelled = rows.Where(h => h.ListedTicker == null)
+            .OrderByDescending(h => h.ListedTicker)
+            .ThenByDescending(h => h.ReportDate)
+            .Select(h => (DateOnly?)h.ReportDate)
+            .Take(1);
+        return (await labelled.Concat(unlabelled).ToListAsync(cancellationToken)).Max();
     }
 
     // Closed-quarter snapshot rows of one exact listing. The primary listing's rows are keyed
@@ -1308,10 +1342,11 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         CancellationToken cancellationToken = default
     )
     {
-        var latestLiveDate = await Get13FHistoryByListing(stock, listedTicker)
-            .OrderByDescending(h => h.ReportDate)
-            .Select(h => (DateOnly?)h.ReportDate)
-            .FirstOrDefaultAsync(cancellationToken);
+        var latestLiveDate = await GetLatest13FReportDateByListing(
+            stock,
+            listedTicker,
+            cancellationToken
+        );
         if (latestLiveDate is not { } latest)
             return [];
 
