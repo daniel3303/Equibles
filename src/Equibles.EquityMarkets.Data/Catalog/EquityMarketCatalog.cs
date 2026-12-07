@@ -408,6 +408,13 @@ public static class EquityMarketCatalog
             .Distinct(StringComparer.Ordinal),
     ];
 
+    // Every market's extended-session codes: a company's presentation may sit on any market, so the presentation rule
+    // reads them all.
+    public static readonly IReadOnlyList<string> ExtendedSessionCodes =
+    [
+        .. All.SelectMany(market => market.ExtendedSessionCodes).Distinct(StringComparer.Ordinal),
+    ];
+
     public static EquityMarket TryGet(string code) =>
         code != null && ByCode.TryGetValue(code, out var market) ? market : null;
 

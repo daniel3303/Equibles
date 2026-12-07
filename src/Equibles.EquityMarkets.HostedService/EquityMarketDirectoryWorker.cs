@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.EquityMarkets.BusinessLogic.Directory;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
@@ -93,6 +94,38 @@ public class EquityMarketDirectoryWorker(
             stoppingToken.ThrowIfCancellationRequested();
             var market = EquityMarketCatalog.TryGet(row.Code);
             await RunMarket(market, row.DirectoryRefreshRequestedAt, stoppingToken);
+            await ReconcilePresentations(market, stoppingToken);
+        }
+    }
+
+    // After each pass, a company left presented by a line that cannot present it moves to one that can; a failure here
+    // never marks the market's pass failed, and the next pass retries it.
+    private async Task ReconcilePresentations(EquityMarket market, CancellationToken stoppingToken)
+    {
+        try
+        {
+            await using var scope = scopeFactory.CreateAsyncScope();
+            var moved = await scope
+                .ServiceProvider.GetRequiredService<EquityPresentationReconciler>()
+                .Reconcile(EquityMarketCatalog.ExtendedSessionCodes, stoppingToken);
+            if (moved > 0)
+                logger.LogInformation(
+                    "Moved {Count} company presentations off lines that cannot present them after the {Market} pass",
+                    moved,
+                    market.Code
+                );
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception exception)
+        {
+            logger.LogError(
+                exception,
+                "Presentation reconciliation after the {Market} pass failed; presentations are unchanged",
+                market.Code
+            );
         }
     }
 
