@@ -214,6 +214,43 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Transfer_PositionStillWaitingForAPrice_RestartsItsRetryLadder()
+    {
+        await Seed(Doubt.None);
+        var retriedAt = new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc);
+        // The retired listing has no price series, so the newest quarter sits pending on a rung.
+        var waiting = await SeedHolding(
+            _sponsorId,
+            FundCusip,
+            FundTicker,
+            valuePending: true,
+            retries: 2,
+            retriedAt: retriedAt
+        );
+        // A settled row's stamp is the repair lanes' record of what they already decided.
+        var settled = await SeedHolding(
+            _sponsorId,
+            FundCusip,
+            FundTicker,
+            reportDate: Quarter.AddMonths(-3),
+            retries: 3,
+            retriedAt: retriedAt
+        );
+
+        await CreateService().Transfer(CancellationToken.None);
+
+        var due = await Reload(waiting);
+        due.EquityIssuerId.Should().Be(_trustId);
+        due.ValuePending.Should().BeTrue();
+        due.ValueRetryCount.Should().Be(0);
+        due.ValueLastRetryAt.Should().BeNull();
+        var kept = await Reload(settled);
+        kept.EquityIssuerId.Should().Be(_trustId);
+        kept.ValueRetryCount.Should().Be(3);
+        kept.ValueLastRetryAt.Should().Be(retriedAt);
+    }
+
+    [Fact]
     public async Task Transfer_ThenLabelConvergence_KeepsTheMovedPositionOnItsLabel()
     {
         await Seed(Doubt.None);
@@ -437,7 +474,10 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         long shares = 3,
         DateOnly? reportDate = null,
         FilingType filingType = FilingType.Form13F,
-        bool withManagerLeg = false
+        bool withManagerLeg = false,
+        bool valuePending = false,
+        int retries = 0,
+        DateTime? retriedAt = null
     )
     {
         var date = reportDate ?? Quarter;
@@ -448,7 +488,10 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
             FilingDate = date.AddDays(40),
             ReportDate = date,
             Shares = shares,
-            Value = shares * 40,
+            Value = valuePending ? 0 : shares * 40,
+            ValuePending = valuePending,
+            ValueRetryCount = retries,
+            ValueLastRetryAt = retriedAt,
             ShareType = ShareType.Shares,
             FilingType = filingType,
             Cusip = cusip,

@@ -292,10 +292,15 @@ public class ListedCusipTransferService
         // The label is matched with '=' so the unique index serves it. Under the locks no blocked
         // row can appear after the check; the NOT EXISTS keeps a merge of two stored rows
         // impossible regardless. Manager legs hang on the position's id and travel with it.
+        // A position still waiting for a price waited on the retired listing, which has none; its
+        // retry ladder restarts so the repricing lane reads the listing issuer's series on its
+        // next pass instead of sitting out a rung that could never have priced it.
         var dates = await dbContext
             .Database.SqlQuery<DateOnly>(
                 $"""
-                UPDATE "InstitutionalHolding" AS h SET "EquityIssuerId" = {toIssuerId}
+                UPDATE "InstitutionalHolding" AS h SET "EquityIssuerId" = {toIssuerId},
+                    "ValueRetryCount" = CASE WHEN h."ValuePending" THEN 0 ELSE h."ValueRetryCount" END,
+                    "ValueLastRetryAt" = CASE WHEN h."ValuePending" THEN NULL ELSE h."ValueLastRetryAt" END
                 WHERE h."EquityIssuerId" = {fromIssuerId}
                   AND h."ListedTicker" = {listedTicker}
                   AND upper(h."Cusip") = ANY ({cusips})
