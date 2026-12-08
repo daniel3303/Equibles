@@ -30,6 +30,16 @@ public static class HolderListChangeKeys
     /// <summary>InstitutionalHolder, gating its content hash like <see cref="Filings"/>.</summary>
     public const string Holders = "institutional_holders";
 
+    /// <summary>
+    /// Not a trigger key: the holdings worker's heartbeat, whose weight is the database's epoch
+    /// second when it last beat. Only a writer that commits each 13F rollup with its positions
+    /// beats, so a fleet running an older writer (a deferred roll or a rollback) caches nothing.
+    /// </summary>
+    public const string Writer = "writer";
+
+    /// <summary>How old the newest heartbeat may be before readers stop trusting the digests.</summary>
+    public const int WriterLeaseSeconds = 120;
+
     /// <summary>Every installed trigger's name starts with this.</summary>
     public const string TriggerPrefix = "HolderListChange_";
 

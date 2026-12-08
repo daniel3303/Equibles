@@ -58,6 +58,9 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             NullLogger<HolderLinkRefreshService>()
         );
         await links.Run(Today, CancellationToken.None);
+        // The holdings worker's beat that lets the change log vouch for a cached read.
+        await using var beat = Fixture.CreateDbContext();
+        await new HolderListChangeRepository(beat).Heartbeat();
     }
 
     [Fact]
@@ -474,6 +477,134 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         read.Complete.Should().BeTrue();
     }
 
+    // A replay re-flushing an amended book writes the original, then the amendment restoring what
+    // was there. A read taking its version before the original and its rows after it would cache
+    // the interim rows under a version that holds again once the amendment lands.
+    [Fact]
+    public async Task Read_AnInputChangedAndRestoredMidReadNeverLeavesTheInterimCached()
+    {
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var original = new WriteOnFirstRead(() => SetFmrQ2Shares(1_300_000));
+
+        var first = await Reader(cache, lanes: [original]).Read(_nvda, "NVDA");
+        original
+            .Wrote.Should()
+            .BeTrue("the original flush landed between the version and the rows");
+        await SetFmrQ2Shares(1_200_000);
+        var second = await Reader(cache, lanes: [original]).Read(_nvda, "NVDA");
+
+        FmrShares(first.Rows)
+            .Should()
+            .Be(1_200_000, "the read's rows come from its version's snapshot");
+        FmrShares(second.DefaultRows).Should().Be(1_200_000);
+    }
+
+    // The 13D lane's rows enter the list's version by their hash, so their reporting persons come
+    // in CIK order, never in the order the database returns them.
+    [Fact]
+    public async Task Read_A13DsReportingPersonsComeInCikOrder()
+    {
+        var zeta = Holder("1250", "Zeta Partners", null);
+        Schedule(
+            _nvda,
+            zeta,
+            FilingType.Schedule13D,
+            new DateOnly(2026, 9, 1),
+            150_000,
+            "d-zeta-1",
+            ("Zeta Partners LP", "1300", ReportingPersonTypes.Partnership, true)
+        );
+        await DbContext.SaveChangesAsync();
+        // Stored after the first person, so an unordered read returns it last.
+        var filing = await DbContext
+            .Set<BeneficialOwnershipFiling>()
+            .SingleAsync(filing => filing.AccessionNumber == "d-zeta-1");
+        DbContext.Add(
+            new BeneficialOwnershipReportingPerson
+            {
+                BeneficialOwnershipFilingId = filing.Id,
+                Ordinal = 2,
+                Name = "Alpha GP LLC",
+                Cik = "1200",
+                Types = ReportingPersonTypes.Other,
+                AggregateAmountOwned = 150_000,
+                PercentOfClass = 1.5m,
+                SharedDispositivePower = 150_000,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var read = await Reader().Read(_nvda, "NVDA", complete: true);
+
+        read.Rows.Single(row => row.Name == "Zeta Partners")
+            .ReportingPersonCiks.Should()
+            .Equal("1200", "1300");
+    }
+
+    // A position stored without an accession still enters the 13F lane's version.
+    [Fact]
+    public async Task Read_AChangedPositionWithoutAnAccessionReplacesTheCachedRead()
+    {
+        await using (var write = Fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(FmrQ2Position)
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.AccessionNumber, (string)null));
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var before = await Reader(cache).Read(_nvda, "NVDA");
+        FmrShares(before.Rows).Should().Be(1_200_000);
+
+        await SetFmrQ2Shares(1_300_000);
+        var after = await Reader(cache).Read(_nvda, "NVDA");
+
+        after.Complete.Should().BeTrue();
+        FmrShares(after.Rows).Should().Be(1_300_000);
+    }
+
+    private static readonly System.Linq.Expressions.Expression<
+        Func<InstitutionalHolding, bool>
+    > FmrQ2Position = h =>
+        h.InstitutionalHolder.Cik == "315066"
+        && h.ReportDate == Q2
+        && h.FilingType == FilingType.Form13F;
+
+    private async Task SetFmrQ2Shares(long shares)
+    {
+        await using var write = Fixture.CreateDbContext();
+        await write
+            .Set<InstitutionalHolding>()
+            .Where(FmrQ2Position)
+            .Where(h => h.EquityIssuerId == _nvda.Id)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(h => h.Shares, shares).SetProperty(h => h.Value, shares * 100)
+            );
+    }
+
+    private static long FmrShares(IEnumerable<StockHolderRow> rows) =>
+        rows.SelectMany(row => row.Children.Prepend(row))
+            .Single(row => row.Source == StockHolderSource.Form13F && row.Name == "FMR LLC")
+            .Shares;
+
+    // A lane that runs a write on its first read: unversioned lanes are read after the versioned
+    // lanes' versions and before their rows.
+    private sealed class WriteOnFirstRead(Func<Task> write) : IHolderSourceContributor
+    {
+        public bool Wrote { get; private set; }
+
+        public async Task<IReadOnlyList<StockHolderRow>> Read(
+            StockOwnershipScope scope,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (!Wrote)
+            {
+                Wrote = true;
+                await write();
+            }
+            return [];
+        }
+    }
+
     private async Task Write(string input, EquityIssuer stock, MutableInputs inputs)
     {
         await using var write = Fixture.CreateDbContext();
@@ -570,11 +701,13 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
                 );
                 break;
             case "holder links":
-                await new HolderLinkRefreshService(
-                    write,
-                    [],
-                    NullLogger<HolderLinkRefreshService>()
-                ).Run(Today, CancellationToken.None);
+                // The link refresh writes only a set that changed, as this one does.
+                await write
+                    .Set<HolderRollup>()
+                    .Where(rollup => rollup.Cik == "35368")
+                    .ExecuteUpdateAsync(set =>
+                        set.SetProperty(rollup => rollup.HasConflictingEvidence, true)
+                    );
                 return;
             case "split":
                 write.Add(

@@ -135,7 +135,8 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                                     + "|"
                                     + h.FilingDate.DayNumber
                                     + "|"
-                                    + h.AccessionNumber,
+                                    // A null operand would null the whole text, and SUM skips it.
+                                    + (h.AccessionNumber ?? ""),
                                 0
                             ),
                     cancellationToken

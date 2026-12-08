@@ -9,7 +9,8 @@ namespace Equibles.Migrations.Migrations
     /// The holder list's change log: statement triggers on the holder-level, N-PORT, filing and
     /// holder tables add one row per key per writing transaction, so a cached holder list knows the
     /// moment such a write commits. Also vacuums InstitutionalFiling as often as the holdings
-    /// table, since every 13F flush now rewrites its filing's rollup.
+    /// table, since every 13F flush now rewrites its filing's rollup. Its locks wait at most 5 s:
+    /// queued behind a long write, a trigger's lock would hold every read of that table behind it.
     /// </summary>
     public partial class TrackHolderListChanges : Migration
     {
@@ -37,6 +38,7 @@ namespace Equibles.Migrations.Migrations
 
             migrationBuilder.Sql(
                 """
+                SET LOCAL lock_timeout = '5s';
                 ALTER TABLE "InstitutionalFiling" SET (autovacuum_vacuum_scale_factor = 0.02);
 
                 CREATE OR REPLACE FUNCTION "HolderListChange_Bump"() RETURNS trigger
@@ -92,6 +94,7 @@ namespace Equibles.Migrations.Migrations
         {
             migrationBuilder.Sql(
                 """
+                SET LOCAL lock_timeout = '5s';
                 DROP TRIGGER IF EXISTS "HolderListChange_HolderRollup" ON "HolderRollup";
                 DROP TRIGGER IF EXISTS "HolderListChange_FundSeriesHolderLink" ON "FundSeriesHolderLink";
                 DROP TRIGGER IF EXISTS "HolderListChange_InstitutionalHolderProfile" ON "InstitutionalHolderProfile";

@@ -110,6 +110,44 @@ public class StockOwnershipReader
     {
         var started = Stopwatch.GetTimestamp();
         var timings = new LaneTimings();
+        if (complete || _changeRepository == null)
+            return await ReadOnce(
+                stock,
+                requestedTicker,
+                complete,
+                cacheable: false,
+                started,
+                timings,
+                cancellationToken
+            );
+        // The version and the rows it vouches for come from one snapshot. In separate statements,
+        // an input that changes and changes back mid-read (a replay re-flushing an amended book,
+        // original first) would leave the interim rows under a version that holds again after.
+        return await _changeRepository.ReadInOneSnapshot(
+            (snapshot, token) =>
+                ReadOnce(
+                    stock,
+                    requestedTicker,
+                    complete: false,
+                    cacheable: snapshot,
+                    started,
+                    timings,
+                    token
+                ),
+            cancellationToken
+        );
+    }
+
+    private async Task<StockOwnershipRead> ReadOnce(
+        EquityIssuer stock,
+        string requestedTicker,
+        bool complete,
+        bool cacheable,
+        long started,
+        LaneTimings timings,
+        CancellationToken cancellationToken
+    )
+    {
         var today = DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
         var listedTicker =
             SecondaryTickerPolicy.ResolveListedTicker(stock, requestedTicker)
@@ -145,8 +183,10 @@ public class StockOwnershipReader
             return whole;
         }
 
+        var (version, prefetched) = cacheable
+            ? await ReadVersion(scope, timings, cancellationToken)
+            : (null, new Prefetched());
         var key = SlotKey(stock.Id, listedTicker, anchor);
-        var (version, prefetched) = await ReadVersion(scope, timings, cancellationToken);
         if (
             version != null
             && _memoryCache.TryGetValue(key, out CachedHolderList cached)
@@ -175,11 +215,11 @@ public class StockOwnershipReader
             $"stock-ownership:v3:{stockId:N}:{listedTicker}:{anchor?.ReportDate.ToString("O", CultureInfo.InvariantCulture)}:{anchor?.PreviousReportDate?.ToString("O", CultureInfo.InvariantCulture)}:{anchor?.IsCombined}"
         );
 
-    // Every input's exact version, or null when one cannot be had. The signals the database
-    // moves (change log digests, the holder identity hash, the versioned lanes) are read before
-    // any row, so a write committing meanwhile leaves newer rows under an older version, which the
-    // next read replaces, never older rows under a newer one. Unversioned lanes are read here and
-    // hashed; their rows, the share count and the class test serve the rebuild on a miss.
+    // Every input's exact version, or null when one cannot be had. It runs in the read's own
+    // snapshot, so the signals the database moves (change log digests, the holder identity hash,
+    // the versioned lanes) describe exactly the rows the rebuild reads. Unversioned lanes, which may
+    // read through another connection, are read here and hashed, and their rows, purposes, the share
+    // count and the class test are the ones the rebuild serves.
     private async Task<(string Version, Prefetched Prefetched)> ReadVersion(
         StockOwnershipScope scope,
         LaneTimings timings,
@@ -257,19 +297,21 @@ public class StockOwnershipReader
         }
 
         // A versioned lane folds its own 13D rows' purposes into its version; the read lanes'
-        // purposes are read here.
+        // purposes are read here, onto the rows the list then serves.
         var schedules13D = prefetched
             .Rows.Values.SelectMany(rows => rows)
             .Where(row => row.Source == StockHolderSource.Schedule13D)
             .ToList();
-        var purposes = new List<string>();
         await ReadPurposes(
             schedules13D,
             row => row.Accession,
-            (row, purpose) => purposes.Add(row.Accession + ":" + VersionHash.OfJson(purpose)),
+            (row, purpose) => row.Purpose = purpose,
             _purposeSource,
             cancellationToken
         );
+        var purposes = schedules13D
+            .Where(row => row.Purpose != null)
+            .Select(row => row.Accession + ":" + VersionHash.OfJson(row.Purpose));
         parts.Add("purposes=" + string.Join(",", purposes.Order(StringComparer.Ordinal)));
 
         prefetched.SharesOutstanding = await timings.Time(
@@ -326,17 +368,24 @@ public class StockOwnershipReader
     )
     {
         var rows = new List<StockHolderRow>();
+        var unread = new List<StockHolderRow>();
         foreach (var contributor in _contributors)
-            rows.AddRange(
-                prefetched.Rows.TryGetValue(contributor, out var read)
-                    ? read
-                    : await timings.Time(
-                        contributor.GetType().Name,
-                        () => contributor.Read(scope, cancellationToken)
-                    )
+        {
+            if (prefetched.Rows.TryGetValue(contributor, out var read))
+            {
+                rows.AddRange(read);
+                continue;
+            }
+            var laneRows = await timings.Time(
+                contributor.GetType().Name,
+                () => contributor.Read(scope, cancellationToken)
             );
+            rows.AddRange(laneRows);
+            unread.AddRange(laneRows);
+        }
+        // Prefetched rows already carry the purposes their version hashed.
         await ReadPurposes(
-            rows.Where(row => row.Source == StockHolderSource.Schedule13D).ToList(),
+            unread.Where(row => row.Source == StockHolderSource.Schedule13D).ToList(),
             row => row.Accession,
             (row, purpose) => row.Purpose = purpose,
             _purposeSource,

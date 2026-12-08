@@ -158,6 +158,44 @@ public class HolderLinkRefreshServiceTests : ParadeDbMcpTestBase
             .BeEquivalentTo(["p-q2", "c-q2-a"]);
     }
 
+    // A run computing the stored set again writes nothing: any statement on a table the holder
+    // list's change log watches, an empty delete included, would drop every cached holder list.
+    [Fact]
+    public async Task Run_Again_WithNothingChanged_WritesNothing()
+    {
+        var parent = Holder("100", null);
+        Holder("200", null);
+        Rollup(parent, "p-q2", Q2);
+        Included("p-q2", 1, cik: "200");
+        Notice("c-q2", "200", Q2, crd: null, reporters: ["100"]);
+        await DbContext.SaveChangesAsync();
+        await Sut().Run(Today, CancellationToken.None);
+        var digest = await HolderListChangeLog.DigestOf(Fixture, HolderListChangeKeys.Links);
+        var evidence = await EvidenceIds();
+
+        (await Sut().Run(Today, CancellationToken.None)).Should().Be(2);
+
+        (await HolderListChangeLog.DigestOf(Fixture, HolderListChangeKeys.Links))
+            .Should()
+            .Be(digest);
+        (await EvidenceIds()).Should().BeEquivalentTo(evidence, "unchanged evidence is kept");
+
+        Notice("c-q2-a", "200", Q2, crd: null, reporters: ["300"], filedDaysAfter: 60);
+        await DbContext.SaveChangesAsync();
+        await Sut().Run(Today, CancellationToken.None);
+
+        (await HolderListChangeLog.DigestOf(Fixture, HolderListChangeKeys.Links))
+            .Should()
+            .Be(digest + 1);
+        (await RollupOf("200")).ReportingParentCik.Should().Be("300");
+    }
+
+    private async Task<List<Guid>> EvidenceIds()
+    {
+        await using var verify = Fixture.CreateDbContext();
+        return await verify.Set<HolderLinkEvidence>().Select(row => row.Id).ToListAsync();
+    }
+
     [Fact]
     public async Task RunIfStale_RebuildsOnlyARollupSetDerivedByAnOlderRule()
     {

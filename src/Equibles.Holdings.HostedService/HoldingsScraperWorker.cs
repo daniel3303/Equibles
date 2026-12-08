@@ -203,7 +203,6 @@ public class HoldingsScraperWorker : BaseScraperWorker
         await RefreshHolderSuccessions(stoppingToken);
         // After the successions, which a parent link must never repeat.
         await RefreshHolderLinks(stoppingToken);
-        await CompactHolderListChanges(stoppingToken);
 
         // Position coverage does not depend on valuation. Check it before maintenance can
         // spend the cycle repricing a large backlog, but let maintenance survive SEC outages.
@@ -952,26 +951,6 @@ public class HoldingsScraperWorker : BaseScraperWorker
         catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             Logger.LogError(exception, "Holder link refresh failed; retrying next cycle");
-        }
-    }
-
-    // The holder list change log gains a row per writing transaction; folding it keeps the
-    // cached holder list's digest read a few index entries per key.
-    private async Task CompactHolderListChanges(CancellationToken cancellationToken)
-    {
-        try
-        {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            await scope
-                .ServiceProvider.GetRequiredService<HolderListChangeRepository>()
-                .Compact(cancellationToken);
-        }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
-        {
-            Logger.LogError(
-                exception,
-                "Holder list change log compaction failed; retrying next cycle"
-            );
         }
     }
 

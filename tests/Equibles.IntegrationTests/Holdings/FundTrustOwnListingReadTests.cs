@@ -42,7 +42,13 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
     private static readonly DateOnly Q1 = new(2026, 6, 30);
     private static readonly DateOnly Q2 = new(2026, 9, 30);
 
-    public Task InitializeAsync() => fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+        // The holdings worker's beat that lets the change log vouch for a cached read.
+        await using var context = fixture.CreateDbContext();
+        await new HolderListChangeRepository(context).Heartbeat();
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
 

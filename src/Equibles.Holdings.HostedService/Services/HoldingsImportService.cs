@@ -3521,47 +3521,20 @@ public class HoldingsImportService
                 TotalValue = g.Sum(h => h.Value),
             })
             .ToListAsync(cancellationToken);
-
-        // The upsert conflicts on AccessionNumber alone, and Postgres rejects a
-        // statement that touches the same conflict key twice (21000). An accession
-        // whose holdings rows disagree on grouping metadata (mixed amendment flag,
-        // inconsistent dates) yields several groups, so collapse to the dominant
-        // variant per accession instead of aborting the whole data set.
-        var summaries = rows.Where(r =>
-                affected.Contains((r.InstitutionalHolderId, r.ReportDate, r.FilingType))
-            )
-            .GroupBy(r => r.AccessionNumber, StringComparer.Ordinal)
-            .Select(g =>
-                g.OrderByDescending(r => r.PositionCount)
-                    .ThenByDescending(r => r.FilingDate)
-                    .ThenByDescending(r => r.ReportDate)
-                    .ThenByDescending(r => r.IsAmendment)
-                    .First()
-            )
-            .Select(r => new InstitutionalFiling
-            {
-                AccessionNumber = r.AccessionNumber,
-                InstitutionalHolderId = r.InstitutionalHolderId,
-                FilingDate = r.FilingDate,
-                ReportDate = r.ReportDate,
-                IsAmendment = r.IsAmendment,
-                FilingType = r.FilingType,
-                PositionCount = r.PositionCount,
-                TotalValue = r.TotalValue,
-                DeclaredPositionCount = context.SummaryPages.TryGetValue(
-                    r.AccessionNumber,
-                    out var declared
-                )
-                    ? declared.EntryTotal
-                    : null,
-                DeclaredTotalValue = context.SummaryPages.TryGetValue(
-                    r.AccessionNumber,
-                    out var declaredValue
-                )
-                    ? declaredValue.ValueTotal
-                    : null,
-            })
-            .ToList();
+        var summaries = SummarizeFilings(
+            rows.Select(r => new FilingSummaryRow(
+                r.AccessionNumber,
+                r.InstitutionalHolderId,
+                r.FilingDate,
+                r.ReportDate,
+                r.IsAmendment,
+                r.FilingType,
+                r.PositionCount,
+                r.TotalValue
+            )),
+            affected,
+            context.SummaryPages
+        );
 
         if (summaries.Count > 0)
         {
@@ -3621,6 +3594,51 @@ public class HoldingsImportService
         }
         return summaries.Count;
     }
+
+    // One rollup per touched accession, in accession order, so flushes sharing filings lock
+    // their rows in one order. The upsert conflicts on AccessionNumber alone, and Postgres rejects
+    // a statement that touches the same conflict key twice (21000): an accession whose rows
+    // disagree on grouping metadata (a mixed amendment flag, inconsistent dates) collapses to its
+    // dominant variant instead of aborting the whole data set.
+    internal static List<InstitutionalFiling> SummarizeFilings(
+        IEnumerable<FilingSummaryRow> rows,
+        IReadOnlySet<(Guid HolderId, DateOnly ReportDate, FilingType FilingType)> affected,
+        IReadOnlyDictionary<string, (int? EntryTotal, long? ValueTotal)> summaryPages
+    ) =>
+        rows.Where(r => affected.Contains((r.InstitutionalHolderId, r.ReportDate, r.FilingType)))
+            .GroupBy(r => r.AccessionNumber, StringComparer.Ordinal)
+            .Select(g =>
+                g.OrderByDescending(r => r.PositionCount)
+                    .ThenByDescending(r => r.FilingDate)
+                    .ThenByDescending(r => r.ReportDate)
+                    .ThenByDescending(r => r.IsAmendment)
+                    .First()
+            )
+            .OrderBy(r => r.AccessionNumber, StringComparer.Ordinal)
+            .Select(r => new InstitutionalFiling
+            {
+                AccessionNumber = r.AccessionNumber,
+                InstitutionalHolderId = r.InstitutionalHolderId,
+                FilingDate = r.FilingDate,
+                ReportDate = r.ReportDate,
+                IsAmendment = r.IsAmendment,
+                FilingType = r.FilingType,
+                PositionCount = r.PositionCount,
+                TotalValue = r.TotalValue,
+                DeclaredPositionCount = summaryPages.TryGetValue(
+                    r.AccessionNumber,
+                    out var declared
+                )
+                    ? declared.EntryTotal
+                    : null,
+                DeclaredTotalValue = summaryPages.TryGetValue(
+                    r.AccessionNumber,
+                    out var declaredValue
+                )
+                    ? declaredValue.ValueTotal
+                    : null,
+            })
+            .ToList();
 
     private static string BuildHoldingKey(
         Guid commonStockId,
