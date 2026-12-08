@@ -226,8 +226,7 @@ public class ReportedPartsTests
     private static List<FinancialFact> Sums(
         IEnumerable<FinancialFact> facts,
         params ReportedParts.AnchoredLine[] lines
-    ) =>
-        Debt.Parts.Sums([.. facts], TagById, AnchoredReports, lines, Totals, Debt.ConceptId);
+    ) => Debt.Parts.Sums([.. facts], TagById, AnchoredReports, lines, Totals, Debt.ConceptId);
 
     [Fact]
     public void Sums_WoltersKluwerReportStoredTwice_ReadsOneSumWithoutLeases()

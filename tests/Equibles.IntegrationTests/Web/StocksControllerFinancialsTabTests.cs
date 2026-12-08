@@ -798,7 +798,9 @@ public class StocksControllerFinancialsTabTests : IDisposable
         );
         var leases = IfrsConcept("CurrentLeaseLiabilities");
         var currentLiabilities = IfrsConcept("CurrentLiabilities");
-        var deferredIncome = IfrsConcept("CurrentDeferredIncomeIncludingCurrentContractLiabilities");
+        var deferredIncome = IfrsConcept(
+            "CurrentDeferredIncomeIncludingCurrentContractLiabilities"
+        );
         var anchored = AnnualReport(
             stock,
             "724500TEM53I0U077B74-20251231-NL",
