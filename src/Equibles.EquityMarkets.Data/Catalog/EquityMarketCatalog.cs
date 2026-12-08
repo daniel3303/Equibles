@@ -1,3 +1,5 @@
+using Equibles.CommonStocks.Data.Models;
+
 namespace Equibles.EquityMarkets.Data.Catalog;
 
 // Code-owned like the index catalog: a market exists here before any row can name it, and every
@@ -468,6 +470,12 @@ public static class EquityMarketCatalog
         )
         {
             OtherEquityClasses = OnlyLineEquityClasses,
+            // Euronext's delayed-trades file is its equities segment, which prints no exchange-traded fund or note.
+            DelayedTradeUnprintedKinds =
+            [
+                EquitySecurityKind.ExchangeTradedFund,
+                EquitySecurityKind.ExchangeTradedNote,
+            ],
         };
 
     private static EquityMarket Canadian(string code, string name, string mic, string suffix) =>

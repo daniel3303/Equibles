@@ -24,4 +24,8 @@ public class EquityDirectorySnapshotInput
     // currency; a host directory that leaves it empty moves no company by currency.
     public IReadOnlyDictionary<string, string> MarketCurrencies { get; set; } =
         new Dictionary<string, string>();
+
+    // An empty capture is refused as a failed read unless its source proved the market lists nothing here; only then
+    // may a capture without rows withdraw the market's last listings.
+    public bool ProvesNoListing { get; set; }
 }
