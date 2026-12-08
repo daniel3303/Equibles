@@ -227,12 +227,12 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
         GC.SuppressFinalize(this);
     }
 
-    // An upload is whole or absent and its key is its content's hash, so an object of the
-    // content's length already holds it. Uploading it again would only add a version to a bucket
-    // that keeps them.
+    // Uploading content the bucket holds would only add a version to a bucket that keeps them.
+    // An object that is not this content (a damaged file a copy of a disk carried over) is
+    // replaced, as the disk store replaces one.
     private async Task UploadIfMissing(string relativePath, byte[] stored)
     {
-        if (await Objects.Length(relativePath) == stored.LongLength)
+        if (await Objects.Holds(relativePath, stored))
         {
             return;
         }

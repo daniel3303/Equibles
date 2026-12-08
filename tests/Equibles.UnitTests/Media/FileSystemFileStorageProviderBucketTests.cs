@@ -89,6 +89,25 @@ public class FileSystemFileStorageProviderBucketTests
         _bucket.Puts.Should().ContainSingle();
     }
 
+    // A bucket filled from a copy of a disk can carry a file a crash had left zero-filled there;
+    // the next save of that content repairs it instead of adopting it.
+    [Fact]
+    public async Task Save_OverADamagedObjectOfTheSameLength_ReplacesIt()
+    {
+        var provider = Provider();
+        var content = Encoding.UTF8.GetBytes("the real bytes");
+        var key = ContentAddressedPath.Build(
+            FileStorageTiers.Blob,
+            ContentAddressedPath.ComputeSha256Hex(content)
+        );
+        _bucket.Seed(key, new byte[content.Length], DateTime.UtcNow);
+
+        var file = new File();
+        await provider.Save(file, content, FileStorageTiers.Blob);
+
+        (await provider.GetContent(file)).Should().Equal(content);
+    }
+
     // A save that finds its blob trashed must leave a row that reads, so it uploads afresh.
     [Fact]
     public async Task Save_ContentTheSweepTrashed_UploadsItAgain()

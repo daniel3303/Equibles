@@ -9,6 +9,13 @@ public interface IObjectStore
     /// <summary>The stored length of the object, or null when the bucket holds none under the key.</summary>
     Task<long?> Length(string key, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// Whether the bucket already holds exactly this content under the key. An object of another
+    /// length, or one whose recorded checksum is not the content's, does not count: a bucket
+    /// filled from a copy of a disk may carry a file the disk had damaged.
+    /// </summary>
+    Task<bool> Holds(string key, byte[] content, CancellationToken cancellationToken = default);
+
     /// <summary>The whole object. Throws <see cref="FileNotFoundException"/> when it is missing.</summary>
     Task<byte[]> Get(string key, CancellationToken cancellationToken = default);
 

@@ -1,5 +1,7 @@
 using System.Net;
 using System.Runtime.CompilerServices;
+using System.Security.Cryptography;
+using System.Text.RegularExpressions;
 using Amazon;
 using Amazon.Runtime;
 using Amazon.S3;
@@ -16,9 +18,13 @@ namespace Equibles.Media.BusinessLogic.Storage.Objects;
 /// serves the whole process (it pools its connections), so the store is a singleton.
 /// </summary>
 [Service(ServiceLifetime.Singleton, typeof(IObjectStore))]
-public sealed class S3ObjectStore : IObjectStore, IDisposable
+public sealed partial class S3ObjectStore : IObjectStore, IDisposable
 {
     private const int MaxStackedRemovals = 16;
+
+    [GeneratedRegex("^[0-9a-f]{32}$")]
+    private static partial Regex Md5Tag();
+
     private static readonly TimeSpan StallTimeout = TimeSpan.FromMinutes(2);
 
     private readonly ObjectStoreOptions _options;
@@ -55,9 +61,51 @@ public sealed class S3ObjectStore : IObjectStore, IDisposable
         }
     }
 
+    public async Task<bool> Holds(
+        string key,
+        byte[] content,
+        CancellationToken cancellationToken = default
+    )
+    {
+        GetObjectMetadataResponse metadata;
+        try
+        {
+            metadata = await _client.Value.GetObjectMetadataAsync(
+                new GetObjectMetadataRequest { BucketName = Bucket(), Key = FullKey(key) },
+                cancellationToken
+            );
+        }
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            return false;
+        }
+
+        if (metadata.ContentLength != content.LongLength)
+        {
+            return false;
+        }
+
+        // An object uploaded in one request carries the MD5 of its bytes as its ETag, which
+        // tells a same-length damaged copy from the content. One uploaded in parts (or under an
+        // encryption that changes the tag) carries something else, and only its length is known.
+        var tag = metadata.ETag?.Trim('"');
+        return tag == null
+            || !Md5Tag().IsMatch(tag)
+            || tag == Convert.ToHexStringLower(MD5.HashData(content));
+    }
+
     public async Task<byte[]> Get(string key, CancellationToken cancellationToken = default)
     {
         using var response = await Download(key, range: null, cancellationToken);
+        return await ReadBody(response, key, cancellationToken);
+    }
+
+    private async Task<byte[]> ReadBody(
+        GetObjectResponse response,
+        string key,
+        CancellationToken cancellationToken
+    )
+    {
         var content = new byte[response.ContentLength];
 
         // The client's timeout ends once the reply's headers arrive, so the body gets its own.
@@ -91,8 +139,21 @@ public sealed class S3ObjectStore : IObjectStore, IDisposable
             return new MemoryStream([], writable: false);
         }
 
+        var total = TotalLength(first);
+        if (first.ContentLength == total)
+        {
+            // The first window is the whole object: hold it, so seeks cost no further request.
+            using (first)
+            {
+                return new MemoryStream(
+                    await ReadBody(first, key, cancellationToken),
+                    writable: false
+                );
+            }
+        }
+
         return new ObjectReadStream(
-            TotalLength(first),
+            total,
             new ResponseBody(first),
             first.ContentLength,
             async (from, count, ct) => new ResponseBody(await Download(key, (from, count), ct))

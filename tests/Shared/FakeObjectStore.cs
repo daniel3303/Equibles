@@ -33,6 +33,18 @@ internal sealed class FakeObjectStore : IObjectStore
         }
     }
 
+    public Task<bool> Holds(
+        string key,
+        byte[] content,
+        CancellationToken cancellationToken = default
+    )
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(Live(key)?.Bytes.AsSpan().SequenceEqual(content) == true);
+        }
+    }
+
     public Task<byte[]> Get(string key, CancellationToken cancellationToken = default)
     {
         lock (_gate)

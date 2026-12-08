@@ -79,6 +79,40 @@ public class S3ObjectStoreTests
         (await _store.Length(Key)).Should().Be(42);
     }
 
+    // The dedup check: an object uploaded in one request carries its bytes' MD5 as its tag.
+    [Theory]
+    [InlineData("\"5d41402abc4b2a76b9719d911017c592\"", 5, true)] // the MD5 of "hello"
+    [InlineData("\"00000000000000000000000000000000\"", 5, false)] // same length, other bytes
+    [InlineData("\"5d41402abc4b2a76b9719d911017c592\"", 6, false)] // another length
+    [InlineData("\"9b2cf535f27731c974343645a3985328-3\"", 5, true)] // uploaded in parts: length only
+    [InlineData(null, 5, true)]
+    public async Task Holds_ComparesTheLength_AndTheChecksumWhereTheTagIsOne(
+        string tag,
+        long length,
+        bool expected
+    )
+    {
+        _s3.GetObjectMetadataAsync(
+                Arg.Any<GetObjectMetadataRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new GetObjectMetadataResponse { ContentLength = length, ETag = tag });
+
+        (await _store.Holds(Key, "hello"u8.ToArray())).Should().Be(expected);
+    }
+
+    [Fact]
+    public async Task Holds_IsFalseForAMissingObject()
+    {
+        _s3.GetObjectMetadataAsync(
+                Arg.Any<GetObjectMetadataRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(Status(HttpStatusCode.NotFound));
+
+        (await _store.Holds(Key, [1])).Should().BeFalse();
+    }
+
     // What a read of a missing file throws on disk, so callers treat both stores alike.
     [Fact]
     public async Task Get_OfAMissingObject_ThrowsFileNotFound()
@@ -118,6 +152,12 @@ public class S3ObjectStoreTests
         stream.Length.Should().Be(5);
         stream.CanSeek.Should().BeTrue();
         read.ToArray().Should().Equal(content);
+
+        // The first window held the whole object, so a seek costs no further request.
+        stream.Seek(3, SeekOrigin.Begin);
+        stream.ReadByte().Should().Be(4);
+        await _s3.Received(1)
+            .GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>());
     }
 
     // An object larger than the window reports its whole length, not the window's.
