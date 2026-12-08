@@ -544,6 +544,39 @@ public class ReportedDepreciationPartsTests
             .Equal((new DateOnly(2024, 3, 31), 20_100_000m));
     }
 
+    // Made up: a report that states two quarters in a row misdates neither.
+    [Fact]
+    public void Sums_ConsecutiveQuartersOfOneReport_SumsBoth()
+    {
+        var (_, assets) = ZalarisLines(Zalaris2025);
+        FinancialFact Quarter(CompanyLine line, int lastMonth, decimal millions)
+        {
+            var fact = Kroner(line.Year(2025, millions, Constructed));
+            fact.PeriodStart = new DateOnly(2025, lastMonth - 2, 1);
+            fact.PeriodEnd = new DateOnly(2025, lastMonth, 1).AddMonths(1).AddDays(-1);
+            return fact;
+        }
+
+        var sums = Sums(
+            assets.Select(line => line.Anchors),
+            [
+                Quarter(assets[0], 3, 8m),
+                Quarter(assets[1], 3, 1m),
+                Quarter(assets[2], 3, 8.3m),
+                Quarter(assets[0], 6, 8.5m),
+                Quarter(assets[1], 6, 1.1m),
+                Quarter(assets[2], 6, 8.2m),
+            ]
+        );
+
+        (DateOnly, decimal)[] expected =
+        [
+            (new DateOnly(2025, 3, 31), 17_300_000m),
+            (new DateOnly(2025, 6, 30), 17_800_000m),
+        ];
+        sums.Select(sum => (sum.PeriodEnd, sum.Value)).Should().BeEquivalentTo(expected);
+    }
+
     [Fact]
     public void Sums_SafranLineBundlingProvisions_GivesNone()
     {
