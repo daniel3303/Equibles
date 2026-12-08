@@ -208,6 +208,10 @@ public partial class Program
             maxAttempts: 30,
             delay: TimeSpan.FromSeconds(2)
         );
+
+        // A column the migrations just added has no planner statistics yet, and this runs before
+        // the application serves a read that filters on it.
+        await dbContext.MeasureNewColumns(logger);
     }
 
     // pg_search ships no downgrade scripts, so a database whose extension is newer than the
