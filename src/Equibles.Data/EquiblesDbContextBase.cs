@@ -41,6 +41,12 @@ public abstract class EquiblesDbContextBase : DbContext
     {
         base.OnConfiguring(optionsBuilder);
         optionsBuilder.ReplaceService<IModelCacheKeyFactory, ModuleAwareModelCacheKeyFactory>();
+        var interceptors = _modules
+            .OfType<IInterceptingModule>()
+            .SelectMany(module => module.Interceptors)
+            .ToList();
+        if (interceptors.Count > 0)
+            optionsBuilder.AddInterceptors(interceptors);
     }
 
     protected override void OnModelCreating(ModelBuilder builder)

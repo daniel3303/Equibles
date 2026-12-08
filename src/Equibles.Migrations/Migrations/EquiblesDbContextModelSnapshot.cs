@@ -912,6 +912,42 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("EquityListingTickerAlias");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityPresentationMove", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("FromListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateTime>("MovedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime?>("SettledAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ToListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<double?>("WithheldMarketCapitalization")
+                        .HasColumnType("double precision");
+
+                    b.Property<long?>("WithheldSharesOutstanding")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EquityIssuerId");
+
+                    b.HasIndex("FromListingId");
+
+                    b.ToTable("EquityPresentationMove");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquitySecurity", b =>
                 {
                     b.Property<Guid>("Id")
@@ -8514,6 +8550,17 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Listing");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityPresentationMove", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Issuer");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquitySecurity", b =>

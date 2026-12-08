@@ -82,6 +82,9 @@ public sealed class EquityDirectorySnapshot
                     && alias.EquityIssuerId == _issuer.Id,
                 EquityIssuerSuccession succession => entry.State == EntityState.Added
                     && succession.EquityIssuerId == _issuer.Id,
+                // So is the move the failed save recorded; the security's withheld cap is restored with its values.
+                EquityPresentationMove move => entry.State == EntityState.Added
+                    && move.EquityIssuerId == _issuer.Id,
                 _ => false,
             };
             if (belongs && !retained.Contains(entry.Entity))

@@ -1,13 +1,24 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Data.Models.Taxonomies;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 
 namespace Equibles.CommonStocks.Data;
 
-public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
+public class CommonStocksModuleConfiguration
+    : Equibles.Data.IFinancialModule,
+        Equibles.Data.IInterceptingModule
 {
+    public IEnumerable<IInterceptor> Interceptors { get; } = [EquityPresentationMoveRecorder.Instance];
+
     public void ConfigureEntities(ModelBuilder builder)
     {
+        builder
+            .Entity<EquityPresentationMove>()
+            .HasOne(row => row.Issuer)
+            .WithMany()
+            .HasForeignKey(row => row.EquityIssuerId)
+            .OnDelete(DeleteBehavior.Restrict);
         builder
             .Entity<EquityIssuerCusipAlias>()
             .HasOne(row => row.Issuer)
