@@ -139,6 +139,75 @@ public class EquityPresentationMoveRecorderTests : ParadeDbMcpTestBase
         kept.MarketCapitalization.Should().Be(45_000_000_000);
     }
 
+    // Flagship moves to its Canadian dollar line and back before any pass restores the dollar pair the first move
+    // withheld: the move back carries that pair, which the first move's settling would otherwise drop.
+    [Fact]
+    public async Task AMoveBackBeforeTheWithheldPairIsRestored_CarriesThePairIntoTheNewMove()
+    {
+        var (issuer, dollars, canadian) = await SeedFlagship();
+        EquityPresentationRule.Apply([issuer], [], EquityMarketCatalog.MarketCurrencies);
+        await DbContext.SaveChangesAsync();
+
+        issuer.Presentation.Listing = dollars;
+        await DbContext.SaveChangesAsync();
+
+        DbContext.ChangeTracker.Clear();
+        var moves = await DbContext
+            .Set<EquityPresentationMove>()
+            .OrderBy(move => move.MovedAt)
+            .ToListAsync();
+        moves
+            .Select(move => (move.FromListingId, move.ToListingId))
+            .Should()
+            .Equal((dollars.Id, canadian.Id), (canadian.Id, dollars.Id));
+        moves[0].SettledAt.Should().NotBeNull();
+        var carried = moves[1];
+        (carried.WithheldSharesOutstanding, carried.WithheldMarketCapitalization, carried.SettledAt)
+            .Should()
+            .Be((24_979_467L, 539_556_487.2, (DateTime?)null));
+        (await DbContext.Set<EquitySecurity>().SingleAsync()).MarketCapitalization.Should().Be(0);
+    }
+
+    // A writer that replaces the presentation row in one save, rather than moving it, still moves the company.
+    [Fact]
+    public async Task AReplacedPresentationRow_IsRecordedAndWithholdsTheCap()
+    {
+        var (issuer, dollars, canadian) = await SeedFlagship();
+
+        DbContext.Remove(issuer.Presentation);
+        issuer.Presentation = new EquityIssuerPresentation { Issuer = issuer, Listing = canadian };
+        await DbContext.SaveChangesAsync();
+
+        DbContext.ChangeTracker.Clear();
+        var move = await DbContext.Set<EquityPresentationMove>().SingleAsync();
+        (move.FromListingId, move.ToListingId, move.WithheldMarketCapitalization)
+            .Should()
+            .Be((dollars.Id, canadian.Id, (double?)539_556_487.2));
+        (await DbContext.Set<EquitySecurity>().SingleAsync()).MarketCapitalization.Should().Be(0);
+        var presentation = await DbContext.Set<EquityIssuerPresentation>().SingleAsync();
+        presentation.EquityListingId.Should().Be(canadian.Id);
+    }
+
+    private async Task<(EquityIssuer, EquityListing, EquityListing)> SeedFlagship()
+    {
+        var issuer = new EquityIssuer { Name = "Flagship Communities REIT" };
+        var units = new EquitySecurity
+        {
+            Issuer = issuer,
+            Isin = "CA33843T1084",
+            SecurityType = EquitySecurityKind.TrustUnit,
+            SharesOutstanding = 24_979_467,
+            MarketCapitalization = 539_556_487.2,
+        };
+        issuer.Securities.Add(units);
+        var dollars = Line(units, "CA", "XTSE", "MHC.U", "USD");
+        var canadian = Line(units, "CA", "XTSE", "MHC.UN", "CAD");
+        issuer.Presentation = new EquityIssuerPresentation { Issuer = issuer, Listing = dollars };
+        DbContext.Add(issuer);
+        await DbContext.SaveChangesAsync();
+        return (issuer, dollars, canadian);
+    }
+
     private static EquityListing Line(
         EquitySecurity security,
         string country,
