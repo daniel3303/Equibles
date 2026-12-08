@@ -4,12 +4,17 @@ using Equibles.Integrations.Common.Http;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Common.Retry;
 using Equibles.Integrations.XbrlFilings.Models;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Equibles.Integrations.XbrlFilings;
 
 // Plain unauthenticated GETs against the filing index and the reports it addresses. The host is a nonprofit
 // serving the whole European corpus for free, so every call waits a full second behind the one before it.
-public class XbrlFilingsClient(HttpClient httpClient)
+public partial class XbrlFilingsClient(
+    HttpClient httpClient,
+    ILogger<XbrlFilingsClient> logger = null
+)
 {
     private static readonly Uri Origin = new("https://filings.xbrl.org");
     private const string IndexAccept = "application/vnd.api+json";
@@ -32,13 +37,44 @@ public class XbrlFilingsClient(HttpClient httpClient)
     // Every request the client makes waits its turn here; a caller may hold it to a pace of its own.
     internal IRateLimiter Pace { get; init; } = HostPace;
 
-    // The host throttles without stating a quota, and a corpus read runs to hundreds of pages, so a 429 backs
-    // the whole pace off and retries rather than abandoning the read, which would restart it from its first page.
-    // Eight doubling pauses wait about eight and a half minutes in all: the host's throttle has outlasted the one
-    // minute five of them waited, and has cleared within an eight-minute pause.
-    internal const int MaxThrottleRetries = 8;
+    // A refusal closes the host to every caller in the process, not only the one refused: the host has kept
+    // refusing for as long as several callers retried side by side, and each retry renewed its limit. The typed
+    // client is transient, so the gate is shared statically, as the pace is.
+    private static readonly ThrottleGate HostGate = new(
+        TimeProvider.System,
+        HeaderlessPause,
+        TimeSpan.FromMinutes(MaxThrottlePauseMinutes)
+    );
 
-    internal Func<int, TimeSpan> ThrottleBackoff { get; init; } = RetryBackoff.Exponential;
+    internal ThrottleGate Gate { get; init; } = HostGate;
+
+    // One issuer's filings, one report or one package read waits as long as its five doubling retries always
+    // did, about a minute, and gives up at once, sending nothing, when the gate is closed for longer. The refusal
+    // is the host's, never the item's, so a caller retries the item on a later cycle.
+    internal const int MaxItemThrottleRetries = 5;
+
+    internal static readonly TimeSpan ItemThrottlePatience = Enumerable
+        .Range(0, MaxItemThrottleRetries)
+        .Aggregate(TimeSpan.Zero, (sum, attempt) => sum + RetryBackoff.Exponential(attempt));
+
+    // The host states no quota. A run of refusals closes it on the doubling pauses first; past those, its limit
+    // has outlasted every short pause and lifted only after a quiet eight minutes, so the gate then stays closed
+    // ten minutes, then twenty, then the ceiling, which also bounds a stated Retry-After.
+    internal const int LongThrottlePauseMinutes = 10;
+    internal const int MaxThrottlePauseMinutes = 30;
+
+    internal static TimeSpan HeaderlessPause(int refusals) =>
+        refusals <= MaxItemThrottleRetries
+            ? RetryBackoff.Exponential(refusals - 1)
+            : TimeSpan.FromMinutes(
+                Math.Min(
+                    MaxThrottlePauseMinutes,
+                    LongThrottlePauseMinutes
+                        * Math.Pow(2, Math.Min(refusals - MaxItemThrottleRetries - 1, 8))
+                )
+            );
+
+    private readonly ILogger _logger = logger ?? NullLogger<XbrlFilingsClient>.Instance;
 
     public static Uri IndexUrl(string countryCode, int pageNumber, int pageSize) =>
         new(
@@ -78,6 +114,7 @@ public class XbrlFilingsClient(HttpClient httpClient)
             EntityIndexUrl(legalEntityIdentifier, pageNumber, pageSize),
             MaxIndexBytes,
             IndexAccept,
+            wholeCorpus: false,
             cancellationToken
         );
         return XbrlFilingsParser.Read(json, Origin);
@@ -96,11 +133,14 @@ public class XbrlFilingsClient(HttpClient httpClient)
             IndexUrl(countryCode, pageNumber, pageSize),
             MaxIndexBytes,
             IndexAccept,
+            wholeCorpus: false,
             cancellationToken
         );
         return XbrlFilingsParser.Read(json, Origin);
     }
 
+    // A page of the whole corpus waits out the host's refusals however long they last: giving up would restart a
+    // read hundreds of pages long from its first page.
     public async Task<XbrlFilingPage> GetFilings(
         int pageNumber,
         int pageSize,
@@ -111,6 +151,7 @@ public class XbrlFilingsClient(HttpClient httpClient)
             IndexUrl(pageNumber, pageSize),
             MaxIndexBytes,
             IndexAccept,
+            wholeCorpus: true,
             cancellationToken
         );
         return XbrlFilingsParser.Read(json, Origin);
@@ -128,15 +169,17 @@ public class XbrlFilingsClient(HttpClient httpClient)
     {
         ArgumentNullException.ThrowIfNull(reportUrl);
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBytes);
-        return await Paced(
-            () =>
+        return await Send(
+            onResponse =>
                 SameOriginBinaryReader.Read(
                     httpClient,
                     Origin,
                     reportUrl,
                     Math.Min(maxBytes, MaxReportBytes),
-                    cancellationToken
+                    cancellationToken,
+                    onResponse: onResponse
                 ),
+            wholeCorpus: false,
             cancellationToken
         );
     }
@@ -255,8 +298,8 @@ public class XbrlFilingsClient(HttpClient httpClient)
     {
         if (!SameOriginBinaryReader.IsOnOrigin(Origin, uri))
             throw new InvalidDataException($"{uri} is not on {Origin.Host}.");
-        return await Paced(
-            async () =>
+        return await Send(
+            async onResponse =>
             {
                 using var request = new HttpRequestMessage(HttpMethod.Get, uri);
                 request.Headers.Range = from is { } start
@@ -267,6 +310,7 @@ public class XbrlFilingsClient(HttpClient httpClient)
                     HttpCompletionOption.ResponseHeadersRead,
                     cancellationToken
                 );
+                onResponse(response);
                 response.EnsureSuccessStatusCode();
                 if (
                     response.RequestMessage?.RequestUri is { } actual
@@ -302,6 +346,7 @@ public class XbrlFilingsClient(HttpClient httpClient)
                     );
                 return (output.ToArray(), range.Length.Value);
             },
+            wholeCorpus: false,
             cancellationToken
         );
     }
@@ -310,39 +355,81 @@ public class XbrlFilingsClient(HttpClient httpClient)
         Uri uri,
         int maxBytes,
         string accept,
+        bool wholeCorpus,
         CancellationToken cancellationToken
     )
     {
-        return await Paced(
-            () =>
+        return await Send(
+            onResponse =>
                 SameOriginTextReader.Read(
                     httpClient,
                     Origin,
                     uri,
                     maxBytes,
                     cancellationToken,
-                    accept
+                    accept,
+                    onResponse
                 ),
+            wholeCorpus,
             cancellationToken
         );
     }
 
-    private async Task<T> Paced<T>(Func<Task<T>> read, CancellationToken cancellationToken)
+    // Every request passes the host's gate and then its pace. A refused one is sent again only through the gate,
+    // so it waits out the closure its own refusal opened; the read reports the answer as soon as it arrives.
+    private async Task<T> Send<T>(
+        Func<Action<HttpResponseMessage>, Task<T>> read,
+        bool wholeCorpus,
+        CancellationToken cancellationToken
+    )
     {
-        for (var attempt = 0; ; attempt++)
+        var deadline = Gate.Deadline(wholeCorpus ? Timeout.InfiniteTimeSpan : ItemThrottlePatience);
+        for (var retry = 0; ; retry++)
         {
-            await Pace.WaitAsync(cancellationToken);
+            using var pass =
+                await Gate.Enter(deadline, Pace.WaitAsync, cancellationToken)
+                ?? throw new HttpRequestException(
+                    $"{Origin.Host} is refusing requests; this one was not sent.",
+                    null,
+                    HttpStatusCode.TooManyRequests
+                );
             try
             {
-                return await read();
+                return await read(response => Answer(pass, response));
             }
             catch (HttpRequestException ex)
                 when (ex.StatusCode == HttpStatusCode.TooManyRequests
-                    && attempt < MaxThrottleRetries
+                    && (wholeCorpus || retry < MaxItemThrottleRetries)
                 )
             {
-                Pace.PauseFor(ThrottleBackoff(attempt));
+                // The refusal has closed the gate, so the next turn waits out its closure.
+                continue;
             }
         }
     }
+
+    private void Answer(ThrottlePass pass, HttpResponseMessage response)
+    {
+        if (pass.Answer(response) is { } closure)
+            LogGateClosed(
+                _logger,
+                Origin.Host,
+                closure.RetryAfter?.ToString() ?? "none",
+                closure.Pause,
+                closure.Refusals
+            );
+    }
+
+    // A warning, so a log that keeps only warnings still shows whether the host states a Retry-After.
+    [LoggerMessage(
+        Level = LogLevel.Warning,
+        Message = "{Host} refused a request (429, Retry-After {RetryAfter}); nothing is sent to it for {Pause}, refusal {Refusals} in a row"
+    )]
+    private static partial void LogGateClosed(
+        ILogger logger,
+        string host,
+        string retryAfter,
+        TimeSpan pause,
+        int refusals
+    );
 }

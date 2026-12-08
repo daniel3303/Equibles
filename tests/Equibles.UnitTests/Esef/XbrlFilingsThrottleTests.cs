@@ -1,0 +1,447 @@
+using System.Net;
+using System.Net.Http.Headers;
+using Equibles.Integrations.Common.RateLimiter;
+using Equibles.Integrations.XbrlFilings;
+using FluentAssertions;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Time.Testing;
+
+namespace Equibles.UnitTests.Esef;
+
+// The host's refusals on fake time: a 429 closes the host to every caller of the client, and nothing is sent
+// until the gate reopens. Each test owns its gate, so the process-wide one is never closed here.
+public class XbrlFilingsThrottleTests
+{
+    private const string LeiA = "549300HGBVWX4FC44K67";
+    private const string LeiB = "969500XXRPGD7HCAFA90";
+
+    private static readonly DateTimeOffset Start = new(2026, 12, 8, 1, 14, 0, TimeSpan.Zero);
+
+    // The corpus read used to give up after its retries, and the scraper then read the corpus again from page 1.
+    [Fact]
+    public async Task GetFilings_NineRefusalsWithoutRetryAfter_WaitsEachClosureOutAndReadsTheSamePage()
+    {
+        var host = new Host((n, _) => Task.FromResult(n < 9 ? Refused() : Page()));
+        var (client, _, time) = Client(host);
+
+        var read = client.GetFilings(7, 100);
+
+        for (var refusal = 1; refusal <= 9; refusal++)
+        {
+            var reopens = time.GetUtcNow() + XbrlFilingsClient.HeaderlessPause(refusal);
+            await Eventually(() => host.Requests.Count == refusal && time.NextWake == reopens);
+            time.Advance(reopens - time.GetUtcNow());
+        }
+
+        (await Settled(read)).Filings.Should().HaveCount(3);
+        host.Requests.Should()
+            .HaveCount(10)
+            .And.OnlyContain(uri => uri == XbrlFilingsClient.IndexUrl(7, 100));
+        var gaps = host.SentAt.Zip(host.SentAt.Skip(1), (before, after) => after - before);
+        gaps.Should()
+            .Contain(
+                gap => gap >= TimeSpan.FromMinutes(8),
+                "the host's limit has outlasted every shorter pause and is renewed by each refusal"
+            );
+    }
+
+    [Fact]
+    public async Task GetFilings_RefusalStatingRetryAfterSeconds_StaysClosedThatLongAndLogsIt()
+    {
+        var host = new Host(
+            (n, _) =>
+                Task.FromResult(
+                    n == 0
+                        ? Refused(new RetryConditionHeaderValue(TimeSpan.FromSeconds(45)))
+                        : Page()
+                )
+        );
+        var logger = new CapturingLogger();
+        var (client, _, time) = Client(host, logger);
+
+        var read = client.GetFilings(1, 100);
+
+        await Eventually(() => host.Requests.Count == 1 && time.NextWake != null);
+        time.NextWake.Should().Be(Start + TimeSpan.FromSeconds(45));
+        time.Advance(TimeSpan.FromSeconds(45));
+        (await Settled(read)).Filings.Should().HaveCount(3);
+        host.SentAt[1].Should().Be(Start + TimeSpan.FromSeconds(45));
+        logger.Warnings.Should().ContainSingle().Which.Should().Contain("Retry-After 45");
+    }
+
+    [Fact]
+    public async Task GetFilings_RefusalStatingRetryAfterDate_StaysClosedUntilThatDate()
+    {
+        var host = new Host(
+            (n, _) =>
+                Task.FromResult(
+                    n == 0
+                        ? Refused(new RetryConditionHeaderValue(Start + TimeSpan.FromSeconds(90)))
+                        : Page()
+                )
+        );
+        var (client, _, time) = Client(host);
+
+        var read = client.GetFilings(1, 100);
+
+        await Eventually(() => host.Requests.Count == 1 && time.NextWake != null);
+        time.NextWake.Should().Be(Start + TimeSpan.FromSeconds(90));
+        time.Advance(TimeSpan.FromSeconds(90));
+        (await Settled(read)).Filings.Should().HaveCount(3);
+        host.SentAt[1].Should().Be(Start + TimeSpan.FromSeconds(90));
+    }
+
+    [Fact]
+    public async Task GetFilings_RefusalStatingADay_IsCappedAtTheLongestClosure()
+    {
+        var host = new Host(
+            (n, _) =>
+                Task.FromResult(
+                    n == 0 ? Refused(new RetryConditionHeaderValue(TimeSpan.FromDays(1))) : Page()
+                )
+        );
+        var (client, _, time) = Client(host);
+        var ceiling = TimeSpan.FromMinutes(XbrlFilingsClient.MaxThrottlePauseMinutes);
+
+        var read = client.GetFilings(1, 100);
+
+        await Eventually(() => host.Requests.Count == 1 && time.NextWake != null);
+        time.NextWake.Should().Be(Start + ceiling);
+        time.Advance(ceiling);
+        (await Settled(read)).Filings.Should().HaveCount(3);
+        host.SentAt[1].Should().Be(Start + ceiling);
+    }
+
+    // The scraper's corpus read and the normalization lane's issuer lookups share the host. While one waits out a
+    // closure the other must not probe it, and the lookup must not hold its own lane for the long closures.
+    [Fact]
+    public async Task IssuerLookupBesideACorpusRead_NeitherSendsWhileClosed_TheLookupGivesUpWithinItsBudget()
+    {
+        var host = new Host((n, _) => Task.FromResult(n < 6 ? Refused() : Page()));
+        var (client, gate, time) = Client(host);
+
+        var corpus = client.GetFilings(3, 100);
+        await Eventually(() => host.Requests.Count == 1 && gate.Waiting == 1);
+        var lookup = client.GetFilingsOf(LeiA, 1, 100);
+        await Eventually(() => gate.Waiting == 2);
+        host.Requests.Should().HaveCount(1, "the lookup arrived at a closed gate");
+
+        for (var refusal = 1; refusal <= 4; refusal++)
+        {
+            time.Advance(XbrlFilingsClient.HeaderlessPause(refusal));
+            await Eventually(() => host.Requests.Count == refusal + 1 && gate.Waiting == 2);
+            lookup.IsCompleted.Should().BeFalse("a short closure is within the lookup's budget");
+        }
+        time.Advance(XbrlFilingsClient.HeaderlessPause(5));
+        await Eventually(() => host.Requests.Count == 6 && lookup.IsCompleted && gate.Waiting == 1);
+
+        var refused = await Record.ExceptionAsync(() => Settled(lookup));
+        refused
+            .Should()
+            .BeOfType<HttpRequestException>()
+            .Which.StatusCode.Should()
+            .Be(HttpStatusCode.TooManyRequests);
+        (time.GetUtcNow() - Start)
+            .Should()
+            .BeLessThanOrEqualTo(XbrlFilingsClient.ItemThrottlePatience);
+        corpus.IsCompleted.Should().BeFalse("the corpus read waits the long closure out");
+
+        time.Advance(XbrlFilingsClient.HeaderlessPause(6) - TimeSpan.FromSeconds(1));
+        host.Requests.Should().HaveCount(6);
+        time.Advance(TimeSpan.FromSeconds(1));
+        (await Settled(corpus)).Filings.Should().HaveCount(3);
+        host.Requests.Should().HaveCount(7);
+        host.Requests.Last().Should().Be(XbrlFilingsClient.IndexUrl(3, 100));
+    }
+
+    // A lookup arriving during a closure longer than its budget sends nothing and fails at once, so the lane
+    // behind it is not held for the closure.
+    [Fact]
+    public async Task GetFilingsOf_AtAGateClosedPastItsBudget_FailsAtOnceWithoutSending()
+    {
+        var host = new Host(
+            (n, _) =>
+                Task.FromResult(
+                    n == 0
+                        ? Refused(new RetryConditionHeaderValue(TimeSpan.FromMinutes(10)))
+                        : Page()
+                )
+        );
+        var (client, gate, _) = Client(host);
+        var corpus = client.GetFilings(1, 100);
+        await Eventually(() => host.Requests.Count == 1 && gate.Waiting == 1);
+
+        var refused = await Record.ExceptionAsync(() => Settled(client.GetFilingsOf(LeiA, 1, 100)));
+
+        refused
+            .Should()
+            .BeOfType<HttpRequestException>()
+            .Which.StatusCode.Should()
+            .Be(HttpStatusCode.TooManyRequests);
+        host.Requests.Should().HaveCount(1);
+        corpus.IsCompleted.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AfterAClosure_OneRequestProbesAndARenewedRefusalClosesTheGateBeforeTheOthersSend()
+    {
+        var probe = new TaskCompletionSource<HttpResponseMessage>();
+        var host = new Host(
+            (n, _) =>
+                n switch
+                {
+                    0 => Task.FromResult(Refused()),
+                    1 => probe.Task,
+                    _ => Task.FromResult(Page()),
+                }
+        );
+        var (client, gate, time) = Client(host);
+
+        var corpus = client.GetFilings(1, 100);
+        await Eventually(() => host.Requests.Count == 1 && gate.Waiting == 1);
+        var lookups = new[]
+        {
+            client.GetFilingsOf(LeiA, 1, 100),
+            client.GetFilingsOf(LeiB, 1, 100),
+        };
+        await Eventually(() => gate.Waiting == 3);
+
+        time.Advance(XbrlFilingsClient.HeaderlessPause(1));
+        await Eventually(() => host.Requests.Count == 2 && gate.Waiting == 2);
+        host.Requests.Should().HaveCount(2, "the others wait for the probe's answer");
+
+        probe.SetResult(Refused());
+        await Eventually(() => gate.Waiting == 3);
+        host.Requests.Should()
+            .HaveCount(2, "the renewed refusal closed the gate before the others sent");
+
+        time.Advance(XbrlFilingsClient.HeaderlessPause(2));
+        (await Settled(corpus)).Filings.Should().HaveCount(3);
+        foreach (var lookup in lookups)
+            (await Settled(lookup)).Filings.Should().HaveCount(3);
+        host.Requests.Should().HaveCount(5);
+        host.SentAt.Skip(2).Should().OnlyContain(sent => sent == Start + TimeSpan.FromSeconds(6));
+    }
+
+    [Fact]
+    public async Task GetFilings_CancelledWhileTheGateIsClosed_StopsWithoutSending()
+    {
+        var host = new Host((_, _) => Task.FromResult(Refused()));
+        var (client, gate, _) = Client(host);
+        using var stop = new CancellationTokenSource();
+
+        var read = client.GetFilings(1, 100, stop.Token);
+        await Eventually(() => host.Requests.Count == 1 && gate.Waiting == 1);
+        await stop.CancelAsync();
+
+        await FluentActions
+            .Awaiting(() => Settled(read))
+            .Should()
+            .ThrowAsync<OperationCanceledException>();
+        host.Requests.Should().HaveCount(1);
+    }
+
+    private static (XbrlFilingsClient Client, ThrottleGate Gate, Clock Time) Client(
+        Host host,
+        ILogger<XbrlFilingsClient> logger = null
+    )
+    {
+        var time = new Clock(Start);
+        host.Time = time;
+        var gate = new ThrottleGate(
+            time,
+            XbrlFilingsClient.HeaderlessPause,
+            TimeSpan.FromMinutes(XbrlFilingsClient.MaxThrottlePauseMinutes)
+        );
+        var client = new XbrlFilingsClient(new HttpClient(host), logger)
+        {
+            Pace = new RateLimiter(1000, TimeSpan.FromSeconds(1)),
+            Gate = gate,
+        };
+        return (client, gate, time);
+    }
+
+    // Waits for the client's continuations to reach a state; fake time stands still meanwhile, so nothing the
+    // gate schedules can fire.
+    private static async Task Eventually(Func<bool> condition)
+    {
+        var giveUp = DateTime.UtcNow.AddSeconds(10);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > giveUp)
+                throw new TimeoutException("The client never reached the expected state.");
+            await Task.Delay(1);
+        }
+    }
+
+    // A read the gate holds on fake time never ends by itself, so a regression fails here instead of hanging.
+    private static Task<T> Settled<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(10));
+
+    private static HttpResponseMessage Refused(RetryConditionHeaderValue retryAfter = null)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.TooManyRequests);
+        response.Headers.RetryAfter = retryAfter;
+        return response;
+    }
+
+    private static HttpResponseMessage Page() =>
+        new(HttpStatusCode.OK)
+        {
+            Content = new StringContent(
+                File.ReadAllText(
+                    Path.Combine(
+                        AppContext.BaseDirectory,
+                        "TestAssets",
+                        "Esef",
+                        "filings-fr-page.json"
+                    )
+                )
+            ),
+        };
+
+    // Answers each request in turn from a script, recording what was sent and when on the test's clock.
+    private sealed class Host(Func<int, HttpRequestMessage, Task<HttpResponseMessage>> answer)
+        : HttpMessageHandler
+    {
+        private readonly List<Uri> _requests = [];
+        private readonly List<DateTimeOffset> _sentAt = [];
+
+        public TimeProvider Time { get; set; }
+
+        public IReadOnlyList<Uri> Requests
+        {
+            get
+            {
+                lock (_requests)
+                    return [.. _requests];
+            }
+        }
+
+        public IReadOnlyList<DateTimeOffset> SentAt
+        {
+            get
+            {
+                lock (_requests)
+                    return [.. _sentAt];
+            }
+        }
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            int n;
+            lock (_requests)
+            {
+                n = _requests.Count;
+                _requests.Add(request.RequestUri);
+                _sentAt.Add(Time.GetUtcNow());
+            }
+            var response = await answer(n, request);
+            response.RequestMessage = request;
+            return response;
+        }
+    }
+
+    // Fake time that also states when the earliest wake-up it holds is due. Once a caller waits at the gate that is
+    // the moment the gate reopens, and nothing can run before it however the continuations are scheduled.
+    private sealed class Clock(DateTimeOffset start) : FakeTimeProvider(start)
+    {
+        private readonly List<Wake> _wakes = [];
+
+        public DateTimeOffset? NextWake
+        {
+            get
+            {
+                var now = GetUtcNow();
+                lock (_wakes)
+                    return _wakes
+                        .Where(wake => wake.Due > now)
+                        .Select(wake => (DateTimeOffset?)wake.Due)
+                        .Min();
+            }
+        }
+
+        public override ITimer CreateTimer(
+            TimerCallback callback,
+            object state,
+            TimeSpan dueTime,
+            TimeSpan period
+        )
+        {
+            var wake = new Wake(this, base.CreateTimer(callback, state, dueTime, period));
+            wake.Schedule(dueTime);
+            return wake;
+        }
+
+        private sealed class Wake(Clock clock, ITimer timer) : ITimer
+        {
+            public DateTimeOffset Due { get; private set; } = DateTimeOffset.MaxValue;
+
+            public void Schedule(TimeSpan dueTime)
+            {
+                lock (clock._wakes)
+                {
+                    clock._wakes.Remove(this);
+                    if (dueTime == Timeout.InfiniteTimeSpan)
+                        return;
+                    Due = clock.GetUtcNow() + dueTime;
+                    clock._wakes.Add(this);
+                }
+            }
+
+            public bool Change(TimeSpan dueTime, TimeSpan period)
+            {
+                Schedule(dueTime);
+                return timer.Change(dueTime, period);
+            }
+
+            public void Dispose()
+            {
+                lock (clock._wakes)
+                    clock._wakes.Remove(this);
+                timer.Dispose();
+            }
+
+            public ValueTask DisposeAsync()
+            {
+                Dispose();
+                return ValueTask.CompletedTask;
+            }
+        }
+    }
+
+    private sealed class CapturingLogger : ILogger<XbrlFilingsClient>
+    {
+        private readonly List<string> _warnings = [];
+
+        public IReadOnlyList<string> Warnings
+        {
+            get
+            {
+                lock (_warnings)
+                    return [.. _warnings];
+            }
+        }
+
+        public IDisposable BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception exception,
+            Func<TState, Exception, string> formatter
+        )
+        {
+            if (logLevel != LogLevel.Warning)
+                return;
+            lock (_warnings)
+                _warnings.Add(formatter(state, exception));
+        }
+    }
+}

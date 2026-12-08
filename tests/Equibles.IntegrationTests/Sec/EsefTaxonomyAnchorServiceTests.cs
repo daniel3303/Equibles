@@ -105,6 +105,29 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
         (await DbContext.Set<FinancialConceptAnchor>().CountAsync()).Should().Be(0);
     }
 
+    // A host refusing requests says nothing about the report, so the try is not charged and the report is read on
+    // a later cycle rather than rested for days.
+    [Fact]
+    public async Task Import_HostRefusing_LeavesTheReportUncharged()
+    {
+        var (document, _) = await Seed();
+        var host = new FilingsHost(Package(), refusing: true);
+
+        await Service(host).Import(CancellationToken.None);
+
+        host.Requests.Should().Be(1, "the refusal closed the host for longer than the read waits");
+        DbContext.ChangeTracker.Clear();
+        (
+            await DbContext
+                .Set<EsefTaxonomyRead>()
+                .AnyAsync(row =>
+                    row.DocumentId == document.Id && (row.Attempts > 0 || row.NextAttemptAt != null)
+                )
+        )
+            .Should()
+            .BeFalse();
+    }
+
     private async Task<(Document Document, FinancialConcept Capex)> Seed()
     {
         var issuer = new EquityIssuer { Name = "Legrand", LegalEntityIdentifier = Lei };
@@ -156,9 +179,15 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
 
     private EsefTaxonomyAnchorService Service(FilingsHost host = null)
     {
+        // A gate of its own, so a refusal one test scripts never closes the host to another.
         var client = new XbrlFilingsClient(new HttpClient(host ?? new FilingsHost(Package())))
         {
             Pace = new NoPace(),
+            Gate = new Equibles.Integrations.Common.RateLimiter.ThrottleGate(
+                TimeProvider.System,
+                XbrlFilingsClient.HeaderlessPause,
+                TimeSpan.FromMinutes(XbrlFilingsClient.MaxThrottlePauseMinutes)
+            ),
         };
         return new EsefTaxonomyAnchorService(
             new DocumentRepository(DbContext),
@@ -213,7 +242,11 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
     }
 
     // The filing index answers with the report's filing, and the package answers byte ranges.
-    private sealed class FilingsHost(byte[] package, bool brokenIndex = false) : HttpMessageHandler
+    private sealed class FilingsHost(
+        byte[] package,
+        bool brokenIndex = false,
+        bool refusing = false
+    ) : HttpMessageHandler
     {
         public int Requests { get; private set; }
 
@@ -223,6 +256,17 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
         )
         {
             Requests++;
+            if (refusing)
+            {
+                var refused = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+                {
+                    RequestMessage = request,
+                };
+                refused.Headers.RetryAfter = new RetryConditionHeaderValue(
+                    TimeSpan.FromMinutes(10)
+                );
+                return Task.FromResult(refused);
+            }
             if (brokenIndex && request.RequestUri!.AbsolutePath == "/api/filings")
                 return Task.FromResult(
                     new HttpResponseMessage(HttpStatusCode.OK)
