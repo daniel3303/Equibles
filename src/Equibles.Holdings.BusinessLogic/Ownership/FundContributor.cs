@@ -67,13 +67,13 @@ public class FundContributor : IVersionedHolderSourceContributor
                         cancellationToken
                     )
             );
-        if (digests == null || !digests.ContainsKey(HolderListChangeKeys.Nport))
+        if (digests == null || !digests.TryGetValue(HolderListChangeKeys.Nport, out var nport))
             return null;
         var cusips = await _nportRepository
             .GetCusipIdentity(scope.Stock, scope.ListedTicker)
             .OrderBy(cusip => cusip)
             .ToListAsync(cancellationToken);
-        return $"{digests[HolderListChangeKeys.Nport]}|{string.Join(",", cusips)}";
+        return $"{nport}|{string.Join(",", cusips)}";
     }
 
     public async Task<IReadOnlyList<StockHolderRow>> Read(

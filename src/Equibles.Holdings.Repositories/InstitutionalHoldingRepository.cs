@@ -120,20 +120,20 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     h =>
                         (decimal)
                             HoldingsDbFunctions.HashText(
-                                h.InstitutionalHolderId.ToString()
+                                h.InstitutionalHolderId
                                     + "|"
-                                    + h.ReportDate.DayNumber.ToString()
+                                    + h.ReportDate.DayNumber
                                     + "|"
                                     + (h.ListedTicker ?? "")
                                     + "|"
-                                    + h.Shares.ToString()
+                                    + h.Shares
                                     + "|"
-                                    + h.Value.ToString()
+                                    + h.Value
                                     + "|"
                                     + (h.ValuePending ? "p" : "")
                                     + (h.ValueUnavailable ? "u" : "")
                                     + "|"
-                                    + h.FilingDate.DayNumber.ToString()
+                                    + h.FilingDate.DayNumber
                                     + "|"
                                     + h.AccessionNumber,
                                 0
@@ -147,11 +147,7 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 f =>
                     (decimal)
                         HoldingsDbFunctions.HashText(
-                            f.AccessionNumber
-                                + "|"
-                                + f.FilerCik
-                                + "|"
-                                + f.ReportDate.DayNumber.ToString(),
+                            f.AccessionNumber + "|" + f.FilerCik + "|" + f.ReportDate.DayNumber,
                             0
                         ),
                 cancellationToken
@@ -177,11 +173,11 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                         HoldingsDbFunctions.HashText(
                             f.AccessionNumber
                                 + "|"
-                                + f.InstitutionalHolderId.ToString()
+                                + f.InstitutionalHolderId
                                 + "|"
-                                + f.ReportDate.DayNumber.ToString()
+                                + f.ReportDate.DayNumber
                                 + "|"
-                                + f.PositionCount.ToString()
+                                + f.PositionCount
                                 + "|"
                                 + (f.IsAmendment ? "a" : "")
                                 + (f.DeclaredTotalValue == 0 ? "z" : ""),

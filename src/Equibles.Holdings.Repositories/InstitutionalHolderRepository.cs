@@ -547,9 +547,7 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
                 succession =>
                     (decimal)
                         HoldingsDbFunctions.HashText(
-                            succession.PredecessorHolderId.ToString()
-                                + "|"
-                                + succession.SuccessorHolderId.ToString(),
+                            succession.PredecessorHolderId + "|" + succession.SuccessorHolderId,
                             0
                         ),
                 cancellationToken
@@ -566,7 +564,7 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
                 holder =>
                     (decimal)
                         HoldingsDbFunctions.HashText(
-                            holder.Id.ToString()
+                            holder.Id
                                 + "|"
                                 + (holder.Cik ?? "")
                                 + "|"

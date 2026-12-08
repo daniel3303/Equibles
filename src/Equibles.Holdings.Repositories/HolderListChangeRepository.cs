@@ -24,17 +24,19 @@ public class HolderListChangeRepository(EquiblesFinancialDbContext dbContext)
         // One round trip: the keys' sums and the installed trigger count, which stands in the
         // result under an empty key no real key uses.
         var rows = await DbContext
-            .Database.SqlQuery<HolderListChangeDigest>(
-                $"""
+            .Database.SqlQueryRaw<HolderListChangeDigest>(
+                """
                 SELECT c."Key", sum(c."Weight")::bigint AS "Weight"
                 FROM "HolderListChange" AS c
-                WHERE c."Key" = ANY({wanted})
+                WHERE c."Key" = ANY({0})
                 GROUP BY c."Key"
                 UNION ALL
                 SELECT '', count(*)
                 FROM pg_trigger AS t
-                WHERE t.tgname LIKE {triggerPattern} AND NOT t.tgisinternal
-                """
+                WHERE t.tgname LIKE {1} AND NOT t.tgisinternal
+                """,
+                wanted,
+                triggerPattern
             )
             .ToListAsync(cancellationToken);
         var installed = rows.Where(row => row.Key == "").Sum(row => row.Weight);
