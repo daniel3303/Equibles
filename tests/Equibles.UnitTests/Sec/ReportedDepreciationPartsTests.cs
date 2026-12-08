@@ -577,6 +577,129 @@ public class ReportedDepreciationPartsTests
         sums.Select(sum => (sum.PeriodEnd, sum.Value)).Should().BeEquivalentTo(expected);
     }
 
+    private static readonly Guid HowdenIssuer = Guid.NewGuid();
+
+    private static readonly Report Howden2025 = new(
+        HowdenIssuer,
+        new Guid("ca6c5e24-30dc-4242-87f0-ee37e10bb109"),
+        "213800KC1LJOJTY3JP45-20251227-GB",
+        "2026-03-18"
+    );
+
+    // The same FY2025 report stored a second time the same day, without anchors, under an accession that sorts after
+    // the first.
+    private static readonly Report Howden2025Copy = new(
+        HowdenIssuer,
+        new Guid("2fe5022f-ca8e-48f7-9ac4-a0dde11a54eb"),
+        "940e548a4e9b42fca95ca3ad1594c66e",
+        "2026-03-18"
+    );
+
+    // Made up: the next year's report, stored without anchors.
+    private static readonly Report Howden2026 = new(
+        HowdenIssuer,
+        Guid.NewGuid(),
+        Constructed,
+        "2027-03-17"
+    );
+
+    private static readonly CompanyLine[] HowdenLines =
+    [
+        new(
+            Howden2025,
+            new Guid("70139cfa-7353-45b7-85ec-0b7a950e97d8"),
+            "howdenjoinerygroup:AdjustmentsForDepreciationAmortisationAndImpairmentOfOwnedAssets Adjustments for depreciation, amortisation and impairment of owned assets",
+            [Plain]
+        ),
+        new(
+            Howden2025,
+            new Guid("1c326248-4dfc-4290-a38a-e7728f701314"),
+            "howdenjoinerygroup:AdjustmentsForDepreciationImpairmentAndLossOnTerminationOfLeasedAssets Adjustments for depreciation, impairment and loss on termination of leased assets",
+            [Plain]
+        ),
+    ];
+
+    // Howden's fiscal year ends on the last Saturday of December, in millions of pounds.
+    private static FinancialFact HowdenYear(
+        Report report,
+        CompanyLine line,
+        int year,
+        decimal millions
+    )
+    {
+        static DateOnly YearEnd(int year)
+        {
+            var end = new DateOnly(year, 12, 31);
+            while (end.DayOfWeek != DayOfWeek.Saturday)
+                end = end.AddDays(-1);
+            return end;
+        }
+
+        var fact = Fact(report, line.ConceptId, year, millions);
+        fact.PeriodStart = YearEnd(year - 1).AddDays(1);
+        fact.PeriodEnd = YearEnd(year);
+        fact.Unit = "GBP";
+        return fact;
+    }
+
+    // The FY2025 report: owned assets 57.1M in FY2024 and 68.6M in FY2025, leased assets 97M and 102.2M.
+    private static FinancialFact[] HowdenFacts(Report report, decimal leased2025 = 102.2m) =>
+        [
+            HowdenYear(report, HowdenLines[0], 2024, 57.1m),
+            HowdenYear(report, HowdenLines[1], 2024, 97m),
+            HowdenYear(report, HowdenLines[0], 2025, 68.6m),
+            HowdenYear(report, HowdenLines[1], 2025, leased2025),
+        ];
+
+    [Fact]
+    public void Sums_HowdenReportStoredTwice_SumsThroughTheCopyWithAnchors()
+    {
+        var sums = Sums(
+            HowdenLines.Select(line => line.Anchors),
+            [.. HowdenFacts(Howden2025), .. HowdenFacts(Howden2025Copy)]
+        );
+
+        sums.Select(sum => (sum.PeriodEnd, sum.Value, sum.AccessionNumber))
+            .Should()
+            .BeEquivalentTo([
+                (new DateOnly(2025, 12, 27), 170_800_000m, Howden2025.Accession),
+                (new DateOnly(2024, 12, 28), 154_100_000m, Howden2025.Accession),
+            ]);
+    }
+
+    // Made up: a second copy that states another figure is not the same report.
+    [Fact]
+    public void Sums_SecondCopyStatingAnotherFigure_GivesNone()
+    {
+        var sums = Sums(
+            HowdenLines.Select(line => line.Anchors),
+            [.. HowdenFacts(Howden2025), .. HowdenFacts(Howden2025Copy, leased2025: 102.3m)]
+        );
+
+        sums.Should().BeEmpty();
+    }
+
+    // Made up: the FY2026 report restates FY2025 with the same figures, but stores no anchors to show which of its
+    // lines are parts now.
+    [Fact]
+    public void Sums_LaterReportWithoutAnchorsRestatingTheYear_LeavesThatYearEmpty()
+    {
+        var sums = Sums(
+            HowdenLines.Select(line => line.Anchors),
+            [
+                .. HowdenFacts(Howden2025),
+                HowdenYear(Howden2026, HowdenLines[0], 2025, 68.6m),
+                HowdenYear(Howden2026, HowdenLines[1], 2025, 102.2m),
+                HowdenYear(Howden2026, HowdenLines[0], 2026, 70m),
+                HowdenYear(Howden2026, HowdenLines[1], 2026, 105m),
+            ]
+        );
+
+        sums.Select(sum => (sum.PeriodEnd, sum.Value))
+            .Should()
+            .Equal((new DateOnly(2024, 12, 28), 154_100_000m));
+    }
+
     [Fact]
     public void Sums_SafranLineBundlingProvisions_GivesNone()
     {

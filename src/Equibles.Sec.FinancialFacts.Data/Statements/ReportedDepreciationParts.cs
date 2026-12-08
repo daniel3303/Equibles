@@ -114,9 +114,10 @@ public static class ReportedDepreciationParts
 
     /// <summary>
     /// One sum per exact period and unit, from the newest report that states the period in any fact given: a report
-    /// that restates the period decides it, so when it gives no sum the period has none. A year a report dates below a
-    /// later year, with none a year after it, is misdated and states nothing. A report's lines anchored under the
-    /// add-backs are the parts, and the sum stands only when:
+    /// that restates the period decides it, so when it gives no sum the period has none, and a report stored twice
+    /// decides through its copy that stores anchors (<see cref="DecidingReport"/>). A year a report dates below a later
+    /// year, with none a year after it, is misdated and states nothing. A report's lines anchored under the add-backs
+    /// are the parts, and the sum stands only when:
     /// <list type="bullet">
     /// <item>no line of the report is anchored over an add-back without being a part (Safran FY2025 bundles
     /// provisions with depreciation in one line), and no part is anchored over a concept another part sits under;</item>
@@ -150,20 +151,14 @@ public static class ReportedDepreciationParts
         var impairments = impairmentFacts.Where(Dated).ToLookup(Key, f => f.Value);
         var lineFactsByReport = lineFacts.Where(Dated).ToLookup(Key);
         var periodsByReport = lineFactsByReport.Select(g => g.Key).ToLookup(key => key.DocumentId);
-        var deciding = lineFacts
-            .Concat(statingFacts)
-            .Concat(impairmentFacts)
+        var stated = lineFacts.Concat(statingFacts).Concat(impairmentFacts).ToList();
+        var figures = DecidingReport.FiguresOf(stated.Where(IsConsolidatedDuration));
+        var deciding = stated
             .Where(f => f.DocumentId != null && Dated(f))
             .GroupBy(f => (f.EquityIssuerId, f.PeriodStart, f.PeriodEnd, f.Unit))
             .ToDictionary(
                 period => period.Key,
-                period =>
-                    Key(
-                        period
-                            .OrderByDescending(f => f.FiledDate)
-                            .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
-                            .First()
-                    )
+                period => Key(DecidingReport.Of(period, linesByDocument.Contains, figures))
             );
 
         Dictionary<Guid, FinancialFact> FactsOf(ReportPeriod key) =>

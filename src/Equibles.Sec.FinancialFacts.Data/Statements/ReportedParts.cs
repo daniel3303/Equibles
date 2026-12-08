@@ -68,8 +68,9 @@ public sealed record ReportedParts(
 
     /// <summary>
     /// One sum per balance date and unit, from the newest report that states a type or a refusing line at that date:
-    /// a report that restates the date decides it, so when it gives no sum the date has none. A report's lines are a
-    /// complete breakdown only when:
+    /// a report that restates the date decides it, so when it gives no sum the date has none, and a report stored twice
+    /// decides through its copy that stores anchors (<see cref="DecidingReport"/>). A report's lines are a complete
+    /// breakdown only when:
     /// <list type="bullet">
     /// <item>the report stores its anchors (<paramref name="anchoredDocuments"/>): without them nothing shows whether
     /// a company line holds more of the balance, so a report filed without anchors, such as any SEC filing, sums
@@ -100,6 +101,7 @@ public sealed record ReportedParts(
             .Select(line => line.DocumentId)
             .ToHashSet();
         var consolidated = facts.Where(f => f.DocumentId != null && IsConsolidated(f)).ToList();
+        var figures = DecidingReport.FiguresOf(consolidated);
         var ceilings = consolidated
             .Where(f => CeilingIfrsTags.Contains(TagOf(f)))
             .ToLookup(Key, f => f.Value);
@@ -112,9 +114,7 @@ public sealed record ReportedParts(
             .GroupBy(f => (f.EquityIssuerId, f.PeriodEnd, f.Unit))
             .Select(date =>
             {
-                var newest = date.OrderByDescending(f => f.FiledDate)
-                    .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
-                    .First();
+                var newest = DecidingReport.Of(date, anchoredDocuments.Contains, figures);
                 var report = newest.DocumentId.Value;
                 var key = Key(newest);
                 if (

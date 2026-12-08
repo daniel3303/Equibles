@@ -289,6 +289,63 @@ public class ReportedPartsTests
         sums.Should().BeEmpty();
     }
 
+    // Made up: the FY2025 report stored a second time the same day, without anchors, under an accession that sorts
+    // after the first.
+    private static readonly Report WoltersKluwer2025SameDayCopy = new(
+        WoltersKluwer,
+        Guid.NewGuid(),
+        "9c945d776ac6491287379edb8f3c7c6d",
+        "2026-03-18"
+    );
+
+    // Made up: the FY2026 report, stored without anchors.
+    private static readonly Report WoltersKluwer2026 = new(
+        WoltersKluwer,
+        Guid.NewGuid(),
+        Constructed,
+        "2027-03-17"
+    );
+
+    [Fact]
+    public void Sums_CopyStoredTheSameDayWithoutAnchors_ReadsTheCopyWithAnchors()
+    {
+        var sums = Sums([
+            .. WoltersKluwerBalances(WoltersKluwer2025, 2025),
+            .. WoltersKluwerBalances(WoltersKluwer2025SameDayCopy, 2025),
+        ]);
+
+        var sum = sums.Should().ContainSingle().Subject;
+        sum.Value.Should().Be(721_000_000m);
+        sum.AccessionNumber.Should().Be(WoltersKluwer2025.Accession);
+    }
+
+    [Fact]
+    public void Sums_CopyStatingAnotherFigure_GivesNone()
+    {
+        var sums = Sums([
+            .. WoltersKluwerBalances(WoltersKluwer2025, 2025),
+            Balance(WoltersKluwer2025SameDayCopy, Bonds, 2025, 500m),
+            Balance(WoltersKluwer2025SameDayCopy, OtherBorrowings, 2025, 222m),
+            Balance(WoltersKluwer2025SameDayCopy, Leases, 2025, 57m),
+            Balance(WoltersKluwer2025SameDayCopy, CurrentLiabilities, 2025, 4_058m),
+        ]);
+
+        sums.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Sums_LaterReportWithoutAnchorsRestatingTheDate_GivesNone()
+    {
+        var sums = Sums([
+            .. WoltersKluwerBalances(WoltersKluwer2025, 2025),
+            .. WoltersKluwerBalances(WoltersKluwer2026, 2025),
+            Balance(WoltersKluwer2026, Bonds, 2026, 400m),
+            Balance(WoltersKluwer2026, OtherBorrowings, 2026, 200m),
+        ]);
+
+        sums.Should().BeEmpty();
+    }
+
     [Fact]
     public void Sums_ElecnorIssuedSecuritiesUnderCurrentLiabilities_GiveNone()
     {
@@ -457,10 +514,16 @@ public class ReportedPartsTests
     [InlineData(
         "elecnor:PasivosFinancierosPorEmisionDeObligacionesYOtrosValoresNegociablesCorriente Pasivos Financieros"
     )]
-    [InlineData("col:CurrentLoansReceivedAndCurrentPortionOfNonCurrentLoansReceivedAndOther Current loans received")]
+    [InlineData(
+        "col:CurrentLoansReceivedAndCurrentPortionOfNonCurrentLoansReceivedAndOther Current loans received"
+    )]
     [InlineData("ohla:TotalBonosACortoPlazo Total Bonos A Corto Plazo")]
-    [InlineData("ohla:TotalDeudasConEntidadesDeCreditoACortoPlazo Total deudas con entidades de credito a corto plazo")]
-    [InlineData("vol:OtherCurrentLiabilitiesInterestBearing Other current liabilities, interest-bearing")]
+    [InlineData(
+        "ohla:TotalDeudasConEntidadesDeCreditoACortoPlazo Total deudas con entidades de credito a corto plazo"
+    )]
+    [InlineData(
+        "vol:OtherCurrentLiabilitiesInterestBearing Other current liabilities, interest-bearing"
+    )]
     [InlineData("safran:CurrentInterestBearingFinancialLiabilities ")]
     [InlineData("hav:CurrentConstructionLoans ")]
     [InlineData("re:CurrentDollarNotes ")]
@@ -470,14 +533,22 @@ public class ReportedPartsTests
     }
 
     [Theory]
-    [InlineData("vol:OtherCurrentLiabilitiesNonInterestBearing Other current liabilities, non-interest-bearing")]
-    [InlineData("nib:CurrentLiabilitiesRelatedToAcquisitions Current liabilities related to acquisitions")]
+    [InlineData(
+        "vol:OtherCurrentLiabilitiesNonInterestBearing Other current liabilities, non-interest-bearing"
+    )]
+    [InlineData(
+        "nib:CurrentLiabilitiesRelatedToAcquisitions Current liabilities related to acquisitions"
+    )]
     [InlineData(
         "ayvens:Currentotherprovisionsandinsurancecontractsissuedthatareliabilities Current Other Provisions And Insurance"
     )]
-    [InlineData("asmodee:CurrentDeferredAndContingentConsiderations CurrentDeferredAndContingentConsiderations")]
+    [InlineData(
+        "asmodee:CurrentDeferredAndContingentConsiderations CurrentDeferredAndContingentConsiderations"
+    )]
     [InlineData("panoro:OilRevenueAdvances Oil revenue advances")]
-    [InlineData("ucb:OtherCurrentFinancialLiabilitiesAndCurrentDerivativeFinancialLiabilities Other current financial")]
+    [InlineData(
+        "ucb:OtherCurrentFinancialLiabilitiesAndCurrentDerivativeFinancialLiabilities Other current financial"
+    )]
     public void IsDebtName_LineNamedForNoDebt_IsFalse(string name)
     {
         ReportedParts.IsDebtName(name).Should().BeFalse();
