@@ -89,12 +89,15 @@ public static class EndedFundSeries
     /// Every ticker the given series carried: each class ticker of their fund-directory rows, and
     /// each ticker their newest annual report lists on an exchange or for a share class.
     /// </summary>
-    public static IQueryable<EndedSeriesTicker> Tickers(
+    public static async Task<List<EndedSeriesTicker>> LoadTickers(
         DbContext dbContext,
-        IReadOnlyCollection<string> seriesIds
+        IReadOnlyCollection<string> seriesIds,
+        CancellationToken cancellationToken
     )
     {
         var ids = seriesIds as string[] ?? [.. seriesIds];
+        if (ids.Length == 0)
+            return [];
         var reports = dbContext.Set<NCenFundReport>();
         var newest = reports.Where(report =>
             !report.IsSuperseded
@@ -105,42 +108,48 @@ public static class EndedFundSeries
                 && newer.ReportEndingPeriod > report.ReportEndingPeriod
             )
         );
-        var directory = dbContext
-            .Set<FundSeries>()
-            .Where(series => ids.Contains(series.SeriesId))
+        // Class tickers are an array column, flattened once read.
+        var directory = (
+            await dbContext
+                .Set<FundSeries>()
+                .AsNoTracking()
+                .Where(series => ids.Contains(series.SeriesId))
+                .ToListAsync(cancellationToken)
+        ).SelectMany(series =>
+            series.ClassTickers.Select(ticker => new EndedSeriesTicker
+            {
+                SeriesId = series.SeriesId,
+                Ticker = ticker,
+                EquityIssuerId = series.EquityIssuerId,
+                RegistrantCik = series.RegistrantCik,
+            })
+        );
+        var listed = await newest
             .SelectMany(
-                series => series.ClassTickers,
-                (series, ticker) =>
+                report => report.ExchangeListings.Where(listing => listing.Ticker != null),
+                (report, listing) =>
                     new EndedSeriesTicker
                     {
-                        SeriesId = series.SeriesId,
-                        Ticker = ticker,
-                        EquityIssuerId = series.EquityIssuerId,
-                        RegistrantCik = series.RegistrantCik,
+                        SeriesId = report.SeriesId,
+                        Ticker = listing.Ticker,
+                        EquityIssuerId = null,
+                        RegistrantCik = report.RegistrantCik,
                     }
-            );
-        var listed = newest.SelectMany(
-            report => report.ExchangeListings.Where(listing => listing.Ticker != null),
-            (report, listing) =>
-                new EndedSeriesTicker
-                {
-                    SeriesId = report.SeriesId,
-                    Ticker = listing.Ticker,
-                    EquityIssuerId = null,
-                    RegistrantCik = report.RegistrantCik,
-                }
-        );
-        var classes = newest.SelectMany(
-            report => report.ShareClasses.Where(shareClass => shareClass.Ticker != null),
-            (report, shareClass) =>
-                new EndedSeriesTicker
-                {
-                    SeriesId = report.SeriesId,
-                    Ticker = shareClass.Ticker,
-                    EquityIssuerId = null,
-                    RegistrantCik = report.RegistrantCik,
-                }
-        );
-        return directory.Concat(listed).Concat(classes);
+            )
+            .ToListAsync(cancellationToken);
+        var classes = await newest
+            .SelectMany(
+                report => report.ShareClasses.Where(shareClass => shareClass.Ticker != null),
+                (report, shareClass) =>
+                    new EndedSeriesTicker
+                    {
+                        SeriesId = report.SeriesId,
+                        Ticker = shareClass.Ticker,
+                        EquityIssuerId = null,
+                        RegistrantCik = report.RegistrantCik,
+                    }
+            )
+            .ToListAsync(cancellationToken);
+        return [.. directory, .. listed, .. classes];
     }
 }

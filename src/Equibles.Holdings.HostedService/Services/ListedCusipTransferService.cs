@@ -384,9 +384,7 @@ public class ListedCusipTransferService
     )
     {
         var seriesIds = (await EndedFundSeries.Load(dbContext, cancellationToken)).Keys.ToArray();
-        var tickers = await EndedFundSeries
-            .Tickers(dbContext, seriesIds)
-            .ToListAsync(cancellationToken);
+        var tickers = await EndedFundSeries.LoadTickers(dbContext, seriesIds, cancellationToken);
         var ciks = tickers
             .Where(ticker => ticker.EquityIssuerId == null)
             .Select(ticker => CikOf(ticker.RegistrantCik))
@@ -424,7 +422,7 @@ public class ListedCusipTransferService
                 .Set<FundSeries>()
                 .Where(series =>
                     series.EquityIssuerId != null
-                    && !seriesIds.Contains(series.SeriesId)
+                    && (series.SeriesId == null || !seriesIds.Contains(series.SeriesId))
                     && series.ClassTickers.Any(ticker => homeTickers.Contains(ticker))
                 )
                 .Select(series => new { series.EquityIssuerId, series.ClassTickers })

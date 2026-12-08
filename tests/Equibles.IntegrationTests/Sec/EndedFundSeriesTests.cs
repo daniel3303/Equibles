@@ -88,7 +88,7 @@ public class EndedFundSeriesTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Tickers_EndedSeries_ListsItsClassTickersAndItsNewestAnnualReportsTickers()
+    public async Task LoadTickers_EndedSeries_ListsItsClassTickersAndItsNewestAnnualReportsTickers()
     {
         var trust = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: "AGIQ",
@@ -107,9 +107,11 @@ public class EndedFundSeriesTests : IAsyncLifetime
         await SeedSeries(ClosedSeries, new DateOnly(2025, 1, 31), "SPAX", issuerId: owner);
 
         await using var context = _fixture.CreateDbContext();
-        var tickers = await EndedFundSeries
-            .Tickers(context, [.. (await Load()).Keys])
-            .ToListAsync();
+        var tickers = await EndedFundSeries.LoadTickers(
+            context,
+            [.. (await Load()).Keys],
+            CancellationToken.None
+        );
 
         tickers
             .Select(row => (row.Ticker, row.EquityIssuerId, row.RegistrantCik))

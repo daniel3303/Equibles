@@ -115,7 +115,7 @@ public class HoldingLabelConvergenceService
     {
         var ended = await EndedFundSeries.Load(dbContext, cancellationToken);
         return new EndedSeriesCarriers(
-            await EndedFundSeries.Tickers(dbContext, [.. ended.Keys]).ToListAsync(cancellationToken)
+            await EndedFundSeries.LoadTickers(dbContext, [.. ended.Keys], cancellationToken)
         );
     }
 
