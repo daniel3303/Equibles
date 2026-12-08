@@ -211,11 +211,27 @@ public class StockOwnershipReader
                 ChangeGatedMemo.Get(
                     _memoryCache,
                     "stock-ownership:holders",
-                    digests[HolderListChangeKeys.Holders],
+                    ChangeGatedMemo.Digest(digests, HolderListChangeKeys.Holders),
                     () => _holderRepository.GetIdentityHash(cancellationToken)
                 )
         );
         parts.Add("holders=" + holders.ToString(CultureInfo.InvariantCulture));
+        // Successions read through the filings: a predecessor's later 13F ends one in any quarter.
+        var successions = await timings.Time(
+            "successions",
+            () =>
+                ChangeGatedMemo.Get(
+                    _memoryCache,
+                    "stock-ownership:successions",
+                    ChangeGatedMemo.Digest(
+                        digests,
+                        HolderListChangeKeys.Successions,
+                        HolderListChangeKeys.Filings
+                    ),
+                    () => _holderRepository.GetLiveSuccessionsHash(cancellationToken)
+                )
+        );
+        parts.Add("successions=" + successions.ToString(CultureInfo.InvariantCulture));
 
         foreach (var contributor in _contributors.OfType<IVersionedHolderSourceContributor>())
         {
@@ -237,7 +253,7 @@ public class StockOwnershipReader
                 () => contributor.Read(scope, cancellationToken)
             );
             prefetched.Rows[contributor] = rows;
-            parts.Add($"{contributor.GetType().FullName}={VersionHash.OfJson(rows)}");
+            parts.Add($"{contributor.GetType().FullName}={VersionHash.OfRows(rows)}");
         }
 
         // A versioned lane folds its own 13D rows' purposes into its version; the read lanes'

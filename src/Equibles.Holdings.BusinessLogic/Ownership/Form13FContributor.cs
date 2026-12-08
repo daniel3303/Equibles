@@ -62,7 +62,7 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                     ",",
                     dates.Select(date => date.ToString("O", CultureInfo.InvariantCulture))
                 ),
-            scope.ChangeDigests?.GetValueOrDefault(HolderListChangeKeys.Filings),
+            ChangeGatedMemo.Digest(scope.ChangeDigests, HolderListChangeKeys.Filings),
             () => _holdingRepository.GetQuarterFilingsHash(dates, cancellationToken)
         );
         return string.Create(CultureInfo.InvariantCulture, $"{fingerprint}/{filings}");

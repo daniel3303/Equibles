@@ -535,6 +535,27 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
             .StillSucceeded(DbContext);
 
     /// <summary>
+    /// A content hash of the successions still in force: a predecessor that has since filed a 13F
+    /// for its successor's first quarter drops out, whatever quarter that is, before the next
+    /// refresh rewrites the table.
+    /// </summary>
+    public Task<decimal> GetLiveSuccessionsHash(CancellationToken cancellationToken = default) =>
+        DbContext
+            .Set<HolderSuccession>()
+            .StillSucceeded(DbContext)
+            .SumAsync(
+                succession =>
+                    (decimal)
+                        HoldingsDbFunctions.HashText(
+                            succession.PredecessorHolderId.ToString()
+                                + "|"
+                                + succession.SuccessorHolderId.ToString(),
+                            0
+                        ),
+                cancellationToken
+            );
+
+    /// <summary>
     /// A content hash of every holder's identity and labels (id, CIK, name, state or country), so a
     /// renamed holder, or one created for a CIK a list already names, changes it.
     /// </summary>

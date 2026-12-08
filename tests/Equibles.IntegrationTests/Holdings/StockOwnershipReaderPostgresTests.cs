@@ -371,6 +371,48 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         read.Complete.Should().BeFalse(input);
     }
 
+    // A succession stands only until its predecessor files a 13F for the successor's first
+    // quarter, which can be older than every quarter the list hashes; that filing, with no row
+    // for the stock, still replaces the cached read.
+    [Fact]
+    public async Task Read_APredecessorFilingItsSuccessorsFirstQuarterReplacesTheCachedRead()
+    {
+        var firstQuarter = Q1.AddMonths(-9);
+        await using (var write = Fixture.CreateDbContext())
+        {
+            var fmr = await write.Set<InstitutionalHolder>().SingleAsync(h => h.Cik == "315066");
+            var predecessor = new InstitutionalHolder
+            {
+                Cik = "4500",
+                Name = "Old Fidelity Entity",
+            };
+            write.Add(predecessor);
+            write.Add(
+                new HolderSuccession
+                {
+                    PredecessorHolderId = predecessor.Id,
+                    SuccessorHolderId = fmr.Id,
+                    SuccessorFirstReportDate = firstQuarter,
+                }
+            );
+            await write.SaveChangesAsync();
+        }
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        (await Reader(cache).Read(_nvda, "NVDA")).Complete.Should().BeTrue();
+        (await Reader(cache).Read(_nvda, "NVDA")).Complete.Should().BeFalse();
+
+        await using (var write = Fixture.CreateDbContext())
+        {
+            var predecessor = await write
+                .Set<InstitutionalHolder>()
+                .SingleAsync(h => h.Cik == "4500");
+            write.Add(Rollup(predecessor, firstQuarter, "old-fid", 1));
+            await write.SaveChangesAsync();
+        }
+
+        (await Reader(cache).Read(_nvda, "NVDA")).Complete.Should().BeTrue();
+    }
+
     // In the open quarter's combined view a holder yet to file is carried at its previous
     // position. Its new 13F, without the stock, ends the position, although none of the stock's
     // own rows changed.

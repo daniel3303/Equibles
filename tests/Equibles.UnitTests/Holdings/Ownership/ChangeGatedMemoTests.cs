@@ -13,8 +13,8 @@ public class ChangeGatedMemoTests
     [Fact]
     public async Task Get_ReusesTheValueWhileTheDigestStandsStill()
     {
-        var first = await ChangeGatedMemo.Get(_cache, "key", 7, Compute);
-        var second = await ChangeGatedMemo.Get(_cache, "key", 7, Compute);
+        var first = await ChangeGatedMemo.Get(_cache, "key", "7", Compute);
+        var second = await ChangeGatedMemo.Get(_cache, "key", "7", Compute);
 
         second.Should().Be(first);
         _computed.Should().Be(1);
@@ -24,10 +24,10 @@ public class ChangeGatedMemoTests
     [Fact]
     public async Task Get_ReadsTheValueAgainOnceTheDigestMoves()
     {
-        await ChangeGatedMemo.Get(_cache, "key", 7, Compute);
+        await ChangeGatedMemo.Get(_cache, "key", "7", Compute);
 
-        var moved = await ChangeGatedMemo.Get(_cache, "key", 8, Compute);
-        var again = await ChangeGatedMemo.Get(_cache, "key", 8, Compute);
+        var moved = await ChangeGatedMemo.Get(_cache, "key", "8", Compute);
+        var again = await ChangeGatedMemo.Get(_cache, "key", "8", Compute);
 
         moved.Should().Be(2);
         again.Should().Be(2);

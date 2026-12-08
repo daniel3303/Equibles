@@ -17,23 +17,32 @@ internal static class VersionHash
         Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(value)));
 
     /// <summary>
+    /// A hash of the rows as a set: each row hashed alone and the hashes sorted, since a lane's
+    /// query states no order and a plan change must not read as a changed list.
+    /// </summary>
+    public static string OfRows<T>(IEnumerable<T> rows) =>
+        Of(rows.Select(row => OfJson(row)).Order(StringComparer.Ordinal));
+
+    /// <summary>
     /// A hash of each entity's scalar properties, navigations left out, so a lazily loaded entity
-    /// hashes what it holds without loading more.
+    /// hashes what it holds without loading more. Order-free, like <see cref="OfRows"/>.
     /// </summary>
     public static string OfScalars<T>(IEnumerable<T> entities) =>
         Of(
-            entities.Select(entity =>
-                string.Join(
-                    '|',
-                    ScalarProperties(typeof(T))
-                        .Select(property =>
-                            Convert.ToString(
-                                property.GetValue(entity),
-                                CultureInfo.InvariantCulture
+            entities
+                .Select(entity =>
+                    string.Join(
+                        '|',
+                        ScalarProperties(typeof(T))
+                            .Select(property =>
+                                Convert.ToString(
+                                    property.GetValue(entity),
+                                    CultureInfo.InvariantCulture
+                                )
                             )
-                        )
+                    )
                 )
-            )
+                .Order(StringComparer.Ordinal)
         );
 
     private static IEnumerable<PropertyInfo> ScalarProperties(Type type) =>
