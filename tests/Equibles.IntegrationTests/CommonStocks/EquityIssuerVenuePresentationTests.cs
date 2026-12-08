@@ -185,6 +185,28 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
         (await Presentations())[issuer.Id].MarketIdentifierCode.Should().Be("XLON");
     }
 
+    // Two home lines priced in one currency rank by the money they traded, not the shares: a preference line trading a
+    // million shares at a pound gives way to the ordinary share trading a hundred thousand at 5,000 pence.
+    [Fact]
+    public async Task TwoHomeLinesInOneCurrencyRankByTurnover()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "TURNY",
+            Name: "Turnover Test plc",
+            Cik: "1013"
+        );
+        var preference = VenueLine(issuer, "GB00BRX98091", "GB", "XLON", "TURP", "GBP");
+        var ordinary = VenueLine(issuer, "GB00BRX98092", "GB", "XLON", "TURN", "GBP");
+        ordinary.QuoteUnitMultiplier = 0.01m;
+        await Seed(issuer);
+        Trade(preference, Newest.AddDays(-1), 1_000_000, 1m);
+        Trade(ordinary, Newest.AddDays(-1), 100_000, 5_000m);
+        Observe("1013", "TURNY", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations())[issuer.Id].Ticker.Should().Be("TURN");
+    }
+
     // Recorded 2026-12-08: Coty's US-numbered share also trades in Paris. That line is a foreign quote, never a home, even
     // were its US line quoted over the counter.
     [Fact]
@@ -281,7 +303,7 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
     }
 
-    private void Trade(EquityListing listing, DateOnly date, long volume) =>
+    private void Trade(EquityListing listing, DateOnly date, long volume, decimal close = 10m) =>
         DbContext
             .Set<EquityDailyStockPrice>()
             .Add(
@@ -290,11 +312,11 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
                     EquityListingId = listing.Id,
                     SourceTicker = listing.Ticker,
                     Date = date,
-                    Open = 10m,
-                    High = 10m,
-                    Low = 10m,
-                    Close = 10m,
-                    AdjustedClose = 10m,
+                    Open = close,
+                    High = close,
+                    Low = close,
+                    Close = close,
+                    AdjustedClose = close,
                     Volume = volume,
                 }
             );

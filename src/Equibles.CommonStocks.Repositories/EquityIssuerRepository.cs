@@ -59,17 +59,32 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     public const int ExchangeListingGraceDays = 7;
 
     /// <summary>
-    /// Days of traded volume that rank two home lines alike in country and share, counted back from the directory's
-    /// newest capture; the screener ranks a company's home lines over the same span.
+    /// Days of trading that rank two home lines alike in country and share, counted back from the directory's newest
+    /// capture (<see cref="GetHomeLineTradingSince"/>); the screener ranks a company's home lines over the same span.
     /// </summary>
     public const int HomeLineVolumeDays = 30;
+
+    /// <summary>
+    /// The day after which trading ranks home lines: <see cref="HomeLineVolumeDays"/> before the directory's newest
+    /// capture, so a stalled capture freezes the ranking; null while the directory is empty.
+    /// </summary>
+    public async Task<DateOnly?> GetHomeLineTradingSince(
+        CancellationToken cancellationToken = default
+    ) => (await NewestDirectoryCapture(cancellationToken))?.AddDays(-HomeLineVolumeDays);
+
+    private Task<DateOnly?> NewestDirectoryCapture(CancellationToken cancellationToken) =>
+        DbContext
+            .Set<SecTickerDirectoryObservation>()
+            .AsNoTracking()
+            .MaxAsync(observation => (DateOnly?)observation.LastObservedOn, cancellationToken);
 
     /// <summary>
     /// Companies that show the public a venue listing instead of their US presentation line: within
     /// <see cref="ExchangeListingGraceDays"/> of its newest capture, SEC's ticker directory has listed neither the filer nor
     /// that line's ticker on an exchange (it is quoted over the counter, or no longer listed), and the company holds a home line
     /// (<see cref="EquityHomeLineQueries.HomeLines"/>), one in its home country first, then the busiest over
-    /// <see cref="HomeLineVolumeDays"/>. Both windows
+    /// <see cref="HomeLineVolumeDays"/>: by the money traded when the lines tied so far are priced in one currency, by the
+    /// shares traded otherwise, since this layer holds no exchange rates. Both windows
     /// are anchored on the directory's newest capture, so a stalled capture freezes the answer, and an empty directory proves
     /// nothing, so every company then keeps its US page. Computed, never stored: lanes keep reading the US presentation line.
     /// </summary>
@@ -78,13 +93,10 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     )
     {
         var observations = DbContext.Set<SecTickerDirectoryObservation>().AsNoTracking();
-        var newest = await observations.MaxAsync(
-            observation => (DateOnly?)observation.LastObservedOn,
-            cancellationToken
-        );
+        var newest = await NewestDirectoryCapture(cancellationToken);
         if (newest == null)
             return new Dictionary<Guid, EquityVenuePresentation>();
-        var volumeSince = newest.Value.AddDays(-HomeLineVolumeDays);
+        var tradingSince = newest.Value.AddDays(-HomeLineVolumeDays);
         var prices = DbContext.Set<EquityDailyStockPrice>().AsNoTracking();
         var candidates = await GetAll()
             .AsNoTracking()
@@ -111,12 +123,20 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 line.Listing.MarketIdentifierCode,
                 line.Listing.MarketCountryCode,
                 line.Listing.Ticker,
+                line.Listing.TradingCurrency,
+                line.Listing.QuoteUnitMultiplier,
                 RecentVolume = prices
                     .Where(price =>
-                        price.EquityListingId == line.Listing.Id && price.Date > volumeSince
+                        price.EquityListingId == line.Listing.Id && price.Date > tradingSince
                     )
                     .Sum(price => (long?)price.Volume)
                     ?? 0,
+                RecentTurnover = prices
+                    .Where(price =>
+                        price.EquityListingId == line.Listing.Id && price.Date > tradingSince
+                    )
+                    .Sum(price => (decimal?)price.Close * price.Volume)
+                    ?? 0m,
             })
             .ToListAsync(cancellationToken);
         if (candidates.Count == 0)
@@ -143,7 +163,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .Select(row => row.Ticker)
             .ToHashSet(StringComparer.Ordinal);
         // A line in the home country comes first, then the US line's own share class, then the busiest line (Geely's Hong
-        // Kong dollar line over its yuan line); MIC and ticker only break a tie of volume.
+        // Kong dollar line over its yuan line); MIC and ticker only break a tie of trading.
         return candidates
             .Where(candidate =>
                 !listedCiks.Contains(candidate.Cik)
@@ -153,14 +173,34 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             )
             .GroupBy(candidate => candidate.IssuerId)
             .Select(group =>
-                group
+            {
+                var lead = group
                     .OrderByDescending(candidate => candidate.InHomeCountry)
                     .ThenByDescending(candidate => candidate.SameSecurity)
-                    .ThenByDescending(candidate => candidate.RecentVolume)
+                    .First();
+                var tiedLines = group
+                    .Where(candidate =>
+                        candidate.InHomeCountry == lead.InHomeCountry
+                        && candidate.SameSecurity == lead.SameSecurity
+                    )
+                    .ToList();
+                // Shares traded at different prices say little about which line the market uses, so lines priced in
+                // one currency compare the money traded; a pence line counts its close at its unit.
+                var currencies = tiedLines
+                    .Select(candidate => candidate.TradingCurrency)
+                    .Distinct()
+                    .ToList();
+                var oneCurrency = currencies.Count == 1 && currencies[0] != null;
+                return tiedLines
+                    .OrderByDescending(candidate =>
+                        oneCurrency
+                            ? candidate.RecentTurnover * (candidate.QuoteUnitMultiplier ?? 1m)
+                            : candidate.RecentVolume
+                    )
                     .ThenBy(candidate => candidate.MarketIdentifierCode, StringComparer.Ordinal)
                     .ThenBy(candidate => candidate.Ticker, StringComparer.Ordinal)
-                    .First()
-            )
+                    .First();
+            })
             .ToDictionary(
                 candidate => candidate.IssuerId,
                 candidate => new EquityVenuePresentation(
