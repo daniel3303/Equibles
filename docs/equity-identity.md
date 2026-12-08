@@ -44,8 +44,9 @@
 ## Euronext product identity
 
 - Follow only the supplied official product URL whose ISIN and MIC match the directory record.
-- Read issuer code from the product's `custom.instrument` record after matching ISIN, MIC, ticker, product key, and source type; unrelated global settings are not identity evidence.
+- For a share, read issuer code from the product's `custom.instrument` record after matching ISIN, MIC, ticker, product key, and source type; unrelated global settings are not identity evidence.
 - Retain the exact instrument JSON and source URL; Euronext's broad `STOCK` type does not establish ordinary-share or receipt form.
+- An exchange-traded fund, commodity or note, read from each market's product list (`euronext-etp`), keys its issuer on the fund's own LEI from FIRDS, never on Euronext's issuer code, which names the sponsor every one of its funds shares; a row FIRDS states no LEI for is refused.
 
 ## Native quotation basis
 
@@ -110,6 +111,7 @@
 - A registered market can lack an available price provider; absent symbol suffix and exchange-code fields must remain null together, and no provider identity may be guessed from the venue name. Split-basis audits must retain applied markers when that provider cannot reconcile the market.
 
 - London directory discovery reads the one instrument list the exchange's report index names on its document host, with its publication date; an index that names none, several, an off-origin file or no date, or a workbook older than the committed directory, fails the pass and never reconciles a shorter or older market.
+- London's exchange-traded funds come from the same list's ETF sheet under their own source key. One fund trades on several currency lines (IWDA in dollars, SWDA in pence), and each is its own listing of the fund's security, identified by ISIN, venue and stated currency and quoted in that currency's unit; a share keeps one line, the one quoted in the venue's currency.
 
 - Every catalog market with a directory adapter is captured; there is no per-market switch. `EquityMarketDirectoryWorker` runs each such market's directory pass within a minute of start-up, once `FirdsUniverseWorker` has stored a full set for the market's authority, and again once a day.
 - Prices, quotation evidence and corporate actions are captured for every verified listing on a catalog market. An instrument without an ISIN also requires paired security/listing identifiers from the same authoritative directory; price writes bind its immutable security ID.

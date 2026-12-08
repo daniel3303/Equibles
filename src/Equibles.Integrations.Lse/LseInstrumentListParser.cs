@@ -4,11 +4,12 @@ using Equibles.Integrations.Lse.Xlsx;
 
 namespace Equibles.Integrations.Lse;
 
-// Reads the shares sheet of the exchange's instrument list. The sheet states its own as-at date and how many
-// instruments it holds, so a truncated or re-shaped workbook is refused instead of read as a shorter market.
+// Reads one sheet of the exchange's instrument list. Each sheet states its own as-at date and how many instruments it
+// holds, so a truncated or re-shaped workbook is refused instead of read as a shorter market.
 public static class LseInstrumentListParser
 {
     public const string SharesSheet = "1.1 Shares";
+    public const string ExchangeTradedFundsSheet = "1.3 ETFs";
     private const string AsAtPrefix = "As at ";
     private const string CountPrefix = "Number of Instruments:";
 
@@ -25,10 +26,14 @@ public static class LseInstrumentListParser
 
     private static readonly string[] AsAtFormats = ["d MMMM yyyy", "dd MMMM yyyy"];
 
-    public static LseInstrumentList Read(byte[] workbook, long maxPartBytes)
+    public static LseInstrumentList Read(
+        byte[] workbook,
+        long maxPartBytes,
+        string sheet = SharesSheet
+    )
     {
         using var document = XlsxWorkbook.Open(workbook, maxPartBytes);
-        var rows = document.ReadSheet(SharesSheet);
+        var rows = document.ReadSheet(sheet);
         var header =
             rows.FirstOrDefault(row =>
                 Columns.All(column =>
@@ -38,7 +43,7 @@ public static class LseInstrumentListParser
                 )
             )
             ?? throw new InvalidDataException(
-                "London instrument list has no shares header row; the workbook has changed shape."
+                $"London instrument list has no header row on sheet {sheet}; the workbook has changed shape."
             );
         var headings = header.Cells.Select(cell => cell?.Trim()).ToList();
         var columns = Columns.ToDictionary(
@@ -49,8 +54,8 @@ public static class LseInstrumentListParser
         var preamble = rows.Where(row => row.Number < header.Number).ToList();
         var list = new LseInstrumentList
         {
-            AsAt = ReadAsAt(preamble),
-            StatedCount = ReadStatedCount(preamble),
+            AsAt = ReadAsAt(preamble, sheet),
+            StatedCount = ReadStatedCount(preamble, sheet),
         };
         list.Instruments = rows.Where(row => row.Number > header.Number)
             .Select(row => Instrument(row, columns))
@@ -58,7 +63,7 @@ public static class LseInstrumentListParser
             .ToList();
         if (list.Instruments.Count != list.StatedCount)
             throw new InvalidDataException(
-                $"London instrument list states {list.StatedCount} shares and holds {list.Instruments.Count}."
+                $"London instrument list states {list.StatedCount} instruments on sheet {sheet} and holds {list.Instruments.Count}."
             );
         return list;
     }
@@ -85,7 +90,7 @@ public static class LseInstrumentListParser
         string column
     ) => row.Cell(columns[column]).Trim();
 
-    private static DateOnly ReadAsAt(IEnumerable<XlsxRow> preamble)
+    private static DateOnly ReadAsAt(IEnumerable<XlsxRow> preamble, string sheet)
     {
         var stated = Find(preamble, AsAtPrefix);
         if (
@@ -100,11 +105,11 @@ public static class LseInstrumentListParser
         )
             return asAt;
         throw new InvalidDataException(
-            "London instrument list does not state a readable as-at date."
+            $"London instrument list does not state a readable as-at date on sheet {sheet}."
         );
     }
 
-    private static int ReadStatedCount(IEnumerable<XlsxRow> preamble)
+    private static int ReadStatedCount(IEnumerable<XlsxRow> preamble, string sheet)
     {
         var stated = Find(preamble, CountPrefix);
         if (
@@ -119,7 +124,7 @@ public static class LseInstrumentListParser
         )
             return count;
         throw new InvalidDataException(
-            "London instrument list does not state how many shares it holds."
+            $"London instrument list does not state how many instruments sheet {sheet} holds."
         );
     }
 
