@@ -250,6 +250,7 @@ public class FinancialFactsToolsReportedPartsTests : ParadeDbMcpTestBase
             .GetFinancialStatement("LR", statement: "cashflow", year: 2025, period: "FY");
 
         result.Should().Contain("409,100,000");
+        result.Should().Contain("Sum of reported parts, incl. impairment");
         result.Should().Contain(DepreciationTotal.SumNote);
         result.Should().Contain(DepreciationTotal.ImpairmentNote);
     }

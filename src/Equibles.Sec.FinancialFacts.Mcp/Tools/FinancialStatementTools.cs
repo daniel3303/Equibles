@@ -779,6 +779,7 @@ public class FinancialStatementTools
                 );
             var basis =
                 replaced ? "Derived"
+                : summed && withImpairment ? "Sum of reported parts, incl. impairment"
                 : summed ? "Sum of reported parts"
                 : withImpairment ? "Includes impairment"
                 : anchoredStandIn != null ? anchoredStandIn.Basis

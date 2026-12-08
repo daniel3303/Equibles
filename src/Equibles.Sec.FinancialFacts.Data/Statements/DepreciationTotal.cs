@@ -40,6 +40,9 @@ public static class DepreciationTotal
     /// <summary>The mark a table puts on a row that <see cref="IsImpairmentInclusive"/>.</summary>
     public const string ImpairmentMarker = "(incl. impairment)";
 
+    /// <summary>What a reader says beside a figure that is both a sum and includes impairment.</summary>
+    public const string ImpairmentSumNote = SumNote + " " + ImpairmentNote;
+
     /// <summary>The mark a table puts on a row that is both a sum and includes impairment.</summary>
     public const string ImpairmentSumMarker = "(sum, incl. impairment)";
 
@@ -196,7 +199,7 @@ public static class DepreciationTotal
 
     /// <summary>The note a reader says beside a stand-in, or null for a stated figure.</summary>
     public static string NoteFor(FinancialFact fact) =>
-        IsSum(fact) && IsImpairmentInclusive(fact) ? SumNote + " " + ImpairmentNote
+        IsSum(fact) && IsImpairmentInclusive(fact) ? ImpairmentSumNote
         : IsSum(fact) ? SumNote
         : IsImpairmentInclusive(fact) ? ImpairmentNote
         : null;
