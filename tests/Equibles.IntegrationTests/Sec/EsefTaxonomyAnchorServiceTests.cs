@@ -185,7 +185,7 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             Pace = new NoPace(),
             Gate = new Equibles.Integrations.Common.RateLimiter.ThrottleGate(
                 TimeProvider.System,
-                XbrlFilingsClient.HeaderlessPause,
+                XbrlFilingsClient.RefusalPause,
                 TimeSpan.FromMinutes(XbrlFilingsClient.MaxThrottlePauseMinutes)
             ),
         };

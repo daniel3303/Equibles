@@ -30,7 +30,7 @@ internal sealed class EsefVisualReportTestHandler : HttpMessageHandler
                 ),
                 Gate = new ThrottleGate(
                     TimeProvider.System,
-                    XbrlFilingsClient.HeaderlessPause,
+                    XbrlFilingsClient.RefusalPause,
                     TimeSpan.FromMinutes(XbrlFilingsClient.MaxThrottlePauseMinutes)
                 ),
             },

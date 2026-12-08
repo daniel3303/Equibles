@@ -42,7 +42,7 @@ public partial class XbrlFilingsClient(
     // client is transient, so the gate is shared statically, as the pace is.
     private static readonly ThrottleGate HostGate = new(
         TimeProvider.System,
-        HeaderlessPause,
+        RefusalPause,
         TimeSpan.FromMinutes(MaxThrottlePauseMinutes)
     );
 
@@ -59,11 +59,12 @@ public partial class XbrlFilingsClient(
 
     // The host states no quota. A run of refusals closes it on the doubling pauses first; past those, its limit
     // has outlasted every short pause and lifted only after a quiet eight minutes, so the gate then stays closed
-    // ten minutes, then twenty, then the ceiling, which also bounds a stated Retry-After.
+    // ten minutes, then twenty, then the ceiling. A Retry-After the host states can lengthen a closure, up to the
+    // ceiling, never shorten it.
     internal const int LongThrottlePauseMinutes = 10;
     internal const int MaxThrottlePauseMinutes = 30;
 
-    internal static TimeSpan HeaderlessPause(int refusals) =>
+    internal static TimeSpan RefusalPause(int refusals) =>
         refusals <= MaxItemThrottleRetries
             ? RetryBackoff.Exponential(refusals - 1)
             : TimeSpan.FromMinutes(
@@ -420,7 +421,8 @@ public partial class XbrlFilingsClient(
             );
     }
 
-    // A warning, so a log that keeps only warnings still shows whether the host states a Retry-After.
+    // A warning, so a log that keeps only warnings still shows whether the host states a Retry-After, and the
+    // pause beside it shows when the schedule outlasted the stated wait.
     [LoggerMessage(
         Level = LogLevel.Warning,
         Message = "{Host} refused a request (429, Retry-After {RetryAfter}); nothing is sent to it for {Pause}, refusal {Refusals} in a row"

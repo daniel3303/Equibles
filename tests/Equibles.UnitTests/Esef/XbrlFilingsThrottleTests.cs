@@ -28,7 +28,7 @@ public class XbrlFilingsThrottleTests
 
         for (var refusal = 1; refusal <= 9; refusal++)
         {
-            var reopens = time.GetUtcNow() + XbrlFilingsClient.HeaderlessPause(refusal);
+            var reopens = time.GetUtcNow() + XbrlFilingsClient.RefusalPause(refusal);
             await Eventually(() => host.Requests.Count == refusal && time.NextWake == reopens);
             time.Advance(reopens - time.GetUtcNow());
         }
@@ -112,6 +112,145 @@ public class XbrlFilingsThrottleTests
         host.SentAt[1].Should().Be(Start + ceiling);
     }
 
+    // A stated wait is a floor, never the whole closure. A host that keeps refusing after the wait it states (zero,
+    // a date already past, or less than its own cooldown) used to be asked again on every turn, or every minute,
+    // for as long as it refused, and the corpus read never stopped on its own.
+    [Theory]
+    [InlineData("0", 0)]
+    [InlineData("Tue, 08 Dec 2026 01:13:00 GMT", 0)]
+    [InlineData("60", 60)]
+    public async Task GetFilings_RefusalsStatingAShortRetryAfter_CloseForTheLongerOfItAndTheSchedule(
+        string retryAfter,
+        int statedSeconds
+    )
+    {
+        var host = new Host(
+            (n, _) =>
+                Task.FromResult(
+                    n < 7 ? Refused(RetryConditionHeaderValue.Parse(retryAfter)) : Page()
+                )
+        );
+        var logger = new CapturingLogger();
+        var (client, _, time) = Client(host, logger);
+        var stated = TimeSpan.FromSeconds(statedSeconds);
+
+        var read = client.GetFilings(7, 100);
+
+        var closures = new List<TimeSpan>();
+        for (var refusal = 1; refusal <= 7; refusal++)
+        {
+            var schedule = XbrlFilingsClient.RefusalPause(refusal);
+            var closure = stated > schedule ? stated : schedule;
+            var reopens = time.GetUtcNow() + closure;
+            await Eventually(() => host.Requests.Count == refusal && time.NextWake == reopens);
+            time.Advance(closure);
+            closures.Add(closure);
+        }
+
+        (await Settled(read)).Filings.Should().HaveCount(3);
+        host.SentAt.Zip(host.SentAt.Skip(1), (before, after) => after - before)
+            .Should()
+            .Equal(closures, "nothing is sent while the gate is closed");
+        closures[5].Should().Be(TimeSpan.FromMinutes(10));
+        closures[6].Should().Be(TimeSpan.FromMinutes(20));
+        logger.Warnings.Should().HaveCount(7);
+        logger
+            .Warnings[5]
+            .Should()
+            .Contain($"Retry-After {retryAfter}")
+            .And.Contain("for 00:10:00", "the log shows the schedule overriding the stated wait");
+    }
+
+    // With a short stated wait the schedule still reaches a closure longer than an item's budget, and from then on
+    // each item fails at once, so a batch of them does not hold its lane a full budget apiece.
+    [Theory]
+    [InlineData("0")]
+    [InlineData("60")]
+    public async Task ItemReads_AfterSixRefusalsStatingAShortRetryAfter_FailAtOnceWithoutSending(
+        string retryAfter
+    )
+    {
+        var host = new Host(
+            (n, _) =>
+                Task.FromResult(
+                    n < 6 ? Refused(RetryConditionHeaderValue.Parse(retryAfter)) : Page()
+                )
+        );
+        var (client, gate, time) = Client(host);
+        var corpus = client.GetFilings(7, 100);
+        for (var refusal = 1; refusal <= 5; refusal++)
+        {
+            await Eventually(() => host.Requests.Count == refusal && time.NextWake != null);
+            time.Advance(time.NextWake!.Value - time.GetUtcNow());
+        }
+        await Eventually(() => host.Requests.Count == 6 && gate.Waiting == 1);
+        var closedAt = time.GetUtcNow();
+
+        foreach (var lei in new[] { LeiA, LeiB })
+        {
+            var refused = await Record.ExceptionAsync(() =>
+                Settled(client.GetFilingsOf(lei, 1, 100))
+            );
+            refused
+                .Should()
+                .BeOfType<HttpRequestException>()
+                .Which.StatusCode.Should()
+                .Be(HttpStatusCode.TooManyRequests);
+        }
+
+        host.Requests.Should().HaveCount(6, "neither item read was sent");
+        time.GetUtcNow().Should().Be(closedAt, "neither item read waited");
+        corpus.IsCompleted.Should().BeFalse();
+        time.Advance(TimeSpan.FromMinutes(10));
+        (await Settled(corpus)).Filings.Should().HaveCount(3);
+        host.SentAt[6].Should().Be(closedAt + TimeSpan.FromMinutes(10));
+    }
+
+    // A request already out when the gate closed is not a new refusal. A long wait it states still holds the gate
+    // closed, but the next refusal takes the schedule up where it was, not a step further on.
+    [Fact]
+    public async Task ARefusalOfARequestSentBeforeTheClosure_ExtendsItWithoutAdvancingTheSchedule()
+    {
+        var first = new TaskCompletionSource<HttpResponseMessage>();
+        var straggler = new TaskCompletionSource<HttpResponseMessage>();
+        var host = new Host(
+            (n, _) =>
+                n switch
+                {
+                    0 => first.Task,
+                    1 => straggler.Task,
+                    2 => Task.FromResult(Refused()),
+                    _ => Task.FromResult(Page()),
+                }
+        );
+        var logger = new CapturingLogger();
+        var (client, _, time) = Client(host, logger);
+        var corpus = client.GetFilings(1, 100);
+        var lookup = client.GetFilingsOf(LeiA, 1, 100);
+        await Eventually(() => host.Requests.Count == 2);
+
+        first.SetResult(Refused());
+        await Eventually(() => time.NextWake == Start + XbrlFilingsClient.RefusalPause(1));
+        straggler.SetResult(Refused(new RetryConditionHeaderValue(TimeSpan.FromMinutes(5))));
+        await Eventually(() =>
+            lookup.IsCompleted && time.NextWake == Start + TimeSpan.FromMinutes(5)
+        );
+
+        time.Advance(TimeSpan.FromMinutes(5));
+        var reopens = Start + TimeSpan.FromMinutes(5) + XbrlFilingsClient.RefusalPause(2);
+        await Eventually(() => host.Requests.Count == 3 && time.NextWake == reopens);
+        time.Advance(XbrlFilingsClient.RefusalPause(2));
+
+        (await Settled(corpus)).Filings.Should().HaveCount(3);
+        host.Requests.Should().HaveCount(4);
+        host.Requests.Skip(2)
+            .Should()
+            .OnlyContain(uri => uri == XbrlFilingsClient.IndexUrl(1, 100));
+        logger
+            .Warnings.Should()
+            .HaveCount(2, "the straggler's refusal is not a closure of its own");
+    }
+
     // The scraper's corpus read and the normalization lane's issuer lookups share the host. While one waits out a
     // closure the other must not probe it, and the lookup must not hold its own lane for the long closures.
     [Fact]
@@ -128,11 +267,11 @@ public class XbrlFilingsThrottleTests
 
         for (var refusal = 1; refusal <= 4; refusal++)
         {
-            time.Advance(XbrlFilingsClient.HeaderlessPause(refusal));
+            time.Advance(XbrlFilingsClient.RefusalPause(refusal));
             await Eventually(() => host.Requests.Count == refusal + 1 && gate.Waiting == 2);
             lookup.IsCompleted.Should().BeFalse("a short closure is within the lookup's budget");
         }
-        time.Advance(XbrlFilingsClient.HeaderlessPause(5));
+        time.Advance(XbrlFilingsClient.RefusalPause(5));
         await Eventually(() => host.Requests.Count == 6 && lookup.IsCompleted && gate.Waiting == 1);
 
         var refused = await Record.ExceptionAsync(() => Settled(lookup));
@@ -146,7 +285,7 @@ public class XbrlFilingsThrottleTests
             .BeLessThanOrEqualTo(XbrlFilingsClient.ItemThrottlePatience);
         corpus.IsCompleted.Should().BeFalse("the corpus read waits the long closure out");
 
-        time.Advance(XbrlFilingsClient.HeaderlessPause(6) - TimeSpan.FromSeconds(1));
+        time.Advance(XbrlFilingsClient.RefusalPause(6) - TimeSpan.FromSeconds(1));
         host.Requests.Should().HaveCount(6);
         time.Advance(TimeSpan.FromSeconds(1));
         (await Settled(corpus)).Filings.Should().HaveCount(3);
@@ -206,7 +345,7 @@ public class XbrlFilingsThrottleTests
         };
         await Eventually(() => gate.Waiting == 3);
 
-        time.Advance(XbrlFilingsClient.HeaderlessPause(1));
+        time.Advance(XbrlFilingsClient.RefusalPause(1));
         await Eventually(() => host.Requests.Count == 2 && gate.Waiting == 2);
         host.Requests.Should().HaveCount(2, "the others wait for the probe's answer");
 
@@ -215,7 +354,7 @@ public class XbrlFilingsThrottleTests
         host.Requests.Should()
             .HaveCount(2, "the renewed refusal closed the gate before the others sent");
 
-        time.Advance(XbrlFilingsClient.HeaderlessPause(2));
+        time.Advance(XbrlFilingsClient.RefusalPause(2));
         (await Settled(corpus)).Filings.Should().HaveCount(3);
         foreach (var lookup in lookups)
             (await Settled(lookup)).Filings.Should().HaveCount(3);
@@ -250,7 +389,7 @@ public class XbrlFilingsThrottleTests
         host.Time = time;
         var gate = new ThrottleGate(
             time,
-            XbrlFilingsClient.HeaderlessPause,
+            XbrlFilingsClient.RefusalPause,
             TimeSpan.FromMinutes(XbrlFilingsClient.MaxThrottlePauseMinutes)
         );
         var client = new XbrlFilingsClient(new HttpClient(host), logger)

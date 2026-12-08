@@ -3,21 +3,22 @@ using System.Net.Http.Headers;
 namespace Equibles.Integrations.Common.RateLimiter;
 
 /// <summary>
-/// One host's refusals, shared by every caller that sends to it. A 429 closes the gate for the host's stated
-/// Retry-After or, without one, for the schedule the gate was given, and while it is closed nothing is sent: a
-/// caller waits, or gives up at once when the closure outlasts its own deadline. The first request after a closure
-/// goes alone, so a renewed refusal closes the gate again before any other caller sends.
+/// One host's refusals, shared by every caller that sends to it. A 429 closes the gate for the gate's schedule
+/// or the host's stated Retry-After, whichever is longer, and while it is closed nothing is sent: a caller waits,
+/// or gives up at once when the closure outlasts its own deadline. The first request after a closure goes alone,
+/// so a renewed refusal closes the gate again before any other caller sends.
 /// </summary>
 public sealed class ThrottleGate
 {
     private readonly TimeProvider _time;
-    private readonly Func<int, TimeSpan> _headerlessPause;
+    private readonly Func<int, TimeSpan> _refusalPause;
     private readonly TimeSpan _ceiling;
     private readonly Lock _lock = new();
     private DateTimeOffset _closedUntil = DateTimeOffset.MinValue;
 
-    // Refusals since the host last answered. A refusal counts only for a request let through since the latest
-    // closure: one already in flight when the gate closed renews the closure but is not a new refusal.
+    // Refusals since the host last answered; a header never resets them. A refusal counts only for a request let
+    // through since the latest closure: one already in flight when the gate closed renews the closure but is not
+    // a new refusal, so a long Retry-After it states can hold the gate closed but never moves the schedule on.
     private int _refusals;
     private long _closure;
     private bool _probeDue;
@@ -25,16 +26,16 @@ public sealed class ThrottleGate
     private TaskCompletionSource _changed = NewSignal();
     private int _waiting;
 
-    /// <param name="headerlessPause">How long the gate stays closed after the nth refusal in a row, counted from
-    /// one, when the refusal states no Retry-After.</param>
+    /// <param name="refusalPause">The shortest closure after the nth refusal in a row, counted from one, whatever
+    /// Retry-After the refusal states.</param>
     /// <param name="ceiling">The longest closure, whatever the host states.</param>
-    public ThrottleGate(TimeProvider time, Func<int, TimeSpan> headerlessPause, TimeSpan ceiling)
+    public ThrottleGate(TimeProvider time, Func<int, TimeSpan> refusalPause, TimeSpan ceiling)
     {
         ArgumentNullException.ThrowIfNull(time);
-        ArgumentNullException.ThrowIfNull(headerlessPause);
+        ArgumentNullException.ThrowIfNull(refusalPause);
         ArgumentOutOfRangeException.ThrowIfLessThan(ceiling, TimeSpan.Zero);
         _time = time;
-        _headerlessPause = headerlessPause;
+        _refusalPause = refusalPause;
         _ceiling = ceiling;
     }
 
@@ -125,7 +126,7 @@ public sealed class ThrottleGate
                 _probeDue = true;
             }
             if (current)
-                closure = new ThrottleClosure(_refusals, pause, retryAfter);
+                closure = new ThrottleClosure(_refusals, _closedUntil - now, retryAfter);
             changed = Swap();
         }
         changed.TrySetResult();
@@ -164,10 +165,16 @@ public sealed class ThrottleGate
         changed.TrySetResult();
     }
 
+    // A stated wait is a floor, never the whole closure. A host that keeps refusing after the wait it states (zero,
+    // a date already past, or less than its own cooldown) would otherwise be asked again on every turn for as long
+    // as it refuses, each request renewing its limit, and a caller with no deadline would never stop. The
+    // schedule's longer closures still give the host the quiet gap its limit needs; the ceiling bounds both.
     private TimeSpan Pause(RetryConditionHeaderValue retryAfter, DateTimeOffset now)
     {
-        var pause =
-            retryAfter?.Delta ?? retryAfter?.Date - now ?? _headerlessPause(Math.Max(_refusals, 1));
+        var pause = _refusalPause(Math.Max(_refusals, 1));
+        var stated = retryAfter?.Delta ?? retryAfter?.Date - now;
+        if (stated > pause)
+            pause = stated.Value;
         if (pause < TimeSpan.Zero)
             return TimeSpan.Zero;
         return pause > _ceiling ? _ceiling : pause;
