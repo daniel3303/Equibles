@@ -260,6 +260,21 @@ public class ReportedPartsTests
         sum.AccessionNumber.Should().Be(WoltersKluwer2025.Accession);
     }
 
+    // Made up: the FY2025 report restating 31 December 2024 beside a borrowing line of its own.
+    [Fact]
+    public void Sums_DateRestatedInALaterReportThatSumsNothing_GivesNone()
+    {
+        var sums = Sums(
+            [
+                .. WoltersKluwerBalances(WoltersKluwer2024, 2024),
+                .. WoltersKluwerBalances(WoltersKluwer2025, 2024),
+            ],
+            Under(WoltersKluwer2025, "wolt:ConstructedCurrentBankLoans ", CurrentLiabilities)
+        );
+
+        sums.Should().BeEmpty();
+    }
+
     [Fact]
     public void Sums_ReportWithoutAnchors_GivesNone()
     {

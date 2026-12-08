@@ -69,8 +69,9 @@ public sealed record ReportedParts(
     );
 
     /// <summary>
-    /// One sum per balance date and unit, from the newest report that gives one. A report's lines are a complete
-    /// breakdown only when:
+    /// One sum per balance date and unit, from the newest report that states a type or a refusing line at that date:
+    /// a report that restates the date decides it, so when it gives no sum the date has none. A report's lines are a
+    /// complete breakdown only when:
     /// <list type="bullet">
     /// <item>the report stores its anchors (<paramref name="anchoredDocuments"/>): without them nothing shows whether
     /// a company line holds more of the balance, so a report filed without anchors, such as any SEC filing, sums
@@ -109,23 +110,25 @@ public sealed record ReportedParts(
             .Select(Key)
             .ToHashSet();
         return consolidated
-            .Where(f =>
-                anchoredDocuments.Contains(f.DocumentId.Value)
-                && !refusedDocuments.Contains(f.DocumentId.Value)
-                && IfrsTags.Contains(TagOf(f))
-            )
-            .GroupBy(Key)
-            .Where(balance => !refusingBalances.Contains(balance.Key))
-            .Select(balance =>
-                Sum(balance.ToList(), tagById, ceilings[balance.Key].ToList(), conceptId)
-            )
-            .OfType<FinancialFact>()
+            .Where(f => IfrsTags.Contains(TagOf(f)) || RefusingIfrsTags.Contains(TagOf(f)))
             .GroupBy(f => (f.EquityIssuerId, f.PeriodEnd, f.Unit))
-            .Select(g =>
-                g.OrderByDescending(f => f.FiledDate)
+            .Select(date =>
+            {
+                var newest = date.OrderByDescending(f => f.FiledDate)
                     .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
-                    .First()
-            )
+                    .First();
+                var report = newest.DocumentId.Value;
+                var key = Key(newest);
+                if (
+                    !anchoredDocuments.Contains(report)
+                    || refusedDocuments.Contains(report)
+                    || refusingBalances.Contains(key)
+                )
+                    return null;
+                var types = date.Where(f => f.DocumentId == report && IfrsTags.Contains(TagOf(f)));
+                return Sum(types.ToList(), tagById, ceilings[key].ToList(), conceptId);
+            })
+            .OfType<FinancialFact>()
             .ToList();
     }
 

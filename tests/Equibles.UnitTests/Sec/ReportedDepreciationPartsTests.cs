@@ -332,6 +332,28 @@ public class ReportedDepreciationPartsTests
         sum.AccessionNumber.Should().Be(Worldline2025.Accession);
     }
 
+    // Made up: Worldline's FY2025 report restating FY2024 without anchoring its lines.
+    [Fact]
+    public void Sums_YearRestatedInALaterReportThatSumsNothing_GivesNone()
+    {
+        var restating = WorldlineLines(Worldline2025);
+        var original = WorldlineLines(Worldline2024);
+
+        var sums = Sums(
+            original.Select(line => line.Anchors),
+            [
+                restating[0].Year(2024, 100.7m),
+                restating[1].Year(2024, 222.8m),
+                restating[2].Year(2024, 260m),
+                original[0].Year(2024, 109.5m),
+                original[1].Year(2024, 240.8m),
+                original[2].Year(2024, 260m),
+            ]
+        );
+
+        sums.Should().BeEmpty();
+    }
+
     [Fact]
     public void Sums_SafranLineBundlingProvisions_GivesNone()
     {

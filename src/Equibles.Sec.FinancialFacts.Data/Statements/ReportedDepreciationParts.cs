@@ -75,8 +75,9 @@ public static class ReportedDepreciationParts
     );
 
     /// <summary>
-    /// One sum per exact period and unit, from the newest report that gives one. A report's lines anchored under the
-    /// add-backs are the parts, and the sum stands only when:
+    /// One sum per exact period and unit, from the newest report that states the period in any fact given: a report
+    /// that restates the period decides it, so when it gives no sum the period has none. A report's lines anchored
+    /// under the add-backs are the parts, and the sum stands only when:
     /// <list type="bullet">
     /// <item>no line of the report is anchored over an add-back without being a part (Safran FY2025 bundles
     /// provisions with depreciation in one line), and no part is anchored over a concept another part sits under;</item>
@@ -100,24 +101,28 @@ public static class ReportedDepreciationParts
         var linesByDocument = lines.ToLookup(line => line.DocumentId);
         var stating = statingFacts.Where(IsConsolidatedDuration).Select(Key).ToHashSet();
         var impairments = impairmentFacts.Where(IsConsolidatedDuration).ToLookup(Key, f => f.Value);
+        var lineFactsByReport = lineFacts.Where(IsConsolidatedDuration).ToLookup(Key);
         return lineFacts
+            .Concat(statingFacts)
+            .Concat(impairmentFacts)
             .Where(f => f.DocumentId != null && IsConsolidatedDuration(f))
-            .GroupBy(Key)
-            .Select(period =>
-                Sum(
-                    linesByDocument[period.Key.DocumentId].ToDictionary(line => line.ConceptId),
-                    period.GroupBy(f => f.FinancialConceptId).ToDictionary(g => g.Key, Latest),
-                    stating.Contains(period.Key),
-                    impairments[period.Key].ToList()
-                )
-            )
-            .OfType<FinancialFact>()
             .GroupBy(f => (f.EquityIssuerId, f.PeriodStart, f.PeriodEnd, f.Unit))
-            .Select(g =>
-                g.OrderByDescending(f => f.FiledDate)
-                    .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
-                    .First()
-            )
+            .Select(period =>
+            {
+                var key = Key(
+                    period
+                        .OrderByDescending(f => f.FiledDate)
+                        .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
+                        .First()
+                );
+                return Sum(
+                    linesByDocument[key.DocumentId].ToDictionary(line => line.ConceptId),
+                    lineFactsByReport[key].GroupBy(f => f.FinancialConceptId).ToDictionary(g => g.Key, Latest),
+                    stating.Contains(key),
+                    impairments[key].ToList()
+                );
+            })
+            .OfType<FinancialFact>()
             .ToList();
     }
 

@@ -178,8 +178,6 @@ public static class DepreciationTotalFacts
                 g.Where(a => !a.IfrsIsWider).Select(a => tagById[a.IfrsConceptId]).ToHashSet()
             ))
             .ToList();
-        var lineKeys = lines.Select(line => (line.DocumentId, line.ConceptId)).ToHashSet();
-        var documentIds = lines.Select(line => (Guid?)line.DocumentId).Distinct().ToList();
 
         FinancialConceptAliases.TryResolve(DepreciationTotal.Alias, out var family);
         var statingRefs = family.Concat(DepreciationTotal.ImpairmentPartRefs).ToList();
@@ -203,19 +201,17 @@ public static class DepreciationTotalFacts
             .Select(c => c.Id)
             .ToHashSet();
         var readIds = lineConceptIds.Concat(statingIds).Concat(impairmentIds).Distinct().ToList();
+        // Every report of the issuers, not only those that anchor a line: a later report that restates a period
+        // decides it, anchored or not.
         var reportFacts = await financialFactRepository
             .GetConsolidatedByIssuerIds(issuerIds)
-            .Where(f =>
-                documentIds.Contains(f.DocumentId) && readIds.Contains(f.FinancialConceptId)
-            )
+            .Where(f => f.DocumentId != null && readIds.Contains(f.FinancialConceptId))
             // Read only: a sum is a copy, and a reader of many issuers would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);
         return ReportedDepreciationParts.Sums(
             lines,
-            reportFacts
-                .Where(f => lineKeys.Contains((f.DocumentId ?? Guid.Empty, f.FinancialConceptId)))
-                .ToList(),
+            reportFacts.Where(f => lineConceptIds.Contains(f.FinancialConceptId)).ToList(),
             reportFacts.Where(f => statingIds.Contains(f.FinancialConceptId)).ToList(),
             reportFacts.Where(f => impairmentIds.Contains(f.FinancialConceptId)).ToList()
         );
