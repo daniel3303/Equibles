@@ -47,6 +47,11 @@ public static class ServiceCollectionExtensions
             IExchangeTradedProductDirectorySource,
             XetraExchangeTradedProductSource
         >();
+        services.AddScoped<
+            IExchangeTradedProductDirectorySource,
+            EuronextExchangeTradedProductSource
+        >();
+        services.AddScoped<IExchangeTradedProductDirectorySource, LseExchangeTradedProductSource>();
 
         services.AddHostedService<FirdsUniverseWorker>();
         services.AddHostedService<EquityMarketDirectoryWorker>();

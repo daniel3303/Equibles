@@ -125,14 +125,9 @@ public class EquityMarketDirectoryImporter(
                 MarketCountryCode = market.CountryCode,
                 MarketIdentifierCodes = market.MarketIdentifierCodes,
                 ExchangeTradedProducts = products,
+                ProvesNoListing = snapshot.ProvesNoListing,
                 ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
-                Listings = snapshot
-                    .Rows.Select(row => new EquityDirectoryListingKey(
-                        row.Isin,
-                        row.MarketIdentifierCode,
-                        row.Symbol
-                    ))
-                    .ToList(),
+                Listings = snapshot.Rows.Select(ListingKey).ToList(),
             },
             cancellationToken
         );
@@ -319,6 +314,22 @@ public class EquityMarketDirectoryImporter(
         return result;
     }
 
+    // A line the source identifies apart from its ISIN carries its currency too, which the snapshot checks against the
+    // listing it is bound to; the same token and resolver CreateInput uses, so a bound line never reads as moved.
+    internal static EquityDirectoryListingKey ListingKey(EquityMarketDirectoryRow row) =>
+        row.SourceListingIdentifier == null
+            ? new(row.Isin, row.MarketIdentifierCode, row.Symbol)
+            : new(
+                row.Isin,
+                row.MarketIdentifierCode,
+                row.Symbol,
+                EquityQuotationUnits.TryResolve(row.ReportedCurrency, out var currency, out _)
+                    ? currency
+                    : null,
+                row.SourceSecurityIdentifier,
+                row.SourceListingIdentifier
+            );
+
     // A verified listing whose directory row is unchanged is re-verified monthly, not daily: GLEIF and the
     // product page are the expensive calls, and a changed symbol, ISIN, venue or URL always re-verifies.
     private static async Task<bool> IsCurrent(
@@ -461,6 +472,10 @@ public class EquityMarketDirectoryImporter(
             row.SourceUrl == null
             || product.SourceUrl != row.SourceUrl
             || issuer.RequestedIsin != row.Isin
+            // An identified line is keyed on the currency its row states, so its product may not quote another.
+            || row.SourceListingIdentifier != null
+                && product.ReportedCurrency != null
+                && product.ReportedCurrency != row.ReportedCurrency
             || (
                 exchangeTradedProduct
                     ? !EquityMarketDirectoryGate.IsExchangeTradedProductLine(market, row, firds)
@@ -490,6 +505,8 @@ public class EquityMarketDirectoryImporter(
         {
             Source = sourceKey,
             SourceIssuerIdentifier = product.SourceIssuerIdentifier,
+            SourceSecurityIdentifier = row.SourceSecurityIdentifier,
+            SourceListingIdentifier = row.SourceListingIdentifier,
             IssuerName = confirmedIssuer.LegalName ?? product.Name ?? row.Name,
             IssuerNameAliases = new[] { row.Name, product.Name }
                 .Concat(product.NameAliases)

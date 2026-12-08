@@ -121,6 +121,94 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         twice.Split("| XLON:BP | 2026-04-01 |").Should().HaveCount(2);
     }
 
+    // London quotes one fund in several currencies, each line its own listing: every line reads its own series in the
+    // unit it trades in, and a line spelling a US fund's ticker leaves the bare symbol on the US fund. The closes are
+    // the 2026-12-08 prints of IE00B4L5Y983's dollar (IWDA) and pence (SWDA) lines.
+    [Fact]
+    public async Task VenueSymbol_OneFundsCurrencyLines_EachReadsInItsOwnQuoteUnit()
+    {
+        EquityIssuer usFund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "GDX",
+            Name: "VanEck Gold Miners ETF",
+            Cik: "0001137360"
+        );
+        EquityIssuer fund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "IWDA",
+            Name: "iShares Core MSCI World UCITS ETF",
+            Isin: "IE00B4L5Y983",
+            MarketCountryCode: "GB",
+            MarketIdentifierCode: "XLON",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "USD",
+            QuoteUnitMultiplier: 1m
+        );
+        var dollars = fund.Presentation.Listing;
+        dollars.IdentitySourceUrl = "https://example.test/lse#IE00B4L5Y983-XLON-USD";
+        var pence = new EquityListing
+        {
+            Security = dollars.Security,
+            Ticker = "SWDA",
+            MarketIdentifierCode = "XLON",
+            MarketCountryCode = "GB",
+            Active = true,
+            TradingCurrency = "GBP",
+            QuoteUnitMultiplier = 0.01m,
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.test/lse#IE00B4L5Y983-XLON-GBX",
+        };
+        EquityIssuer londonGold = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "GDX",
+            Name: "VanEck Gold Miners UCITS ETF",
+            Isin: "IE00BQQP9F84",
+            MarketCountryCode: "GB",
+            MarketIdentifierCode: "XLON",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "USD",
+            QuoteUnitMultiplier: 1m
+        );
+        londonGold.Presentation.Listing.IdentitySourceUrl =
+            "https://example.test/lse#IE00BQQP9F84-XLON-USD";
+        DbContext.AddRange(usFund, fund, pence, londonGold);
+        DbContext.Add(PriceFor(usFund, new DateOnly(2026, 12, 8), close: 71.20m));
+        foreach (
+            var (listing, close) in new[]
+            {
+                (dollars, 138.70m),
+                (pence, 10665m),
+                (londonGold.Presentation.Listing, 88.15m),
+            }
+        )
+            DbContext.Add(
+                new EquityDailyStockPrice
+                {
+                    Listing = listing,
+                    EquityListingId = listing.Id,
+                    Date = new DateOnly(2026, 12, 8),
+                    Open = close,
+                    High = close,
+                    Low = close,
+                    Close = close,
+                    AdjustedClose = close,
+                    Volume = 19_848,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var inPence = await Sut().GetStockPrices("XLON:SWDA", "2026-12-01", "2026-12-08");
+        inPence.Should().Contain("quoted in GBX (pence; 100 GBX = 1 GBP)");
+        inPence.Should().Contain("10665").And.NotContain("138.70");
+
+        var inDollars = await Sut().GetStockPrices("XLON:IWDA", "2026-12-01", "2026-12-08");
+        inDollars.Should().Contain("quoted in USD");
+        inDollars.Should().Contain("138.70").And.NotContain("10665");
+
+        var latest = await Sut().GetLatestClosingPrices(["XLON:IWDA", "XLON:SWDA", "GDX"]);
+        latest.Should().Contain("| XLON:IWDA | 2026-12-08 | 138.70 |");
+        latest.Should().Contain("| XLON:SWDA | 2026-12-08 | 10665.00 |");
+        latest.Should().Contain("XLON:SWDA in GBX (pence; 100 GBX = 1 GBP)");
+        latest.Should().Contain("| GDX | 2026-12-08 | 71.20 |").And.NotContain("88.15");
+    }
+
     private async Task<EquityIssuer> SeedLondon(
         params (DateOnly Date, decimal Close, long Volume)[] bars
     )
