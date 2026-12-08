@@ -33,8 +33,10 @@ public class XbrlFilingsClient(HttpClient httpClient)
     internal IRateLimiter Pace { get; init; } = HostPace;
 
     // The host throttles without stating a quota, and a corpus read runs to hundreds of pages, so a 429 backs
-    // the whole pace off and retries rather than abandoning the read.
-    internal const int MaxThrottleRetries = 5;
+    // the whole pace off and retries rather than abandoning the read, which would restart it from its first page.
+    // Eight doubling pauses wait about eight and a half minutes in all: the host's throttle has outlasted the one
+    // minute five of them waited, and has cleared within an eight-minute pause.
+    internal const int MaxThrottleRetries = 8;
 
     internal Func<int, TimeSpan> ThrottleBackoff { get; init; } = RetryBackoff.Exponential;
 
