@@ -121,7 +121,11 @@ public static class ReportedDepreciationParts
     /// provisions with depreciation in one line), and no part is anchored over a concept another part sits under;</item>
     /// <item>at least two parts state a charge, none is negative, and no two state the same amount;</item>
     /// <item>the report states no figure of the alias or of the IFRS lines that include impairment
-    /// (<paramref name="statingFacts"/>), and no part is named for something other than depreciation.</item>
+    /// (<paramref name="statingFacts"/>), and no part is named for something other than depreciation;</item>
+    /// <item>no newer report restates a year the report states with other parts and another total: the company changed
+    /// what it adds back, so the years only the older report states are on a basis it left (Zalaris's FY2024 report
+    /// adds back 49.6M of contract-cost amortisation for FY2024, its FY2025 report restates FY2024 without it, so
+    /// FY2023 has no sum).</item>
     /// </list>
     /// A sum is plain depreciation and amortization only when every part is anchored under the plain add-back, none is
     /// named for impairment, and the report states impairment of the assets depreciation writes down on a line of its
@@ -141,22 +145,61 @@ public static class ReportedDepreciationParts
         var stating = statingFacts.Where(IsConsolidatedDuration).Select(Key).ToHashSet();
         var impairments = impairmentFacts.Where(IsConsolidatedDuration).ToLookup(Key, f => f.Value);
         var lineFactsByReport = lineFacts.Where(IsConsolidatedDuration).ToLookup(Key);
-        return lineFacts
+        var periodsByReport = lineFactsByReport.Select(g => g.Key).ToLookup(key => key.DocumentId);
+        var deciding = lineFacts
             .Concat(statingFacts)
             .Concat(impairmentFacts)
             .Where(f => f.DocumentId != null && IsConsolidatedDuration(f))
             .GroupBy(f => (f.EquityIssuerId, f.PeriodStart, f.PeriodEnd, f.Unit))
+            .ToDictionary(
+                period => period.Key,
+                period =>
+                    Key(
+                        period
+                            .OrderByDescending(f => f.FiledDate)
+                            .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
+                            .First()
+                    )
+            );
+
+        Dictionary<Guid, FinancialFact> FactsOf(ReportPeriod key) =>
+            lineFactsByReport[key]
+                .GroupBy(f => f.FinancialConceptId)
+                .ToDictionary(g => g.Key, Latest);
+
+        Dictionary<Guid, decimal> ChargesOf(ReportPeriod key)
+        {
+            var reportLines = linesByDocument[key.DocumentId].ToList();
+            return FactsOf(key)
+                .Where(fact => fact.Value.Value != 0m)
+                .Where(fact => reportLines.Any(line => line.ConceptId == fact.Key && IsPart(line)))
+                .ToDictionary(fact => fact.Key, fact => fact.Value.Value);
+        }
+
+        bool RestatedWithOtherParts(ReportPeriod key, Guid issuerId) =>
+            periodsByReport[key.DocumentId]
+                .Where(period => period.Unit == key.Unit)
+                .Any(period =>
+                {
+                    var newest = deciding[(issuerId, period.Start, period.End, period.Unit)];
+                    if (newest.DocumentId == key.DocumentId)
+                        return false;
+                    var theirs = ChargesOf(newest);
+                    var ours = ChargesOf(period);
+                    return theirs.Count > 0
+                        && !theirs.Keys.ToHashSet().SetEquals(ours.Keys)
+                        && theirs.Values.Sum() != ours.Values.Sum();
+                });
+
+        return deciding
             .Select(period =>
             {
-                var key = Key(
-                    period
-                        .OrderByDescending(f => f.FiledDate)
-                        .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
-                        .First()
-                );
+                var key = period.Value;
+                if (RestatedWithOtherParts(key, period.Key.EquityIssuerId))
+                    return null;
                 return Sum(
                     linesByDocument[key.DocumentId].ToDictionary(line => line.ConceptId),
-                    lineFactsByReport[key].GroupBy(f => f.FinancialConceptId).ToDictionary(g => g.Key, Latest),
+                    FactsOf(key),
                     stating.Contains(key),
                     impairments[key].ToList()
                 );
@@ -164,6 +207,9 @@ public static class ReportedDepreciationParts
             .OfType<FinancialFact>()
             .ToList();
     }
+
+    private static bool IsPart(Line line) =>
+        line.Under.Any(tag => PlainTree.Contains(tag) || tag == WithImpairmentTag);
 
     private static FinancialFact Latest(IEnumerable<FinancialFact> facts) =>
         facts.OrderByDescending(f => f.FiledDate).First();
@@ -257,9 +303,15 @@ public static class ReportedDepreciationParts
         return false;
     }
 
-    private static (Guid DocumentId, DateOnly Start, DateOnly End, string Unit) Key(
-        FinancialFact fact
-    ) => (fact.DocumentId ?? Guid.Empty, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
+    private static ReportPeriod Key(FinancialFact fact) =>
+        new(fact.DocumentId ?? Guid.Empty, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
+
+    private readonly record struct ReportPeriod(
+        Guid DocumentId,
+        DateOnly Start,
+        DateOnly End,
+        string Unit
+    );
 
     private static bool IsConsolidatedDuration(FinancialFact fact) =>
         fact.PeriodType == FactPeriodType.Duration

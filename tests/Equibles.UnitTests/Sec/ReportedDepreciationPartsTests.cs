@@ -354,6 +354,127 @@ public class ReportedDepreciationPartsTests
         sums.Should().BeEmpty();
     }
 
+    private static readonly Guid ZalarisIssuer = Guid.NewGuid();
+
+    private static readonly Report Zalaris2024 = new(
+        ZalarisIssuer,
+        new Guid("d2717337-bc6f-4179-9f4d-7b1a1df41ce7"),
+        "549300XBITM62HH7HW18-20241231-NO",
+        "2025-05-08"
+    );
+
+    private static readonly Report Zalaris2025 = new(
+        ZalarisIssuer,
+        new Guid("7586029c-3cb7-4754-b175-e344750d45a7"),
+        "549300XBITM62HH7HW18-20251231-NO",
+        "2026-10-21"
+    );
+
+    private static readonly Guid ZalarisContractCosts = Guid.NewGuid();
+    private static readonly Guid ZalarisIntangibles = Guid.NewGuid();
+    private static readonly Guid ZalarisPlant = Guid.NewGuid();
+    private static readonly Guid ZalarisRightOfUse = Guid.NewGuid();
+
+    // Zalaris's add-back lines as one report anchors them, in millions of kroner.
+    private static (CompanyLine ContractCosts, CompanyLine[] Assets) ZalarisLines(Report report) =>
+        (
+            new(
+                report,
+                ZalarisContractCosts,
+                "zal:AdjustmentsForAmortisationAssetsRecognisedFromCostsIncurredToObtainOrFulfilContractsWithCustomers Adjustments for amortisation, assets recognised from costs incurred to obtain or fulfil contracts with customers",
+                ["AdjustmentsForAmortisationExpense"]
+            ),
+            [
+                new(
+                    report,
+                    ZalarisIntangibles,
+                    "zal:AdjustmentsForAmortisationExpenseIntangibleAssets Adjustments for amortisation expense, intangible assets",
+                    ["AdjustmentsForAmortisationExpense"]
+                ),
+                new(
+                    report,
+                    ZalarisPlant,
+                    "zal:AdjustmentsForDepreciationPropertyPlantAndEquipment Adjustments for depreciation, property, plant and equipment",
+                    [Depreciation]
+                ),
+                new(
+                    report,
+                    ZalarisRightOfUse,
+                    "zal:AdjustmentsForDepreciationRightOfUseAssets Adjustments for depreciation, right-of-use assets",
+                    [Depreciation]
+                ),
+            ]
+        );
+
+    private static FinancialFact Kroner(FinancialFact fact)
+    {
+        fact.Unit = "NOK";
+        return fact;
+    }
+
+    // Zalaris's FY2024 report adds back contract-cost amortisation; its FY2025 report restates FY2024 without it.
+    private static List<FinancialFact> ZalarisFacts(decimal? restatedContractCosts)
+    {
+        var (contractCosts2024, assets2024) = ZalarisLines(Zalaris2024);
+        var (contractCosts2025, assets2025) = ZalarisLines(Zalaris2025);
+        List<FinancialFact> facts =
+        [
+            contractCosts2024.Year(2024, 49.581m),
+            assets2024[0].Year(2024, 32.272m),
+            assets2024[1].Year(2024, 5.045m),
+            assets2024[2].Year(2024, 25.741m),
+            contractCosts2024.Year(2023, 33.765m),
+            assets2024[0].Year(2023, 31.068m),
+            assets2024[1].Year(2023, 4.269m),
+            assets2024[2].Year(2023, 23.002m),
+            assets2025[0].Year(2025, 33.18m),
+            assets2025[1].Year(2025, 4.356m),
+            assets2025[2].Year(2025, 32.744m),
+            assets2025[0].Year(2024, 32.272m),
+            assets2025[1].Year(2024, 5.045m),
+            assets2025[2].Year(2024, 25.741m),
+        ];
+        if (restatedContractCosts is { } millions)
+            facts.Add(contractCosts2025.Year(2024, millions, Constructed));
+        return [.. facts.Select(Kroner)];
+    }
+
+    private static IEnumerable<ReportedDepreciationParts.Line> ZalarisAnchors(bool restated)
+    {
+        foreach (var report in new[] { Zalaris2024, Zalaris2025 })
+        {
+            var (contractCosts, assets) = ZalarisLines(report);
+            if (report == Zalaris2024 || restated)
+                yield return contractCosts.Anchors;
+            foreach (var line in assets)
+                yield return line.Anchors;
+        }
+    }
+
+    [Fact]
+    public void Sums_ZalarisYearRestatedWithoutItsContractCosts_LeavesTheOlderYearEmpty()
+    {
+        var sums = Sums(ZalarisAnchors(restated: false), ZalarisFacts(restatedContractCosts: null));
+
+        sums.Select(sum => (sum.FiscalYear, sum.Value))
+            .Should()
+            .BeEquivalentTo([(2025, 70_280_000m), (2024, 63_058_000m)]);
+    }
+
+    // Made up: the FY2025 report restating FY2024 with the same lines keeps FY2023 on that basis.
+    [Fact]
+    public void Sums_ZalarisYearRestatedWithTheSameLines_KeepsTheOlderYear()
+    {
+        var sums = Sums(
+            ZalarisAnchors(restated: true),
+            ZalarisFacts(restatedContractCosts: 49.581m)
+        );
+
+        sums.Select(sum => (sum.FiscalYear, sum.Value))
+            .Should()
+            .BeEquivalentTo([(2025, 70_280_000m), (2024, 112_639_000m), (2023, 92_104_000m)]);
+    }
+
     [Fact]
     public void Sums_SafranLineBundlingProvisions_GivesNone()
     {
