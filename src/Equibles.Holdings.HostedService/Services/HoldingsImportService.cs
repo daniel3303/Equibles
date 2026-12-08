@@ -189,9 +189,9 @@ public class HoldingsImportService
         if (holdingsResult.SkippedStaleParent)
         {
             // CompanySync replaced at least one mapped CommonStock after the CUSIP lookup. Keep
-            // the valid positions already written, but leave this data set eligible for retry so
-            // the replacement stock is resolved on the next pass. Publishing summaries here
-            // would advertise a knowingly partial portfolio before that retry completes.
+            // the valid filings already written, each with its own rollup, but leave this data
+            // set eligible for retry so the replacement stock is resolved on the next pass. The
+            // refused filing wrote nothing, and its quarters are published only once it lands.
             return new ImportResult(
                 submissionCount,
                 IsComplete: false,
@@ -2927,10 +2927,18 @@ public class HoldingsImportService
                 cancellationToken
             );
         await HandleAmendment(dbContext, accession, context, cancellationToken);
+        // A filing's rollup commits with its positions: readers take "this holder filed the
+        // quarter" from either, so a rollup trailing the rows left a cached holder list keyed on
+        // the rollups stale for the rest of the import. The end-of-import sync stays as the net.
+        var lockedBooks = vacatedDates
+            .Append(reportDate)
+            .Select(date => (holderId, date, filingType))
+            .ToHashSet();
         if (safeHoldings.Count == 0)
         {
             if (context.ConfirmedZeroRestatement is { } zero && zero.AccessionNumber == accession)
                 await StoreZeroRestatement(dbContext, zero, holderId, cancellationToken);
+            await RefreshFilingSummaries(dbContext, lockedBooks, context, cancellationToken);
             await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
             await RecordCommitted(dbContext, accession, context, cancellationToken);
             await transaction.CommitAsync(cancellationToken);
@@ -3027,6 +3035,7 @@ public class HoldingsImportService
             cancellationToken
         );
         await dbContext.SaveChangesAsync(cancellationToken);
+        await RefreshFilingSummaries(dbContext, lockedBooks, context, cancellationToken);
 
         // Stamped last: the snapshot rows carry the drain's lease, so they must not stay locked
         // behind the position upsert.
@@ -3443,11 +3452,6 @@ public class HoldingsImportService
         CancellationToken cancellationToken
     )
     {
-        // The two IN lists widen to a (holder × quarter) cross-product in SQL; the
-        // in-memory HashSet narrows the result back to the exact pairs we touched.
-        var holderIds = affected.Select(a => a.HolderId).Distinct().ToList();
-        var reportDates = affected.Select(a => a.ReportDate).Distinct().ToList();
-
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         await using var transaction = await dbContext.Database.BeginTransactionAsync(
@@ -3468,7 +3472,29 @@ public class HoldingsImportService
             """,
             cancellationToken
         );
+        var synced = await RefreshFilingSummaries(dbContext, affected, context, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        _logger.LogInformation(
+            "Synced {Count} filing summaries across {Pairs} (holder, quarter) pair(s)",
+            synced,
+            affected.Count
+        );
+    }
 
+    // Each touched book's per-accession rollups, derived from its stored rows, and the book's
+    // rollups whose accession has no row left removed. The caller holds the books' locks and owns
+    // the transaction, so a flush commits its filing's rollup with its positions.
+    private static async Task<int> RefreshFilingSummaries(
+        EquiblesFinancialDbContext dbContext,
+        IReadOnlySet<(Guid HolderId, DateOnly ReportDate, FilingType FilingType)> affected,
+        ImportContext context,
+        CancellationToken cancellationToken
+    )
+    {
+        // The two IN lists widen to a (holder × quarter) cross-product in SQL; the
+        // in-memory HashSet narrows the result back to the exact pairs we touched.
+        var holderIds = affected.Select(a => a.HolderId).Distinct().ToList();
+        var reportDates = affected.Select(a => a.ReportDate).Distinct().ToList();
         var rows = await dbContext
             .Set<InstitutionalHolding>()
             .Where(h =>
@@ -3593,13 +3619,7 @@ public class HoldingsImportService
             dbContext.Set<InstitutionalFiling>().RemoveRange(orphans);
             await dbContext.SaveChangesAsync(cancellationToken);
         }
-
-        await transaction.CommitAsync(cancellationToken);
-        _logger.LogInformation(
-            "Synced {Count} filing summaries across {Pairs} (holder, quarter) pair(s)",
-            summaries.Count,
-            affected.Count
-        );
+        return summaries.Count;
     }
 
     private static string BuildHoldingKey(
