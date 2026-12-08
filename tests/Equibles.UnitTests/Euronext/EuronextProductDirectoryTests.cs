@@ -18,6 +18,7 @@ public class EuronextProductDirectoryTests
     [InlineData("Paris", "paris")]
     [InlineData("Amsterdam", "amsterdam")]
     [InlineData("Brussels", "brussels")]
+    [InlineData("Oslo", "oslo")]
     public async Task ProductGateway_CoversExactlyTheMarketsOwnProductVenues(
         string fixture,
         string slug

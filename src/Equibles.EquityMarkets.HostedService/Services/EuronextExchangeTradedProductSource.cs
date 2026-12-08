@@ -61,13 +61,13 @@ public class EuronextExchangeTradedProductSource(EuronextDirectoryClient directo
             EvidenceSource = $"euronext-{euronext.Slug}-etf-list-v1",
             SourceUrl = list.SourceUrl,
             CapturedAt = list.CapturedAt,
-            // Parsed rows only: the served pages carry live prices, so the raw bodies would differ on every pass.
+            // Parsed rows only, without the capture time: evidence is stored once per distinct payload, and the served
+            // pages carry live prices, so raw bodies or a timestamp would store the whole list again on every pass.
             PayloadJson = JsonSerializer.Serialize(
                 new
                 {
                     list.SourceUrl,
                     list.GatewayUrl,
-                    list.CapturedAt,
                     list.TotalRecords,
                     list.SiblingMarketRows,
                     Excluded = excluded,

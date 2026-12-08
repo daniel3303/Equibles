@@ -159,6 +159,14 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
         var xetraAgain = await importer.ImportExchangeTradedProducts(Xetra, CancellationToken.None);
 
         (parisAgain.Current, parisAgain.Imported, parisAgain.Failed).Should().Be((5, 0, 0));
+        // An unchanged list is the same evidence, stored once however often it is read.
+        (
+            await DbContext
+                .Set<EquityDirectorySourceRecord>()
+                .CountAsync(record => record.Source == "euronext-paris-etf-list-v1")
+        )
+            .Should()
+            .Be(1);
         (xetraAgain.Current, xetraAgain.Imported).Should().Be((2, 0));
         (await Lines()).Should().HaveCount(10).And.OnlyContain(line => line.Active);
     }

@@ -40,3 +40,7 @@ deriver
 # "INH" — "Inhaber", the German bearer-share abbreviation in Xetra instrument names
 # (test fixtures); codespell suggests "in".
 inh
+
+# "Comercial" — Portuguese, in company names such as Banco Comercial Português (CHANGELOG); codespell
+# suggests "commercial".
+comercial
