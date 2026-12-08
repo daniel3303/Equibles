@@ -125,7 +125,12 @@ internal partial class BucketBlobSweep
         {
             // The listing below is what restores a trashed blob a row names, and the bucket
             // expires trashed blobs on its own clock: a queue that cannot be worked must not
-            // hold the restores back. The failure is reported once they have run.
+            // hold the restores back. The failure is thrown once they have run, and logged here
+            // in case the listing fails first.
+            _logger.LogError(
+                ex,
+                "The blob sweep's deletion queue could not be worked; restoring what rows name first"
+            );
             queueFailure = ex;
         }
 

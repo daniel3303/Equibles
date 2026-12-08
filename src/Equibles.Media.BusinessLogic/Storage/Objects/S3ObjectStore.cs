@@ -28,11 +28,6 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
     // A body read that receives nothing for this long has stalled.
     internal TimeSpan StallTimeout { get; init; } = TimeSpan.FromMinutes(2);
 
-    // How long a request with no body to move may take: a lookup, a listing page, a removal, or
-    // a download's first reply. The client's own timeout is sized for the largest upload, and a
-    // save inside a web request must not wait that long on a service that stopped answering.
-    internal TimeSpan LookupTimeout { get; init; } = TimeSpan.FromMinutes(1);
-
     private readonly ObjectStoreOptions _options;
     private readonly Lazy<IAmazonS3> _client;
 
@@ -176,13 +171,24 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         {
             // A partial reply that does not say how long the object is: taking the window for
             // the whole object would hand out a cut-off file as complete.
-            if (await Length(key, cancellationToken) is not { } looked)
+            long? looked;
+            try
+            {
+                looked = await Length(key, cancellationToken);
+            }
+            catch
+            {
+                first.Dispose();
+                throw;
+            }
+
+            if (looked == null)
             {
                 first.Dispose();
                 throw new FileNotFoundException($"The bucket holds no object under {key}.", key);
             }
 
-            total = looked;
+            total = looked.Value;
         }
 
         if (first.ContentLength == total)
@@ -435,13 +441,15 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         }
     }
 
+    // The client's own timeout is sized for the largest upload, and a save inside a web request
+    // must not wait that long on a service that stopped answering.
     private async Task<T> Quick<T>(
         Func<CancellationToken, Task<T>> request,
         CancellationToken cancellationToken
     )
     {
         using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        limit.CancelAfter(LookupTimeout);
+        limit.CancelAfter(_options.LookupTimeout);
         try
         {
             return await request(limit.Token);
@@ -449,7 +457,7 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
             throw new TimeoutException(
-                $"Bucket {Bucket()} did not answer within {LookupTimeout.TotalSeconds:0} seconds."
+                $"Bucket {Bucket()} did not answer within {_options.LookupTimeout.TotalSeconds:0} seconds."
             );
         }
     }

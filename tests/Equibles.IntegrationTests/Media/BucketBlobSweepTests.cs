@@ -313,6 +313,40 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
     }
 
     // Without versions a removal destroys the bytes, so the sweep removes nothing at all.
+    // A bucket filled from a copy of the disk root may hold the disk sweep's state file, whose
+    // position is a folder path: the bucket sweep must never resume from it.
+    [Fact]
+    public async Task TheDiskSweepsStateFileInTheBucket_IsNotTheBucketSweepsState()
+    {
+        var orphan = Seed("00");
+        await SaveState(
+            new BlobSweepState { LastCompletedAt = DateTime.UtcNow.AddDays(-2), LastSlot = 6 }
+        );
+        // Written last: were the two keys one, this would be the state the run resumes from.
+        await _bucket.Put(
+            BlobSweepStateStore.FileName,
+            JsonSerializer.SerializeToUtf8Bytes(
+                new BlobSweepState
+                {
+                    LastSlot = 6,
+                    Run = new BlobSweepRun
+                    {
+                        StartedAt = DateTime.UtcNow,
+                        Slot = 0,
+                        Phase = BlobSweepPhase.Reconcile,
+                        Position = "blob/sha256/zz",
+                    },
+                },
+                StateJson
+            )
+        );
+        await using var provider = CreateServices(new ScriptedReferenceChecker(_ => false));
+
+        await CreateWorker(provider).SweepBucketIfDue(CancellationToken.None);
+
+        _bucket.IsTrashed(orphan).Should().BeTrue();
+    }
+
     [Fact]
     public async Task ABucketThatKeepsNoVersions_IsNeverSwept()
     {

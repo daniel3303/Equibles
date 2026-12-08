@@ -33,4 +33,11 @@ public class ObjectStoreOptions
 
     /// <summary>Longest one request may take, a large upload included.</summary>
     public TimeSpan RequestTimeout { get; set; } = TimeSpan.FromMinutes(15);
+
+    /// <summary>
+    /// Longest a request with no body to move may take, its retries included: a lookup, a listing
+    /// page, a removal, or the wait for a download's first reply. Raise it for a service whose
+    /// listing pages are slow.
+    /// </summary>
+    public TimeSpan LookupTimeout { get; set; } = TimeSpan.FromMinutes(1);
 }

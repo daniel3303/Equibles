@@ -37,11 +37,26 @@ public class S3ObjectStoreTests
         new("refused") { StatusCode = status, ErrorCode = code };
 
     private S3ObjectStore ImpatientStore() =>
-        new(new ObjectStoreOptions { Enabled = true, Bucket = "media" }, _s3)
+        new(
+            new ObjectStoreOptions
+            {
+                Enabled = true,
+                Bucket = "media",
+                LookupTimeout = TimeSpan.FromMilliseconds(50),
+            },
+            _s3
+        );
+
+    private sealed class TrackedBody : MemoryStream
+    {
+        public bool Released { get; private set; }
+
+        protected override void Dispose(bool disposing)
         {
-            LookupTimeout = TimeSpan.FromMilliseconds(50),
-            StallTimeout = TimeSpan.FromMilliseconds(50),
-        };
+            Released = true;
+            base.Dispose(disposing);
+        }
+    }
 
     /// <summary>A download whose bytes never arrive.</summary>
     private sealed class SilentBody : MemoryStream
@@ -196,7 +211,7 @@ public class S3ObjectStoreTests
         await get.Should().ThrowAsync<AmazonS3Exception>();
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task ARequestTheBucketNeverAnswers_GivesUpAfterTheLookupLimit()
     {
         _s3.GetObjectMetadataAsync(
@@ -220,7 +235,7 @@ public class S3ObjectStoreTests
         await cancelled.Should().ThrowAsync<OperationCanceledException>();
     }
 
-    [Fact]
+    [Fact(Timeout = 30_000)]
     public async Task ADownloadThatStopsSendingBytes_FailsInsteadOfWaitingForever()
     {
         _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
@@ -275,6 +290,39 @@ public class S3ObjectStoreTests
         await using var stream = await _store.OpenRead(Key);
 
         stream.Length.Should().Be(17026572);
+    }
+
+    // The open download holds a connection: it is released when the length cannot be learned.
+    [Fact]
+    public async Task OpenRead_WhenTheLengthLookupFailsOrFindsNothing_ReleasesTheDownload()
+    {
+        var bodies = new List<TrackedBody>();
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ =>
+            {
+                bodies.Add(new TrackedBody());
+                return new GetObjectResponse
+                {
+                    HttpStatusCode = HttpStatusCode.PartialContent,
+                    ContentLength = ObjectReadStream.FirstWindow,
+                    ResponseStream = bodies[^1],
+                };
+            });
+        _s3.GetObjectMetadataAsync(
+                Arg.Any<GetObjectMetadataRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns<Task<GetObjectMetadataResponse>>(
+                _ => throw Status(HttpStatusCode.InternalServerError),
+                _ => throw Status(HttpStatusCode.NotFound)
+            );
+
+        var failed = () => _store.OpenRead(Key);
+        var missing = () => _store.OpenRead(Key);
+
+        await failed.Should().ThrowAsync<AmazonS3Exception>();
+        await missing.Should().ThrowAsync<FileNotFoundException>();
+        bodies.Should().HaveCount(2).And.OnlyContain(body => body.Released);
     }
 
     // A service that ignores the range sends the whole object, whose length is the reply's own.
