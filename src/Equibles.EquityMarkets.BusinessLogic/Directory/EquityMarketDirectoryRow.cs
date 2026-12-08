@@ -12,4 +12,10 @@ public sealed class EquityMarketDirectoryRow
     // The primary market the directory itself states for the row; null when the source publishes none.
     public string StatedPrimaryMarketIdentifierCode { get; set; }
     public Uri SourceUrl { get; set; }
+
+    // Set together, on every row of a capture or none, by a source that lists one security several times on a venue
+    // (one line per quoted currency): each line is then its own listing, bound to the source's stable identifiers, and
+    // ReportedCurrency must resolve. Null keeps the one-line-per-ISIN-and-venue identity.
+    public string SourceSecurityIdentifier { get; set; }
+    public string SourceListingIdentifier { get; set; }
 }
