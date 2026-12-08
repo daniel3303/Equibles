@@ -168,6 +168,55 @@ public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPer
         return record != null && (filesAnnualReportsNow || recordedMonth == null) ? record : null;
     }
 
+    /// <summary>
+    /// The year end a registrant the scrapers no longer follow takes from its reports alone; null
+    /// leaves the recorded one. Its two newest annual reports must agree, still be current and
+    /// close on another month than the recorded one, and neither may be a transition report: one
+    /// can close about a year after the last ordinary year without being a fiscal year. The
+    /// company record never decides here: once the registrant is acquired it states the
+    /// acquirer's year end.
+    /// </summary>
+    public static (int Month, int Day)? ChooseFromReportsAlone(
+        IReadOnlyCollection<DateOnly> annualPeriodEnds,
+        IReadOnlyCollection<DateOnly> transitionAnnualPeriodEnds,
+        IReadOnlyCollection<DateOnly> quarterlyPeriodEnds,
+        int? recordedMonth,
+        int? recordedDay,
+        DateOnly today
+    )
+    {
+        if (
+            annualPeriodEnds
+                .Distinct()
+                .OrderDescending()
+                .Take(2)
+                .Any(transitionAnnualPeriodEnds.Contains)
+        )
+            return null;
+
+        var reported = Read(annualPeriodEnds, quarterlyPeriodEnds);
+        if (
+            reported == null
+            || today.DayNumber - reported.NewestAnnualPeriodEnd.DayNumber > CurrentWithinDays
+            || ClosesOnRecordedMonth(reported.NewestAnnualPeriodEnd, recordedMonth, recordedDay)
+        )
+            return null;
+        return (reported.Month, reported.Day);
+    }
+
+    /// <summary>
+    /// True when a year closing on <paramref name="periodEnd"/> closes on the recorded year end's
+    /// month, a first-week close counting as the month before.
+    /// </summary>
+    public static bool ClosesOnRecordedMonth(
+        DateOnly periodEnd,
+        int? recordedMonth,
+        int? recordedDay
+    ) =>
+        recordedMonth is { } month
+        && FiscalCalendar.YearEndOnMonthGrid(periodEnd.Month, periodEnd.Day).Month
+            == FiscalCalendar.YearEndOnMonthGrid(month, recordedDay).Month;
+
     // A quarter belongs to the calendar when it closes on the year end's month grid, or one year
     // after a quarter already reported (12- and 16-week quarters sit off the month grid every year).
     private static bool FollowsCalendar(
