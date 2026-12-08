@@ -52,8 +52,10 @@ public static class AnchoredStandIns
     );
 
     /// <summary>
-    /// Short-term debt summed from the current borrowings a company states by type, such as bonds and bank loans, for a
-    /// company that states no total. Leases stay out, as the alias's own lines leave them out.
+    /// Short-term debt totalled from the current borrowings a company states by type, such as bonds and bank loans, for
+    /// a company that states no total. Leases stay out, as the alias's own lines leave them out. The label says "by
+    /// type", never "sum": a company may state a balance on one type beside zero on the others (Wolters Kluwer, 31
+    /// December 2024: 359M of other borrowings and no bonds), and that figure is the one line it states.
     /// </summary>
     public static readonly AnchoredStandIn ShortTermDebt = new(
         Alias: "short-term-debt",
@@ -63,11 +65,11 @@ public static class AnchoredStandIns
         NarrowerIfrsTag: null,
         CombinedIfrsTag: null,
         ReadsSize: false,
-        Note: "Short-term debt is the sum of the current borrowings the company reports by type, such as bonds and "
+        Note: "Short-term debt is the total of the current borrowings the company reports by type, such as bonds and "
             + "bank loans, where it states no total; lease liabilities are not included.",
-        Marker: "(sum)",
-        Basis: "Sum of reported borrowings",
-        Describes: "short-term debt summed from the current borrowings the company reports by type",
+        Marker: "(by type)",
+        Basis: "Borrowings reported by type",
+        Describes: "short-term debt totalled from the current borrowings the company reports by type",
         Symbol: "b"
     )
     {

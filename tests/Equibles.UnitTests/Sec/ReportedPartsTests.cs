@@ -6,7 +6,7 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>
-/// Short-term debt summed from the current borrowings a company states by type, in millions. Wolters Kluwer states no
+/// Short-term debt totalled from the current borrowings a company states by type, in millions. Wolters Kluwer states no
 /// total: 500 of current bonds and 221 of other current borrowings on 31 December 2025 (0 and 359 a year earlier),
 /// beside 57 of current lease liabilities; its reports are stored twice, and only the copies filed later store
 /// anchors. Elecnor states 19.32 of loans and 11.5 of other borrowings beside 81.811 of issued securities on a line of
@@ -247,7 +247,7 @@ public class ReportedPartsTests
     }
 
     [Fact]
-    public void Sums_WoltersKluwerYearWithNoBonds_CountsTheZeroLine()
+    public void Sums_WoltersKluwerYearWithNoBonds_ReadsTheOneTypeMarkedByType()
     {
         var sums = Sums([
             .. WoltersKluwerBalances(WoltersKluwer2024, 2024),
@@ -258,6 +258,8 @@ public class ReportedPartsTests
         var sum = sums.Should().ContainSingle().Subject;
         sum.Value.Should().Be(359_000_000m);
         sum.AccessionNumber.Should().Be(WoltersKluwer2025.Accession);
+        AnchoredStandIns.MarkerFor(sum).Should().Be("(by type)");
+        AnchoredStandIns.NoteFor(sum).Should().Be(Debt.Note);
     }
 
     // Made up: the FY2025 report restating 31 December 2024 beside a borrowing line of its own.
