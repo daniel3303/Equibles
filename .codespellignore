@@ -51,3 +51,7 @@ sme
 
 # "BeBefore" — the AwesomeAssertions time assertion (`.Should().BeBefore(...)`); codespell suggests "before".
 bebefore
+
+# "SIE" — Siemens's Xetra ticker in directory and price test fixtures. codespell
+# suggests "SIZE".
+sie
