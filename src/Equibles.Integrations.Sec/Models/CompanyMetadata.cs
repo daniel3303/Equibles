@@ -39,6 +39,9 @@ public class CompanyMetadata
     /// <summary>The distinct period ends the annual reports among the recent filings close, newest first.</summary>
     public List<DateOnly> AnnualReportPeriodEnds { get; set; } = [];
 
+    /// <summary>The period ends among them that an annual transition report (10-KT) closes, newest first.</summary>
+    public List<DateOnly> TransitionAnnualReportPeriodEnds { get; set; } = [];
+
     /// <summary>The distinct period ends the quarterly reports among the recent filings close, newest first.</summary>
     public List<DateOnly> QuarterlyReportPeriodEnds { get; set; } = [];
 
