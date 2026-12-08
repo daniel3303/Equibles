@@ -278,26 +278,81 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         var before = await Reader(cache).Read(_nvda, "NVDA");
         before.Rows.Single(row => row.Name == "Russell Investments").ChangeShares.Should().BeNull();
 
+        await FileLateRussellQ1(withRollup: true);
+        var after = await Reader(cache).Read(_nvda, "NVDA");
+
+        after.Complete.Should().BeTrue();
+        var row = after.Rows.Single(row => row.Name == "Russell Investments");
+        row.ChangeShares.Should().Be(50_000);
+        row.PriorAsOf.Should().Be(Q1);
+    }
+
+    // While a quarter waits for its rebuild an import may still be running, and it commits a
+    // filing's positions before the filing's rollup. Russell's late Q1 positions, of another stock
+    // and with no rollup yet, move no fingerprinted input, so the read reaches them when the short
+    // entry lifetime ends.
+    [Fact]
+    public async Task Read_PositionsAheadOfTheirRollupReachTheReadWhenTheSettlingLifetimeEnds()
+    {
         await using (var write = Fixture.CreateDbContext())
         {
-            var russell = await write
-                .Set<InstitutionalHolder>()
-                .SingleAsync(holder => holder.Cik == "1692234");
-            write.Add(
-                new InstitutionalHolding
-                {
-                    EquityIssuerId = _other.Id,
-                    InstitutionalHolderId = russell.Id,
-                    ReportDate = Q1,
-                    FilingDate = Q1.AddDays(120),
-                    Shares = 7_000,
-                    Value = 700_000,
-                    ShareType = ShareType.Shares,
-                    InvestmentDiscretion = InvestmentDiscretion.Sole,
-                    FilingType = FilingType.Form13F,
-                    AccessionNumber = "ru-q1-late",
-                }
-            );
+            write.Add(new AumQuarterlySnapshot { ReportDate = Q1, DirtyAt = DateTime.UtcNow });
+            await write.SaveChangesAsync();
+        }
+        var clock = new CacheClock();
+        var cache = new MemoryCache(new MemoryCacheOptions { Clock = clock });
+        await Reader(cache).Read(_nvda, "NVDA");
+
+        await FileLateRussellQ1(withRollup: false);
+        var within = await Reader(cache).Read(_nvda, "NVDA");
+        clock.Advance(StockOwnershipReader.SettlingCacheDuration + TimeSpan.FromSeconds(1));
+        var after = await Reader(cache).Read(_nvda, "NVDA");
+
+        within.Complete.Should().BeFalse();
+        after.Complete.Should().BeTrue();
+        after
+            .Rows.Single(row => row.Name == "Russell Investments")
+            .ChangeShares.Should()
+            .Be(50_000);
+    }
+
+    // With every quarter rebuilt, the positions and rollups the read used have all landed, so the
+    // entry outlives the settling lifetime.
+    [Fact]
+    public async Task Read_WithEveryQuarterRebuiltKeepsTheEntryPastTheSettlingLifetime()
+    {
+        var clock = new CacheClock();
+        var cache = new MemoryCache(new MemoryCacheOptions { Clock = clock });
+        await Reader(cache).Read(_nvda, "NVDA");
+
+        clock.Advance(StockOwnershipReader.SettlingCacheDuration + TimeSpan.FromSeconds(1));
+        var read = await Reader(cache).Read(_nvda, "NVDA");
+
+        read.Complete.Should().BeFalse();
+    }
+
+    private async Task FileLateRussellQ1(bool withRollup)
+    {
+        await using var write = Fixture.CreateDbContext();
+        var russell = await write
+            .Set<InstitutionalHolder>()
+            .SingleAsync(holder => holder.Cik == "1692234");
+        write.Add(
+            new InstitutionalHolding
+            {
+                EquityIssuerId = _other.Id,
+                InstitutionalHolderId = russell.Id,
+                ReportDate = Q1,
+                FilingDate = Q1.AddDays(120),
+                Shares = 7_000,
+                Value = 700_000,
+                ShareType = ShareType.Shares,
+                InvestmentDiscretion = InvestmentDiscretion.Sole,
+                FilingType = FilingType.Form13F,
+                AccessionNumber = "ru-q1-late",
+            }
+        );
+        if (withRollup)
             write.Add(
                 new InstitutionalFiling
                 {
@@ -310,14 +365,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
                     TotalValue = 700_000,
                 }
             );
-            await write.SaveChangesAsync();
-        }
-        var after = await Reader(cache).Read(_nvda, "NVDA");
+        await write.SaveChangesAsync();
+    }
 
-        after.Complete.Should().BeTrue();
-        var row = after.Rows.Single(row => row.Name == "Russell Investments");
-        row.ChangeShares.Should().Be(50_000);
-        row.PriorAsOf.Should().Be(Q1);
+    private sealed class CacheClock : Microsoft.Extensions.Internal.ISystemClock
+    {
+        public DateTimeOffset UtcNow { get; private set; } = DateTimeOffset.UtcNow;
+
+        public void Advance(TimeSpan by) => UtcNow += by;
     }
 
     // A change no input of the stock's 13F lane sees, here another stock's position, keeps the

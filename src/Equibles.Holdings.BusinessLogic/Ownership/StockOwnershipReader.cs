@@ -32,6 +32,11 @@ public class StockOwnershipReader
 
     internal static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(30);
 
+    // An import commits a filing's positions before its rollup, and a quarter it touched reads
+    // dirty only once the rollup lands, so while one is dirty another stock's new rows can prove
+    // a holder filed before any fingerprinted input moves; this lifetime bounds that lag.
+    public static readonly TimeSpan SettlingCacheDuration = TimeSpan.FromMinutes(1);
+
     private readonly IEnumerable<IHolderSourceContributor> _contributors;
     private readonly IBeneficialOwnershipPurposeSource _purposeSource;
     private readonly InstitutionalHoldingRepository _holdingRepository;
@@ -105,13 +110,14 @@ public class StockOwnershipReader
         // The 13F lane's own inputs key the read, so a change to them is a new key the moment it
         // commits: a quarter still waiting for its snapshot rebuild is cached too, where a cache
         // bypassed while any quarter was dirty left every large stock's read cold for hours.
+        DateOnly[] fingerprintDates = anchor == null ? [] : FingerprintDates(anchor);
         var fingerprint =
             anchor == null
                 ? null
                 : await _holdingRepository.GetHolderListFingerprint(
                     stock,
                     exactListing ? listedTicker : null,
-                    FingerprintDates(anchor),
+                    fingerprintDates,
                     cancellationToken
                 );
         var key = CacheKey(stock.Id, listedTicker, anchor, snapshot, linksComputedAt, fingerprint);
@@ -132,7 +138,10 @@ public class StockOwnershipReader
             Today = today,
         };
         var read = await ReadComplete(scope, cancellationToken);
-        _memoryCache.Set(key, Trim(read), CacheDuration);
+        var settling =
+            fingerprintDates.Length > 0
+            && await _holdingRepository.HasDirtyQuarter(fingerprintDates, cancellationToken);
+        _memoryCache.Set(key, Trim(read), settling ? SettlingCacheDuration : CacheDuration);
         return read;
     }
 
@@ -140,7 +149,7 @@ public class StockOwnershipReader
     /// The cache key: listing, presented quarters, the 13F lane's input fingerprint, 13F snapshot
     /// generation and links refresh, formatted culture-invariantly so request and background
     /// threads share entries. Successions, holder names and metrics and the other lanes are not
-    /// fingerprinted and refresh within <see cref="CacheDuration"/>.
+    /// fingerprinted and refresh within the entry's lifetime.
     /// </summary>
     internal static string CacheKey(
         Guid stockId,

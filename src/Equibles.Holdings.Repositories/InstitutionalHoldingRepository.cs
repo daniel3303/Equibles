@@ -1111,6 +1111,18 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         return new HoldingsSnapshotState(dirty, computedAt);
     }
 
+    /// <summary>Whether any of the quarters still waits for its snapshot rebuild.</summary>
+    public Task<bool> HasDirtyQuarter(
+        IReadOnlyCollection<DateOnly> reportDates,
+        CancellationToken cancellationToken = default
+    ) =>
+        DbContext
+            .Set<AumQuarterlySnapshot>()
+            .AnyAsync(
+                s => reportDates.Contains(s.ReportDate) && s.DirtyAt != null,
+                cancellationToken
+            );
+
     // Per-holder counterpart used by InstitutionPortfolioSummaryProvider. Both quarter stamps
     // participate because turnover reads current and prior positions; a rebuild of either side
     // must produce a new cache identity.

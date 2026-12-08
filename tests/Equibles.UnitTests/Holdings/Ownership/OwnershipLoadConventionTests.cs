@@ -17,6 +17,7 @@ public class OwnershipLoadConventionTests
     private static readonly string[] NotHoldingRowReads =
     [
         "GetMarketActivitySnapshotState",
+        "HasDirtyQuarter",
         "GetBeneficialOwnershipPersons",
     ];
 
