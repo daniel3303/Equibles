@@ -15,4 +15,7 @@ public class FileStorageOptions
 
     /// <summary>Compress new text/plain filesystem blobs. Deploy compatible readers before enabling.</summary>
     public bool CompressTextFiles { get; set; }
+
+    /// <summary>Keeps the store's bytes in an S3-compatible bucket instead of under <see cref="RootPath"/>.</summary>
+    public ObjectStoreOptions ObjectStore { get; set; } = new();
 }

@@ -1,0 +1,331 @@
+using System.Net;
+using Amazon.S3;
+using Amazon.S3.Model;
+using Equibles.Media.BusinessLogic.Configuration;
+using Equibles.Media.BusinessLogic.Storage.Objects;
+using NSubstitute;
+using NSubstitute.ExceptionExtensions;
+
+namespace Equibles.UnitTests.Media;
+
+/// <summary>
+/// How the store's operations map onto S3 requests: a missing object reads as a missing file, a
+/// range read learns the object's length from its first window, and a removal is only ever one
+/// the bucket can undo.
+/// </summary>
+public class S3ObjectStoreTests
+{
+    private const string Key = "blob/sha256/aa/bb/object";
+
+    private readonly IAmazonS3 _s3 = Substitute.For<IAmazonS3>();
+    private readonly S3ObjectStore _store;
+
+    public S3ObjectStoreTests()
+    {
+        _store = new S3ObjectStore(
+            new ObjectStoreOptions
+            {
+                Enabled = true,
+                Bucket = "media",
+                KeyPrefix = "store/",
+            },
+            _s3
+        );
+    }
+
+    private static AmazonS3Exception Status(HttpStatusCode status) =>
+        new("refused") { StatusCode = status };
+
+    private void BucketVersioning(VersionStatus status) =>
+        _s3.GetBucketVersioningAsync(
+                Arg.Any<GetBucketVersioningRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new GetBucketVersioningResponse
+                {
+                    VersioningConfig = new S3BucketVersioningConfig { Status = status },
+                }
+            );
+
+    private static S3ObjectVersion Version(string key, string id, bool latest, bool removal) =>
+        new()
+        {
+            Key = key,
+            VersionId = id,
+            IsLatest = latest,
+            IsDeleteMarker = removal,
+            Size = removal ? 0 : 7,
+            LastModified = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc),
+        };
+
+    [Fact]
+    public async Task Length_OfAMissingObject_IsNull_AndOfAStoredOneItsSize()
+    {
+        _s3.GetObjectMetadataAsync(
+                Arg.Is<GetObjectMetadataRequest>(r => r.Key == "store/missing"),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(Status(HttpStatusCode.NotFound));
+        _s3.GetObjectMetadataAsync(
+                Arg.Is<GetObjectMetadataRequest>(r =>
+                    r.Key == "store/" + Key && r.BucketName == "media"
+                ),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new GetObjectMetadataResponse { ContentLength = 42 });
+
+        (await _store.Length("missing")).Should().BeNull();
+        (await _store.Length(Key)).Should().Be(42);
+    }
+
+    // What a read of a missing file throws on disk, so callers treat both stores alike.
+    [Fact]
+    public async Task Get_OfAMissingObject_ThrowsFileNotFound()
+    {
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(Status(HttpStatusCode.NotFound));
+
+        var get = () => _store.Get(Key);
+        var open = () => _store.OpenRead(Key);
+
+        await get.Should().ThrowAsync<FileNotFoundException>();
+        await open.Should().ThrowAsync<FileNotFoundException>();
+    }
+
+    [Fact]
+    public async Task OpenRead_AsksForTheFirstWindow_AndTakesTheLengthFromItsReply()
+    {
+        var content = new byte[] { 1, 2, 3, 4, 5 };
+        GetObjectRequest sent = null;
+        _s3.GetObjectAsync(Arg.Do<GetObjectRequest>(r => sent = r), Arg.Any<CancellationToken>())
+            .Returns(
+                new GetObjectResponse
+                {
+                    ContentLength = content.Length,
+                    ContentRange = "bytes 0-4/5",
+                    ResponseStream = new MemoryStream(content),
+                }
+            );
+
+        await using var stream = await _store.OpenRead(Key);
+        using var read = new MemoryStream();
+        await stream.CopyToAsync(read);
+
+        sent.Key.Should().Be("store/" + Key);
+        sent.ByteRange.Start.Should().Be(0);
+        sent.ByteRange.End.Should().Be(ObjectReadStream.FirstWindow - 1);
+        stream.Length.Should().Be(5);
+        stream.CanSeek.Should().BeTrue();
+        read.ToArray().Should().Equal(content);
+    }
+
+    // An object larger than the window reports its whole length, not the window's.
+    [Fact]
+    public async Task OpenRead_OfALargeObject_ReportsTheWholeLength()
+    {
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new GetObjectResponse
+                {
+                    ContentLength = ObjectReadStream.FirstWindow,
+                    ContentRange = $"bytes 0-{ObjectReadStream.FirstWindow - 1}/17026572",
+                    ResponseStream = new MemoryStream(new byte[ObjectReadStream.FirstWindow]),
+                }
+            );
+
+        await using var stream = await _store.OpenRead(Key);
+
+        stream.Length.Should().Be(17026572);
+    }
+
+    // An empty object has no first byte to ask for; the service refuses the range.
+    [Fact]
+    public async Task OpenRead_OfAnEmptyObject_IsAnEmptyStream()
+    {
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(Status(HttpStatusCode.RequestedRangeNotSatisfiable));
+
+        await using var stream = await _store.OpenRead(Key);
+
+        stream.Length.Should().Be(0);
+    }
+
+    // One signed request with the payload's own hash: the form every S3-compatible service takes.
+    [Fact]
+    public async Task Put_SendsOneUnchunkedSignedUpload()
+    {
+        PutObjectRequest sent = null;
+        _s3.PutObjectAsync(Arg.Do<PutObjectRequest>(r => sent = r), Arg.Any<CancellationToken>())
+            .Returns(new PutObjectResponse());
+
+        await _store.Put(Key, [1, 2, 3]);
+
+        sent.BucketName.Should().Be("media");
+        sent.Key.Should().Be("store/" + Key);
+        sent.UseChunkEncoding.Should().BeFalse();
+        sent.DisablePayloadSigning.Should().BeFalse();
+    }
+
+    // On a bucket without versions the removal would destroy the bytes, so it is never sent.
+    [Theory]
+    [InlineData("Off")]
+    [InlineData("Suspended")]
+    public async Task Trash_OnABucketThatKeepsNoVersions_Refuses(string status)
+    {
+        BucketVersioning(VersionStatus.FindValue(status));
+
+        var trash = () => _store.Trash(Key);
+
+        await trash.Should().ThrowAsync<InvalidOperationException>();
+        await _s3.DidNotReceive()
+            .DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    // Naming no version leaves a removal marker on top of the bytes.
+    [Fact]
+    public async Task Trash_OnAVersionedBucket_RemovesWithoutNamingAVersion()
+    {
+        BucketVersioning(VersionStatus.Enabled);
+
+        await _store.Trash(Key);
+
+        await _s3.Received(1)
+            .DeleteObjectAsync(
+                Arg.Is<DeleteObjectRequest>(r =>
+                    r.Key == "store/" + Key && r.BucketName == "media" && r.VersionId == null
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task Restore_LiftsEachRemovalUntilTheBytesAreOnTop()
+    {
+        var fullKey = "store/" + Key;
+        _s3.ListVersionsAsync(Arg.Any<ListVersionsRequest>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new ListVersionsResponse
+                {
+                    Versions =
+                    [
+                        Version(fullKey, "removal-2", latest: true, removal: true),
+                        Version(fullKey, "removal-1", latest: false, removal: true),
+                        Version(fullKey, "bytes", latest: false, removal: false),
+                    ],
+                },
+                new ListVersionsResponse
+                {
+                    Versions =
+                    [
+                        Version(fullKey, "removal-1", latest: true, removal: true),
+                        Version(fullKey, "bytes", latest: false, removal: false),
+                    ],
+                },
+                new ListVersionsResponse
+                {
+                    Versions = [Version(fullKey, "bytes", latest: true, removal: false)],
+                }
+            );
+        var removed = new List<string>();
+        _s3.DeleteObjectAsync(
+                Arg.Do<DeleteObjectRequest>(r => removed.Add(r.VersionId)),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new DeleteObjectResponse());
+
+        (await _store.Restore(Key)).Should().BeTrue();
+
+        removed.Should().Equal("removal-2", "removal-1");
+    }
+
+    [Fact]
+    public async Task Restore_OfAKeyWithNoVersionLeft_IsFalse_AndOfALiveOneRemovesNothing()
+    {
+        _s3.ListVersionsAsync(
+                Arg.Is<ListVersionsRequest>(r => r.Prefix == "store/gone"),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new ListVersionsResponse
+                {
+                    // Another key that merely starts with the asked one is not it.
+                    Versions = [Version("store/gone-other", "v", latest: true, removal: true)],
+                }
+            );
+        _s3.ListVersionsAsync(
+                Arg.Is<ListVersionsRequest>(r => r.Prefix == "store/" + Key),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new ListVersionsResponse
+                {
+                    Versions = [Version("store/" + Key, "bytes", latest: true, removal: false)],
+                }
+            );
+
+        (await _store.Restore("gone")).Should().BeFalse();
+        (await _store.Restore(Key)).Should().BeTrue();
+
+        await _s3.DidNotReceive()
+            .DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task ListWithTrashed_GivesEachKeysNewestState_AcrossPages_FromAfterAKey()
+    {
+        var requests = new List<(string KeyMarker, string VersionIdMarker, string Prefix)>();
+        _s3.ListVersionsAsync(
+                Arg.Do<ListVersionsRequest>(r =>
+                    requests.Add((r.KeyMarker, r.VersionIdMarker, r.Prefix))
+                ),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new ListVersionsResponse
+                {
+                    IsTruncated = true,
+                    NextKeyMarker = "store/b",
+                    NextVersionIdMarker = "b-old",
+                    Versions =
+                    [
+                        Version("store/b", "b-removal", latest: true, removal: true),
+                        Version("store/b", "b-old", latest: false, removal: false),
+                    ],
+                },
+                new ListVersionsResponse
+                {
+                    IsTruncated = false,
+                    Versions =
+                    [
+                        Version("store/b", "b-older", latest: false, removal: false),
+                        Version("store/c", "c-bytes", latest: true, removal: false),
+                    ],
+                }
+            );
+
+        var listed = new List<StoredObject>();
+        await foreach (var entry in _store.ListWithTrashed("blob/", startAfter: "a"))
+        {
+            listed.Add(entry);
+        }
+
+        listed.Select(e => (e.Key, e.Trashed)).Should().Equal(("b", true), ("c", false));
+        listed[1].Length.Should().Be(7);
+        requests
+            .Should()
+            .Equal(("store/a", null, "store/blob/"), ("store/b", "b-old", "store/blob/"));
+    }
+
+    [Fact]
+    public async Task AStoreThatIsNotConfigured_SaysSoOnFirstUse()
+    {
+        var store = new S3ObjectStore(new ObjectStoreOptions { Enabled = true, Bucket = "media" });
+
+        var length = () => store.Length(Key);
+
+        (await length.Should().ThrowAsync<InvalidOperationException>()).WithMessage(
+            "*FileStorage:ObjectStore is not configured*"
+        );
+    }
+}

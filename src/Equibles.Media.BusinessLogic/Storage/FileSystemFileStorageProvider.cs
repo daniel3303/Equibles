@@ -2,6 +2,7 @@ using System.Buffers.Binary;
 using System.IO.Compression;
 using Equibles.Core.AutoWiring;
 using Equibles.Media.BusinessLogic.Configuration;
+using Equibles.Media.BusinessLogic.Storage.Objects;
 using Equibles.Media.Data.Models;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -15,11 +16,18 @@ namespace Equibles.Media.BusinessLogic.Storage;
 /// pure function of the content (SHA-256), giving byte-level deduplication. Writes are
 /// crash-safe via <see cref="DurableFileWriter"/> (temp → fsync → atomic rename → fsync dir),
 /// and the File row is persisted by the caller afterwards (blob-before-row).
+/// <para>
+/// With "FileStorage:ObjectStore" enabled the same tree lives in a bucket instead: an object's
+/// key is the row's RelativePath and its bytes are the file's, so rows written under either
+/// setting read from a bucket that holds a copy of the root. An upload is durable and whole
+/// once it returns, which stands in for the flush and rename steps.
+/// </para>
 /// </summary>
 [Service(ServiceLifetime.Scoped)]
 public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
 {
     private readonly FileStorageOptions _options;
+    private readonly IObjectStore _objects;
     private readonly Lock _barrierLock = new();
 
     // Opened at a batch's first buffered write, so the barrier also reports writeback errors
@@ -30,18 +38,45 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
     // temp, so a failed or abandoned batch deletes them without touching a file another row uses.
     private readonly Dictionary<string, string> _unflushed = [];
 
-    public FileSystemFileStorageProvider(IOptions<FileStorageOptions> options)
+    // Key → this batch's upload of it, started at the buffered write and awaited by SyncStore.
+    private readonly Dictionary<string, Task> _uploads = [];
+    private SemaphoreSlim _uploadSlots;
+
+    public FileSystemFileStorageProvider(
+        IOptions<FileStorageOptions> options,
+        IObjectStore objects = null
+    )
     {
         _options = options.Value;
+        _objects = objects;
     }
+
+    private bool InBucket => _options.ObjectStore?.Enabled == true;
+
+    private IObjectStore Objects =>
+        _objects
+        ?? throw new InvalidOperationException(
+            "FileStorage:ObjectStore is enabled but no object store is registered."
+        );
 
     public StorageProvider Provider => StorageProvider.FileSystem;
 
     public async Task Save(File file, byte[] content, string tier)
     {
         var stored = Encode(file, content);
-        var fullPath = StampAndResolve(file, stored, tier);
-        await DurableFileWriter.WriteIfMissing(fullPath, stored, RequireRoot());
+        var relativePath = Stamp(file, stored, tier);
+        if (InBucket)
+        {
+            await UploadIfMissing(relativePath, stored);
+            return;
+        }
+
+        var root = RequireRoot();
+        await DurableFileWriter.WriteIfMissing(
+            Path.Combine(root, ContentAddressedPath.ToOsPath(relativePath)),
+            stored,
+            root
+        );
     }
 
     /// <summary>
@@ -63,7 +98,8 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
     /// Entity-free buffered write for bulk migration: stages the bytes for their
     /// content-addressed path (no fsync — pair with <see cref="SyncStore"/>) and returns the
     /// values to stamp on the row later. Lets parallel workers write blobs without sharing a
-    /// DbContext; the caller applies the row changes after the durability barrier.
+    /// DbContext; the caller applies the row changes after the durability barrier. On a bucket
+    /// the upload starts here, a few at a time, and <see cref="SyncStore"/> waits for the batch.
     /// </summary>
     public async Task<(string RelativePath, string ContentHash)> WriteBuffered(
         byte[] content,
@@ -72,9 +108,15 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
     {
         var hashHex = ContentAddressedPath.ComputeSha256Hex(content);
         var relativePath = ContentAddressedPath.Build(tier, hashHex);
+        var stamp = (relativePath, ContentAddressedPath.HashPrefix + hashHex);
+        if (InBucket)
+        {
+            await StartUpload(relativePath, content);
+            return stamp;
+        }
+
         var root = RequireRoot();
         var fullPath = Path.Combine(root, ContentAddressedPath.ToOsPath(relativePath));
-        var stamp = (relativePath, ContentAddressedPath.HashPrefix + hashHex);
         lock (_barrierLock)
         {
             if (_unflushed.ContainsKey(fullPath))
@@ -114,6 +156,14 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
     /// </summary>
     public void SyncStore()
     {
+        if (InBucket)
+        {
+            // An upload that returned is durable, so the barrier is every upload having returned;
+            // one that failed throws here and the caller commits no row of the batch.
+            Task.WhenAll(TakeUploads()).GetAwaiter().GetResult();
+            return;
+        }
+
         var (barrier, unflushed) = TakeBatch();
         using (var data = barrier ?? FileSystemSyncHandle.Open(RequireRoot()))
         {
@@ -163,7 +213,81 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
         var (barrier, unflushed) = TakeBatch();
         barrier?.Dispose();
         Discard(unflushed);
+
+        // An abandoned batch's uploads finish on their own; an object no row names is one the
+        // sweep retires. Their failures are read so none surfaces as an unobserved exception.
+        foreach (var upload in TakeUploads())
+        {
+            _ = upload.ContinueWith(
+                finished => _ = finished.Exception,
+                TaskContinuationOptions.OnlyOnFaulted
+            );
+        }
+
         GC.SuppressFinalize(this);
+    }
+
+    // An upload is whole or absent and its key is its content's hash, so an object of the
+    // content's length already holds it. Uploading it again would only add a version to a bucket
+    // that keeps them.
+    private async Task UploadIfMissing(string relativePath, byte[] stored)
+    {
+        if (await Objects.Length(relativePath) == stored.LongLength)
+        {
+            return;
+        }
+
+        await Objects.Put(relativePath, stored);
+    }
+
+    // Waits for a free slot before starting, so a batch holds only that many blobs in memory
+    // however fast its caller produces them.
+    private async Task StartUpload(string relativePath, byte[] stored)
+    {
+        SemaphoreSlim slots;
+        lock (_barrierLock)
+        {
+            if (_uploads.ContainsKey(relativePath))
+            {
+                return;
+            }
+
+            slots = _uploadSlots ??= new SemaphoreSlim(
+                Math.Max(1, _options.ObjectStore.MaxConcurrentUploads)
+            );
+        }
+
+        await slots.WaitAsync();
+        lock (_barrierLock)
+        {
+            if (_uploads.ContainsKey(relativePath))
+            {
+                slots.Release();
+                return;
+            }
+
+            _uploads[relativePath] = Task.Run(async () =>
+            {
+                try
+                {
+                    await UploadIfMissing(relativePath, stored);
+                }
+                finally
+                {
+                    slots.Release();
+                }
+            });
+        }
+    }
+
+    private List<Task> TakeUploads()
+    {
+        lock (_barrierLock)
+        {
+            var uploads = _uploads.Values.ToList();
+            _uploads.Clear();
+            return uploads;
+        }
     }
 
     private (FileSystemSyncHandle Barrier, List<KeyValuePair<string, string>> Unflushed) TakeBatch()
@@ -185,16 +309,15 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
         }
     }
 
-    private string StampAndResolve(File file, byte[] content, string tier)
+    private static string Stamp(File file, byte[] content, string tier)
     {
         var hashHex = ContentAddressedPath.ComputeSha256Hex(content);
         var relativePath = ContentAddressedPath.Build(tier, hashHex);
-        var fullPath = Path.Combine(RequireRoot(), ContentAddressedPath.ToOsPath(relativePath));
 
         file.RelativePath = relativePath;
         file.ContentHash = ContentAddressedPath.HashPrefix + hashHex;
         file.FileContent = null;
-        return fullPath;
+        return relativePath;
     }
 
     private byte[] Encode(File file, byte[] content)
@@ -232,7 +355,9 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
 
     public async Task<byte[]> GetContent(File file)
     {
-        var stored = await System.IO.File.ReadAllBytesAsync(ResolvePath(file));
+        var stored = InBucket
+            ? await Objects.Get(RequireRelativePath(file))
+            : await System.IO.File.ReadAllBytesAsync(ResolvePath(file));
         if (file.StorageProvider != StorageProvider.FileSystemGzip)
         {
             return stored;
@@ -279,6 +404,11 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
             return new MemoryStream(await GetContent(file), writable: false);
         }
 
+        if (InBucket)
+        {
+            return await Objects.OpenRead(RequireRelativePath(file));
+        }
+
         return new FileStream(
             ResolvePath(file),
             FileMode.Open,
@@ -289,7 +419,10 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
         );
     }
 
-    private string ResolvePath(File file)
+    private string ResolvePath(File file) =>
+        Path.Combine(RequireRoot(), ContentAddressedPath.ToOsPath(RequireRelativePath(file)));
+
+    private static string RequireRelativePath(File file)
     {
         if (string.IsNullOrEmpty(file.RelativePath))
         {
@@ -298,7 +431,7 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
             );
         }
 
-        return Path.Combine(RequireRoot(), ContentAddressedPath.ToOsPath(file.RelativePath));
+        return file.RelativePath;
     }
 
     private string RequireRoot()

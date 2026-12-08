@@ -1,8 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <ItemGroup>
+    <PackageReference Include="AWSSDK.S3" />
     <PackageReference Include="Equibles.Core.AutoWiring" />
     <PackageReference Include="MimeTypeMapOfficial" />
     <PackageReference Include="SixLabors.ImageSharp" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Equibles.UnitTests" />
   </ItemGroup>
 
   <ItemGroup>
