@@ -44,8 +44,9 @@
 ## Euronext product identity
 
 - Follow only the supplied official product URL whose ISIN and MIC match the directory record.
-- Read issuer code from the product's `custom.instrument` record after matching ISIN, MIC, ticker, product key, and source type; unrelated global settings are not identity evidence.
+- For a share, read issuer code from the product's `custom.instrument` record after matching ISIN, MIC, ticker, product key, and source type; unrelated global settings are not identity evidence.
 - Retain the exact instrument JSON and source URL; Euronext's broad `STOCK` type does not establish ordinary-share or receipt form.
+- An exchange-traded fund, commodity or note, read from each market's product list (`euronext-etp`), keys its issuer on the fund's own LEI from FIRDS, never on Euronext's issuer code, which names the sponsor every one of its funds shares; a row FIRDS states no LEI for is refused.
 
 ## Native quotation basis
 
