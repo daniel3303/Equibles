@@ -61,6 +61,7 @@ public interface IObjectStore
     );
 }
 
+/// <summary>One key of the store, as a listing reports it.</summary>
 /// <param name="Trashed">The key's newest version is a removal: reads miss it until it is restored.</param>
 public readonly record struct StoredObject(
     string Key,

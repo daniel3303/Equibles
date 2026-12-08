@@ -73,7 +73,7 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
 
         var root = RequireRoot();
         await DurableFileWriter.WriteIfMissing(
-            Path.Combine(root, ContentAddressedPath.ToOsPath(relativePath)),
+            Path.Join(root, ContentAddressedPath.ToOsPath(relativePath)),
             stored,
             root
         );
@@ -118,7 +118,7 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
         }
 
         var root = RequireRoot();
-        var fullPath = Path.Combine(root, ContentAddressedPath.ToOsPath(relativePath));
+        var fullPath = Path.Join(root, ContentAddressedPath.ToOsPath(relativePath));
         lock (_barrierLock)
         {
             if (_unflushed.ContainsKey(fullPath))
@@ -422,7 +422,7 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
     }
 
     private string ResolvePath(File file) =>
-        Path.Combine(RequireRoot(), ContentAddressedPath.ToOsPath(RequireRelativePath(file)));
+        Path.Join(RequireRoot(), ContentAddressedPath.ToOsPath(RequireRelativePath(file)));
 
     private static string RequireRelativePath(File file)
     {

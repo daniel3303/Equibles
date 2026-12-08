@@ -19,6 +19,7 @@ public sealed class ObjectReadStream : Stream
     private long _windowSize;
     private long _position;
 
+    /// <summary>Opens a view of an object of a known length.</summary>
     /// <param name="length">The object's stored length.</param>
     /// <param name="first">An open download of the object's first <paramref name="firstLength"/> bytes, or null.</param>
     /// <param name="open">Opens a download of a byte count starting at an offset.</param>

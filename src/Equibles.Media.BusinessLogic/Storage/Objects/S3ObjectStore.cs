@@ -363,17 +363,16 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
                 token => _client.Value.ListVersionsAsync(request, token),
                 cancellationToken
             );
-            foreach (var version in page.Versions ?? [])
+            foreach (
+                var version in (page.Versions ?? []).Where(version => version.IsLatest == true)
+            )
             {
-                if (version.IsLatest == true)
-                {
-                    yield return new StoredObject(
-                        version.Key[keyPrefix.Length..],
-                        version.Size ?? 0,
-                        Modified(version.LastModified),
-                        Trashed: version.IsDeleteMarker == true
-                    );
-                }
+                yield return new StoredObject(
+                    version.Key[keyPrefix.Length..],
+                    version.Size ?? 0,
+                    Modified(version.LastModified),
+                    Trashed: version.IsDeleteMarker == true
+                );
             }
 
             request.KeyMarker = page.NextKeyMarker;
