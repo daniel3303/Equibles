@@ -172,7 +172,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         if (
             EquityPresentationRule.Replacement(
                 issuer,
-                input.ExtendedSessionMarketIdentifierCodes
+                input.ExtendedSessionMarketIdentifierCodes,
+                input.MarketCurrencies
             ) is
             { } replacement
         )

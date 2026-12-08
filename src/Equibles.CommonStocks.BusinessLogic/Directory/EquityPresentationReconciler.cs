@@ -16,15 +16,19 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
     // Bounds one transaction under the global directory lock; a larger backlog drains over later calls.
     internal const int BatchSize = 200;
 
+    /// <summary>
+    /// Moves one batch; <paramref name="marketCurrencies"/> maps each catalog venue code to its market's currency.
+    /// </summary>
     public virtual async Task<int> Reconcile(
         IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies,
         CancellationToken token = default
     )
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         var nominated = await issuers
-            .GetReplaceablePresentationIssuerIds(extendedSessionCodes)
+            .GetReplaceablePresentationIssuerIds(extendedSessionCodes, marketCurrencies)
             .Take(BatchSize)
             .ToListAsync(token);
         if (nominated.Count == 0)
@@ -37,7 +41,8 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         await issuers.LockIssuersForNoKeyUpdate(nominated, token);
         var moved = EquityPresentationRule.Apply(
             await issuers.GetByIds(nominated).ToListAsync(token),
-            extendedSessionCodes
+            extendedSessionCodes,
+            marketCurrencies
         );
         await issuers.SaveChanges();
         await transaction.CommitAsync(token);

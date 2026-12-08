@@ -2,6 +2,7 @@ using System.Data;
 using System.Linq.Expressions;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Data;
 using Microsoft.EntityFrameworkCore;
@@ -59,8 +60,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// <summary>
     /// Companies that show the public a venue listing instead of their US presentation line: within
     /// <see cref="ExchangeListingGraceDays"/> of its newest capture, SEC's ticker directory has listed neither the filer nor
-    /// that line's ticker on an exchange (it is quoted over the counter, or no longer listed), and the company holds a verified listing on its home
-    /// market (the venue security's ISIN country, or Canadian incorporation where Canadian venues state no ISIN). The window
+    /// that line's ticker on an exchange (it is quoted over the counter, or no longer listed), and the company holds a home line
+    /// (<see cref="EquityHomeLineQueries.HomeLines"/>), one in its home country first. The window
     /// is anchored on the directory's newest capture, so a stalled capture freezes the answer, and an empty directory proves
     /// nothing, so every company then keeps its US page. Computed, never stored: lanes keep reading the US presentation line.
     /// </summary>
@@ -75,7 +76,6 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         );
         if (newest == null)
             return new Dictionary<Guid, EquityVenuePresentation>();
-        var canadaCodes = EdgarStateCodes.CanadaCodes.ToArray();
         var candidates = await GetAll()
             .AsNoTracking()
             .Where(issuer =>
@@ -88,34 +88,20 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 && issuer.Presentation.Listing.Security.SecurityType
                     != EquitySecurityKind.ExchangeTradedNote
             )
-            .SelectMany(issuer =>
-                issuer
-                    .Securities.SelectMany(security => security.Listings)
-                    .Where(listing =>
-                        listing.MarketCountryCode != "US"
-                        && listing.Active
-                        && listing.IsDirectoryListed
-                        && listing.IdentityState == EquityIdentityState.Verified
-                        && (
-                            listing.Security.Isin != null
-                                ? listing.Security.Isin.Substring(0, 2) == listing.MarketCountryCode
-                                : listing.MarketCountryCode == "CA"
-                                    && canadaCodes.Contains(issuer.StateOfIncorporation)
-                        )
-                    )
-                    .Select(listing => new
-                    {
-                        IssuerId = issuer.Id,
-                        issuer.Cik,
-                        UsTicker = issuer.Presentation.Listing.Ticker,
-                        SameSecurity = listing.EquitySecurityId
-                            == issuer.Presentation.Listing.EquitySecurityId,
-                        ListingId = listing.Id,
-                        listing.MarketIdentifierCode,
-                        listing.MarketCountryCode,
-                        listing.Ticker,
-                    })
-            )
+            .HomeLines()
+            .Select(line => new
+            {
+                IssuerId = line.Issuer.Id,
+                line.Issuer.Cik,
+                UsTicker = line.Issuer.Presentation.Listing.Ticker,
+                line.InHomeCountry,
+                SameSecurity = line.Listing.EquitySecurityId
+                    == line.Issuer.Presentation.Listing.EquitySecurityId,
+                ListingId = line.Listing.Id,
+                line.Listing.MarketIdentifierCode,
+                line.Listing.MarketCountryCode,
+                line.Listing.Ticker,
+            })
             .ToListAsync(cancellationToken);
         if (candidates.Count == 0)
             return new Dictionary<Guid, EquityVenuePresentation>();
@@ -140,8 +126,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         var listedTickers = exchangeRows
             .Select(row => row.Ticker)
             .ToHashSet(StringComparer.Ordinal);
-        // The listing of the US line's own share class comes first; MIC and ticker only break ties, so the answer never
-        // moves with a day's trading.
+        // A line in the home country comes first, then the US line's own share class; MIC and ticker only break ties, so
+        // the answer never moves with a day's trading.
         return candidates
             .Where(candidate =>
                 !listedCiks.Contains(candidate.Cik)
@@ -152,7 +138,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .GroupBy(candidate => candidate.IssuerId)
             .Select(group =>
                 group
-                    .OrderByDescending(candidate => candidate.SameSecurity)
+                    .OrderByDescending(candidate => candidate.InHomeCountry)
+                    .ThenByDescending(candidate => candidate.SameSecurity)
                     .ThenBy(candidate => candidate.MarketIdentifierCode, StringComparer.Ordinal)
                     .ThenBy(candidate => candidate.Ticker, StringComparer.Ordinal)
                     .First()
@@ -172,15 +159,23 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
 
     /// <summary>
     /// Companies whose presented line the directory's presentation rule would move, in Id order: a withdrawn or
-    /// unverified non-US line of a company with no CIK beside a line that can present it, or an extended-session line
-    /// beside a regular line of its own share. It only nominates; the caller re-reads each company under the directory
-    /// lock before moving anything.
+    /// unverified non-US line of a company with no CIK beside a line that can present it, an extended-session line
+    /// beside a regular line of its own share, or a line quoted outside its market's currency beside a line of its own
+    /// share quoted in its market's currency in the same country or the share's ISIN country
+    /// (<paramref name="marketCurrencies"/> maps each catalog venue code to its market's currency). It only nominates;
+    /// the caller re-reads each company under the directory lock before moving anything.
     /// </summary>
     public IQueryable<Guid> GetReplaceablePresentationIssuerIds(
-        IReadOnlyCollection<string> extendedSessionCodes
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies
     )
     {
         var codes = extendedSessionCodes.ToArray();
+        var cataloguedCodes = marketCurrencies.Keys.ToArray();
+        // A venue code and its market's currency, joined so one array comparison tests the pair.
+        var inMarketCurrency = marketCurrencies
+            .Select(pair => pair.Key + CodeCurrencySeparator + pair.Value)
+            .ToArray();
         var presentedAbroad = DbContext
             .Set<EquityIssuer>()
             .Where(issuer =>
@@ -218,11 +213,50 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .Where(issuer =>
                 issuer.Presentation.Listing.Security.Listings.AsQueryable().Any(CanPresent(codes))
             );
+        var foreignCurrency = healthy
+            .Where(issuer =>
+                !codes.Contains(issuer.Presentation.Listing.MarketIdentifierCode)
+                && issuer.Presentation.Listing.TradingCurrency != null
+                && cataloguedCodes.Contains(issuer.Presentation.Listing.MarketIdentifierCode)
+                && !inMarketCurrency.Contains(
+                    issuer.Presentation.Listing.MarketIdentifierCode
+                        + CodeCurrencySeparator
+                        + issuer.Presentation.Listing.TradingCurrency
+                )
+            )
+            .Where(issuer =>
+                issuer.Presentation.Listing.Security.SecurityType
+                    != EquitySecurityKind.ExchangeTradedFund
+                && issuer.Presentation.Listing.Security.SecurityType
+                    != EquitySecurityKind.ExchangeTradedNote
+            )
+            .Where(issuer =>
+                issuer
+                    .Presentation.Listing.Security.Listings.AsQueryable()
+                    .Where(CanPresent(codes))
+                    .Any(listing =>
+                        (
+                            listing.MarketCountryCode
+                                == issuer.Presentation.Listing.MarketCountryCode
+                            || listing.Security.Isin != null
+                                && listing.Security.Isin.Substring(0, 2)
+                                    == listing.MarketCountryCode
+                        )
+                        && inMarketCurrency.Contains(
+                            listing.MarketIdentifierCode
+                                + CodeCurrencySeparator
+                                + listing.TradingCurrency
+                        )
+                    )
+            );
         return broken
             .Select(issuer => issuer.Id)
             .Union(extendedSession.Select(issuer => issuer.Id))
+            .Union(foreignCurrency.Select(issuer => issuer.Id))
             .OrderBy(id => id);
     }
+
+    private const string CodeCurrencySeparator = "|";
 
     // Active, directory-listed, verified and on a regular session; the security's kind is the caller's check.
     private static Expression<Func<EquityListing, bool>> CanPresent(string[] codes) =>

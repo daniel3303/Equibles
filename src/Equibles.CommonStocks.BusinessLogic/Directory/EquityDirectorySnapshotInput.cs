@@ -19,4 +19,9 @@ public class EquityDirectorySnapshotInput
     // Every extended-session venue code in the catalog, so a company whose presented line the capture withdraws never
     // moves onto one; a host directory with no such sessions leaves it empty.
     public IReadOnlyList<string> ExtendedSessionMarketIdentifierCodes { get; set; } = [];
+
+    // Every catalog venue code's market currency, so a withdrawn presentation moves onto its share's line in that
+    // currency; a host directory that leaves it empty moves no company by currency.
+    public IReadOnlyDictionary<string, string> MarketCurrencies { get; set; } =
+        new Dictionary<string, string>();
 }

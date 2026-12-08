@@ -140,7 +140,8 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         await issuers.LockIssuersForNoKeyUpdate(issuerIds, token);
         EquityPresentationRule.Apply(
             await issuers.GetByIds(issuerIds).ToListAsync(token),
-            input.ExtendedSessionMarketIdentifierCodes
+            input.ExtendedSessionMarketIdentifierCodes,
+            input.MarketCurrencies
         );
     }
 }

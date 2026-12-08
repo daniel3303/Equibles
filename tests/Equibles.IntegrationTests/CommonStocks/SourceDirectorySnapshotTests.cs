@@ -3,6 +3,7 @@ using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
+using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
@@ -435,8 +436,8 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             services.GetRequiredService<IServiceScopeFactory>()
         );
 
-        (await reconciler.Reconcile(["MTAH"])).Should().Be(1);
-        (await reconciler.Reconcile(["MTAH"])).Should().Be(0);
+        (await reconciler.Reconcile(["MTAH"], EquityMarketCatalog.MarketCurrencies)).Should().Be(1);
+        (await reconciler.Reconcile(["MTAH"], EquityMarketCatalog.MarketCurrencies)).Should().Be(0);
 
         DbContext.ChangeTracker.Clear();
         var presentations = await DbContext
@@ -446,6 +447,70 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         presentations[filer.Id]
             .Should()
             .Be(filer.Presentation.EquityListingId, "the SEC sync owns a filer's presentation");
+    }
+
+    // Recorded 2026-12-08: Eiffage presented by its dollar line on a Paris segment beside its euro Paris line, and
+    // Tetragon, whose Amsterdam line trades only in dollars. The nomination must pick exactly the company the rule moves.
+    [Fact]
+    public async Task TheRecurringReconcile_MovesALineQuotedOutsideItsMarketsCurrencyOnce()
+    {
+        var eiffage = new EquityIssuer { Name = "EIFFAGE" };
+        var eiffageShare = new EquitySecurity { Issuer = eiffage, Isin = "FR0000130452" };
+        eiffage.Securities.Add(eiffageShare);
+        var dollars = VerifiedLine(eiffageShare, "FR", "XPMC", "FGRMC", "USD");
+        var euros = VerifiedLine(eiffageShare, "FR", "XPAR", "FGR", "EUR");
+        eiffage.Presentation = new EquityIssuerPresentation { Issuer = eiffage, Listing = dollars };
+        var tetragon = new EquityIssuer { Name = "Tetragon Financial Group Limited" };
+        var tetragonShare = new EquitySecurity { Issuer = tetragon, Isin = "GG00B1RMC548" };
+        tetragon.Securities.Add(tetragonShare);
+        var amsterdam = VerifiedLine(tetragonShare, "NL", "XAMS", "TFG", "USD");
+        VerifiedLine(tetragonShare, "GB", "XLON", "TFGS", "GBP");
+        tetragon.Presentation = new EquityIssuerPresentation
+        {
+            Issuer = tetragon,
+            Listing = amsterdam,
+        };
+        DbContext.AddRange(eiffage, tetragon);
+        await DbContext.SaveChangesAsync();
+        await using var services = Services();
+        var reconciler = new EquityPresentationReconciler(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+
+        (await reconciler.Reconcile(["MTAH"], EquityMarketCatalog.MarketCurrencies)).Should().Be(1);
+        (await reconciler.Reconcile(["MTAH"], EquityMarketCatalog.MarketCurrencies)).Should().Be(0);
+
+        DbContext.ChangeTracker.Clear();
+        var presentations = await DbContext
+            .Set<EquityIssuerPresentation>()
+            .ToDictionaryAsync(row => row.EquityIssuerId, row => row.EquityListingId);
+        presentations[eiffage.Id].Should().Be(euros.Id);
+        presentations[tetragon.Id].Should().Be(amsterdam.Id);
+    }
+
+    private static EquityListing VerifiedLine(
+        EquitySecurity security,
+        string country,
+        string mic,
+        string ticker,
+        string currency
+    )
+    {
+        var listing = new EquityListing
+        {
+            Security = security,
+            Ticker = ticker,
+            MarketIdentifierCode = mic,
+            MarketCountryCode = country,
+            TradingCurrency = currency,
+            QuoteUnitMultiplier = 1m,
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://live.euronext.com/en/markets",
+            Active = true,
+            IsDirectoryListed = true,
+        };
+        security.Listings.Add(listing);
+        return listing;
     }
 
     private static EquityIssuer StrandedIssuer(string cik, out EquityListing live)

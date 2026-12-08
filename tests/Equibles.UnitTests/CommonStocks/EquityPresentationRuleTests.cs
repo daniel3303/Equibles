@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.EquityMarkets.Data.Catalog;
 
 namespace Equibles.UnitTests.CommonStocks;
 
@@ -8,6 +9,8 @@ namespace Equibles.UnitTests.CommonStocks;
 public class EquityPresentationRuleTests
 {
     private static readonly string[] MilanAfterHours = ["MTAH"];
+    private static readonly IReadOnlyDictionary<string, string> Currencies =
+        EquityMarketCatalog.MarketCurrencies;
 
     [Fact]
     public void Replacement_WithdrawnLineBesideANewIsin_MovesToTheNewShare()
@@ -18,7 +21,10 @@ public class EquityPresentationRuleTests
         var current = Line(issuer, "DE000CBK1001", "DE", "XETR", "CBK");
         Present(issuer, old);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeSameAs(current);
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(current);
     }
 
     [Fact]
@@ -30,7 +36,10 @@ public class EquityPresentationRuleTests
         var reissued = Line(issuer, "FR001401BA75", "FR", "ALXP", "ALAGR");
         Present(issuer, old);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeSameAs(reissued);
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(reissued);
     }
 
     [Fact]
@@ -42,7 +51,10 @@ public class EquityPresentationRuleTests
         var paris = Line(lisbon.Security, "FR", "XPAR", "ENX");
         Present(issuer, lisbon);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeSameAs(paris);
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(paris);
     }
 
     [Fact]
@@ -55,7 +67,10 @@ public class EquityPresentationRuleTests
         var helsinki = Line(milan.Security, "FI", "XHEL", "UPM");
         Present(issuer, old);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeSameAs(helsinki);
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(helsinki);
     }
 
     [Fact]
@@ -66,7 +81,7 @@ public class EquityPresentationRuleTests
         Line(presented.Security, "IT", "BGEM", "1CBK");
         Present(issuer, presented);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeNull();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
     }
 
     [Fact]
@@ -78,7 +93,7 @@ public class EquityPresentationRuleTests
         Line(issuer, "DE000CBK1001", "DE", "XETR", "CBK");
         Present(issuer, old);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeNull();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
     }
 
     [Fact]
@@ -90,7 +105,7 @@ public class EquityPresentationRuleTests
         note.Security.SecurityType = EquitySecurityKind.ExchangeTradedNote;
         Present(issuer, old);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeNull();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
     }
 
     [Fact]
@@ -101,7 +116,7 @@ public class EquityPresentationRuleTests
         Line(issuer, "DE000CBK1001", "DE", "XETR", "CBK", verified: false);
         Present(issuer, old);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeNull();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
     }
 
     [Fact]
@@ -113,16 +128,19 @@ public class EquityPresentationRuleTests
         Present(issuer, afterHours);
 
         EquityPresentationRule
-            .Replacement(issuer, MilanAfterHours)
+            .Replacement(issuer, MilanAfterHours, Currencies)
             .Should()
             .BeNull("another share's regular line never takes an extended-session presentation");
         EquityPresentationRule
-            .Replacement(issuer, [])
+            .Replacement(issuer, [], Currencies)
             .Should()
             .BeNull("without session codes the after-hours line is a regular line");
 
         var regular = Line(afterHours.Security, "IT", "MTAA", "ENEL");
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeSameAs(regular);
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(regular);
         otherShare.Should().NotBeSameAs(regular);
     }
 
@@ -134,7 +152,7 @@ public class EquityPresentationRuleTests
         Line(old.Security, "IT", "MTAH", "2ENEL");
         Present(issuer, old);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeNull();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
     }
 
     [Fact]
@@ -145,7 +163,67 @@ public class EquityPresentationRuleTests
         Line(issuer, "DE000CBK1001", "DE", "XETR", "CBK");
         Present(issuer, us);
 
-        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeNull();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
+    }
+
+    // Recorded 2026-12-08: Eiffage was presented by its dollar line on a Paris segment beside its euro line on Paris.
+    [Fact]
+    public void Replacement_LineQuotedOutsideItsMarketsCurrency_MovesToItsSharesLineInIt()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPMC", "FGRMC", currency: "USD");
+        var euros = Line(dollars.Security, "FR", "XPAR", "FGR", currency: "EUR");
+        Present(issuer, dollars);
+
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(euros);
+    }
+
+    // Recorded 2026-12-08: a Toronto unit's -U line trades in dollars beside its Canadian-dollar -UN line, with no ISIN
+    // stated on the security.
+    [Fact]
+    public void Replacement_TorontoDollarUnitLine_MovesToTheCanadianDollarLine()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, null, "CA", "XTSX", "PINE-U", currency: "USD");
+        var loonies = Line(dollars.Security, "CA", "XTSX", "PINE-UN", currency: "CAD");
+        Present(issuer, dollars);
+
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(loonies);
+    }
+
+    // Recorded 2026-12-08: Konami was presented by a yen-quoted London line; its share trades in yen in Tokyo, its ISIN's
+    // country.
+    [Fact]
+    public void Replacement_LineQuotedInItsHomeCurrencyAbroad_MovesToItsHomeMarket()
+    {
+        var issuer = Issuer();
+        var london = Line(issuer, "JP3300200007", "GB", "XLON", "KNM", currency: "JPY");
+        var tokyo = Line(london.Security, "JP", "XTKS", "9766", currency: "JPY");
+        Present(issuer, london);
+
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(tokyo);
+    }
+
+    // Recorded 2026-12-08: Tetragon's Amsterdam line trades only in dollars; its sterling London line is neither on that
+    // market nor in its Guernsey ISIN's country, so Amsterdam keeps the company.
+    [Fact]
+    public void Replacement_DollarLineWithNoLineInItsMarketsCurrencyAtHome_IsKept()
+    {
+        var issuer = Issuer();
+        var amsterdam = Line(issuer, "GG00B1RMC548", "NL", "XAMS", "TFG", currency: "USD");
+        Line(amsterdam.Security, "GB", "XLON", "TFGS", currency: "GBP");
+        Present(issuer, amsterdam);
+
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
     }
 
     private static EquityIssuer Issuer() => new() { Name = "Test AG" };
@@ -165,12 +243,13 @@ public class EquityPresentationRuleTests
         string mic,
         string ticker,
         bool active = true,
-        bool verified = true
+        bool verified = true,
+        string currency = null
     )
     {
         var security = new EquitySecurity { Issuer = issuer, Isin = isin };
         issuer.Securities.Add(security);
-        return Line(security, country, mic, ticker, active, verified);
+        return Line(security, country, mic, ticker, active, verified, currency);
     }
 
     private static EquityListing Line(
@@ -179,7 +258,8 @@ public class EquityPresentationRuleTests
         string mic,
         string ticker,
         bool active = true,
-        bool verified = true
+        bool verified = true,
+        string currency = null
     )
     {
         var listing = new EquityListing
@@ -188,6 +268,7 @@ public class EquityPresentationRuleTests
             MarketCountryCode = country,
             MarketIdentifierCode = mic,
             Ticker = ticker,
+            TradingCurrency = currency,
             Active = active,
             IsDirectoryListed = active,
             IdentityState = verified ? EquityIdentityState.Verified : EquityIdentityState.Legacy,

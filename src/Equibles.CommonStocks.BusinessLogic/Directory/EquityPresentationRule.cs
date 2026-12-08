@@ -5,8 +5,10 @@ namespace Equibles.CommonStocks.BusinessLogic.Directory;
 /// <summary>
 /// Which listing presents a company. The first directory row seen sets it, and it moves only off a line that cannot
 /// present the company: a withdrawn or unverified non-US line of a company with no CIK (the SEC sync owns the
-/// presentation of a company with one), or an extended-session line, which gives way to a regular line of its own
-/// share. A healthy line is never displaced, so a working company keeps its page.
+/// presentation of a company with one), an extended-session line, which gives way to a regular line of its own share,
+/// or a line quoted outside its market's currency (Eiffage's dollar line in Paris, Konami's yen line in London), which
+/// gives way to a line of its share quoted in its own market's currency, in the same country or the share's ISIN
+/// country. Any other healthy line is never displaced, so a working company keeps its page.
 /// </summary>
 public static class EquityPresentationRule
 {
@@ -36,11 +38,14 @@ public static class EquityPresentationRule
     /// <summary>Moves each company the rule gives a replacement line, and returns how many moved.</summary>
     public static int Apply(
         IEnumerable<EquityIssuer> issuers,
-        IReadOnlyCollection<string> extendedSessionCodes
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies
     )
     {
         var moves = issuers
-            .Select(issuer => (Issuer: issuer, Line: Replacement(issuer, extendedSessionCodes)))
+            .Select(issuer =>
+                (Issuer: issuer, Line: Replacement(issuer, extendedSessionCodes, marketCurrencies))
+            )
             .Where(move => move.Line != null)
             .ToList();
         foreach (var (issuer, line) in moves)
@@ -50,12 +55,14 @@ public static class EquityPresentationRule
 
     /// <summary>
     /// The listing that replaces the issuer's presented one, or null to keep it. Among several, the presented line's
-    /// own share wins, then a line on its ISIN's home market, then the earliest admitted, then MIC and ticker: the
-    /// answer never moves with a day's trading.
+    /// own share wins, then a line on its ISIN's home market, then one quoted in its market's currency, then the
+    /// earliest admitted, then MIC and ticker: the answer never moves with a day's trading.
+    /// <paramref name="marketCurrencies"/> maps each catalog venue code to its market's currency.
     /// </summary>
     public static EquityListing Replacement(
         EquityIssuer issuer,
-        IReadOnlyCollection<string> extendedSessionCodes
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies
     )
     {
         var lines = issuer
@@ -85,6 +92,15 @@ public static class EquityPresentationRule
             extendedSessionCodes.Contains(presented.MarketIdentifierCode, StringComparer.Ordinal)
         )
             candidates = lines.Where(line => ReferenceEquals(line.Security, presentedSecurity));
+        else if (IsQuotedInMarketCurrency(presented, marketCurrencies) == false)
+            candidates = lines.Where(line =>
+                ReferenceEquals(line.Security, presentedSecurity)
+                && (
+                    line.Listing.MarketCountryCode == presented.MarketCountryCode
+                    || InIsinCountry(line.Security, line.Listing)
+                )
+                && IsQuotedInMarketCurrency(line.Listing, marketCurrencies) == true
+            );
         else
             return null;
         return candidates
@@ -93,13 +109,9 @@ public static class EquityPresentationRule
                 && IsEligible(line.Security, line.Listing, extendedSessionCodes)
             )
             .OrderByDescending(line => ReferenceEquals(line.Security, presentedSecurity))
+            .ThenByDescending(line => InIsinCountry(line.Security, line.Listing))
             .ThenByDescending(line =>
-                line.Security.Isin is { Length: >= 2 } isin
-                && string.Equals(
-                    isin[..2],
-                    line.Listing.MarketCountryCode,
-                    StringComparison.Ordinal
-                )
+                IsQuotedInMarketCurrency(line.Listing, marketCurrencies) == true
             )
             .ThenBy(line => line.Listing.ListedOn ?? DateOnly.MaxValue)
             .ThenBy(line => line.Listing.MarketIdentifierCode, StringComparer.Ordinal)
@@ -107,4 +119,20 @@ public static class EquityPresentationRule
             .Select(line => line.Listing)
             .FirstOrDefault();
     }
+
+    private static bool InIsinCountry(EquitySecurity security, EquityListing listing) =>
+        security.Isin is { Length: >= 2 } isin
+        && string.Equals(isin[..2], listing.MarketCountryCode, StringComparison.Ordinal);
+
+    // Whether the line trades in its market's currency; null when the catalog does not know its venue or it states no
+    // currency, which never moves a company.
+    private static bool? IsQuotedInMarketCurrency(
+        EquityListing listing,
+        IReadOnlyDictionary<string, string> marketCurrencies
+    ) =>
+        listing.MarketIdentifierCode != null
+        && listing.TradingCurrency != null
+        && marketCurrencies.TryGetValue(listing.MarketIdentifierCode, out var currency)
+            ? string.Equals(listing.TradingCurrency, currency, StringComparison.Ordinal)
+            : null;
 }

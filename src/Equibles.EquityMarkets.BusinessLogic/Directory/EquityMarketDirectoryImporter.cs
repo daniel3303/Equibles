@@ -126,6 +126,7 @@ public class EquityMarketDirectoryImporter(
                 MarketIdentifierCodes = market.MarketIdentifierCodes,
                 ExchangeTradedProducts = products,
                 ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
+                MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
                 Listings = snapshot
                     .Rows.Select(row => new EquityDirectoryListingKey(
                         row.Isin,
@@ -510,6 +511,7 @@ public class EquityMarketDirectoryImporter(
             MarketIdentifierCode = row.MarketIdentifierCode,
             MarketCountryCode = market.CountryCode,
             ExtendedSessionMarketIdentifierCodes = [.. EquityMarketCatalog.ExtendedSessionCodes],
+            MarketCurrencies = new(EquityMarketCatalog.MarketCurrencies, StringComparer.Ordinal),
             TradingCurrency = quoted ? currency : null,
             QuoteUnitMultiplier = quoted ? multiplier : null,
             SecurityType = exchangeTradedProduct

@@ -121,6 +121,104 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
         (await Presentations()).Should().BeEmpty();
     }
 
+    // Recorded 2026-12-08: CVC Capital Partners is incorporated in Jersey and listed only in Amsterdam, while SEC quotes its
+    // receipt over the counter; no line trades in its ISIN's country, so the Amsterdam line is its home.
+    [Fact]
+    public async Task ACompanyListedOnlyOutsideItsIsinsCountryYieldsToThatListing()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CVCPY",
+            Name: "CVC Capital Partners plc",
+            Cik: "2120046"
+        );
+        issuer.StateOfIncorporation = "Y9";
+        VenueLine(issuer, "JE00BRX98089", "NL", "XAMS", "CVC", "EUR");
+        await Seed(issuer);
+        Observe("2120046", "CVCPY", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        var venue = (await Presentations()).Should().ContainKey(issuer.Id).WhoseValue;
+        (venue.MarketIdentifierCode, venue.Ticker, venue.UsTicker)
+            .Should()
+            .Be(("XAMS", "CVC", "CVCPY"));
+    }
+
+    // A line in the share's ISIN country is home before a line abroad, whatever their venue codes.
+    [Fact]
+    public async Task AHomeCountryLineWinsOverALineAbroad()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "HOMEY",
+            Name: "Home Test plc",
+            Cik: "1011"
+        );
+        var abroad = VenueLine(issuer, "GB00BRX98089", "NL", "XAMS", "HOMA", "EUR");
+        VenueLine(abroad.Security, "GB", "XLON", "HOME", "GBP");
+        await Seed(issuer);
+        Observe("1011", "HOMEY", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations())[issuer.Id].MarketIdentifierCode.Should().Be("XLON");
+    }
+
+    // Recorded 2026-12-08: Coty's US-numbered share also trades in Paris. That line is a foreign quote, never a home, even
+    // were its US line quoted over the counter.
+    [Fact]
+    public async Task AUsNumberedShareAbroadNeverPresents()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "COTY",
+            Name: "Coty Inc.",
+            Cik: "1024305"
+        );
+        VenueLine(issuer, "US2220702037", "FR", "XPAR", "COTY", "EUR");
+        await Seed(issuer);
+        Observe("1024305", "COTY", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations()).Should().BeEmpty();
+    }
+
+    private static EquityListing VenueLine(
+        EquityIssuer issuer,
+        string isin,
+        string country,
+        string mic,
+        string ticker,
+        string currency
+    )
+    {
+        var security = new EquitySecurity { Issuer = issuer, Isin = isin };
+        issuer.Securities.Add(security);
+        return VenueLine(security, country, mic, ticker, currency);
+    }
+
+    private static EquityListing VenueLine(
+        EquitySecurity security,
+        string country,
+        string mic,
+        string ticker,
+        string currency
+    )
+    {
+        var listing = new EquityListing
+        {
+            Security = security,
+            EquitySecurityId = security.Id,
+            Ticker = ticker,
+            MarketCountryCode = country,
+            MarketIdentifierCode = mic,
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.test/directory",
+            TradingCurrency = currency,
+            QuoteUnitMultiplier = 1m,
+            Active = true,
+            IsDirectoryListed = true,
+        };
+        security.Listings.Add(listing);
+        return listing;
+    }
+
     private Task<
         IReadOnlyDictionary<Guid, Equibles.CommonStocks.Repositories.Models.EquityVenuePresentation>
     > Presentations() => new EquityIssuerRepository(DbContext).GetVenuePresentations();
