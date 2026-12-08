@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Data;
+using Equibles.Prices.Data.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -58,11 +59,18 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     public const int ExchangeListingGraceDays = 7;
 
     /// <summary>
+    /// Days of traded volume that rank two home lines alike in country and share, counted back from the directory's
+    /// newest capture; the screener ranks a company's home lines over the same span.
+    /// </summary>
+    public const int HomeLineVolumeDays = 30;
+
+    /// <summary>
     /// Companies that show the public a venue listing instead of their US presentation line: within
     /// <see cref="ExchangeListingGraceDays"/> of its newest capture, SEC's ticker directory has listed neither the filer nor
     /// that line's ticker on an exchange (it is quoted over the counter, or no longer listed), and the company holds a home line
-    /// (<see cref="EquityHomeLineQueries.HomeLines"/>), one in its home country first. The window
-    /// is anchored on the directory's newest capture, so a stalled capture freezes the answer, and an empty directory proves
+    /// (<see cref="EquityHomeLineQueries.HomeLines"/>), one in its home country first, then the busiest over
+    /// <see cref="HomeLineVolumeDays"/>. Both windows
+    /// are anchored on the directory's newest capture, so a stalled capture freezes the answer, and an empty directory proves
     /// nothing, so every company then keeps its US page. Computed, never stored: lanes keep reading the US presentation line.
     /// </summary>
     public async Task<IReadOnlyDictionary<Guid, EquityVenuePresentation>> GetVenuePresentations(
@@ -76,6 +84,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         );
         if (newest == null)
             return new Dictionary<Guid, EquityVenuePresentation>();
+        var volumeSince = newest.Value.AddDays(-HomeLineVolumeDays);
+        var prices = DbContext.Set<EquityDailyStockPrice>().AsNoTracking();
         var candidates = await GetAll()
             .AsNoTracking()
             .Where(issuer =>
@@ -101,6 +111,11 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 line.Listing.MarketIdentifierCode,
                 line.Listing.MarketCountryCode,
                 line.Listing.Ticker,
+                RecentVolume = prices
+                    .Where(price =>
+                        price.EquityListingId == line.Listing.Id && price.Date > volumeSince
+                    )
+                    .Sum(price => (long?)price.Volume) ?? 0,
             })
             .ToListAsync(cancellationToken);
         if (candidates.Count == 0)
@@ -126,8 +141,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         var listedTickers = exchangeRows
             .Select(row => row.Ticker)
             .ToHashSet(StringComparer.Ordinal);
-        // A line in the home country comes first, then the US line's own share class; MIC and ticker only break ties, so
-        // the answer never moves with a day's trading.
+        // A line in the home country comes first, then the US line's own share class, then the busiest line (Geely's Hong
+        // Kong dollar line over its yuan line); MIC and ticker only break a tie of volume.
         return candidates
             .Where(candidate =>
                 !listedCiks.Contains(candidate.Cik)
@@ -140,6 +155,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 group
                     .OrderByDescending(candidate => candidate.InHomeCountry)
                     .ThenByDescending(candidate => candidate.SameSecurity)
+                    .ThenByDescending(candidate => candidate.RecentVolume)
                     .ThenBy(candidate => candidate.MarketIdentifierCode, StringComparer.Ordinal)
                     .ThenBy(candidate => candidate.Ticker, StringComparer.Ordinal)
                     .First()

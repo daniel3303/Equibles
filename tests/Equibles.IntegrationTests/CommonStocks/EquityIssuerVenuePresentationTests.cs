@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Prices.Data.Models;
 using Xunit;
 
 namespace Equibles.IntegrationTests.CommonStocks;
@@ -161,6 +162,29 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
         (await Presentations())[issuer.Id].MarketIdentifierCode.Should().Be("XLON");
     }
 
+    // Between two lines abroad the busier one over the last 30 days is home, as the screener picks a home line; a bar
+    // before the window counts for nothing. Geely's Hong Kong dollar and yuan lines are the one such pair today.
+    [Fact]
+    public async Task TheBusierLineAbroadWinsOverAnEarlierVenueCode()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BUSYY",
+            Name: "Busy Test plc",
+            Cik: "1012"
+        );
+        issuer.StateOfIncorporation = "Y9";
+        var quiet = VenueLine(issuer, "JE00BRX98090", "NL", "XAMS", "QUIET", "EUR");
+        var busy = VenueLine(quiet.Security, "GB", "XLON", "BUSY", "GBP");
+        await Seed(issuer);
+        Trade(quiet, Newest.AddDays(-45), 900_000_000);
+        Trade(quiet, Newest.AddDays(-1), 1_000);
+        Trade(busy, Newest.AddDays(-1), 5_000_000);
+        Observe("1012", "BUSYY", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations())[issuer.Id].MarketIdentifierCode.Should().Be("XLON");
+    }
+
     // Recorded 2026-12-08: Coty's US-numbered share also trades in Paris. That line is a foreign quote, never a home, even
     // were its US line quoted over the counter.
     [Fact]
@@ -256,6 +280,24 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
         DbContext.Set<EquityIssuer>().AddRange(issuers);
         await DbContext.SaveChangesAsync();
     }
+
+    private void Trade(EquityListing listing, DateOnly date, long volume) =>
+        DbContext
+            .Set<EquityDailyStockPrice>()
+            .Add(
+                new EquityDailyStockPrice
+                {
+                    EquityListingId = listing.Id,
+                    SourceTicker = listing.Ticker,
+                    Date = date,
+                    Open = 10m,
+                    High = 10m,
+                    Low = 10m,
+                    Close = 10m,
+                    AdjustedClose = 10m,
+                    Volume = volume,
+                }
+            );
 
     private void Observe(
         string cik,
