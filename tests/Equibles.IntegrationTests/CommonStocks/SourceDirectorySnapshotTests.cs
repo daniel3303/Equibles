@@ -488,6 +488,63 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         presentations[tetragon.Id].Should().Be(amsterdam.Id);
     }
 
+    // Recorded 2026-12-08: Konami presented by its yen line in London, Eutelsat by its euro line in London and Hammerson
+    // by its sterling line in Dublin. None has a line of its market's currency in that country, so each moves to its
+    // share's line in the ISIN's country (Hammerson's quoted in pence).
+    [Fact]
+    public async Task TheRecurringReconcile_MovesALineQuotedOutsideItsMarketsCurrencyToTheIsinCountry()
+    {
+        var konami = new EquityIssuer { Name = "コナミグループ株式会社" };
+        var konamiShare = new EquitySecurity
+        {
+            Issuer = konami,
+            Isin = "JP3300200007",
+            SecurityType = EquitySecurityKind.OrdinaryShare,
+        };
+        konami.Securities.Add(konamiShare);
+        var konamiLondon = VerifiedLine(konamiShare, "GB", "XLON", "KNM", "JPY");
+        var konamiTokyo = VerifiedLine(konamiShare, "JP", "XTKS", "9766", "JPY");
+        konami.Presentation = new EquityIssuerPresentation { Issuer = konami, Listing = konamiLondon };
+        var eutelsat = new EquityIssuer { Name = "EUTELSAT COMMUNICATIONS" };
+        var eutelsatShare = new EquitySecurity { Issuer = eutelsat, Isin = "FR0010221234" };
+        eutelsat.Securities.Add(eutelsatShare);
+        var eutelsatLondon = VerifiedLine(eutelsatShare, "GB", "XLON", "ETL", "EUR");
+        var eutelsatParis = VerifiedLine(eutelsatShare, "FR", "XPAR", "ETL", "EUR");
+        eutelsat.Presentation = new EquityIssuerPresentation
+        {
+            Issuer = eutelsat,
+            Listing = eutelsatLondon,
+        };
+        var hammerson = new EquityIssuer { Name = "HAMMERSON PLC" };
+        var hammersonShare = new EquitySecurity { Issuer = hammerson, Isin = "GB00BRJQ8J25" };
+        hammerson.Securities.Add(hammersonShare);
+        var hammersonDublin = VerifiedLine(hammersonShare, "IE", "XMSM", "HMSO", "GBP");
+        var hammersonLondon = VerifiedLine(hammersonShare, "GB", "XLON", "HMSO", "GBP");
+        hammersonLondon.QuoteUnitMultiplier = 0.01m;
+        hammerson.Presentation = new EquityIssuerPresentation
+        {
+            Issuer = hammerson,
+            Listing = hammersonDublin,
+        };
+        DbContext.AddRange(konami, eutelsat, hammerson);
+        await DbContext.SaveChangesAsync();
+        await using var services = Services();
+        var reconciler = new EquityPresentationReconciler(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+
+        (await reconciler.Reconcile(["MTAH"], EquityMarketCatalog.MarketCurrencies)).Should().Be(3);
+        (await reconciler.Reconcile(["MTAH"], EquityMarketCatalog.MarketCurrencies)).Should().Be(0);
+
+        DbContext.ChangeTracker.Clear();
+        var presentations = await DbContext
+            .Set<EquityIssuerPresentation>()
+            .ToDictionaryAsync(row => row.EquityIssuerId, row => row.EquityListingId);
+        presentations[konami.Id].Should().Be(konamiTokyo.Id);
+        presentations[eutelsat.Id].Should().Be(eutelsatParis.Id);
+        presentations[hammerson.Id].Should().Be(hammersonLondon.Id);
+    }
+
     private static EquityListing VerifiedLine(
         EquitySecurity security,
         string country,
