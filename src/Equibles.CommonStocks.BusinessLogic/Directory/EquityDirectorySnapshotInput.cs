@@ -19,4 +19,8 @@ public class EquityDirectorySnapshotInput
     // Every extended-session venue code in the catalog, so a company whose presented line the capture withdraws never
     // moves onto one; a host directory with no such sessions leaves it empty.
     public IReadOnlyList<string> ExtendedSessionMarketIdentifierCodes { get; set; } = [];
+
+    // An empty capture is refused as a failed read unless its source proved the market lists nothing here; only then
+    // may a capture without rows withdraw the market's last listings.
+    public bool ProvesNoListing { get; set; }
 }

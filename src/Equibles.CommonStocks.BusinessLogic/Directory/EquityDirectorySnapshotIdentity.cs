@@ -17,9 +17,10 @@ internal static class EquityDirectorySnapshotIdentity
 
     internal static bool ValidListings(EquityDirectorySnapshotInput input)
     {
+        if (input.Listings.Count == 0)
+            return input.ProvesNoListing;
         if (
-            input.Listings.Count == 0
-            || input.Listings.Any(row =>
+            input.Listings.Any(row =>
                 string.IsNullOrWhiteSpace(row.Ticker)
                 || !input.MarketIdentifierCodes.Contains(row.MarketIdentifierCode)
             )
