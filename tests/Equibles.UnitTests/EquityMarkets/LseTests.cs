@@ -47,6 +47,38 @@ public class LseTests
         list.Instruments.Should().Contain(row => row.Tidm == "RR.");
     }
 
+    // The ETF sheet states its own as-at date and count, and one fund on several currency lines, each as the file states it.
+    [Fact]
+    public async Task EtfSheet_ReadsEveryCurrencyLineAsTheSheetStatesIt()
+    {
+        var list = LseInstrumentListParser.Read(
+            await Fixture("instrument-list.etfs.trimmed.xlsx"),
+            MaxPartBytes,
+            LseInstrumentListParser.ExchangeTradedFundsSheet
+        );
+
+        (list.AsAt, list.StatedCount).Should().Be((new DateOnly(2026, 11, 30), 11));
+        list.Instruments.Should().AllSatisfy(row => row.MifirIdentifier.Should().Be("ETFS"));
+        list.Instruments.Where(row => row.Isin == "IE00B4L5Y983")
+            .Select(row => (row.Tidm, row.TradingCurrency, row.MarketIdentifierCode))
+            .Should()
+            .BeEquivalentTo(new[] { ("IWDA", "USD", "XLON"), ("SWDA", "GBX", "XLON") });
+        var swda = list.Instruments.Single(row => row.Tidm == "SWDA");
+        (swda.IssuerName, swda.InstrumentName)
+            .Should()
+            .Be(("ISHARES III PLC", "ISHRS CORE MSCI WORLD ETF USD (ACC)"));
+        var shares = async () =>
+            LseInstrumentListParser.Read(
+                await Fixture("instrument-list.etfs.trimmed.xlsx"),
+                MaxPartBytes
+            );
+        await shares
+            .Should()
+            .ThrowAsync<InvalidDataException>(
+                "a workbook without the shares sheet is not a share list"
+            );
+    }
+
     [Fact]
     public async Task UnknownMarket_LeavesTheLineWithoutAVenue()
     {
