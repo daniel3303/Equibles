@@ -7,6 +7,12 @@ namespace Equibles.UnitTests.Holdings.Ownership;
 
 public class StockOwnershipCacheKeyTests
 {
+    private static readonly HolderListFingerprint Fingerprint = new(
+        -1_234_567_890_123_456_789_012m,
+        987_654_321_098_765_432m,
+        -42m
+    );
+
     [Fact]
     public void CacheKey_IsTheSameUnderEveryCulture()
     {
@@ -29,12 +35,24 @@ public class StockOwnershipCacheKeyTests
                 .Select(name =>
                 {
                     CultureInfo.CurrentCulture = new CultureInfo(name);
-                    return StockOwnershipReader.CacheKey(stockId, "NVDA", anchor, snapshot, links);
+                    return StockOwnershipReader.CacheKey(
+                        stockId,
+                        "NVDA",
+                        anchor,
+                        snapshot,
+                        links,
+                        Fingerprint
+                    );
                 })
                 .ToList();
 
             keys.Distinct().Should().ContainSingle();
-            keys[0].Should().Contain("2026-06-30").And.Contain("2026-08-14T03:04:05");
+            keys[0]
+                .Should()
+                .Contain("2026-06-30")
+                .And.Contain("2026-03-31")
+                .And.Contain("2026-08-14T03:04:05")
+                .And.Contain("-1234567890123456789012");
         }
         finally
         {
@@ -43,7 +61,7 @@ public class StockOwnershipCacheKeyTests
     }
 
     [Fact]
-    public void CacheKey_ChangesWhenTheLinksOrSnapshotRefresh()
+    public void CacheKey_ChangesWhenTheLinksSnapshotOrInputsChange()
     {
         var anchor = new StockQuarterAnchor { ReportDate = new DateOnly(2026, 6, 30) };
         var stockId = Guid.NewGuid();
@@ -54,7 +72,8 @@ public class StockOwnershipCacheKeyTests
             "NVDA",
             anchor,
             snapshot,
-            new DateTime(2026, 8, 1)
+            new DateTime(2026, 8, 1),
+            Fingerprint
         );
 
         key.Should()
@@ -64,7 +83,8 @@ public class StockOwnershipCacheKeyTests
                     "NVDA",
                     anchor,
                     snapshot,
-                    new DateTime(2026, 8, 2)
+                    new DateTime(2026, 8, 2),
+                    Fingerprint
                 )
             );
         key.Should()
@@ -77,7 +97,8 @@ public class StockOwnershipCacheKeyTests
                     {
                         ComputedAt = new DateTime(2026, 8, 15),
                     },
-                    new DateTime(2026, 8, 1)
+                    new DateTime(2026, 8, 1),
+                    Fingerprint
                 )
             );
         key.Should()
@@ -87,7 +108,22 @@ public class StockOwnershipCacheKeyTests
                     "NVDA-B",
                     anchor,
                     snapshot,
-                    new DateTime(2026, 8, 1)
+                    new DateTime(2026, 8, 1),
+                    Fingerprint
+                )
+            );
+        key.Should()
+            .NotBe(
+                StockOwnershipReader.CacheKey(
+                    stockId,
+                    "NVDA",
+                    anchor,
+                    snapshot,
+                    new DateTime(2026, 8, 1),
+                    Fingerprint with
+                    {
+                        FilingHash = Fingerprint.FilingHash + 1,
+                    }
                 )
             );
     }

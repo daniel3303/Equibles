@@ -4520,6 +4520,13 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("FilingDate", "AccessionNumber");
 
+                    b.HasIndex(new[] { "ReportDate" }, "IX_InstitutionalFiling_Quarter13F")
+                        .HasDatabaseName("IX_InstitutionalFiling_Quarter13F")
+                        .HasFilter("\"FilingType\" = 0")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "ReportDate" }, "IX_InstitutionalFiling_Quarter13F"), new[] { "AccessionNumber", "InstitutionalHolderId", "IsAmendment", "PositionCount", "DeclaredTotalValue" });
+
                     b.ToTable("InstitutionalFiling");
                 });
 
@@ -4861,6 +4868,13 @@ namespace Equibles.Migrations.Migrations
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "EquityIssuerId", "ListedTicker" }, "IX_InstitutionalHolding_Schedule13DGByIssuer"), new[] { "InstitutionalHolderId", "FilingType", "ReportDate", "FilingDate", "AccessionNumber", "IsAmendment", "Shares", "PercentOfClass", "Id" });
+
+                    b.HasIndex(new[] { "EquityIssuerId", "ReportDate", "ListedTicker", "InstitutionalHolderId" }, "IX_InstitutionalHolding_StockQuarterPositions")
+                        .HasDatabaseName("IX_InstitutionalHolding_StockQuarterPositions")
+                        .HasFilter("\"FilingType\" = 0 AND \"OptionType\" IS NULL")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "EquityIssuerId", "ReportDate", "ListedTicker", "InstitutionalHolderId" }, "IX_InstitutionalHolding_StockQuarterPositions"), new[] { "ShareType", "Shares", "Value", "ValuePending", "ValueUnavailable", "FilingDate", "AccessionNumber" });
 
                     b.HasIndex(new[] { "Id" }, "IX_InstitutionalHolding_UnmarkedZeroRepair")
                         .HasDatabaseName("IX_InstitutionalHolding_UnmarkedZeroRepair")

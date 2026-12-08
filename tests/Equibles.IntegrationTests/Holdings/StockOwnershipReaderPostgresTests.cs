@@ -215,6 +215,129 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         second.Summary.Should().BeSameAs(first.Summary);
     }
 
+    // A quarter waiting for its snapshot rebuild no longer turns the cache off: the 13F lane's
+    // inputs key the read, so it is served from the cache until one of them changes.
+    [Fact]
+    public async Task Read_AQuarterAwaitingItsRebuildStillAnswersFromTheCache()
+    {
+        await using (var write = Fixture.CreateDbContext())
+        {
+            write.Add(new AumQuarterlySnapshot { ReportDate = Q2, DirtyAt = DateTime.UtcNow });
+            await write.SaveChangesAsync();
+        }
+        var cache = new MemoryCache(new MemoryCacheOptions());
+
+        var first = await Reader(cache).Read(_nvda, "NVDA");
+        var second = await Reader(cache).Read(_nvda, "NVDA");
+
+        first.Complete.Should().BeTrue();
+        second.Complete.Should().BeFalse();
+    }
+
+    // A filer's restated position of the stock is a new key the moment it is written, rebuilt
+    // snapshot or not.
+    [Fact]
+    public async Task Read_AChangedPositionReplacesTheCachedRead()
+    {
+        await using (var write = Fixture.CreateDbContext())
+        {
+            write.Add(new AumQuarterlySnapshot { ReportDate = Q2, DirtyAt = DateTime.UtcNow });
+            await write.SaveChangesAsync();
+        }
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        await Reader(cache).Read(_nvda, "NVDA");
+
+        await using (var write = Fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h =>
+                    h.EquityIssuerId == _nvda.Id
+                    && h.ReportDate == Q2
+                    && h.AccessionNumber == "13f-315066-20260630"
+                )
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(h => h.Shares, 1_300_000).SetProperty(h => h.Value, 130_000_000)
+                );
+        var read = await Reader(cache).Read(_nvda, "NVDA");
+
+        read.Complete.Should().BeTrue();
+        var fmr = read.Rows.Single(row =>
+            row.Source == StockHolderSource.Form13F && row.Name == "FMR LLC"
+        );
+        fmr.Shares.Should().Be(1_300_000);
+        fmr.ChangeShares.Should().Be(300_000);
+    }
+
+    // Russell held the stock in Q2 and filed nothing for Q1, so it is not compared. Its late Q1
+    // 13F, of another stock only, makes its whole position new: the cached read must not survive
+    // the filing although none of the stock's own rows changed.
+    [Fact]
+    public async Task Read_ALateFilingForTheComparedQuarterReplacesTheCachedRead()
+    {
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var before = await Reader(cache).Read(_nvda, "NVDA");
+        before.Rows.Single(row => row.Name == "Russell Investments").ChangeShares.Should().BeNull();
+
+        await using (var write = Fixture.CreateDbContext())
+        {
+            var russell = await write
+                .Set<InstitutionalHolder>()
+                .SingleAsync(holder => holder.Cik == "1692234");
+            write.Add(
+                new InstitutionalHolding
+                {
+                    EquityIssuerId = _other.Id,
+                    InstitutionalHolderId = russell.Id,
+                    ReportDate = Q1,
+                    FilingDate = Q1.AddDays(120),
+                    Shares = 7_000,
+                    Value = 700_000,
+                    ShareType = ShareType.Shares,
+                    InvestmentDiscretion = InvestmentDiscretion.Sole,
+                    FilingType = FilingType.Form13F,
+                    AccessionNumber = "ru-q1-late",
+                }
+            );
+            write.Add(
+                new InstitutionalFiling
+                {
+                    AccessionNumber = "ru-q1-late",
+                    InstitutionalHolderId = russell.Id,
+                    ReportDate = Q1,
+                    FilingDate = Q1.AddDays(120),
+                    FilingType = FilingType.Form13F,
+                    PositionCount = 1,
+                    TotalValue = 700_000,
+                }
+            );
+            await write.SaveChangesAsync();
+        }
+        var after = await Reader(cache).Read(_nvda, "NVDA");
+
+        after.Complete.Should().BeTrue();
+        var row = after.Rows.Single(row => row.Name == "Russell Investments");
+        row.ChangeShares.Should().Be(50_000);
+        row.PriorAsOf.Should().Be(Q1);
+    }
+
+    // A change no input of the stock's 13F lane sees, here another stock's position, keeps the
+    // cached read.
+    [Fact]
+    public async Task Read_AnotherStocksPositionChangeKeepsTheCachedRead()
+    {
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        await Reader(cache).Read(_nvda, "NVDA");
+
+        await using (var write = Fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h => h.EquityIssuerId == _other.Id && h.ReportDate == Q2)
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.Shares, 6_000));
+        var read = await Reader(cache).Read(_nvda, "NVDA");
+
+        read.Complete.Should().BeFalse();
+    }
+
     [Fact]
     public async Task Tools_RenderTheListTheSummaryAndThe13DGRecord()
     {

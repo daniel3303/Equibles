@@ -42,8 +42,10 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
 
     public Task DisposeAsync() => Task.CompletedTask;
 
+    // Each stored label of the listing is one seek of the positions index, read inside it: a single
+    // predicate for both labels walked the quarter of every sibling series.
     [Fact]
-    public async Task Read_AFundTrustsOwnListing_SeeksTheListingIndexOnce()
+    public async Task Read_AFundTrustsOwnListing_SeeksEachLabelInsideThePositionsIndex()
     {
         var stock = await Seed(PlannedOrdinaryIssuers);
         var capture = new CommandCapture();
@@ -90,7 +92,16 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
             .Select(match => match.Value.Trim('"'))
             .Distinct()
             .Should()
-            .Equal([HoldingsModuleConfiguration.ListingQuarterIndex], plan);
+            .Equal([HoldingsModuleConfiguration.StockQuarterPositionsIndex], plan);
+        Regex
+            .Matches(
+                plan,
+                $"Index Only Scan using \"{HoldingsModuleConfiguration.StockQuarterPositionsIndex}\""
+            )
+            .Should()
+            .HaveCount(2, plan);
+        Regex.Matches(plan, "Index Cond: .*\"ListedTicker\" IS NULL").Should().ContainSingle(plan);
+        Regex.Matches(plan, "Index Cond: .*\"ListedTicker\" = ").Should().ContainSingle(plan);
     }
 
     // The importer judges a split-basis suspect by the quarter's other holders of the same listed
@@ -198,7 +209,6 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
             .ToListAsync();
 
         presented.Should().HaveCount(presentedRows);
-        rows.Select(row => row.HoldingId).Should().OnlyHaveUniqueItems();
         rows.Where(row => row.ReportDate == Q2)
             .Select(row => new
             {

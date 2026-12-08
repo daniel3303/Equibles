@@ -19,7 +19,8 @@ namespace Equibles.Holdings.BusinessLogic.Ownership;
 /// Reads a listing's unified holder list (Bloomberg HDS style) and ownership summary at request
 /// time from every registered <see cref="IHolderSourceContributor"/>, never from a materialized
 /// table. Each lane is a stock-scoped read; the summary and the first default-view rows are cached
-/// per listing, keyed on the 13F snapshot state and the holder links' refresh.
+/// per listing, keyed on a fingerprint of the 13F lane's inputs, the 13F snapshot's rebuild and
+/// the holder links' refresh.
 /// </summary>
 public class StockOwnershipReader
 {
@@ -101,10 +102,20 @@ public class StockOwnershipReader
                     cancellationToken
                 );
         var linksComputedAt = await _rollupReader.GetComputedAt(cancellationToken);
-        // A dirty quarter is mid-rebuild, so its read is neither served from nor stored in the cache.
-        var cacheable = snapshot is not { IsDirty: true };
-        var key = CacheKey(stock.Id, listedTicker, anchor, snapshot, linksComputedAt);
-        if (!complete && cacheable && _memoryCache.TryGetValue(key, out StockOwnershipRead cached))
+        // The 13F lane's own inputs key the read, so a change to them is a new key the moment it
+        // commits: a quarter still waiting for its snapshot rebuild is cached too, where a cache
+        // bypassed while any quarter was dirty left every large stock's read cold for hours.
+        var fingerprint =
+            anchor == null
+                ? null
+                : await _holdingRepository.GetHolderListFingerprint(
+                    stock,
+                    exactListing ? listedTicker : null,
+                    FingerprintDates(anchor),
+                    cancellationToken
+                );
+        var key = CacheKey(stock.Id, listedTicker, anchor, snapshot, linksComputedAt, fingerprint);
+        if (!complete && _memoryCache.TryGetValue(key, out StockOwnershipRead cached))
             return cached;
 
         var splits = await _stockSplitRepository
@@ -121,26 +132,38 @@ public class StockOwnershipReader
             Today = today,
         };
         var read = await ReadComplete(scope, cancellationToken);
-        if (cacheable)
-            _memoryCache.Set(key, Trim(read), CacheDuration);
+        _memoryCache.Set(key, Trim(read), CacheDuration);
         return read;
     }
 
     /// <summary>
-    /// The cache key: listing, presented quarter, 13F snapshot generation and links refresh,
-    /// formatted culture-invariantly so request and background threads share entries.
+    /// The cache key: listing, presented quarters, the 13F lane's input fingerprint, 13F snapshot
+    /// generation and links refresh, formatted culture-invariantly so request and background
+    /// threads share entries. Successions, holder names and metrics and the other lanes are not
+    /// fingerprinted and refresh within <see cref="CacheDuration"/>.
     /// </summary>
     internal static string CacheKey(
         Guid stockId,
         string listedTicker,
         StockQuarterAnchor anchor,
         HoldingsSnapshotState snapshot,
-        DateTime? linksComputedAt
+        DateTime? linksComputedAt,
+        HolderListFingerprint fingerprint
     ) =>
         string.Create(
             CultureInfo.InvariantCulture,
-            $"stock-ownership:v1:{stockId:N}:{listedTicker}:{anchor?.ReportDate.ToString("O", CultureInfo.InvariantCulture)}:{anchor?.IsCombined}:{snapshot?.ComputedAt?.ToString("O", CultureInfo.InvariantCulture)}:{linksComputedAt?.ToString("O", CultureInfo.InvariantCulture)}"
+            $"stock-ownership:v2:{stockId:N}:{listedTicker}:{anchor?.ReportDate.ToString("O", CultureInfo.InvariantCulture)}:{anchor?.PreviousReportDate?.ToString("O", CultureInfo.InvariantCulture)}:{anchor?.IsCombined}:{fingerprint}:{snapshot?.ComputedAt?.ToString("O", CultureInfo.InvariantCulture)}:{linksComputedAt?.ToString("O", CultureInfo.InvariantCulture)}"
         );
+
+    // Every quarter the 13F lane reads: the presented ones (the carried quarter too in the
+    // combined view) and the quarter before each, whose filings decide which filers compare.
+    internal static DateOnly[] FingerprintDates(StockQuarterAnchor anchor) =>
+        new[] { anchor.ReportDate }
+            .Concat(anchor.IsCombined ? [anchor.PreviousReportDate!.Value] : [])
+            .SelectMany(date => new[] { date, HoldingsCorpusCoverage.PreviousQuarterEnd(date) })
+            .Distinct()
+            .Order()
+            .ToArray();
 
     private async Task<StockOwnershipRead> ReadComplete(
         StockOwnershipScope scope,

@@ -22,8 +22,20 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
     public const string ListingQuarterIndex = "IX_InstitutionalHolding_ListingQuarter";
     public const string Schedule13DGByIssuerIndex = "IX_InstitutionalHolding_Schedule13DGByIssuer";
 
+    // The holder list's 13F common-share rows and each quarter's 13F filings; named here for the
+    // migration that builds them and the plan tests that prove the planner reads them.
+    public const string StockQuarterPositionsIndex =
+        "IX_InstitutionalHolding_StockQuarterPositions";
+    public const string Quarter13FFilingsIndex = "IX_InstitutionalFiling_Quarter13F";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
+        builder
+            .HasDbFunction(
+                typeof(HoldingsDbFunctions).GetMethod(nameof(HoldingsDbFunctions.HashText))!
+            )
+            .HasName("hashtextextended")
+            .IsBuiltIn();
         builder
             .Entity<InstitutionalHolding>()
             .HasOne(row => row.Issuer)
@@ -119,6 +131,55 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
             .HasDatabaseName("IX_InstitutionalHolding_StockQuarterCommonValue")
             .IncludeProperties(h => h.Value)
             .HasFilter("\"FilingType\" = 0 AND \"OptionType\" IS NULL")
+            .IsCreatedConcurrently();
+
+        // The holder list's 13F common-share rows of an issuer, or of one listed security, at a
+        // few quarter ends, with every column the lane and its cache fingerprint read, so both
+        // stay inside the index: the heap visit per row was most of a large stock's cold read.
+        // The label follows the quarter, so a series of a fund trust seeks its own rows instead
+        // of walking its siblings'. It covers the common-value index above, which can go once
+        // production shows no scans of it.
+        builder
+            .Entity<InstitutionalHolding>()
+            .HasIndex(
+                h => new
+                {
+                    h.EquityIssuerId,
+                    h.ReportDate,
+                    h.ListedTicker,
+                    h.InstitutionalHolderId,
+                },
+                StockQuarterPositionsIndex
+            )
+            .HasDatabaseName(StockQuarterPositionsIndex)
+            .IncludeProperties(h => new
+            {
+                h.ShareType,
+                h.Shares,
+                h.Value,
+                h.ValuePending,
+                h.ValueUnavailable,
+                h.FilingDate,
+                h.AccessionNumber,
+            })
+            .HasFilter("\"FilingType\" = 0 AND \"OptionType\" IS NULL")
+            .IsCreatedConcurrently();
+
+        // Each quarter's 13F filings with what decides whether a filer reported, so the holder
+        // list's cache fingerprint reads them without visiting the table.
+        builder
+            .Entity<InstitutionalFiling>()
+            .HasIndex(f => f.ReportDate, Quarter13FFilingsIndex)
+            .HasDatabaseName(Quarter13FFilingsIndex)
+            .IncludeProperties(f => new
+            {
+                f.AccessionNumber,
+                f.InstitutionalHolderId,
+                f.IsAmendment,
+                f.PositionCount,
+                f.DeclaredTotalValue,
+            })
+            .HasFilter("\"FilingType\" = 0")
             .IsCreatedConcurrently();
 
         // Covering index for the stock shell's recent-filing badge (EquityIssuerId = @issuer AND
