@@ -21,9 +21,18 @@ public static class HolderListChangeKeys
     /// <summary>NportFiling, NportHolding and FundSeries.</summary>
     public const string Nport = "nport";
 
+    /// <summary>
+    /// InstitutionalFiling. Every 13F flush rewrites its filings' rollups, mostly unchanged, so
+    /// this key only says when a content hash of the table must be read again.
+    /// </summary>
+    public const string Filings = "institutional_filings";
+
+    /// <summary>InstitutionalHolder, gating its content hash like <see cref="Filings"/>.</summary>
+    public const string Holders = "institutional_holders";
+
     /// <summary>Every installed trigger's name starts with this.</summary>
     public const string TriggerPrefix = "HolderListChange_";
 
     /// <summary>How many triggers the migration installs.</summary>
-    public const int TriggerCount = 8;
+    public const int TriggerCount = 10;
 }

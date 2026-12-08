@@ -56,13 +56,18 @@ public class FundContributor : IVersionedHolderSourceContributor
         CancellationToken cancellationToken = default
     )
     {
-        if (_changeRepository == null)
-            return null;
-        var digests = await _changeRepository.GetDigests(
-            [HolderListChangeKeys.Nport],
-            cancellationToken
-        );
-        if (digests == null)
+        // The reader reads the digest with the others before any lane; a direct call reads its own.
+        var digests =
+            scope.ChangeDigests
+            ?? (
+                _changeRepository == null
+                    ? null
+                    : await _changeRepository.GetDigests(
+                        [HolderListChangeKeys.Nport],
+                        cancellationToken
+                    )
+            );
+        if (digests == null || !digests.ContainsKey(HolderListChangeKeys.Nport))
             return null;
         var cusips = await _nportRepository
             .GetCusipIdentity(scope.Stock, scope.ListedTicker)

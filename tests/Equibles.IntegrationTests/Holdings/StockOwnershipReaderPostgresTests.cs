@@ -1030,6 +1030,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     )
     {
         var db = context ?? DbContext;
+        var memory = cache ?? new MemoryCache(new MemoryCacheOptions());
         var holdingRepository = new InstitutionalHoldingRepository(db);
         var holderRepository = new InstitutionalHolderRepository(db);
         var rollupReader = new HolderRollupReader(holderRepository);
@@ -1043,7 +1044,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             .Returns(foreignPrivateIssuer);
         return new StockOwnershipReader(
             [
-                new Form13FContributor(holdingRepository, holderRepository),
+                new Form13FContributor(holdingRepository, holderRepository, memoryCache: memory),
                 new Schedule13DGContributor(holdingRepository),
                 new InsiderContributor(new InsiderTransactionRepository(db)),
                 new FundContributor(
@@ -1059,7 +1060,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             new StockSplitRepository(db),
             new StockCombinedQuarterService(holdingRepository, new StockSplitRepository(db)),
             rollupReader,
-            cache ?? new MemoryCache(new MemoryCacheOptions()),
+            memory,
             shares,
             new FixedTime(today ?? Today),
             purposeSource,

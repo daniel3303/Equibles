@@ -108,11 +108,9 @@ public class HolderListIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifetime
         );
         var issuer = await LoadIssuer(context, stock);
 
-        await new InstitutionalHoldingRepository(context).GetHolderListFingerprint(
-            issuer,
-            null,
-            [Q2, Q3]
-        );
+        var repository = new InstitutionalHoldingRepository(context);
+        await repository.GetHolderListFingerprint(issuer, null, [Q2, Q3]);
+        await repository.GetQuarterFilingsHash([Q2, Q3]);
 
         var positions = capture.Commands.Single(c =>
             c.Text.Contains("FROM \"InstitutionalHolding\"")

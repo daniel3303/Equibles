@@ -1,6 +1,9 @@
 using System.Data.Common;
 using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Links;
 using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
@@ -11,6 +14,7 @@ using Equibles.Holdings.Repositories.Extensions;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Caching.Memory;
 using Npgsql;
 using Xunit;
 
@@ -283,6 +287,55 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
         (await Version(stock, Primary)).Should().NotBe(before);
     }
 
+    // The reader keeps the listing's cached list through a sibling series' change and replaces it
+    // once a row is relabelled onto the listing; a fresh read is complete, a cached one is not.
+    [Fact]
+    public async Task Read_AListingsCachedListOutlivesASiblingsChangeAndNotItsOwn()
+    {
+        var stock = await Seed(OrdinaryIssuers);
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        (await ReadList(stock, cache)).Complete.Should().BeTrue();
+
+        await using (var write = fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h => h.EquityIssuerId == stock && h.ListedTicker == Sibling)
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.Shares, h => h.Shares + 1));
+        (await ReadList(stock, cache)).Complete.Should().BeFalse();
+
+        await using (var write = fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h =>
+                    h.EquityIssuerId == stock
+                    && h.ListedTicker == Sibling
+                    && h.ReportDate == Q2
+                    && h.InstitutionalHolder.Cik == "8000000007"
+                )
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.ListedTicker, Primary));
+        (await ReadList(stock, cache)).Complete.Should().BeTrue();
+    }
+
+    private async Task<StockOwnershipRead> ReadList(Guid stock, IMemoryCache cache)
+    {
+        await using var context = fixture.CreateDbContext();
+        var issuer = await LoadIssuer(context, stock);
+        var holdings = new InstitutionalHoldingRepository(context);
+        var holders = new InstitutionalHolderRepository(context);
+        var splits = new StockSplitRepository(context);
+        return await new StockOwnershipReader(
+            [new Form13FContributor(holdings, holders, memoryCache: cache)],
+            holdings,
+            holders,
+            splits,
+            new StockCombinedQuarterService(holdings, splits),
+            new HolderRollupReader(holders),
+            cache,
+            timeProvider: new FixedTime(Q2.AddDays(60)),
+            changeRepository: new HolderListChangeRepository(context)
+        ).Read(issuer, Primary);
+    }
+
     private async Task<string> Version(Guid stock, string listedTicker)
     {
         await using var context = fixture.CreateDbContext();
@@ -450,6 +503,12 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
             lines.Add(reader.GetString(0));
         }
         return string.Join('\n', lines);
+    }
+
+    private sealed class FixedTime(DateOnly today) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() =>
+            new(today.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);
     }
 
     private sealed record CapturedCommand(string Text, List<NpgsqlParameter> Parameters);

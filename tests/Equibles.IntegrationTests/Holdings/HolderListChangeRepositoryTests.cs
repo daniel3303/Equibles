@@ -52,6 +52,27 @@ public class HolderListChangeRepositoryTests(ParadeDbFixture fixture) : IAsyncLi
         rolledBack.Should().BeEquivalentTo(committed);
     }
 
+    // EF wraps each SaveChanges inside a transaction in a savepoint. A write rolled back to its
+    // savepoint takes its guard with it, so the next write in the transaction still moves the key.
+    [Fact]
+    public async Task GetDigests_AWriteAfterARolledBackSavepointMovesTheKeyOnce()
+    {
+        var before = await Digests();
+        await using (var write = fixture.CreateDbContext())
+        {
+            await using var transaction = await write.Database.BeginTransactionAsync();
+            await transaction.CreateSavepointAsync("first");
+            await write.Set<HolderSuccession>().ExecuteDeleteAsync();
+            await transaction.RollbackToSavepointAsync("first");
+            await write.Set<HolderSuccession>().ExecuteDeleteAsync();
+            await transaction.CommitAsync();
+        }
+
+        (await Digests())[HolderListChangeKeys.Successions]
+            .Should()
+            .Be(before[HolderListChangeKeys.Successions] + 1);
+    }
+
     [Fact]
     public async Task Compact_FoldsEachKeysRowsIntoOneAndKeepsEveryDigest()
     {

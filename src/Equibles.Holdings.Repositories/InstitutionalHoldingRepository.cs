@@ -97,10 +97,10 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .Aggregate((all, label) => all.Concat(label));
 
     /// <summary>
-    /// A fingerprint of what the holder list's 13F lane reads at the given quarters: the issuer's
-    /// common-share rows, or one exact listing's when <paramref name="listedTicker"/> is set, and
-    /// every filer's 13F filings and withheld books there, which decide whether a filer reported.
-    /// Each part is read inside its own index.
+    /// A fingerprint of what the holder list's 13F lane reads of one stock at the given quarters:
+    /// the issuer's common-share rows, or one exact listing's when <paramref name="listedTicker"/>
+    /// is set, read inside the positions index, and every withheld book there. The quarters' 13F
+    /// filings, the same for every stock, are <see cref="GetQuarterFilingsHash"/>.
     /// </summary>
     public async Task<HolderListFingerprint> GetHolderListFingerprint(
         EquityIssuer stock,
@@ -140,7 +140,35 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                             ),
                     cancellationToken
                 );
-        var filings = await DbContext
+        var withheld = await DbContext
+            .Set<Form13FConfidentialFiling>()
+            .Where(f => reportDates.Contains(f.ReportDate) && f.DisclosedPositionCount == 0)
+            .SumAsync(
+                f =>
+                    (decimal)
+                        HoldingsDbFunctions.HashText(
+                            f.AccessionNumber
+                                + "|"
+                                + f.FilerCik
+                                + "|"
+                                + f.ReportDate.DayNumber.ToString(),
+                            0
+                        ),
+                cancellationToken
+            );
+        return new HolderListFingerprint(positions, withheld);
+    }
+
+    /// <summary>
+    /// A content hash of every filer's 13F filings at the given quarters, read inside the quarter's
+    /// filings index: whether and what each filer reported, which decides who the holder list
+    /// compares. Unchanged rewrites of a rollup leave it as it was.
+    /// </summary>
+    public Task<decimal> GetQuarterFilingsHash(
+        IReadOnlyCollection<DateOnly> reportDates,
+        CancellationToken cancellationToken = default
+    ) =>
+        DbContext
             .Set<InstitutionalFiling>()
             .Where(f => f.FilingType == FilingType.Form13F && reportDates.Contains(f.ReportDate))
             .SumAsync(
@@ -161,24 +189,6 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                         ),
                 cancellationToken
             );
-        var withheld = await DbContext
-            .Set<Form13FConfidentialFiling>()
-            .Where(f => reportDates.Contains(f.ReportDate) && f.DisclosedPositionCount == 0)
-            .SumAsync(
-                f =>
-                    (decimal)
-                        HoldingsDbFunctions.HashText(
-                            f.AccessionNumber
-                                + "|"
-                                + f.FilerCik
-                                + "|"
-                                + f.ReportDate.DayNumber.ToString(),
-                            0
-                        ),
-                cancellationToken
-            );
-        return new HolderListFingerprint(positions, filings, withheld);
-    }
 
     // One exact listing's 13F rows, a query per stored label, as Get13FHistoryByListing scopes
     // them: the primary listing's rows carry no label or the presentation ticker, a secondary

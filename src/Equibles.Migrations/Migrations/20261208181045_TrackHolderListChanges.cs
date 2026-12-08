@@ -6,10 +6,10 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace Equibles.Migrations.Migrations
 {
     /// <summary>
-    /// The holder list's change log: statement triggers on the holder-level and N-PORT tables add
-    /// one row per key per writing transaction, so a cached holder list knows the moment such a
-    /// write commits. Also vacuums InstitutionalFiling as often as the holdings table, since every
-    /// 13F flush now rewrites its filing's rollup.
+    /// The holder list's change log: statement triggers on the holder-level, N-PORT, filing and
+    /// holder tables add one row per key per writing transaction, so a cached holder list knows the
+    /// moment such a write commits. Also vacuums InstitutionalFiling as often as the holdings
+    /// table, since every 13F flush now rewrites its filing's rollup.
     /// </summary>
     public partial class TrackHolderListChanges : Migration
     {
@@ -77,6 +77,12 @@ namespace Equibles.Migrations.Migrations
                 CREATE TRIGGER "HolderListChange_FundSeries"
                     AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON "FundSeries"
                     FOR EACH STATEMENT EXECUTE FUNCTION "HolderListChange_Bump"('nport');
+                CREATE TRIGGER "HolderListChange_InstitutionalFiling"
+                    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON "InstitutionalFiling"
+                    FOR EACH STATEMENT EXECUTE FUNCTION "HolderListChange_Bump"('institutional_filings');
+                CREATE TRIGGER "HolderListChange_InstitutionalHolder"
+                    AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON "InstitutionalHolder"
+                    FOR EACH STATEMENT EXECUTE FUNCTION "HolderListChange_Bump"('institutional_holders');
                 """
             );
         }
@@ -94,6 +100,8 @@ namespace Equibles.Migrations.Migrations
                 DROP TRIGGER IF EXISTS "HolderListChange_NportFiling" ON "NportFiling";
                 DROP TRIGGER IF EXISTS "HolderListChange_NportHolding" ON "NportHolding";
                 DROP TRIGGER IF EXISTS "HolderListChange_FundSeries" ON "FundSeries";
+                DROP TRIGGER IF EXISTS "HolderListChange_InstitutionalFiling" ON "InstitutionalFiling";
+                DROP TRIGGER IF EXISTS "HolderListChange_InstitutionalHolder" ON "InstitutionalHolder";
                 DROP FUNCTION IF EXISTS "HolderListChange_Bump"();
                 ALTER TABLE "InstitutionalFiling" RESET (autovacuum_vacuum_scale_factor);
                 """

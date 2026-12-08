@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
@@ -5,6 +6,7 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Equibles.Holdings.BusinessLogic.Ownership;
 
@@ -18,22 +20,26 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     private readonly InstitutionalHoldingRepository _holdingRepository;
     private readonly InstitutionalHolderRepository _holderRepository;
     private readonly HoldingsCorpusCoverage _corpusCoverage;
+    private readonly IMemoryCache _memoryCache;
 
     public Form13FContributor(
         InstitutionalHoldingRepository holdingRepository,
         InstitutionalHolderRepository holderRepository,
-        HoldingsCorpusCoverage corpusCoverage = null
+        HoldingsCorpusCoverage corpusCoverage = null,
+        IMemoryCache memoryCache = null
     )
     {
         _holdingRepository = holdingRepository;
         _holderRepository = holderRepository;
         _corpusCoverage = corpusCoverage ?? HoldingsCorpusCoverage.Default;
+        _memoryCache = memoryCache;
     }
 
     /// <summary>
     /// A content hash of what the lane reads in the 13F tables: the listing's rows in every quarter
-    /// it compares, every filer's 13F report and every withheld report in those quarters. Holder
-    /// names, books and successions are versioned by the reader.
+    /// it compares, every filer's 13F report and every withheld report in those quarters. The
+    /// filings' hash is the same for every stock, so it is reused while the filings table's
+    /// digest stands still. Holder names, books and successions are versioned by the reader.
     /// </summary>
     public async Task<string> ReadVersion(
         StockOwnershipScope scope,
@@ -42,13 +48,24 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     {
         if (scope.Anchor is not { } anchor)
             return "none";
+        var dates = FingerprintDates(anchor);
         var fingerprint = await _holdingRepository.GetHolderListFingerprint(
             scope.Stock,
             scope.ExactListing ? scope.ListedTicker : null,
-            FingerprintDates(anchor),
+            dates,
             cancellationToken
         );
-        return fingerprint.ToString();
+        var filings = await ChangeGatedMemo.Get(
+            _memoryCache,
+            "stock-ownership:filings:"
+                + string.Join(
+                    ",",
+                    dates.Select(date => date.ToString("O", CultureInfo.InvariantCulture))
+                ),
+            scope.ChangeDigests?.GetValueOrDefault(HolderListChangeKeys.Filings),
+            () => _holdingRepository.GetQuarterFilingsHash(dates, cancellationToken)
+        );
+        return string.Create(CultureInfo.InvariantCulture, $"{fingerprint}/{filings}");
     }
 
     // Every quarter the lane reads: the presented ones (the carried quarter too in the combined

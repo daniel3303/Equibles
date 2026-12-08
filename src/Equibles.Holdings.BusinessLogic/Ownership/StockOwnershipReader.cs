@@ -45,6 +45,16 @@ public class StockOwnershipReader
         HolderListChangeKeys.Metrics,
     ];
 
+    // Read in the same round trip and handed to the lanes: the fund lane's version and the gates
+    // of the stock-independent hashes, which enter the version by their value instead.
+    private static readonly string[] DigestKeys =
+    [
+        .. HolderLevelKeys,
+        HolderListChangeKeys.Nport,
+        HolderListChangeKeys.Filings,
+        HolderListChangeKeys.Holders,
+    ];
+
     private readonly IReadOnlyList<IHolderSourceContributor> _contributors;
     private readonly IBeneficialOwnershipPurposeSource _purposeSource;
     private readonly InstitutionalHoldingRepository _holdingRepository;
@@ -182,10 +192,11 @@ public class StockOwnershipReader
                 ? null
                 : await timings.Time(
                     "changes",
-                    () => _changeRepository.GetDigests(HolderLevelKeys, cancellationToken)
+                    () => _changeRepository.GetDigests(DigestKeys, cancellationToken)
                 );
         if (digests == null)
             return (null, prefetched);
+        scope.ChangeDigests = digests;
         var parts = new List<string>
         {
             "today=" + scope.Today.ToString("O", CultureInfo.InvariantCulture),
@@ -196,7 +207,13 @@ public class StockOwnershipReader
         parts.AddRange(HolderLevelKeys.Select(key => $"{key}={digests[key]}"));
         var holders = await timings.Time(
             "holders",
-            () => _holderRepository.GetIdentityHash(cancellationToken)
+            () =>
+                ChangeGatedMemo.Get(
+                    _memoryCache,
+                    "stock-ownership:holders",
+                    digests[HolderListChangeKeys.Holders],
+                    () => _holderRepository.GetIdentityHash(cancellationToken)
+                )
         );
         parts.Add("holders=" + holders.ToString(CultureInfo.InvariantCulture));
 
