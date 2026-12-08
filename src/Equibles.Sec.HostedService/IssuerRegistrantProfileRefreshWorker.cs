@@ -20,8 +20,7 @@ public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
 
     private readonly IConfiguration _configuration;
 
-    // The day the departed filers' year ends were last read through.
-    private DateOnly? _departedYearEndsReadOn;
+    private readonly DailyPass _departedYearEnds = new(TimeSpan.FromHours(1));
 
     protected override string WorkerName => "Issuer registrant profile refresh";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(1);
@@ -53,14 +52,34 @@ public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
         if (run.MoreDue)
             RequestImmediateContinuation();
 
-        // A report that changes a departed filer's year end arrives no faster than daily.
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        if (
-            _departedYearEndsReadOn != today
-            && await scope
-                .ServiceProvider.GetRequiredService<DepartedFilerYearEndService>()
-                .Run(stoppingToken)
-        )
-            _departedYearEndsReadOn = today;
+        // A report that changes a departed filer's year end arrives no faster than daily, and an
+        // SEC outage must not be retried on the profile queue's own continuation.
+        if (!_departedYearEnds.IsDue(DateTime.UtcNow))
+            return;
+        var completed = await scope
+            .ServiceProvider.GetRequiredService<DepartedFilerYearEndService>()
+            .Run(stoppingToken);
+        _departedYearEnds.Record(completed, DateTime.UtcNow);
+    }
+
+    /// <summary>
+    /// When a once-a-day pass runs next: on the first cycle of a new UTC day after it completed,
+    /// or once the retry pause has passed after it was interrupted.
+    /// </summary>
+    internal sealed class DailyPass(TimeSpan retryAfter)
+    {
+        private DateOnly? _completedOn;
+        private DateTime _notBefore = DateTime.MinValue;
+
+        public bool IsDue(DateTime utcNow) =>
+            _completedOn != DateOnly.FromDateTime(utcNow) && utcNow >= _notBefore;
+
+        public void Record(bool completed, DateTime utcNow)
+        {
+            if (completed)
+                _completedOn = DateOnly.FromDateTime(utcNow);
+            else
+                _notBefore = utcNow + retryAfter;
+        }
     }
 }

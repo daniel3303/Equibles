@@ -274,10 +274,15 @@ public class ReportedFiscalYearEndTests
     private static (int Month, int Day)? ChooseFromReportsAlone(
         string recorded,
         string annualEnds,
-        string quarterEnds
+        string quarterEnds,
+        string transitionAnnualEnds = ""
     ) =>
         ReportedFiscalYearEnd.ChooseFromReportsAlone(
             annualEnds.Split(',').Select(DateOnly.Parse).ToList(),
+            transitionAnnualEnds
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(DateOnly.Parse)
+                .ToList(),
             quarterEnds
                 .Split(',', StringSplitOptions.RemoveEmptyEntries)
                 .Select(DateOnly.Parse)
@@ -324,5 +329,26 @@ public class ReportedFiscalYearEndTests
     )
     {
         ChooseFromReportsAlone(recorded, annualEnds, quarterEnds).Should().BeNull();
+    }
+
+    [Theory]
+    // A transition report closing 353 days after the last ordinary year, on its month.
+    [InlineData("2025-12-19,2024-12-31", "2025-12-19")]
+    // The year after it: the older of the two newest is still the transition report.
+    [InlineData("2025-12-31,2024-12-31", "2024-12-31")]
+    public void ChooseFromReportsAlone_ATransitionReportAmongTheTwoNewest_LeavesTheRecordedYearEnd(
+        string annualEnds,
+        string transitionAnnualEnds
+    )
+    {
+        ChooseFromReportsAlone("0630", annualEnds, "", transitionAnnualEnds).Should().BeNull();
+    }
+
+    [Fact]
+    public void ChooseFromReportsAlone_ATransitionReportOlderThanTheTwoNewest_NoLongerDecides()
+    {
+        ChooseFromReportsAlone("0630", "2025-12-31,2024-12-31,2023-12-31", "", "2023-12-31")
+            .Should()
+            .Be((12, 31));
     }
 }

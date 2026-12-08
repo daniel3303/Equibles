@@ -1,6 +1,7 @@
 using System.Net;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Sec.Contracts;
@@ -17,7 +18,9 @@ namespace Equibles.Sec.HostedService.Services;
 /// reads its company metadata again. While its stored annual reports are current and close on
 /// another month than that year end, its EDGAR filing index is read and the year end its own
 /// annual reports state is recorded; nothing else of the company record is, which after a merger
-/// describes the acquirer. A corrected issuer leaves the set, so a settled database reads nothing.
+/// describes the acquirer. A corrected issuer leaves the set; one whose filing index settles
+/// nothing (a transition report, a single annual report) is read again each day until it does or
+/// its reports stop being current.
 /// </summary>
 [Service]
 public class DepartedFilerYearEndService(
@@ -74,8 +77,10 @@ public class DepartedFilerYearEndService(
             cancellationToken.ThrowIfCancellationRequested();
             // One issuer tracked at a time, so each save scans only its own row.
             issuerRepository.ClearChangeTracker();
-            var issuer = await issuerRepository.Get(id);
-            if (issuer?.Cik == null)
+            // Loaded as a departed filer: one that relisted since the list was built is the filing
+            // scraper's again.
+            var issuer = await Departed(id).FirstOrDefaultAsync(cancellationToken);
+            if (issuer == null)
                 continue;
 
             CompanyMetadata metadata;
@@ -110,12 +115,18 @@ public class DepartedFilerYearEndService(
 
             var chosen = ReportedFiscalYearEnd.ChooseFromReportsAlone(
                 metadata.AnnualReportPeriodEnds,
+                metadata.TransitionAnnualReportPeriodEnds,
                 metadata.QuarterlyReportPeriodEnds,
                 issuer.FiscalYearEndMonth,
                 issuer.FiscalYearEndDay,
                 today
             );
-            if (chosen is not { } yearEnd)
+            // The request waited on the shared rate limiter, so the issuer is checked once more.
+            if (
+                chosen is not { } yearEnd
+                || !await Departed(id)
+                    .AnyAsync(current => current.Cik == issuer.Cik, cancellationToken)
+            )
                 continue;
 
             logger.LogInformation(
@@ -129,4 +140,7 @@ public class DepartedFilerYearEndService(
         }
         return true;
     }
+
+    private IQueryable<EquityIssuer> Departed(Guid id) =>
+        issuerRepository.GetDepartedSecFilers().Where(issuer => issuer.Id == id);
 }

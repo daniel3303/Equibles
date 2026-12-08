@@ -171,17 +171,29 @@ public record ReportedFiscalYearEnd(int Month, int Day, DateOnly NewestAnnualPer
     /// <summary>
     /// The year end a registrant the scrapers no longer follow takes from its reports alone; null
     /// leaves the recorded one. Its two newest annual reports must agree, still be current and
-    /// close on another month than the recorded one. The company record never decides here: once
-    /// the registrant is acquired it states the acquirer's year end.
+    /// close on another month than the recorded one, and neither may be a transition report: one
+    /// can close about a year after the last ordinary year without being a fiscal year. The
+    /// company record never decides here: once the registrant is acquired it states the
+    /// acquirer's year end.
     /// </summary>
     public static (int Month, int Day)? ChooseFromReportsAlone(
         IReadOnlyCollection<DateOnly> annualPeriodEnds,
+        IReadOnlyCollection<DateOnly> transitionAnnualPeriodEnds,
         IReadOnlyCollection<DateOnly> quarterlyPeriodEnds,
         int? recordedMonth,
         int? recordedDay,
         DateOnly today
     )
     {
+        if (
+            annualPeriodEnds
+                .Distinct()
+                .OrderDescending()
+                .Take(2)
+                .Any(transitionAnnualPeriodEnds.Contains)
+        )
+            return null;
+
         var reported = Read(annualPeriodEnds, quarterlyPeriodEnds);
         if (
             reported == null

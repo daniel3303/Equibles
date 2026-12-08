@@ -48,6 +48,7 @@ public static class SecRegistrantFilings
     public static DateOnly? LatestBdcWithdrawal(IEnumerable<FilingData> filings) =>
         LatestFiled(filings, "N-54C");
 
+    private static readonly string[] TransitionAnnualReportForms = ["10-KT", "10-KT/A"];
     private static readonly string[] TransitionQuarterlyReportForms = ["10-QT", "10-QT/A"];
     private static readonly string[] QuarterlyReportForms =
     [
@@ -59,6 +60,14 @@ public static class SecRegistrantFilings
     /// <summary>The distinct period ends the listed annual reports close, newest first.</summary>
     public static List<DateOnly> AnnualReportPeriodEnds(IEnumerable<FilingData> filings) =>
         PeriodEnds(filings, AnnualReportForms);
+
+    /// <summary>
+    /// The distinct period ends among them that an annual transition report (10-KT) closes, newest
+    /// first: each is the last day of a period that is not a fiscal year.
+    /// </summary>
+    public static List<DateOnly> TransitionAnnualReportPeriodEnds(
+        IEnumerable<FilingData> filings
+    ) => PeriodEnds(filings, TransitionAnnualReportForms);
 
     /// <summary>The distinct period ends the listed quarterly reports close, newest first.</summary>
     public static List<DateOnly> QuarterlyReportPeriodEnds(IEnumerable<FilingData> filings) =>

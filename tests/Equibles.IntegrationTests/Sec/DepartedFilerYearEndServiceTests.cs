@@ -123,6 +123,42 @@ public class DepartedFilerYearEndServiceTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task TransitionReportClosingAYearAfterTheLastOrdinaryYear_KeepsTheRecordedYearEnd()
+    {
+        var issuer = await SeedIssuer("0000001451", active: false, month: 6, day: 30);
+        await SeedAnnualReports(issuer, LastDecember, LastDecember.AddYears(-1));
+        var index = Index("0000001451", LastDecember.AddDays(-12), LastDecember.AddYears(-1));
+        index.TransitionAnnualReportPeriodEnds = [LastDecember.AddDays(-12)];
+        _edgar.GetCompanyMetadata("0000001451").Returns(index);
+
+        await Sut().Run(CancellationToken.None);
+
+        (await Stored(issuer.Id)).FiscalYearEndMonth.Should().Be(6);
+    }
+
+    [Fact]
+    public async Task FilerThatRelistsWhileItsIndexIsRead_IsLeftToTheFilingScraper()
+    {
+        var issuer = await SeedIssuer("0000001461", active: false, month: 6, day: 30);
+        await SeedAnnualReports(issuer, LastDecember, LastDecember.AddYears(-1));
+        _edgar
+            .GetCompanyMetadata("0000001461")
+            .Returns(async _ =>
+            {
+                await using var other = Fixture.CreateDbContext();
+                await other
+                    .Set<EquityListing>()
+                    .Where(listing => listing.Security.EquityIssuerId == issuer.Id)
+                    .ExecuteUpdateAsync(set => set.SetProperty(listing => listing.Active, true));
+                return Index("0000001461", LastDecember, LastDecember.AddYears(-1));
+            });
+
+        await Sut().Run(CancellationToken.None);
+
+        (await Stored(issuer.Id)).FiscalYearEndMonth.Should().Be(6);
+    }
+
+    [Fact]
     public async Task ReplyNamingAnotherCik_ChangesNothing()
     {
         var issuer = await SeedIssuer("0000001501", active: false, month: 6, day: 30);
