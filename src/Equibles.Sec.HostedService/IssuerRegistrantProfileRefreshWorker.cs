@@ -10,7 +10,8 @@ namespace Equibles.Sec.HostedService;
 /// Runs <see cref="IssuerRegistrantProfileRefreshService"/> in the worker process, so it shares the
 /// single SEC rate limiter with the other EDGAR scrapers. While full batches are due (a cold start)
 /// the next batch follows after the continuation pause; afterwards each hourly cycle finds only the
-/// profiles that aged out, and a restart picks the queue up where it stopped.
+/// profiles that aged out, and a restart picks the queue up where it stopped. Once a day it also
+/// runs <see cref="DepartedFilerYearEndService"/>, which reads the same EDGAR header.
 /// </summary>
 public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
 {
@@ -18,6 +19,9 @@ public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
     internal const int IssuersPerCycle = 2000;
 
     private readonly IConfiguration _configuration;
+
+    // The day the departed filers' year ends were last read through.
+    private DateOnly? _departedYearEndsReadOn;
 
     protected override string WorkerName => "Issuer registrant profile refresh";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(1);
@@ -48,5 +52,15 @@ public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
             .Run(IssuersPerCycle, stoppingToken);
         if (run.MoreDue)
             RequestImmediateContinuation();
+
+        // A report that changes a departed filer's year end arrives no faster than daily.
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        if (
+            _departedYearEndsReadOn != today
+            && await scope
+                .ServiceProvider.GetRequiredService<DepartedFilerYearEndService>()
+                .Run(stoppingToken)
+        )
+            _departedYearEndsReadOn = today;
     }
 }

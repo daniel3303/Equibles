@@ -587,6 +587,15 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 && (issuer.Presentation == null || issuer.Presentation.Listing.Active)
             );
 
+    // EDGAR filers the SEC scrapers stopped following: their primary listing no longer trades.
+    public IQueryable<EquityIssuer> GetDepartedSecFilers() =>
+        GetAll()
+            .Where(issuer =>
+                issuer.Cik != null
+                && issuer.Presentation != null
+                && !issuer.Presentation.Listing.Active
+            );
+
     public IQueryable<EquityIssuer> GetUsByTickers(IEnumerable<string> tickers) =>
         GetCurrentUsDirectory()
             .Where(issuer =>
