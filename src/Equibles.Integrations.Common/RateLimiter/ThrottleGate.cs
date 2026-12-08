@@ -26,6 +26,8 @@ public sealed class ThrottleGate
     private TaskCompletionSource _changed = NewSignal();
     private int _waiting;
 
+    /// <summary>Sets up an open gate for one host, with the schedule and ceiling its closures follow.</summary>
+    /// <param name="time">The clock every closure is measured on.</param>
     /// <param name="refusalPause">The shortest closure after the nth refusal in a row, counted from one, whatever
     /// Retry-After the refusal states.</param>
     /// <param name="ceiling">The longest closure, whatever the host states.</param>
