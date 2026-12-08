@@ -19,6 +19,7 @@ namespace Equibles.Media.BusinessLogic.Storage.Objects;
 public sealed class S3ObjectStore : IObjectStore, IDisposable
 {
     private const int MaxStackedRemovals = 16;
+    private static readonly TimeSpan StallTimeout = TimeSpan.FromMinutes(2);
 
     private readonly ObjectStoreOptions _options;
     private readonly Lazy<IAmazonS3> _client;
@@ -26,7 +27,7 @@ public sealed class S3ObjectStore : IObjectStore, IDisposable
     public S3ObjectStore(IOptions<FileStorageOptions> options)
         : this(options.Value.ObjectStore ?? new ObjectStoreOptions()) { }
 
-    public S3ObjectStore(ObjectStoreOptions options)
+    internal S3ObjectStore(ObjectStoreOptions options)
     {
         _options = options;
         _client = new Lazy<IAmazonS3>(CreateClient);
@@ -58,7 +59,19 @@ public sealed class S3ObjectStore : IObjectStore, IDisposable
     {
         using var response = await Download(key, range: null, cancellationToken);
         var content = new byte[response.ContentLength];
-        await response.ResponseStream.ReadExactlyAsync(content, cancellationToken);
+
+        // The client's timeout ends once the reply's headers arrive, so the body gets its own.
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        deadline.CancelAfter(_options.RequestTimeout);
+        try
+        {
+            await response.ResponseStream.ReadExactlyAsync(content, deadline.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new IOException($"The download of {key} did not finish in time.");
+        }
+
         return content;
     }
 
@@ -356,13 +369,27 @@ public sealed class S3ObjectStore : IObjectStore, IDisposable
             set => throw new NotSupportedException();
         }
 
-        public override ValueTask<int> ReadAsync(
+        // A connection that stalls mid-body never fails by itself, and nothing else bounds a
+        // read of the body, so each read gives up after a while without bytes.
+        public override async ValueTask<int> ReadAsync(
             Memory<byte> buffer,
             CancellationToken cancellationToken = default
-        ) => response.ResponseStream.ReadAsync(buffer, cancellationToken);
+        )
+        {
+            using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            stall.CancelAfter(StallTimeout);
+            try
+            {
+                return await response.ResponseStream.ReadAsync(buffer, stall.Token);
+            }
+            catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new IOException("The download stalled.");
+            }
+        }
 
         public override int Read(byte[] buffer, int offset, int count) =>
-            response.ResponseStream.Read(buffer, offset, count);
+            ReadAsync(buffer.AsMemory(offset, count)).AsTask().GetAwaiter().GetResult();
 
         public override void Flush() { }
 

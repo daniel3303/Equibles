@@ -318,6 +318,42 @@ public class S3ObjectStoreTests
     }
 
     [Fact]
+    public async Task List_PagesThroughTheLiveObjects_FromAfterAKey()
+    {
+        var requests = new List<(string StartAfter, string Token, string Prefix)>();
+        _s3.ListObjectsV2Async(
+                Arg.Do<ListObjectsV2Request>(r =>
+                    requests.Add((r.StartAfter, r.ContinuationToken, r.Prefix))
+                ),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new ListObjectsV2Response
+                {
+                    IsTruncated = true,
+                    NextContinuationToken = "more",
+                    S3Objects = [new S3Object { Key = "store/blob/b", Size = 3 }],
+                },
+                new ListObjectsV2Response
+                {
+                    IsTruncated = false,
+                    S3Objects = [new S3Object { Key = "store/blob/c", Size = 4 }],
+                }
+            );
+
+        var listed = new List<StoredObject>();
+        await foreach (var entry in _store.List("blob/", startAfter: "blob/a"))
+        {
+            listed.Add(entry);
+        }
+
+        listed.Select(e => (e.Key, e.Length)).Should().Equal(("blob/b", 3L), ("blob/c", 4L));
+        requests
+            .Should()
+            .Equal(("store/blob/a", null, "store/blob/"), ("store/blob/a", "more", "store/blob/"));
+    }
+
+    [Fact]
     public async Task AStoreThatIsNotConfigured_SaysSoOnFirstUse()
     {
         var store = new S3ObjectStore(new ObjectStoreOptions { Enabled = true, Bucket = "media" });
