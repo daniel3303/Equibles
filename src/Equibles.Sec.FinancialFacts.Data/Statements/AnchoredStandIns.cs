@@ -90,7 +90,11 @@ public static class AnchoredStandIns
                 (BankLoans, SecuredBankLoans),
                 (BankLoans, UnsecuredBankLoans),
             ],
-            CeilingIfrsTag: "CurrentLiabilities"
+            // Current financial liabilities include the borrowings, as current liabilities do.
+            CeilingIfrsTags: ["CurrentLiabilities", "CurrentFinancialLiabilities"],
+            // Debt securities stated beside the types are a borrowing outside them (Solaria, 2025: 252.1M beside a
+            // 234.4M sum of loans).
+            RefusingIfrsTags: ["CurrentDebtInstrumentsIssued"]
         ),
     };
 

@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 
@@ -10,41 +11,111 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// </summary>
 /// <param name="IfrsTags">The IFRS lines that each state one type of the balance.</param>
 /// <param name="Nested">Pairs of lines where the second is a kind of the first, so the two never both count.</param>
-/// <param name="CeilingIfrsTag">The IFRS total the sum can never exceed, or null.</param>
+/// <param name="CeilingIfrsTags">The IFRS totals the sum can never exceed.</param>
+/// <param name="RefusingIfrsTags">IFRS lines of the same balance outside the types: one stated beside them means the
+/// types are not all of it.</param>
 public sealed record ReportedParts(
     IReadOnlyList<string> IfrsTags,
     IReadOnlyList<(string Whole, string Part)> Nested,
-    string CeilingIfrsTag
+    IReadOnlyList<string> CeilingIfrsTags,
+    IReadOnlyList<string> RefusingIfrsTags
 )
 {
     /// <summary>
+    /// The wider IFRS liabilities a company line can sit under without being one of the types: a line among them
+    /// named for debt holds a balance the sum would miss (Elecnor, 31 December 2025: 81.8M of issued securities under
+    /// current liabilities beside 30.8M of loans).
+    /// </summary>
+    public static IReadOnlyList<string> WiderLiabilityTags { get; } =
+    [
+        "CurrentLiabilities",
+        "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale",
+        "CurrentFinancialLiabilities",
+        "OtherCurrentFinancialLiabilities",
+        "OtherCurrentLiabilities",
+        "FinancialLiabilities",
+        "Liabilities",
+    ];
+
+    // A company line named for borrowed money. Names come in the filer's language and tags run words together, so
+    // the common words are listed and matched without spaces; a name the list misses lets a partial sum through.
+    private static readonly Regex NamesDebt = new(
+        "borrow|loan|bond|bonos|debenture|commercialpaper|overdraft|(?<!non|ej|icke|ikke)interestbearing|debt"
+            + "|mortgage|facilit|funding|financing|securiti[sz]ation|(?<!credit)notes(?!to)|promissory|bank(?!guarant)"
+            + "|creditinstitut|lineofcredit|revolv|pr[eé]stamo|empr[eé]stimo|prestit|emprunt|lening|lån|laan|laina"
+            + "|darlehen|anleihe|schuldschein|kredit(?!or)|krediet|kredyt|po[zż]yczk|obligacion|obriga[cç]|obbligazion"
+            + "|obligatai|obligasjon|valoresnegociables|pagar[eé]|billetsdetr|cr[eé]dito|[eé]tablissementsdecr"
+            + "|d[ií]vida|deudasfinanc|deudafinanc|dettesfinanc|dettefinanc|endettement|debitifinanz|debitiversobanch"
+            + "|finanzschuld|financiamento|financiamiento|finanziament|financement|finanzierung"
+            + "|(?<!ej|icke)r[aä]nteb[aä]rande|(?<!ikke)renteb(æ|ae)rende|(?<!un)verzinslich|korollis",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
+    private static readonly Regex NameSeparators = new(@"[\s\-_.,:;()/'’]", RegexOptions.CultureInvariant);
+
+    /// <summary>True when a company line's tag and label name borrowed money.</summary>
+    public static bool IsDebtName(string name) =>
+        name != null && NamesDebt.IsMatch(NameSeparators.Replace(name, ""));
+
+    /// <summary>
+    /// One company line as one report anchors it: the IFRS concepts it is <paramref name="Under"/> (a part of) and
+    /// <paramref name="Over"/> (wider than). <paramref name="Name"/> is its tag and label.
+    /// </summary>
+    public sealed record AnchoredLine(
+        Guid DocumentId,
+        string Name,
+        IReadOnlySet<string> Under,
+        IReadOnlySet<string> Over
+    );
+
+    /// <summary>
     /// One sum per balance date and unit, from the newest report that gives one. A report's lines are a complete
-    /// breakdown only when it states at least two of them (a zero line shows the company weighed that type), at least
-    /// one states a balance, none is negative, no line is a kind of another it also states, it anchors none of its own
-    /// lines to a part or to the alias's IFRS lines (<paramref name="anchoredDocuments"/>: a company line of the same
-    /// balance the sum would miss), and the sum fits within the ceiling the report states. <paramref name="tagById"/>
-    /// names the IFRS line of each fact in <paramref name="facts"/>; a fact of no part and no ceiling is ignored, and
-    /// each sum carries <paramref name="conceptId"/>.
+    /// breakdown only when:
+    /// <list type="bullet">
+    /// <item>the report stores its anchors (<paramref name="anchoredDocuments"/>): without them nothing shows whether
+    /// a company line holds more of the balance, so a report filed without anchors, such as any SEC filing, sums
+    /// nothing;</item>
+    /// <item>none of its company lines (<paramref name="lines"/>) is anchored to a type or to the alias's own lines
+    /// (<paramref name="totalTags"/>), and none named for debt sits under a wider liability
+    /// (<see cref="WiderLiabilityTags"/>);</item>
+    /// <item>it states no line of <see cref="RefusingIfrsTags"/> at that date;</item>
+    /// <item>it states at least two types (a zero line shows the company weighed that type), at least one states a
+    /// balance, none is negative, no type is a kind of another it also states, and the sum fits within every
+    /// ceiling the report states.</item>
+    /// </list>
+    /// <paramref name="tagById"/> names the IFRS line of each fact in <paramref name="facts"/>; a fact of no type, no
+    /// ceiling and no refusing line is ignored, and each sum carries <paramref name="conceptId"/>.
     /// </summary>
     public List<FinancialFact> Sums(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyDictionary<Guid, string> tagById,
         IReadOnlySet<Guid> anchoredDocuments,
+        IReadOnlyCollection<AnchoredLine> lines,
+        IReadOnlyCollection<string> totalTags,
         Guid conceptId
     )
     {
         string TagOf(FinancialFact fact) => tagById.GetValueOrDefault(fact.FinancialConceptId);
-        var ceilings = facts
-            .Where(f => CeilingIfrsTag != null && TagOf(f) == CeilingIfrsTag && IsConsolidated(f))
+        var refusedDocuments = lines
+            .Where(line => Refuses(line, totalTags))
+            .Select(line => line.DocumentId)
+            .ToHashSet();
+        var consolidated = facts.Where(f => f.DocumentId != null && IsConsolidated(f)).ToList();
+        var ceilings = consolidated
+            .Where(f => CeilingIfrsTags.Contains(TagOf(f)))
             .ToLookup(Key, f => f.Value);
-        return facts
+        var refusingBalances = consolidated
+            .Where(f => RefusingIfrsTags.Contains(TagOf(f)) && f.Value != 0m)
+            .Select(Key)
+            .ToHashSet();
+        return consolidated
             .Where(f =>
-                f.DocumentId is { } documentId
-                && !anchoredDocuments.Contains(documentId)
-                && IsConsolidated(f)
+                anchoredDocuments.Contains(f.DocumentId.Value)
+                && !refusedDocuments.Contains(f.DocumentId.Value)
                 && IfrsTags.Contains(TagOf(f))
             )
             .GroupBy(Key)
+            .Where(balance => !refusingBalances.Contains(balance.Key))
             .Select(balance =>
                 Sum(balance.ToList(), tagById, ceilings[balance.Key].ToList(), conceptId)
             )
@@ -57,6 +128,10 @@ public sealed record ReportedParts(
             )
             .ToList();
     }
+
+    private bool Refuses(AnchoredLine line, IReadOnlyCollection<string> totalTags) =>
+        line.Under.Concat(line.Over).Any(tag => IfrsTags.Contains(tag) || totalTags.Contains(tag))
+        || (line.Under.Any(WiderLiabilityTags.Contains) && IsDebtName(line.Name));
 
     private FinancialFact Sum(
         List<FinancialFact> facts,

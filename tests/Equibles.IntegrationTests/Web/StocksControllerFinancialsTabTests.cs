@@ -780,7 +780,7 @@ public class StocksControllerFinancialsTabTests : IDisposable
 
     // Wolters Kluwer's 31 December 2025 balance sheet states short-term debt only as current bonds (500 million euros)
     // and other current borrowings (221), beside current lease liabilities (57), in a report stored twice: the line
-    // reads one 721 marked as a sum of borrowings.
+    // reads one 721 marked as a sum of borrowings. Only the copy filed last stores anchors, none of them a borrowing.
     [Fact]
     public async Task Financials_ShortTermDebtOnlyByType_LineIsTheSumOfBorrowings()
     {
@@ -798,10 +798,16 @@ public class StocksControllerFinancialsTabTests : IDisposable
         );
         var leases = IfrsConcept("CurrentLeaseLiabilities");
         var currentLiabilities = IfrsConcept("CurrentLiabilities");
+        var deferredIncome = IfrsConcept("CurrentDeferredIncomeIncludingCurrentContractLiabilities");
+        var anchored = AnnualReport(
+            stock,
+            "724500TEM53I0U077B74-20251231-NL",
+            new DateOnly(2026, 3, 18)
+        );
         foreach (
             var report in new[]
             {
-                AnnualReport(stock, "724500TEM53I0U077B74-20251231-NL", new DateOnly(2026, 3, 18)),
+                anchored,
                 AnnualReport(stock, "3c945d776ac6491287379edb8f3c7c6d", new DateOnly(2026, 3, 11)),
             }
         )
@@ -811,6 +817,20 @@ public class StocksControllerFinancialsTabTests : IDisposable
             AddFact(report, leases, 57m, balance: true);
             AddFact(report, currentLiabilities, 4_058m, balance: true);
         }
+        var ownDeferredIncome = IfrsConcept(
+            "wolt:wklDeferredIncomeClassifiedAsCurrent",
+            FactTaxonomy.Custom
+        );
+        AddFact(anchored, ownDeferredIncome, 1_911m, balance: true);
+        _dbContext.Add(
+            new FinancialConceptAnchor
+            {
+                Document = anchored,
+                FinancialConceptId = ownDeferredIncome.Id,
+                IfrsConceptId = deferredIncome.Id,
+                IfrsIsWider = true,
+            }
+        );
         await _dbContext.SaveChangesAsync();
 
         var tab = await StockTabWithAnchors()

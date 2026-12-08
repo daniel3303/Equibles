@@ -6,11 +6,15 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>
-/// Short-term debt summed from the current borrowings a company states by type, in millions of euros. Wolters Kluwer
-/// states no total: 500 of current bonds and 221 of other current borrowings on 31 December 2025 (0 and 359 a year
-/// earlier), beside 57 of current lease liabilities, and its reports are stored twice. Safran states its borrowings on
-/// its own line (2,605) and Schneider its other current financial liabilities (2,859), neither a borrowing by type. A
-/// fact under the <see cref="Constructed"/> accession is made up for its test.
+/// Short-term debt summed from the current borrowings a company states by type, in millions. Wolters Kluwer states no
+/// total: 500 of current bonds and 221 of other current borrowings on 31 December 2025 (0 and 359 a year earlier),
+/// beside 57 of current lease liabilities; its reports are stored twice, and only the copies filed later store
+/// anchors. Elecnor states 19.32 of loans and 11.5 of other borrowings beside 81.811 of issued securities on a line of
+/// its own under current liabilities, Volvo Car 1,500 of bonds and 922 of loans beside 1,570 of interest-bearing
+/// other current liabilities, and Solaria 149.747 of bonds and 84.643 of loans beside 252.141 of debt instruments.
+/// Safran and Schneider state no type: Safran its borrowings on a line of its own (2,605), Schneider its other
+/// current financial liabilities (2,859). A fact under the <see cref="Constructed"/> accession is made up for its
+/// test.
 /// </summary>
 public class ReportedPartsTests
 {
@@ -23,8 +27,11 @@ public class ReportedPartsTests
         "CurrentBankLoansReceivedAndCurrentPortionOfNoncurrentBankLoansReceived";
     private const string Leases = "CurrentLeaseLiabilities";
     private const string CurrentLiabilities = "CurrentLiabilities";
+    private const string CurrentFinancialLiabilities = "CurrentFinancialLiabilities";
     private const string OtherFinancialLiabilities = "OtherCurrentFinancialLiabilities";
-    private const string SafranBorrowings = "safran:CurrentInterestBearingFinancialLiabilities";
+    private const string DebtInstruments = "CurrentDebtInstrumentsIssued";
+    private const string CurrentLiabilitiesOtherThanHeldForSale =
+        "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale";
 
     private static readonly AnchoredStandIn Debt = AnchoredStandIns.ShortTermDebt;
 
@@ -36,8 +43,9 @@ public class ReportedPartsTests
         BankLoans,
         Leases,
         CurrentLiabilities,
+        CurrentFinancialLiabilities,
         OtherFinancialLiabilities,
-        SafranBorrowings,
+        DebtInstruments,
     ];
 
     private static readonly Dictionary<string, Guid> ConceptIds = Tags.ToDictionary(
@@ -50,6 +58,13 @@ public class ReportedPartsTests
         pair => pair.Key
     );
 
+    private static readonly string[] Totals = FinancialConceptAliases.TryResolve(
+        Debt.Alias,
+        out var family
+    )
+        ? [.. family.Where(r => r.Taxonomy == FactTaxonomy.IfrsFull).Select(r => r.Tag)]
+        : [];
+
     private sealed record Report(Guid IssuerId, Guid DocumentId, string Accession, string Filed);
 
     private static readonly Guid WoltersKluwer = Guid.NewGuid();
@@ -61,7 +76,7 @@ public class ReportedPartsTests
         "2026-03-18"
     );
 
-    // The same FY2025 report stored a second time, a week earlier.
+    // The same FY2025 report stored a second time, a week earlier and without anchors.
     private static readonly Report WoltersKluwer2025Copy = new(
         WoltersKluwer,
         new Guid("c11d3372-1b95-4733-9c88-558dcb378059"),
@@ -74,6 +89,43 @@ public class ReportedPartsTests
         new Guid("da111b86-1876-49f3-bdad-b9eacf09c387"),
         "724500TEM53I0U077B74-20241231-NL",
         "2025-03-18"
+    );
+
+    // The FY2023 report, stored without anchors.
+    private static readonly Report WoltersKluwer2023 = new(
+        WoltersKluwer,
+        new Guid("e76f1380-98c5-482a-96b7-323506439607"),
+        "724500TEM53I0U077B74-20231231-NL",
+        "2024-03-18"
+    );
+
+    private static readonly Report Elecnor = new(
+        Guid.NewGuid(),
+        new Guid("1b82d86f-b3d0-40fb-859c-f020ceec8b1d"),
+        "95980020140005491250-20251231-ES",
+        "2026-10-20"
+    );
+
+    private static readonly Report VolvoCar = new(
+        Guid.NewGuid(),
+        new Guid("319c5ede-b425-46ef-8289-a336ac9ac20c"),
+        "5299000EAMGGBEYP7J33-20251231-SE",
+        "2026-10-26"
+    );
+
+    private static readonly Report Solaria = new(
+        Guid.NewGuid(),
+        new Guid("8dfe7bb7-04ee-4e71-b510-b94de76a6756"),
+        "959800PM2YJU406K2789-20251231-ES",
+        "2026-10-20"
+    );
+
+    // The FY2024 report, which states the 31 December 2023 balances beside its own.
+    private static readonly Report Ascopiave = new(
+        Guid.NewGuid(),
+        new Guid("787c7bba-a6b0-4e7c-9d7d-6c7fe393a0e4"),
+        "815600ABFF26D15A4920-20241231-IT",
+        "2025-04-15"
     );
 
     private static readonly Report Safran = new(
@@ -90,12 +142,26 @@ public class ReportedPartsTests
         "2026-04-07"
     );
 
+    // The reports that store anchors.
+    private static readonly HashSet<Guid> AnchoredReports =
+    [
+        WoltersKluwer2025.DocumentId,
+        WoltersKluwer2024.DocumentId,
+        Elecnor.DocumentId,
+        VolvoCar.DocumentId,
+        Solaria.DocumentId,
+        Ascopiave.DocumentId,
+        Safran.DocumentId,
+        Schneider.DocumentId,
+    ];
+
     private static FinancialFact Balance(
         Report report,
         string tag,
         int year,
         decimal millions,
-        string accession = null
+        string accession = null,
+        string unit = "EUR"
     ) =>
         new()
         {
@@ -103,7 +169,7 @@ public class ReportedPartsTests
             EquityIssuerId = report.IssuerId,
             DocumentId = report.DocumentId,
             FinancialConceptId = ConceptIds[tag],
-            Unit = "EUR",
+            Unit = unit,
             PeriodType = FactPeriodType.Instant,
             PeriodStart = new DateOnly(year, 12, 31),
             PeriodEnd = new DateOnly(year, 12, 31),
@@ -115,6 +181,9 @@ public class ReportedPartsTests
             AccessionNumber = accession ?? report.Accession,
             DimensionsKey = "",
         };
+
+    private static ReportedParts.AnchoredLine Under(Report report, string name, string ifrsTag) =>
+        new(report.DocumentId, name, new HashSet<string> { ifrsTag }, new HashSet<string>());
 
     // Each Wolters Kluwer report states both years' balances alike.
     private static readonly (string Tag, decimal Millions)[] WoltersKluwer2025Amounts =
@@ -139,10 +208,26 @@ public class ReportedPartsTests
         return amounts.Select(a => Balance(report, a.Tag, year, a.Millions)).ToArray();
     }
 
+    private static FinancialFact[] ElecnorBalances() =>
+        [
+            Balance(Elecnor, Loans, 2025, 19.32m),
+            Balance(Elecnor, OtherBorrowings, 2025, 11.5m),
+            Balance(Elecnor, Leases, 2025, 17.072m),
+            Balance(Elecnor, CurrentLiabilities, 2025, 2_375.685m),
+        ];
+
+    private static FinancialFact[] VolvoCarBalances() =>
+        [
+            Balance(VolvoCar, Bonds, 2025, 1_500m, unit: "SEK"),
+            Balance(VolvoCar, Loans, 2025, 922m, unit: "SEK"),
+            Balance(VolvoCar, CurrentLiabilities, 2025, 151_254m, unit: "SEK"),
+        ];
+
     private static List<FinancialFact> Sums(
         IEnumerable<FinancialFact> facts,
-        params Guid[] anchoredDocuments
-    ) => Debt.Parts.Sums([.. facts], TagById, anchoredDocuments.ToHashSet(), Debt.ConceptId);
+        params ReportedParts.AnchoredLine[] lines
+    ) =>
+        Debt.Parts.Sums([.. facts], TagById, AnchoredReports, lines, Totals, Debt.ConceptId);
 
     [Fact]
     public void Sums_WoltersKluwerReportStoredTwice_ReadsOneSumWithoutLeases()
@@ -157,7 +242,7 @@ public class ReportedPartsTests
         sum.PeriodEnd.Should().Be(new DateOnly(2025, 12, 31));
         sum.AccessionNumber.Should().Be(WoltersKluwer2025.Accession);
         Debt.IsStandIn(sum).Should().BeTrue();
-        AnchoredStandIns.MarkerFor(sum).Should().Be("(sum)");
+        AnchoredStandIns.MarkerFor(sum).Should().Be(Debt.Marker);
         AnchoredStandIns.NoteFor(sum).Should().Be(Debt.Note);
     }
 
@@ -176,33 +261,136 @@ public class ReportedPartsTests
     }
 
     [Fact]
-    public void Sums_SafranBorrowingsOnItsOwnLine_GiveNone()
+    public void Sums_ReportWithoutAnchors_GivesNone()
     {
         var sums = Sums([
-            Balance(Safran, SafranBorrowings, 2025, 2_605m),
-            Balance(Safran, OtherFinancialLiabilities, 2025, 174m),
+            Balance(WoltersKluwer2023, Bonds, 2022, 700m),
+            Balance(WoltersKluwer2023, OtherBorrowings, 2022, 16m),
+            Balance(WoltersKluwer2023, Leases, 2022, 69m),
+            Balance(WoltersKluwer2023, CurrentLiabilities, 2022, 3_869m),
         ]);
 
         sums.Should().BeEmpty();
     }
 
+    [Fact]
+    public void Sums_ElecnorIssuedSecuritiesUnderCurrentLiabilities_GiveNone()
+    {
+        var sums = Sums(
+            ElecnorBalances(),
+            Under(
+                Elecnor,
+                "elecnor:PasivosFinancierosPorEmisionDeObligacionesYOtrosValoresNegociablesCorriente "
+                    + "Pasivos Financieros Por Emision De Obligaciones Y Otros Valores Negociables Corriente",
+                CurrentLiabilities
+            )
+        );
+
+        sums.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Sums_VolvoCarInterestBearingOtherLiabilities_GiveNone()
+    {
+        var sums = Sums(
+            VolvoCarBalances(),
+            Under(
+                VolvoCar,
+                "vol:OtherCurrentLiabilitiesInterestBearing Other current liabilities, interest-bearing",
+                "OtherCurrentLiabilities"
+            ),
+            Under(
+                VolvoCar,
+                "vol:OtherCurrentLiabilitiesNonInterestBearing Other current liabilities, non-interest-bearing",
+                "OtherCurrentLiabilities"
+            )
+        );
+
+        sums.Should().BeEmpty();
+    }
+
+    // Volvo Car's report without its interest-bearing line: a line named for no debt leaves the sum standing.
+    [Fact]
+    public void Sums_LineNamedForNoDebtUnderCurrentLiabilities_KeepsTheSum()
+    {
+        var sums = Sums(
+            VolvoCarBalances(),
+            Under(
+                VolvoCar,
+                "vol:OtherCurrentLiabilitiesNonInterestBearing Other current liabilities, non-interest-bearing",
+                "OtherCurrentLiabilities"
+            )
+        );
+
+        sums.Should().ContainSingle().Which.Value.Should().Be(2_422_000_000m);
+    }
+
+    // Safran states no type, so two are made up to show its own borrowings line keeps a sum out.
+    [Fact]
+    public void Sums_SafranBorrowingsOnItsOwnLine_GiveNone()
+    {
+        var sums = Sums(
+            [
+                Balance(Safran, OtherFinancialLiabilities, 2025, 174m),
+                Balance(Safran, BankLoans, 2025, 100m, Constructed),
+                Balance(Safran, OtherBorrowings, 2025, 50m, Constructed),
+            ],
+            Under(
+                Safran,
+                "safran:CurrentInterestBearingFinancialLiabilities ",
+                CurrentLiabilitiesOtherThanHeldForSale
+            )
+        );
+
+        sums.Should().BeEmpty();
+    }
+
+    // A made-up zero line of bonds beside Schneider's rows: its other current financial liabilities are not a type.
     [Fact]
     public void Sums_SchneiderOtherCurrentFinancialLiabilities_GiveNone()
     {
         var sums = Sums([
             Balance(Schneider, OtherFinancialLiabilities, 2025, 2_859m),
             Balance(Schneider, CurrentLiabilities, 2025, 18_506m),
+            Balance(Schneider, Bonds, 2025, 0m, Constructed),
         ]);
 
         sums.Should().BeEmpty();
     }
 
     [Fact]
-    public void Sums_ReportAnchoringACompanyBorrowingLine_GivesNone()
+    public void Sums_SolariaDebtInstrumentsBesideTheTypes_GiveNone()
     {
-        var balances = WoltersKluwerBalances(WoltersKluwer2025, 2025);
+        var sums = Sums([
+            Balance(Solaria, Bonds, 2025, 149.747m),
+            Balance(Solaria, Loans, 2025, 84.643m),
+            Balance(Solaria, DebtInstruments, 2025, 252.141m),
+            Balance(Solaria, CurrentLiabilities, 2025, 394.423m),
+        ]);
 
-        var sums = Sums(balances, WoltersKluwer2025.DocumentId);
+        sums.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Sums_AscopiaveSumAboveCurrentFinancialLiabilities_GivesNone()
+    {
+        var sums = Sums([
+            Balance(Ascopiave, Bonds, 2023, 7.708m),
+            Balance(Ascopiave, Loans, 2023, 140.642m),
+            Balance(Ascopiave, CurrentFinancialLiabilities, 2023, 1.562m),
+            Balance(Ascopiave, CurrentLiabilities, 2023, 246.094m),
+        ]);
+
+        sums.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Sums_ReportAnchoringACompanyLineToAType_GivesNone()
+    {
+        var sums = Sums(
+            WoltersKluwerBalances(WoltersKluwer2025, 2025),
+            Under(WoltersKluwer2025, "wolt:ConstructedCommercialPaper ", OtherBorrowings)
+        );
 
         sums.Should().BeEmpty();
     }
@@ -247,6 +435,36 @@ public class ReportedPartsTests
         ]);
 
         sums.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(
+        "elecnor:PasivosFinancierosPorEmisionDeObligacionesYOtrosValoresNegociablesCorriente Pasivos Financieros"
+    )]
+    [InlineData("col:CurrentLoansReceivedAndCurrentPortionOfNonCurrentLoansReceivedAndOther Current loans received")]
+    [InlineData("ohla:TotalBonosACortoPlazo Total Bonos A Corto Plazo")]
+    [InlineData("ohla:TotalDeudasConEntidadesDeCreditoACortoPlazo Total deudas con entidades de credito a corto plazo")]
+    [InlineData("vol:OtherCurrentLiabilitiesInterestBearing Other current liabilities, interest-bearing")]
+    [InlineData("safran:CurrentInterestBearingFinancialLiabilities ")]
+    [InlineData("hav:CurrentConstructionLoans ")]
+    [InlineData("re:CurrentDollarNotes ")]
+    public void IsDebtName_LineNamedForBorrowedMoney_IsTrue(string name)
+    {
+        ReportedParts.IsDebtName(name).Should().BeTrue();
+    }
+
+    [Theory]
+    [InlineData("vol:OtherCurrentLiabilitiesNonInterestBearing Other current liabilities, non-interest-bearing")]
+    [InlineData("nib:CurrentLiabilitiesRelatedToAcquisitions Current liabilities related to acquisitions")]
+    [InlineData(
+        "ayvens:Currentotherprovisionsandinsurancecontractsissuedthatareliabilities Current Other Provisions And Insurance"
+    )]
+    [InlineData("asmodee:CurrentDeferredAndContingentConsiderations CurrentDeferredAndContingentConsiderations")]
+    [InlineData("panoro:OilRevenueAdvances Oil revenue advances")]
+    [InlineData("ucb:OtherCurrentFinancialLiabilitiesAndCurrentDerivativeFinancialLiabilities Other current financial")]
+    public void IsDebtName_LineNamedForNoDebt_IsFalse(string name)
+    {
+        ReportedParts.IsDebtName(name).Should().BeFalse();
     }
 
     [Fact]

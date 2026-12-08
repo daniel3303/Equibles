@@ -17,8 +17,8 @@ namespace Equibles.IntegrationTests.Mcp;
 /// millions of euros: Legrand's FY2025 report states its depreciation and amortization only in four lines of its own
 /// under the IFRS add-back that includes impairment (146.6, 145.3, 23.7 and 93.5), Safran's in one line that also holds
 /// provisions (1,818), and Wolters Kluwer's 31 December 2025 balance sheet states short-term debt only as current bonds
-/// (500) and other current borrowings (221), beside current lease liabilities (57), in a report stored twice. The alias
-/// answered nothing for each.
+/// (500) and other current borrowings (221), beside current lease liabilities (57), in a report stored twice, of which
+/// only the copy filed last stores anchors, none of them a borrowing. The alias answered nothing for each.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class FinancialFactsToolsReportedPartsTests : ParadeDbMcpTestBase
@@ -201,11 +201,17 @@ public class FinancialFactsToolsReportedPartsTests : ParadeDbMcpTestBase
         );
         var leases = Concept("CurrentLeaseLiabilities");
         var currentLiabilities = Concept("CurrentLiabilities");
+        var deferredIncome = Concept("CurrentDeferredIncomeIncludingCurrentContractLiabilities");
         var issuer = Issuer("WKL", "Wolters Kluwer", "724500TEM53I0U077B74");
+        var anchored = Report(
+            issuer,
+            "724500TEM53I0U077B74-20251231-NL",
+            new DateOnly(2026, 3, 18)
+        );
         foreach (
             var report in new[]
             {
-                Report(issuer, "724500TEM53I0U077B74-20251231-NL", new DateOnly(2026, 3, 18)),
+                anchored,
                 Report(issuer, "3c945d776ac6491287379edb8f3c7c6d", new DateOnly(2026, 3, 11)),
             }
         )
@@ -215,6 +221,12 @@ public class FinancialFactsToolsReportedPartsTests : ParadeDbMcpTestBase
             Add(report, leases, 57m, balance: true);
             Add(report, currentLiabilities, 4_058m, balance: true);
         }
+        var ownDeferredIncome = Concept(
+            "wolt:wklDeferredIncomeClassifiedAsCurrent",
+            FactTaxonomy.Custom
+        );
+        Add(anchored, ownDeferredIncome, 1_911m, balance: true);
+        Anchor(anchored, ownDeferredIncome, deferredIncome);
         await DbContext.SaveChangesAsync();
     }
 

@@ -108,8 +108,9 @@ public static class AnchoredStandInFacts
         );
     }
 
-    // The sums of the standard lines each report states the balance in by type (ReportedParts.Sums). A report that
-    // anchors a company line to a part or to the alias's IFRS lines states a part the sum would miss.
+    // The sums of the standard lines each report states the balance in by type (ReportedParts.Sums), with what the
+    // rule refuses a report on: which reports store anchors at all, and the company lines each anchors to a type, to
+    // the alias's IFRS lines or under a wider liability.
     private static async Task<List<FinancialFact>> LoadPartSums(
         AnchoredStandIn standIn,
         FinancialFactRepository financialFactRepository,
@@ -122,39 +123,34 @@ public static class AnchoredStandInFacts
         if (issuerIds.Count == 0)
             return [];
         FinancialConceptAliases.TryResolve(standIn.Alias, out var family);
-        var partTags = standIn.Parts.IfrsTags.ToList();
-        var anchorTags = partTags
-            .Concat(family.Where(r => r.Taxonomy == FactTaxonomy.IfrsFull).Select(r => r.Tag))
+        var parts = standIn.Parts;
+        var totalTags = family
+            .Where(r => r.Taxonomy == FactTaxonomy.IfrsFull)
+            .Select(r => r.Tag)
+            .ToList();
+        var readTags = parts
+            .IfrsTags.Concat(parts.CeilingIfrsTags)
+            .Concat(parts.RefusingIfrsTags)
+            .Distinct()
+            .ToList();
+        var anchorTags = parts
+            .IfrsTags.Concat(totalTags)
+            .Concat(ReportedParts.WiderLiabilityTags)
             .Distinct()
             .ToList();
         var ifrsConcepts = await financialConceptRepository
             .GetAll()
             .Where(c =>
                 c.Taxonomy == FactTaxonomy.IfrsFull
-                && (anchorTags.Contains(c.Tag) || c.Tag == standIn.Parts.CeilingIfrsTag)
+                && (readTags.Contains(c.Tag) || anchorTags.Contains(c.Tag))
             )
             .Select(c => new { c.Id, c.Tag })
             .ToListAsync(cancellationToken);
         var tagById = ifrsConcepts
-            .Where(c => partTags.Contains(c.Tag) || c.Tag == standIn.Parts.CeilingIfrsTag)
+            .Where(c => readTags.Contains(c.Tag))
             .ToDictionary(c => c.Id, c => c.Tag);
-        if (!tagById.Values.Any(partTags.Contains))
+        if (!tagById.Values.Any(parts.IfrsTags.Contains))
             return [];
-        var anchorIds = ifrsConcepts
-            .Where(c => anchorTags.Contains(c.Tag))
-            .Select(c => c.Id)
-            .ToList();
-        var anchoredDocuments = (
-            await financialConceptAnchorRepository
-                .GetAll()
-                .Where(a =>
-                    issuerIds.Contains(a.Document.EquityIssuerId)
-                    && anchorIds.Contains(a.IfrsConceptId)
-                )
-                .Select(a => a.DocumentId)
-                .Distinct()
-                .ToListAsync(cancellationToken)
-        ).ToHashSet();
         var readIds = tagById.Keys.ToList();
         var facts = await financialFactRepository
             .GetConsolidatedByIssuerIds(issuerIds)
@@ -162,7 +158,43 @@ public static class AnchoredStandInFacts
             // Read only: a stand-in is a copy, and a reader of many issuers in one scope would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);
-        return standIn.Parts.Sums(facts, tagById, anchoredDocuments, standIn.ConceptId);
+        var documentIds = facts.Select(f => f.DocumentId.Value).Distinct().ToList();
+        // Any anchor counts as the report storing them: Wolters Kluwer's 2025 report anchors only its deferred income.
+        var anchoredDocuments = (
+            await financialConceptAnchorRepository
+                .GetAll()
+                .Where(a => documentIds.Contains(a.DocumentId))
+                .Select(a => a.DocumentId)
+                .Distinct()
+                .ToListAsync(cancellationToken)
+        ).ToHashSet();
+        var anchorTagById = ifrsConcepts
+            .Where(c => anchorTags.Contains(c.Tag))
+            .ToDictionary(c => c.Id, c => c.Tag);
+        var anchorIds = anchorTagById.Keys.ToList();
+        var anchors = await financialConceptAnchorRepository
+            .GetAll()
+            .Where(a => documentIds.Contains(a.DocumentId) && anchorIds.Contains(a.IfrsConceptId))
+            .Select(a => new
+            {
+                a.DocumentId,
+                a.FinancialConceptId,
+                a.IfrsConceptId,
+                a.IfrsIsWider,
+                a.FinancialConcept.Tag,
+                a.FinancialConcept.Label,
+            })
+            .ToListAsync(cancellationToken);
+        var lines = anchors
+            .GroupBy(a => (a.DocumentId, a.FinancialConceptId))
+            .Select(g => new ReportedParts.AnchoredLine(
+                g.Key.DocumentId,
+                $"{g.First().Tag} {g.First().Label}",
+                g.Where(a => a.IfrsIsWider).Select(a => anchorTagById[a.IfrsConceptId]).ToHashSet(),
+                g.Where(a => !a.IfrsIsWider).Select(a => anchorTagById[a.IfrsConceptId]).ToHashSet()
+            ))
+            .ToList();
+        return parts.Sums(facts, tagById, anchoredDocuments, lines, totalTags, standIn.ConceptId);
     }
 
     // The consolidated facts of the company lines each report anchors under the definition's wider IFRS tag and over
