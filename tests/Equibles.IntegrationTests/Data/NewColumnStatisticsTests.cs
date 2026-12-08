@@ -9,6 +9,15 @@ namespace Equibles.IntegrationTests.Data;
 [Collection(ParadeDbCollection.Name)]
 public class NewColumnStatisticsTests
 {
+    // Autovacuum is off on every table a test measures: its own analyze, landing between the
+    // setup and the call, would measure the column first.
+    private const string AnalyzedTableWithANewColumn = """
+        CREATE TABLE "Trade" ("Id" int PRIMARY KEY) WITH (autovacuum_enabled = false);
+        INSERT INTO "Trade" SELECT generate_series(1, 2000);
+        ANALYZE "Trade";
+        ALTER TABLE "Trade" ADD COLUMN "RepeatOf" text;
+        """;
+
     private readonly ParadeDbFixture _fixture;
 
     public NewColumnStatisticsTests(ParadeDbFixture fixture)
@@ -20,18 +29,11 @@ public class NewColumnStatisticsTests
     public async Task ColumnAddedToAnAnalyzedTable_IsMeasuredOnce()
     {
         await InScratchDatabase(
-            async (setup, context) =>
+            async (setup, database) =>
             {
-                await Execute(
-                    setup,
-                    """
-                    CREATE TABLE "Trade" ("Id" int PRIMARY KEY);
-                    INSERT INTO "Trade" SELECT generate_series(1, 2000);
-                    ANALYZE "Trade";
-                    ALTER TABLE "Trade" ADD COLUMN "RepeatOf" text;
-                    """
-                );
-                (await MeasuredColumns(setup, "Trade")).Should().NotContain("RepeatOf");
+                await Execute(setup, AnalyzedTableWithANewColumn);
+                (await MeasuredColumns(setup, "Trade")).Should().Equal("Id");
+                await using var context = ContextFor(database);
 
                 var analyzed = await context.MeasureNewColumns(NullLogger.Instance);
 
@@ -42,30 +44,124 @@ public class NewColumnStatisticsTests
         );
     }
 
-    // Each of these would otherwise be analyzed again on every start: none ever gains the
-    // statistics row the check looks for. The scratch database also carries the image's
-    // extension tables, which hold rows no analyze has measured and belong to their extension.
+    // A migration that creates a table and fills it in one go leaves it with rows and no
+    // statistics at all.
     [Fact]
-    public async Task TablesAnAnalyzeCannotMeasure_AreLeftAlone()
+    public async Task TableFilledButNeverAnalyzed_IsMeasuredOnce()
     {
         await InScratchDatabase(
-            async (setup, context) =>
+            async (setup, database) =>
             {
                 await Execute(
                     setup,
                     """
-                    CREATE TABLE "NeverAnalyzed" ("Id" int) WITH (autovacuum_enabled = false);
-                    INSERT INTO "NeverAnalyzed" SELECT generate_series(1, 2000);
+                    CREATE TABLE "Cursor" ("Id" int PRIMARY KEY, "Name" text)
+                        WITH (autovacuum_enabled = false);
+                    INSERT INTO "Cursor" SELECT n, 'x' FROM generate_series(1, 2000) AS n;
+                    """
+                );
+                await using var context = ContextFor(database);
+
+                (await context.MeasureNewColumns(NullLogger.Instance))
+                    .Should()
+                    .Equal("public.\"Cursor\"");
+
+                (await MeasuredColumns(setup, "Cursor")).Should().BeEquivalentTo("Id", "Name");
+                (await context.MeasureNewColumns(NullLogger.Instance)).Should().BeEmpty();
+            }
+        );
+    }
+
+    // Each of these would otherwise be analyzed again on every start: none ever gains the
+    // statistics row the check looks for.
+    [Fact]
+    public async Task TablesAnAnalyzeCannotMeasure_AreLeftAlone()
+    {
+        await InScratchDatabase(
+            async (setup, database) =>
+            {
+                await Execute(
+                    setup,
+                    """
                     CREATE TABLE "Empty" ("Id" int);
                     ANALYZE "Empty";
-                    CREATE TABLE "SwitchedOff" ("Id" int, "Blob" text);
+                    CREATE TABLE "SwitchedOff" ("Id" int, "Blob" text)
+                        WITH (autovacuum_enabled = false);
                     ALTER TABLE "SwitchedOff" ALTER COLUMN "Blob" SET STATISTICS 0;
                     INSERT INTO "SwitchedOff" SELECT n, 'x' FROM generate_series(1, 2000) AS n;
                     ANALYZE "SwitchedOff";
+                    CREATE TABLE "Computed" ("Id" int, "Twice" int GENERATED ALWAYS AS ("Id" * 2) VIRTUAL)
+                        WITH (autovacuum_enabled = false);
+                    INSERT INTO "Computed" ("Id") SELECT generate_series(1, 2000);
+                    ANALYZE "Computed";
                     """
                 );
+                // The image's own extension tables are the proof for the extension rule: they hold
+                // rows no analyze has measured. An image without them must fail here, not pass.
+                (await ExtensionTablesNeverAnalyzed(setup))
+                    .Should()
+                    .BePositive();
+                await using var context = ContextFor(database);
 
                 (await context.MeasureNewColumns(NullLogger.Instance)).Should().BeEmpty();
+            }
+        );
+    }
+
+    // A role sees no statistics of a table it may not read, and may not analyze it either.
+    [Fact]
+    public async Task TableOfAnotherRole_IsLeftAlone()
+    {
+        var role = $"app_{Guid.NewGuid():N}";
+        await InScratchDatabase(
+            async (setup, database) =>
+            {
+                await Execute(
+                    setup,
+                    $"""
+                    CREATE ROLE {role} LOGIN PASSWORD 'scratch';
+                    {AnalyzedTableWithANewColumn}
+                    ALTER TABLE "Trade" OWNER TO {role};
+                    CREATE TABLE "Foreign" ("Id" int) WITH (autovacuum_enabled = false);
+                    INSERT INTO "Foreign" SELECT generate_series(1, 2000);
+                    ANALYZE "Foreign";
+                    """
+                );
+                await using var context = ContextFor(database, role, "scratch");
+
+                (await context.MeasureNewColumns(NullLogger.Instance))
+                    .Should()
+                    .Equal("public.\"Trade\"");
+                (await context.MeasureNewColumns(NullLogger.Instance)).Should().BeEmpty();
+            },
+            cleanUp: $"DROP ROLE IF EXISTS {role}"
+        );
+    }
+
+    [Fact]
+    public async Task TableHeldByAnotherSession_IsLeftForTheNextStart()
+    {
+        await InScratchDatabase(
+            async (setup, database) =>
+            {
+                await Execute(setup, AnalyzedTableWithANewColumn);
+                await using var context = ContextFor(database);
+                var shortWait = TimeSpan.FromMilliseconds(200);
+
+                // What a vacuum or an index build on the table holds.
+                await using (var held = await setup.BeginTransactionAsync())
+                {
+                    await Execute(setup, "LOCK TABLE \"Trade\" IN SHARE UPDATE EXCLUSIVE MODE");
+
+                    (await context.MeasureNewColumns(NullLogger.Instance, shortWait))
+                        .Should()
+                        .BeEmpty();
+                    await held.RollbackAsync();
+                }
+
+                (await context.MeasureNewColumns(NullLogger.Instance, shortWait))
+                    .Should()
+                    .Equal("public.\"Trade\"");
             }
         );
     }
@@ -78,7 +174,33 @@ public class NewColumnStatisticsTests
         (await context.MeasureNewColumns(NullLogger.Instance)).Should().BeEmpty();
     }
 
-    private async Task InScratchDatabase(Func<NpgsqlConnection, DbContext, Task> body)
+    [Fact]
+    public async Task CancelledStart_DoesNotThrow()
+    {
+        await InScratchDatabase(
+            async (setup, database) =>
+            {
+                await Execute(setup, AnalyzedTableWithANewColumn);
+                await using var context = ContextFor(database);
+                using var cancelled = new CancellationTokenSource();
+                await cancelled.CancelAsync();
+
+                (
+                    await context.MeasureNewColumns(
+                        NullLogger.Instance,
+                        cancellationToken: cancelled.Token
+                    )
+                )
+                    .Should()
+                    .BeEmpty();
+            }
+        );
+    }
+
+    private async Task InScratchDatabase(
+        Func<NpgsqlConnection, string, Task> body,
+        string cleanUp = null
+    )
     {
         // The check reads every table of its database, so a scratch one keeps other tests' tables
         // out of the answer.
@@ -90,24 +212,41 @@ public class NewColumnStatisticsTests
         {
             await using var setup = new NpgsqlConnection(ScratchConnectionString(database));
             await setup.OpenAsync();
-            await using var context = ContextFor(database);
-            await body(setup, context);
+            await body(setup, database);
         }
         finally
         {
             await Execute(admin, $"DROP DATABASE IF EXISTS {database} WITH (FORCE)");
+            if (cleanUp != null)
+                await Execute(admin, cleanUp);
         }
     }
 
-    private DbContext ContextFor(string database) =>
-        new(new DbContextOptionsBuilder().UseNpgsql(ScratchConnectionString(database)).Options);
+    private DbContext ContextFor(string database, string username = null, string password = null) =>
+        new(
+            new DbContextOptionsBuilder()
+                .UseNpgsql(ScratchConnectionString(database, username, password))
+                .Options
+        );
 
-    private string ScratchConnectionString(string database) =>
-        new NpgsqlConnectionStringBuilder(_fixture.ConnectionString)
+    private string ScratchConnectionString(
+        string database,
+        string username = null,
+        string password = null
+    )
+    {
+        var builder = new NpgsqlConnectionStringBuilder(_fixture.ConnectionString)
         {
             Database = database,
             Pooling = false,
-        }.ToString();
+        };
+        if (username != null)
+        {
+            builder.Username = username;
+            builder.Password = password;
+        }
+        return builder.ToString();
+    }
 
     private static async Task<List<string>> MeasuredColumns(
         NpgsqlConnection connection,
@@ -124,6 +263,28 @@ public class NewColumnStatisticsTests
         while (await reader.ReadAsync())
             columns.Add(reader.GetString(0));
         return columns;
+    }
+
+    private static async Task<long> ExtensionTablesNeverAnalyzed(NpgsqlConnection connection)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            SELECT count(*)
+            FROM pg_class AS c
+            JOIN pg_depend AS d
+              ON d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e'
+            WHERE c.relkind = 'r'
+              AND c.reltuples <> 0
+              AND NOT EXISTS (
+                  SELECT 1
+                  FROM pg_stats AS s
+                  WHERE s.schemaname = c.relnamespace::regnamespace::text
+                    AND s.tablename = c.relname
+              )
+            """,
+            connection
+        );
+        return (long)await command.ExecuteScalarAsync();
     }
 
     private static async Task Execute(NpgsqlConnection connection, string sql)

@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Globalization;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -17,21 +18,32 @@ namespace Equibles.Data;
 /// </remarks>
 public static class NewColumnStatistics
 {
-    // A table that holds rows, with a column no analyze has measured. A table never analyzed
-    // (reltuples below zero) or analyzed empty is left to autovacuum, a column whose statistics
-    // are switched off is never measured, and a virtual generated column stores none: each would
-    // otherwise be analyzed again on every start. A table an extension installed (a geocoder's
-    // lookup tables, say) is the extension's to keep. pg_stats, unlike pg_statistic, is readable
-    // by the role that owns the tables.
-    private const string TablesWithUnmeasuredColumns = """
-        SELECT DISTINCT format('%I.%I', n.nspname, c.relname)
+    /// <summary>
+    /// How long one analyze waits for its table when another session holds it (a vacuum, an index
+    /// being built). The command timeout after migrations is sized for index rebuilds, far longer
+    /// than a start may wait.
+    /// </summary>
+    public static readonly TimeSpan DefaultLockWait = TimeSpan.FromSeconds(10);
+
+    // Each table with its columns no analyze has measured. Left out, because no analyze would give
+    // them the statistics row this looks for and they would be analyzed again on every start: a
+    // table analyzed empty, a table of another role (pg_stats hides its statistics and the analyze
+    // is refused) or under forced row security, a column whose statistics are switched off, a
+    // virtual generated column, and a column whose type brings its own analyzer from an extension
+    // (a geometry column of empty values). A table an extension installed is the extension's to
+    // keep. pg_stats, unlike pg_statistic, is readable by the role that owns the tables.
+    private const string UnmeasuredColumnsByTable = """
+        SELECT format('%I.%I', n.nspname, c.relname),
+               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum)
         FROM pg_attribute AS a
         JOIN pg_class AS c ON c.oid = a.attrelid
         JOIN pg_namespace AS n ON n.oid = c.relnamespace
         WHERE c.relkind = 'r'
           AND n.nspname <> 'information_schema'
           AND n.nspname NOT LIKE 'pg\_%'
-          AND c.reltuples > 0
+          AND c.reltuples <> 0
+          AND NOT c.relforcerowsecurity
+          AND pg_has_role(c.relowner, 'USAGE')
           AND NOT EXISTS (
               SELECT 1
               FROM pg_depend AS d
@@ -45,61 +57,89 @@ public static class NewColumnStatistics
           AND a.attstattarget IS DISTINCT FROM 0
           AND NOT EXISTS (
               SELECT 1
+              FROM pg_type AS t
+              JOIN pg_depend AS d
+                ON d.classid = 'pg_proc'::regclass
+               AND d.objid = t.typanalyze::oid
+               AND d.deptype = 'e'
+              WHERE t.oid = a.atttypid
+          )
+          AND NOT EXISTS (
+              SELECT 1
               FROM pg_stats AS s
               WHERE s.schemaname = n.nspname
                 AND s.tablename = c.relname
                 AND s.attname = a.attname
           )
+        GROUP BY n.nspname, c.relname
         ORDER BY 1
         """;
 
     /// <summary>
-    /// Analyzes every table that has a column without statistics and returns the tables it
+    /// Analyzes the unmeasured columns of every table that has one and returns the tables it
     /// analyzed. Never throws: statistics that stay missing slow reads, they do not break them, so
-    /// a failure is logged and the host starts.
+    /// a failure (a table held by another session included) is logged and the host starts; the
+    /// table is found again at the next start.
     /// </summary>
     public static async Task<IReadOnlyList<string>> MeasureNewColumns(
         this DbContext dbContext,
         ILogger logger,
+        TimeSpan? lockWait = null,
         CancellationToken cancellationToken = default
     )
     {
         var analyzed = new List<string>();
         var connection = dbContext.Database.GetDbConnection();
         var timeoutSeconds = dbContext.Database.GetCommandTimeout();
+        var lockWaitMilliseconds = (long)(lockWait ?? DefaultLockWait).TotalMilliseconds;
         var opened = connection.State != ConnectionState.Open;
         try
         {
             if (opened)
                 await connection.OpenAsync(cancellationToken);
 
-            foreach (var table in await FindTables(connection, timeoutSeconds, cancellationToken))
+            foreach (
+                var (table, columns) in await Find(connection, timeoutSeconds, cancellationToken)
+            )
             {
                 try
                 {
+                    // Names come from format('%I'), quoted by the server. The lock wait is local
+                    // to this transaction, so the session's own setting returns with its end.
+                    await using var transaction = await connection.BeginTransactionAsync(
+                        cancellationToken
+                    );
                     await using var analyze = connection.CreateCommand();
-                    // The name comes from format('%I.%I'), quoted by the server.
-                    analyze.CommandText = $"ANALYZE {table}";
+                    analyze.Transaction = transaction;
+                    analyze.CommandText = string.Create(
+                        CultureInfo.InvariantCulture,
+                        $"SET LOCAL lock_timeout = {lockWaitMilliseconds}; ANALYZE {table} ({columns})"
+                    );
                     if (timeoutSeconds.HasValue)
                         analyze.CommandTimeout = timeoutSeconds.Value;
                     await analyze.ExecuteNonQueryAsync(cancellationToken);
+                    await transaction.CommitAsync(cancellationToken);
                     analyzed.Add(table);
                 }
-                catch (DbException ex)
+                catch (Exception ex) when (ex is DbException or InvalidOperationException)
                 {
                     logger.LogWarning(
                         ex,
-                        "Could not analyze {Table}, which has a column without planner statistics; reads that filter on it may be slow until the table is next analyzed.",
-                        table
+                        "Could not analyze {Table}, whose column(s) {Columns} have no planner statistics; reads that filter on them may be slow until the table is next analyzed.",
+                        table,
+                        columns
                     );
+                    if (connection.State != ConnectionState.Open)
+                        break;
                 }
             }
         }
-        catch (Exception ex) when (ex is DbException or InvalidOperationException)
+        catch (Exception ex)
+            when (ex is DbException or InvalidOperationException or OperationCanceledException)
         {
             logger.LogWarning(
                 ex,
-                "Could not look for columns without planner statistics after the migrations."
+                "Stopped giving new columns planner statistics after the migrations; a table left without them is found again at the next start."
             );
         }
         finally
@@ -117,21 +157,21 @@ public static class NewColumnStatistics
         return analyzed;
     }
 
-    private static async Task<List<string>> FindTables(
+    private static async Task<List<(string Table, string Columns)>> Find(
         DbConnection connection,
         int? timeoutSeconds,
         CancellationToken cancellationToken
     )
     {
         await using var find = connection.CreateCommand();
-        find.CommandText = TablesWithUnmeasuredColumns;
+        find.CommandText = UnmeasuredColumnsByTable;
         if (timeoutSeconds.HasValue)
             find.CommandTimeout = timeoutSeconds.Value;
 
-        var tables = new List<string>();
+        var tables = new List<(string, string)>();
         await using var reader = await find.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            tables.Add(reader.GetString(0));
+            tables.Add((reader.GetString(0), reader.GetString(1)));
         return tables;
     }
 }
