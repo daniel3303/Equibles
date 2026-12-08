@@ -475,6 +475,75 @@ public class ReportedDepreciationPartsTests
             .BeEquivalentTo([(2025, 70_280_000m), (2024, 112_639_000m), (2023, 92_104_000m)]);
     }
 
+    private static readonly Report Oxford2024 = new(
+        Guid.NewGuid(),
+        new Guid("883b0418-590b-45f1-9cd9-aed7486706f6"),
+        "213800J364EZD6UCE231-20240331-GB",
+        "2024-07-04"
+    );
+
+    private static readonly CompanyLine[] OxfordLines =
+    [
+        new(
+            Oxford2024,
+            new Guid("9ebe4c6f-b669-4b5b-b1c2-a63eb15633c6"),
+            "oxfordinstrumentplc:AdjustmentsForDepreciationOfPropertyPlantAndEquipment Adjustments for depreciation of property, plant and equipment",
+            [Depreciation]
+        ),
+        new(
+            Oxford2024,
+            new Guid("046ef741-81eb-4790-8b8a-5ca5598392ae"),
+            "oxfordinstrumentplc:AdjustmentsForAmortisationOfRightOfUseAssets Adjustments for amoritisation of right-of-use assets",
+            ["AdjustmentsForAmortisationExpense"]
+        ),
+        new(
+            Oxford2024,
+            new Guid("b760a9f2-9314-4d4a-8191-f8a7c9c3ef6c"),
+            "oxfordinstrumentplc:AdjustmentsForAmortisationOfIntangibles Adjustments for amortisation of intangibles",
+            ["AdjustmentsForAmortisationExpense"]
+        ),
+        new(
+            Oxford2024,
+            new Guid("191e27d0-f958-4737-888a-8208ad6e8225"),
+            "oxfordinstrumentplc:AdjustmentsForImpairmentOfCapitalisedDevelopmentCosts Adjustments for impairment of capitalised development costs",
+            [Impairment]
+        ),
+    ];
+
+    // A fiscal year to March, in millions of pounds.
+    private static FinancialFact OxfordYear(CompanyLine line, int endYear, decimal millions)
+    {
+        var fact = line.Year(endYear, millions);
+        fact.PeriodStart = new DateOnly(endYear - 1, 4, 1);
+        fact.PeriodEnd = new DateOnly(endYear, 3, 31);
+        fact.Unit = "GBP";
+        return fact;
+    }
+
+    // Oxford Instruments' FY2024 report dates its comparatives April 2021 to March 2022, but they hold the year to
+    // March 2023: 4.8M of plant depreciation, as its FY2023 report states for that year.
+    [Fact]
+    public void Sums_OxfordComparativesDatedTwoYearsBack_SumOnlyTheReportsOwnYear()
+    {
+        var sums = Sums(
+            OxfordLines.Select(line => line.Anchors),
+            [
+                OxfordYear(OxfordLines[0], 2024, 5.3m),
+                OxfordYear(OxfordLines[1], 2024, 5m),
+                OxfordYear(OxfordLines[2], 2024, 9.8m),
+                OxfordYear(OxfordLines[3], 2024, 0m),
+                OxfordYear(OxfordLines[0], 2022, 4.8m),
+                OxfordYear(OxfordLines[1], 2022, 4.6m),
+                OxfordYear(OxfordLines[2], 2022, 10.7m),
+                OxfordYear(OxfordLines[3], 2022, 0.8m),
+            ]
+        );
+
+        sums.Select(sum => (sum.PeriodEnd, sum.Value))
+            .Should()
+            .Equal((new DateOnly(2024, 3, 31), 20_100_000m));
+    }
+
     [Fact]
     public void Sums_SafranLineBundlingProvisions_GivesNone()
     {

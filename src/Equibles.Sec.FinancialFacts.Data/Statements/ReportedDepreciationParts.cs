@@ -114,8 +114,9 @@ public static class ReportedDepreciationParts
 
     /// <summary>
     /// One sum per exact period and unit, from the newest report that states the period in any fact given: a report
-    /// that restates the period decides it, so when it gives no sum the period has none. A report's lines anchored
-    /// under the add-backs are the parts, and the sum stands only when:
+    /// that restates the period decides it, so when it gives no sum the period has none. A period a report dates below a
+    /// later one of its length, with none of that length a year after it, is misdated and states nothing. A report's
+    /// lines anchored under the add-backs are the parts, and the sum stands only when:
     /// <list type="bullet">
     /// <item>no line of the report is anchored over an add-back without being a part (Safran FY2025 bundles
     /// provisions with depreciation in one line), and no part is anchored over a concept another part sits under;</item>
@@ -142,14 +143,17 @@ public static class ReportedDepreciationParts
     )
     {
         var linesByDocument = lines.ToLookup(line => line.DocumentId);
-        var stating = statingFacts.Where(IsConsolidatedDuration).Select(Key).ToHashSet();
-        var impairments = impairmentFacts.Where(IsConsolidatedDuration).ToLookup(Key, f => f.Value);
-        var lineFactsByReport = lineFacts.Where(IsConsolidatedDuration).ToLookup(Key);
+        var misdated = MisdatedPeriods([.. lineFacts, .. statingFacts, .. impairmentFacts]);
+        bool Dated(FinancialFact fact) =>
+            IsConsolidatedDuration(fact) && !misdated.Contains(Key(fact));
+        var stating = statingFacts.Where(Dated).Select(Key).ToHashSet();
+        var impairments = impairmentFacts.Where(Dated).ToLookup(Key, f => f.Value);
+        var lineFactsByReport = lineFacts.Where(Dated).ToLookup(Key);
         var periodsByReport = lineFactsByReport.Select(g => g.Key).ToLookup(key => key.DocumentId);
         var deciding = lineFacts
             .Concat(statingFacts)
             .Concat(impairmentFacts)
-            .Where(f => f.DocumentId != null && IsConsolidatedDuration(f))
+            .Where(f => f.DocumentId != null && Dated(f))
             .GroupBy(f => (f.EquityIssuerId, f.PeriodStart, f.PeriodEnd, f.Unit))
             .ToDictionary(
                 period => period.Key,
@@ -302,6 +306,35 @@ public static class ReportedDepreciationParts
         }
         return false;
     }
+
+    // A report's period below a later one of its length, with none of its length a year after it, is misdated, so its
+    // figures neither decide nor sum it: Oxford Instruments' FY2024 report dates comparatives 2021-22 that hold 2022-23.
+    private static HashSet<ReportPeriod> MisdatedPeriods(IEnumerable<FinancialFact> facts)
+    {
+        var periods = facts.Where(IsConsolidatedDuration).Select(Key).ToHashSet();
+        var byReport = periods.ToLookup(period => period.DocumentId);
+        return periods
+            .Where(period =>
+            {
+                var later = byReport[period.DocumentId]
+                    .Where(other => other.End > period.End && SameLength(other, period))
+                    .ToList();
+                return later.Count > 0 && !later.Any(other => YearApart(period, other));
+            })
+            .ToHashSet();
+    }
+
+    // Quarters, halves and 52- or 53-week years of one length differ by a few days.
+    private static bool SameLength(ReportPeriod one, ReportPeriod other) =>
+        Math.Abs(Length(one) - Length(other)) <= 10;
+
+    private static bool YearApart(ReportPeriod earlier, ReportPeriod later)
+    {
+        var days = later.End.DayNumber - earlier.End.DayNumber;
+        return days >= FiscalPeriodSpanDays.MinAnnual && days <= FiscalPeriodSpanDays.MaxAnnual;
+    }
+
+    private static int Length(ReportPeriod period) => period.End.DayNumber - period.Start.DayNumber;
 
     private static ReportPeriod Key(FinancialFact fact) =>
         new(fact.DocumentId ?? Guid.Empty, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
