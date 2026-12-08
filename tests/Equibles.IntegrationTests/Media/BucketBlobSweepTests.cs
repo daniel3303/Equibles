@@ -55,15 +55,21 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
 
         // Save after every settled batch, so an interruption's saved position is exact.
         protected override TimeSpan CheckpointInterval => TimeSpan.Zero;
+
+        public int ChunkSize { get; init; } = 2000;
+
+        protected override int BucketChunkSize => ChunkSize;
     }
 
     /// <summary>Answers each single-hash check from a script and each batch check as unreferenced.</summary>
     private sealed class ScriptedReferenceChecker(
         Func<int, bool> isReferencedOnCall,
-        CancellationTokenSource cancelOnBatch = null
+        CancellationTokenSource cancelOnBatch = null,
+        int cancelOnBatchNumber = 1
     ) : IBlobReferenceChecker
     {
         private int _calls;
+        private int _batches;
 
         public Task<bool> IsReferenced(string contentHash, CancellationToken cancellationToken) =>
             Task.FromResult(isReferencedOnCall(++_calls));
@@ -73,7 +79,11 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
             CancellationToken cancellationToken
         )
         {
-            cancelOnBatch?.Cancel();
+            if (++_batches >= cancelOnBatchNumber)
+            {
+                cancelOnBatch?.Cancel();
+            }
+
             cancellationToken.ThrowIfCancellationRequested();
             return Task.FromResult<IReadOnlySet<string>>(new HashSet<string>());
         }
@@ -96,10 +106,23 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
         return services.BuildServiceProvider();
     }
 
+    /// <summary>A database that cannot answer for one hash, and names the given ones in a batch.</summary>
+    private sealed class FailingQueueChecker(params string[] named) : IBlobReferenceChecker
+    {
+        public Task<bool> IsReferenced(string contentHash, CancellationToken cancellationToken) =>
+            throw new InvalidOperationException("The database did not answer.");
+
+        public Task<IReadOnlySet<string>> GetReferenced(
+            IReadOnlyCollection<string> contentHashes,
+            CancellationToken cancellationToken
+        ) => Task.FromResult<IReadOnlySet<string>>(named.Intersect(contentHashes).ToHashSet());
+    }
+
     private static TestSweepWorker CreateWorker(
         ServiceProvider provider,
         string root = null,
-        bool includeAudio = true
+        bool includeAudio = true,
+        int chunkSize = 2000
     ) =>
         new(
             provider.GetRequiredService<IServiceScopeFactory>(),
@@ -119,7 +142,10 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
                     ReconciliationIncludesAudioTier = includeAudio,
                 }
             )
-        );
+        )
+        {
+            ChunkSize = chunkSize,
+        };
 
     private static string Hash(string shard, string tail = "abcd") =>
         shard + new string('0', 58) + tail;
@@ -373,6 +399,70 @@ public class BucketBlobSweepTests : ParadeDbMcpTestBase
         _bucket.Listings.Should().EndWith(orphans[0]);
         _bucket.IsLive(orphans[0]).Should().BeTrue();
         _bucket.IsTrashed(orphans[1]).Should().BeTrue();
+        (await LoadState()).Run.Should().BeNull();
+    }
+
+    // The position the sweep itself saves is the last key of a settled batch, never a key of
+    // the batch a stop cut short: resuming after an unsettled key would skip its check for good.
+    [Fact]
+    public async Task AStopInTheSecondBatch_SavesTheFirstBatchsLastKey_AndTheNextRunResumesAfterIt()
+    {
+        var orphans = new[] { Seed("00"), Seed("07") };
+        await SaveState(
+            new BlobSweepState { LastCompletedAt = DateTime.UtcNow.AddDays(-2), LastSlot = 6 }
+        );
+
+        using var shutdown = new CancellationTokenSource();
+        await using (
+            var provider = CreateServices(
+                new ScriptedReferenceChecker(_ => false, shutdown, cancelOnBatchNumber: 2)
+            )
+        )
+        {
+            var sweep = () => CreateWorker(provider, chunkSize: 1).SweepBucketIfDue(shutdown.Token);
+            await sweep.Should().ThrowAsync<OperationCanceledException>();
+        }
+
+        _bucket.IsTrashed(orphans[0]).Should().BeTrue();
+        _bucket.IsLive(orphans[1]).Should().BeTrue();
+        (await LoadState()).Run.Position.Should().Be(orphans[0]);
+
+        await using (var provider = CreateServices(new ScriptedReferenceChecker(_ => false)))
+        {
+            await CreateWorker(provider, chunkSize: 1).SweepBucketIfDue(CancellationToken.None);
+        }
+
+        _bucket.Listings.Should().EndWith(orphans[0]);
+        _bucket.IsTrashed(orphans[1]).Should().BeTrue();
+        (await LoadState()).Run.Should().BeNull();
+    }
+
+    // The bucket expires a trashed blob on its own clock, so the pass that restores what rows
+    // name must run even when the deletion queue cannot be worked; the failure is still reported.
+    [Fact]
+    public async Task AQueueThatCannotBeWorked_DoesNotHoldBackTheRestores_AndIsStillReported()
+    {
+        var named = Seed("ee");
+        var queued = Seed("ef");
+        await _bucket.Trash(named);
+        DbContext.Add(Queued(queued));
+        await DbContext.SaveChangesAsync();
+        // Slot 0 leaves the queued blob's shard out of this run's reconciliation.
+        await SaveState(
+            new BlobSweepState { LastCompletedAt = DateTime.UtcNow.AddDays(-2), LastSlot = 6 }
+        );
+        await using var provider = CreateServices(
+            new FailingQueueChecker(BucketBlobSweep.HashOf(named))
+        );
+
+        var sweep = () => CreateWorker(provider).SweepBucketIfDue(CancellationToken.None);
+
+        (await sweep.Should().ThrowAsync<InvalidOperationException>())
+            .WithInnerException<InvalidOperationException>()
+            .WithMessage("The database did not answer.");
+        _bucket.IsLive(named).Should().BeTrue();
+        _bucket.IsLive(queued).Should().BeTrue();
+        (await QueueRows()).Should().Be(1);
         (await LoadState()).Run.Should().BeNull();
     }
 }

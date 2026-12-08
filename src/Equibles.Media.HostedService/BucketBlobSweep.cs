@@ -32,9 +32,17 @@ namespace Equibles.Media.HostedService;
 /// </summary>
 internal partial class BucketBlobSweep
 {
-    internal const string StateKey = ".blob-sweep-state.json";
-    private const int QueryChunkSize = 2000;
+    // Not the disk sweep's file name: a bucket filled from a copy of the disk root could carry
+    // that file along, and its position is a folder path that means nothing here.
+    internal const string StateKey = ".bucket-sweep-state.json";
     private const int ReconciliationSlots = 7;
+
+    // A run still open after this long is not restoring what rows name, while the bucket's
+    // expiry rule keeps counting down on every trashed blob.
+    private static readonly TimeSpan OverdueRun = TimeSpan.FromDays(3);
+
+    // How many listed keys are checked against the database, and settled, at a time.
+    internal int QueryChunkSize { get; init; } = 2000;
 
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
@@ -106,7 +114,20 @@ internal partial class BucketBlobSweep
         }
 
         var now = DateTime.UtcNow;
-        var (queued, restored) = await SweepQueue(dbContext, checkers, now, cancellationToken);
+        var queued = 0;
+        var restored = 0;
+        Exception queueFailure = null;
+        try
+        {
+            (queued, restored) = await SweepQueue(dbContext, checkers, now, cancellationToken);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // The listing below is what restores a trashed blob a row names, and the bucket
+            // expires trashed blobs on its own clock: a queue that cannot be worked must not
+            // hold the restores back. The failure is reported once they have run.
+            queueFailure = ex;
+        }
 
         var state = await LoadState(cancellationToken);
         if (state.Run == null)
@@ -131,6 +152,14 @@ internal partial class BucketBlobSweep
                 state.Run.StartedAt,
                 state.Run.Position ?? "(start)"
             );
+            if (now - state.Run.StartedAt > OverdueRun)
+            {
+                _logger.LogWarning(
+                    "The blob sweep's run started {StartedAt:o} has not finished; trashed blobs past {Position} that a row names are not being restored, and the bucket's expiry rule will purge them",
+                    state.Run.StartedAt,
+                    state.Run.Position ?? "(start)"
+                );
+            }
         }
 
         await SaveState(state, cancellationToken);
@@ -155,6 +184,14 @@ internal partial class BucketBlobSweep
         state.LastSlot = state.Run.Slot;
         state.Run = null;
         await SaveState(state, cancellationToken);
+
+        if (queueFailure != null)
+        {
+            throw new InvalidOperationException(
+                "The blob sweep's listing finished, but its deletion queue could not be worked.",
+                queueFailure
+            );
+        }
 
         _logger.LogInformation(
             "Blob sweep done: {Trashed} queued blob(s) trashed, {Reconciled} reconciled "

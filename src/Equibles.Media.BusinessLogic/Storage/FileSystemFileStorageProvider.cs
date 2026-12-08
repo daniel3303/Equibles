@@ -99,7 +99,9 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
     /// content-addressed path (no fsync — pair with <see cref="SyncStore"/>) and returns the
     /// values to stamp on the row later. Lets parallel workers write blobs without sharing a
     /// DbContext; the caller applies the row changes after the durability barrier. On a bucket
-    /// the upload starts here, a few at a time, and <see cref="SyncStore"/> waits for the batch.
+    /// the upload starts here, a few at a time, and <see cref="SyncStore"/> waits for the batch:
+    /// the bytes are still being read after this returns, so the caller must leave
+    /// <paramref name="content"/> unchanged until that call.
     /// </summary>
     public async Task<(string RelativePath, string ContentHash)> WriteBuffered(
         byte[] content,

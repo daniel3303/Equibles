@@ -58,6 +58,9 @@ public class BlobDeletionSweepWorker : BackgroundService
     protected virtual TimeSpan FailureRetryDelay => TimeSpan.FromHours(1);
     protected virtual TimeSpan CheckpointInterval => TimeSpan.FromSeconds(30);
 
+    // How many listed bucket keys the sweep checks against the database, and settles, at a time.
+    protected virtual int BucketChunkSize => 2000;
+
     // A misconfigured tiny grace (e.g. 0) would let the sweep race blobs whose rows are
     // still inside an uncommitted write window, causing hours-long read outages until the
     // purge restores them. Clamp to a floor no configuration can go below.
@@ -185,7 +188,10 @@ public class BlobDeletionSweepWorker : BackgroundService
             EffectiveGraceHours,
             CheckpointInterval,
             _logger
-        );
+        )
+        {
+            QueryChunkSize = BucketChunkSize,
+        };
         var due = NextRunDelay(await sweep.LoadState(cancellationToken), DateTime.UtcNow);
         if (due > TimeSpan.Zero)
         {

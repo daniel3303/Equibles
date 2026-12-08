@@ -33,8 +33,28 @@ public class S3ObjectStoreTests
         );
     }
 
-    private static AmazonS3Exception Status(HttpStatusCode status) =>
-        new("refused") { StatusCode = status };
+    private static AmazonS3Exception Status(HttpStatusCode status, string code = null) =>
+        new("refused") { StatusCode = status, ErrorCode = code };
+
+    private S3ObjectStore ImpatientStore() =>
+        new(new ObjectStoreOptions { Enabled = true, Bucket = "media" }, _s3)
+        {
+            LookupTimeout = TimeSpan.FromMilliseconds(50),
+            StallTimeout = TimeSpan.FromMilliseconds(50),
+        };
+
+    /// <summary>A download whose bytes never arrive.</summary>
+    private sealed class SilentBody : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            return 0;
+        }
+    }
 
     private void BucketVersioning(VersionStatus status) =>
         _s3.GetBucketVersioningAsync(
@@ -101,6 +121,42 @@ public class S3ObjectStoreTests
         (await _store.Holds(Key, "hello"u8.ToArray())).Should().Be(expected);
     }
 
+    // Under a managed or customer key the tag has an MD5's shape and is not one: comparing it
+    // would upload content the bucket already holds again on every save.
+    [Fact]
+    public async Task Holds_UnderAKeyThatChangesTheTag_ComparesTheLengthOnly()
+    {
+        var notTheMd5 = "\"00000000000000000000000000000000\"";
+        _s3.GetObjectMetadataAsync(
+                Arg.Any<GetObjectMetadataRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(
+                new GetObjectMetadataResponse
+                {
+                    ContentLength = 5,
+                    ETag = notTheMd5,
+                    ServerSideEncryptionMethod = ServerSideEncryptionMethod.AWSKMS,
+                },
+                new GetObjectMetadataResponse
+                {
+                    ContentLength = 5,
+                    ETag = notTheMd5,
+                    ServerSideEncryptionCustomerMethod = ServerSideEncryptionCustomerMethod.AES256,
+                },
+                new GetObjectMetadataResponse
+                {
+                    ContentLength = 5,
+                    ETag = notTheMd5,
+                    ServerSideEncryptionMethod = ServerSideEncryptionMethod.AES256,
+                }
+            );
+
+        (await _store.Holds(Key, "hello"u8.ToArray())).Should().BeTrue();
+        (await _store.Holds(Key, "hello"u8.ToArray())).Should().BeTrue();
+        (await _store.Holds(Key, "hello"u8.ToArray())).Should().BeFalse();
+    }
+
     [Fact]
     public async Task Holds_IsFalseForAMissingObject()
     {
@@ -125,6 +181,124 @@ public class S3ObjectStoreTests
 
         await get.Should().ThrowAsync<FileNotFoundException>();
         await open.Should().ThrowAsync<FileNotFoundException>();
+    }
+
+    // A caller that re-fetches a lost file must not do so for every file because the bucket's
+    // name is wrong.
+    [Fact]
+    public async Task Get_FromABucketThatDoesNotExist_StaysAnErrorAndIsNoMissingFile()
+    {
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(Status(HttpStatusCode.NotFound, "NoSuchBucket"));
+
+        var get = () => _store.Get(Key);
+
+        await get.Should().ThrowAsync<AmazonS3Exception>();
+    }
+
+    [Fact]
+    public async Task ARequestTheBucketNeverAnswers_GivesUpAfterTheLookupLimit()
+    {
+        _s3.GetObjectMetadataAsync(
+                Arg.Any<GetObjectMetadataRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(async call =>
+            {
+                await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                return new GetObjectMetadataResponse();
+            });
+        var store = ImpatientStore();
+        using var stopped = new CancellationTokenSource();
+        await stopped.CancelAsync();
+
+        var lookup = () => store.Length(Key);
+        var cancelled = () => store.Length(Key, stopped.Token);
+
+        await lookup.Should().ThrowAsync<TimeoutException>();
+        // The caller's own stop is still a cancellation, not a timeout.
+        await cancelled.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    [Fact]
+    public async Task ADownloadThatStopsSendingBytes_FailsInsteadOfWaitingForever()
+    {
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .Returns(_ => new GetObjectResponse
+            {
+                HttpStatusCode = HttpStatusCode.PartialContent,
+                ContentLength = ObjectReadStream.FirstWindow,
+                ContentRange = $"bytes 0-{ObjectReadStream.FirstWindow - 1}/17026572",
+                ResponseStream = new SilentBody(),
+            });
+        var store = new S3ObjectStore(
+            new ObjectStoreOptions
+            {
+                Enabled = true,
+                Bucket = "media",
+                RequestTimeout = TimeSpan.FromMilliseconds(50),
+            },
+            _s3
+        )
+        {
+            StallTimeout = TimeSpan.FromMilliseconds(50),
+        };
+
+        await using var stream = await store.OpenRead(Key);
+        var read = async () => await stream.ReadAsync(new byte[16]);
+        var whole = () => store.Get(Key);
+
+        (await read.Should().ThrowAsync<IOException>()).WithMessage("The download stalled.");
+        (await whole.Should().ThrowAsync<IOException>()).WithMessage("*did not finish in time.");
+    }
+
+    // Taking the window for the whole object would hand out a cut-off file as complete.
+    [Fact]
+    public async Task OpenRead_WhenAPartialReplyDoesNotSayHowLongTheObjectIs_LooksTheLengthUp()
+    {
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new GetObjectResponse
+                {
+                    HttpStatusCode = HttpStatusCode.PartialContent,
+                    ContentLength = ObjectReadStream.FirstWindow,
+                    ContentRange = $"bytes 0-{ObjectReadStream.FirstWindow - 1}/*",
+                    ResponseStream = new MemoryStream(new byte[ObjectReadStream.FirstWindow]),
+                }
+            );
+        _s3.GetObjectMetadataAsync(
+                Arg.Any<GetObjectMetadataRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(new GetObjectMetadataResponse { ContentLength = 17026572 });
+
+        await using var stream = await _store.OpenRead(Key);
+
+        stream.Length.Should().Be(17026572);
+    }
+
+    // A service that ignores the range sends the whole object, whose length is the reply's own.
+    [Fact]
+    public async Task OpenRead_WhenTheServiceIgnoresTheRange_HoldsTheWholeObject()
+    {
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new GetObjectResponse
+                {
+                    HttpStatusCode = HttpStatusCode.OK,
+                    ContentLength = 3,
+                    ResponseStream = new MemoryStream([7, 8, 9]),
+                }
+            );
+
+        await using var stream = await _store.OpenRead(Key);
+
+        stream.Length.Should().Be(3);
+        await _s3.DidNotReceive()
+            .GetObjectMetadataAsync(
+                Arg.Any<GetObjectMetadataRequest>(),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     [Fact]
@@ -355,6 +529,33 @@ public class S3ObjectStoreTests
         requests
             .Should()
             .Equal(("store/a", null, "store/blob/"), ("store/b", "b-old", "store/blob/"));
+    }
+
+    // The sweep spares what was written inside its grace window; an entry with no time must
+    // read as new, never as old enough to remove.
+    [Fact]
+    public async Task ListWithTrashed_AnEntryWithNoTime_ReadsAsJustWritten()
+    {
+        _s3.ListVersionsAsync(Arg.Any<ListVersionsRequest>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new ListVersionsResponse
+                {
+                    IsTruncated = false,
+                    Versions = [new S3ObjectVersion { Key = "store/a", IsLatest = true }],
+                }
+            );
+
+        var listed = new List<StoredObject>();
+        await foreach (var entry in _store.ListWithTrashed(null))
+        {
+            listed.Add(entry);
+        }
+
+        listed
+            .Should()
+            .ContainSingle()
+            .Which.LastModifiedUtc.Should()
+            .BeCloseTo(DateTime.UtcNow, TimeSpan.FromMinutes(1));
     }
 
     [Fact]

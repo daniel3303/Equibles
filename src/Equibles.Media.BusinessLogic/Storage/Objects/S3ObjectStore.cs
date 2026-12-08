@@ -25,7 +25,13 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
     [GeneratedRegex("^[0-9a-f]{32}$")]
     private static partial Regex Md5Tag();
 
-    private static readonly TimeSpan StallTimeout = TimeSpan.FromMinutes(2);
+    // A body read that receives nothing for this long has stalled.
+    internal TimeSpan StallTimeout { get; init; } = TimeSpan.FromMinutes(2);
+
+    // How long a request with no body to move may take: a lookup, a listing page, a removal, or
+    // a download's first reply. The client's own timeout is sized for the largest upload, and a
+    // save inside a web request must not wait that long on a service that stopped answering.
+    internal TimeSpan LookupTimeout { get; init; } = TimeSpan.FromMinutes(1);
 
     private readonly ObjectStoreOptions _options;
     private readonly Lazy<IAmazonS3> _client;
@@ -49,8 +55,12 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
     {
         try
         {
-            var metadata = await _client.Value.GetObjectMetadataAsync(
-                new GetObjectMetadataRequest { BucketName = Bucket(), Key = FullKey(key) },
+            var metadata = await Quick(
+                token =>
+                    _client.Value.GetObjectMetadataAsync(
+                        new GetObjectMetadataRequest { BucketName = Bucket(), Key = FullKey(key) },
+                        token
+                    ),
                 cancellationToken
             );
             return metadata.ContentLength;
@@ -70,8 +80,12 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         GetObjectMetadataResponse metadata;
         try
         {
-            metadata = await _client.Value.GetObjectMetadataAsync(
-                new GetObjectMetadataRequest { BucketName = Bucket(), Key = FullKey(key) },
+            metadata = await Quick(
+                token =>
+                    _client.Value.GetObjectMetadataAsync(
+                        new GetObjectMetadataRequest { BucketName = Bucket(), Key = FullKey(key) },
+                        token
+                    ),
                 cancellationToken
             );
         }
@@ -86,12 +100,21 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         }
 
         // An object uploaded in one request carries the MD5 of its bytes as its ETag, which
-        // tells a same-length damaged copy from the content. One uploaded in parts (or under an
-        // encryption that changes the tag) carries something else, and only its length is known.
+        // tells a same-length damaged copy from the content. One uploaded in parts carries
+        // something else, and one encrypted under a managed or customer key carries a tag that
+        // looks like an MD5 and is not: for those only the length is known.
         var tag = metadata.ETag?.Trim('"');
         return tag == null
             || !Md5Tag().IsMatch(tag)
+            || !TagIsContentHash(metadata)
             || tag == Convert.ToHexStringLower(MD5.HashData(content));
+    }
+
+    private static bool TagIsContentHash(GetObjectMetadataResponse metadata)
+    {
+        // The service's own key (AES256) leaves the tag alone; an unset method reads as empty.
+        return metadata.ServerSideEncryptionMethod?.Value is not ("aws:kms" or "aws:kms:dsse")
+            && string.IsNullOrEmpty(metadata.ServerSideEncryptionCustomerMethod?.Value);
     }
 
     public async Task<byte[]> Get(string key, CancellationToken cancellationToken = default)
@@ -139,7 +162,29 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
             return new MemoryStream([], writable: false);
         }
 
-        var total = TotalLength(first);
+        long total;
+        if (TotalLength(first) is { } stated)
+        {
+            total = stated;
+        }
+        else if (first.HttpStatusCode != HttpStatusCode.PartialContent)
+        {
+            // A service that ignored the range sent the whole object.
+            total = first.ContentLength;
+        }
+        else
+        {
+            // A partial reply that does not say how long the object is: taking the window for
+            // the whole object would hand out a cut-off file as complete.
+            if (await Length(key, cancellationToken) is not { } looked)
+            {
+                first.Dispose();
+                throw new FileNotFoundException($"The bucket holds no object under {key}.", key);
+            }
+
+            total = looked;
+        }
+
         if (first.ContentLength == total)
         {
             // The first window is the whole object: hold it, so seeks cost no further request.
@@ -154,9 +199,10 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
 
         return new ObjectReadStream(
             total,
-            new ResponseBody(first),
+            new ResponseBody(first, StallTimeout),
             first.ContentLength,
-            async (from, count, ct) => new ResponseBody(await Download(key, (from, count), ct))
+            async (from, count, ct) =>
+                new ResponseBody(await Download(key, (from, count), ct), StallTimeout)
         );
     }
 
@@ -182,8 +228,12 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
 
     public async Task<bool> KeepsVersions(CancellationToken cancellationToken = default)
     {
-        var versioning = await _client.Value.GetBucketVersioningAsync(
-            new GetBucketVersioningRequest { BucketName = Bucket() },
+        var versioning = await Quick(
+            token =>
+                _client.Value.GetBucketVersioningAsync(
+                    new GetBucketVersioningRequest { BucketName = Bucket() },
+                    token
+                ),
             cancellationToken
         );
         return versioning.VersioningConfig?.Status == VersionStatus.Enabled;
@@ -201,8 +251,12 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         }
 
         // Naming no version leaves a removal marker on top of the bytes.
-        await _client.Value.DeleteObjectAsync(
-            new DeleteObjectRequest { BucketName = Bucket(), Key = FullKey(key) },
+        await Quick(
+            token =>
+                _client.Value.DeleteObjectAsync(
+                    new DeleteObjectRequest { BucketName = Bucket(), Key = FullKey(key) },
+                    token
+                ),
             cancellationToken
         );
     }
@@ -224,13 +278,17 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
             }
 
             // Naming the marker's own version removes the marker, not the bytes under it.
-            await _client.Value.DeleteObjectAsync(
-                new DeleteObjectRequest
-                {
-                    BucketName = Bucket(),
-                    Key = FullKey(key),
-                    VersionId = top.VersionId,
-                },
+            await Quick(
+                token =>
+                    _client.Value.DeleteObjectAsync(
+                        new DeleteObjectRequest
+                        {
+                            BucketName = Bucket(),
+                            Key = FullKey(key),
+                            VersionId = top.VersionId,
+                        },
+                        token
+                    ),
                 cancellationToken
             );
         }
@@ -254,13 +312,16 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         ListObjectsV2Response page;
         do
         {
-            page = await _client.Value.ListObjectsV2Async(request, cancellationToken);
+            page = await Quick(
+                token => _client.Value.ListObjectsV2Async(request, token),
+                cancellationToken
+            );
             foreach (var entry in page.S3Objects ?? [])
             {
                 yield return new StoredObject(
                     entry.Key[keyPrefix.Length..],
                     entry.Size ?? 0,
-                    (entry.LastModified ?? default).ToUniversalTime()
+                    Modified(entry.LastModified)
                 );
             }
 
@@ -285,7 +346,10 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         ListVersionsResponse page;
         do
         {
-            page = await _client.Value.ListVersionsAsync(request, cancellationToken);
+            page = await Quick(
+                token => _client.Value.ListVersionsAsync(request, token),
+                cancellationToken
+            );
             foreach (var version in page.Versions ?? [])
             {
                 if (version.IsLatest == true)
@@ -293,7 +357,7 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
                     yield return new StoredObject(
                         version.Key[keyPrefix.Length..],
                         version.Size ?? 0,
-                        (version.LastModified ?? default).ToUniversalTime(),
+                        Modified(version.LastModified),
                         Trashed: version.IsDeleteMarker == true
                     );
                 }
@@ -322,7 +386,10 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         ListVersionsResponse page;
         do
         {
-            page = await _client.Value.ListVersionsAsync(request, cancellationToken);
+            page = await Quick(
+                token => _client.Value.ListVersionsAsync(request, token),
+                cancellationToken
+            );
             foreach (var version in page.Versions ?? [])
             {
                 if (version.Key == fullKey && version.IsLatest == true)
@@ -352,24 +419,52 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
 
         try
         {
-            return await _client.Value.GetObjectAsync(request, cancellationToken);
+            // The limit covers the wait for the reply's headers; the body is read after it.
+            return await Quick(
+                token => _client.Value.GetObjectAsync(request, token),
+                cancellationToken
+            );
         }
-        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        catch (AmazonS3Exception ex)
+            when (ex.StatusCode == HttpStatusCode.NotFound && ex.ErrorCode != "NoSuchBucket")
         {
-            // What a read of a missing file throws, so callers treat both stores alike.
+            // What a read of a missing file throws, so callers treat both stores alike. A
+            // missing bucket is a broken setting, not a missing file, and stays an error: a
+            // caller that re-fetches a lost file must not do so for every file at once.
             throw new FileNotFoundException($"The bucket holds no object under {key}.", key, ex);
         }
     }
 
-    // "bytes 0-1048575/17026572": the number after the slash is the whole object's length. A
-    // service that ignored the range sent the whole object, whose length is the reply's own.
-    private static long TotalLength(GetObjectResponse response)
+    private async Task<T> Quick<T>(
+        Func<CancellationToken, Task<T>> request,
+        CancellationToken cancellationToken
+    )
+    {
+        using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        limit.CancelAfter(LookupTimeout);
+        try
+        {
+            return await request(limit.Token);
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException(
+                $"Bucket {Bucket()} did not answer within {LookupTimeout.TotalSeconds:0} seconds."
+            );
+        }
+    }
+
+    // A listing entry with no time is treated as just written, so the grace window protects it.
+    private static DateTime Modified(DateTime? listed) =>
+        listed?.ToUniversalTime() ?? DateTime.UtcNow;
+
+    // "bytes 0-1048575/17026572": the number after the slash is the whole object's length.
+    // Null when the reply does not state it.
+    private static long? TotalLength(GetObjectResponse response)
     {
         var range = response.ContentRange;
         var slash = range?.LastIndexOf('/') ?? -1;
-        return slash >= 0 && long.TryParse(range.AsSpan(slash + 1), out var total)
-            ? total
-            : response.ContentLength;
+        return slash >= 0 && long.TryParse(range.AsSpan(slash + 1), out var total) ? total : null;
     }
 
     private IAmazonS3 CreateClient()
@@ -417,7 +512,7 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
     private string FullKey(string key) => (_options.KeyPrefix ?? string.Empty) + key;
 
     /// <summary>A download's body that releases its response, and so its connection, when closed.</summary>
-    private sealed class ResponseBody(GetObjectResponse response) : Stream
+    private sealed class ResponseBody(GetObjectResponse response, TimeSpan stallTimeout) : Stream
     {
         public override bool CanRead => true;
         public override bool CanSeek => false;
@@ -438,7 +533,7 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         )
         {
             using var stall = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            stall.CancelAfter(StallTimeout);
+            stall.CancelAfter(stallTimeout);
             try
             {
                 return await response.ResponseStream.ReadAsync(buffer, stall.Token);

@@ -196,6 +196,28 @@ public class FileSystemFileStorageProviderBucketTests
         _bucket.Puts.Should().ContainSingle();
     }
 
+    // The bulk migration writes a batch's blobs in parallel, and two rows of one batch can hold
+    // the same bytes: both must wait on the one upload, never start a second.
+    [Fact]
+    public async Task WriteBuffered_TheSameContentInParallel_UploadsItOnce()
+    {
+        var provider = Provider(uploads: 2);
+        var content = Encoding.UTF8.GetBytes("in parallel");
+        var release = new TaskCompletionSource();
+        _bucket.BeforePut = _ => release.Task;
+
+        var writes = Enumerable
+            .Range(0, 6)
+            .Select(_ => Task.Run(() => provider.WriteBuffered(content, FileStorageTiers.Blob)))
+            .ToArray();
+        var stamps = await Task.WhenAll(writes);
+        release.SetResult();
+        provider.SyncStore();
+
+        stamps.Distinct().Should().ContainSingle();
+        _bucket.Puts.Should().ContainSingle();
+    }
+
     // The barrier is what a batch's rows wait on, so a blob the bucket did not take stops them.
     [Fact]
     public async Task SyncStore_WhenAnUploadOfTheBatchFailed_Throws()
