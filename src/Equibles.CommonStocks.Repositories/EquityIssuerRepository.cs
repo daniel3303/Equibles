@@ -115,7 +115,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                     .Where(price =>
                         price.EquityListingId == line.Listing.Id && price.Date > volumeSince
                     )
-                    .Sum(price => (long?)price.Volume) ?? 0,
+                    .Sum(price => (long?)price.Volume)
+                    ?? 0,
             })
             .ToListAsync(cancellationToken);
         if (candidates.Count == 0)

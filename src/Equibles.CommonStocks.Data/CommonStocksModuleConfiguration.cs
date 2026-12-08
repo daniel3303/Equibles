@@ -9,7 +9,8 @@ public class CommonStocksModuleConfiguration
     : Equibles.Data.IFinancialModule,
         Equibles.Data.IInterceptingModule
 {
-    public IEnumerable<IInterceptor> Interceptors { get; } = [EquityPresentationMoveRecorder.Instance];
+    public IEnumerable<IInterceptor> Interceptors { get; } =
+    [EquityPresentationMoveRecorder.Instance];
 
     public void ConfigureEntities(ModelBuilder builder)
     {

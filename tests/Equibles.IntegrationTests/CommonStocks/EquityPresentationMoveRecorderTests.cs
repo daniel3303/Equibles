@@ -22,7 +22,10 @@ public class EquityPresentationMoveRecorderTests : ParadeDbMcpTestBase
     [Fact]
     public async Task AMoveToAnotherCurrency_IsRecordedAndWithholdsTheCapInTheSameSave()
     {
-        var issuer = new EquityIssuer { Name = "Flagship Communities Real Estate Investment Trust" };
+        var issuer = new EquityIssuer
+        {
+            Name = "Flagship Communities Real Estate Investment Trust",
+        };
         var units = new EquitySecurity
         {
             Issuer = issuer,
@@ -57,7 +60,8 @@ public class EquityPresentationMoveRecorderTests : ParadeDbMcpTestBase
         var former = await new EquityPresentationMoveRepository(DbContext)
             .GetFormerPresentations()
             .ToListAsync();
-        former.Should().ContainSingle(row => row.ListingId == dollars.Id && row.EquityIssuerId == issuer.Id);
+        var formerLine = former.Should().ContainSingle().Subject;
+        (formerLine.ListingId, formerLine.EquityIssuerId).Should().Be((dollars.Id, issuer.Id));
     }
 
     // The SEC sync presents a company's U.S. line through UsEquityDirectory and saves synchronously; a euro pair stated on
@@ -131,9 +135,8 @@ public class EquityPresentationMoveRecorderTests : ParadeDbMcpTestBase
         (move.FromListingId, move.ToListingId, move.WithheldMarketCapitalization)
             .Should()
             .Be((evening.Id, regular.Id, (double?)null));
-        (await DbContext.Set<EquitySecurity>().SingleAsync())
-            .MarketCapitalization.Should()
-            .Be(45_000_000_000);
+        var kept = await DbContext.Set<EquitySecurity>().SingleAsync();
+        kept.MarketCapitalization.Should().Be(45_000_000_000);
     }
 
     private static EquityListing Line(

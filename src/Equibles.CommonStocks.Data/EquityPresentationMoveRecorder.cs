@@ -137,5 +137,7 @@ public sealed class EquityPresentationMoveRecorder : SaveChangesInterceptor
         CancellationToken cancellationToken
     )
         where T : class =>
-        async ? await context.Set<T>().FindAsync([id], cancellationToken) : context.Set<T>().Find(id);
+        async
+            ? await context.Set<T>().FindAsync([id], cancellationToken)
+            : context.Set<T>().Find(id);
 }

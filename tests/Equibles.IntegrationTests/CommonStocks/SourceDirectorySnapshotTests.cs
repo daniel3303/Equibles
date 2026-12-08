@@ -504,7 +504,11 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         konami.Securities.Add(konamiShare);
         var konamiLondon = VerifiedLine(konamiShare, "GB", "XLON", "KNM", "JPY");
         var konamiTokyo = VerifiedLine(konamiShare, "JP", "XTKS", "9766", "JPY");
-        konami.Presentation = new EquityIssuerPresentation { Issuer = konami, Listing = konamiLondon };
+        konami.Presentation = new EquityIssuerPresentation
+        {
+            Issuer = konami,
+            Listing = konamiLondon,
+        };
         var eutelsat = new EquityIssuer { Name = "EUTELSAT COMMUNICATIONS" };
         var eutelsatShare = new EquitySecurity { Issuer = eutelsat, Isin = "FR0010221234" };
         eutelsat.Securities.Add(eutelsatShare);
