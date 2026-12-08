@@ -120,6 +120,15 @@ public class FundSeriesRepository : BaseRepository<FundSeries>
         var empty = GetAll().Where(_ => false);
         return SearchTerms.WithExclusiveResolutionTiers(uniqueExactTicker, empty, empty, empty);
     }
+
+    /// <summary>
+    /// The series a listing of the issuer <paramref name="issuerId"/> resolves to: the unique exact class-ticker
+    /// claim, never a series another issuer owns. A symbol an ended fund gave up can trade for another issuer's
+    /// product while SEC's fund-class directory still names the ended series.
+    /// </summary>
+    public IQueryable<FundSeries> ResolveListedClassTicker(string ticker, Guid issuerId) =>
+        ResolveListedClassTicker(ticker)
+            .Where(series => series.EquityIssuerId == null || series.EquityIssuerId == issuerId);
 }
 
 internal static class FundSeriesSearchAliases

@@ -629,6 +629,41 @@ public class FundSeriesRefreshServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ResolveListedClassTicker_SeriesAnotherIssuerOwns_NeverDescribesTheListing()
+    {
+        // CPII's shape: SEC's fund-class directory still names the trust's ended series while
+        // another registrant's fund trades the symbol.
+        await using var db = FreshContext();
+        var trust = new EquityIssuer { Name = "Ended fund trust", Cik = "0001742912" };
+        var claimant = new EquityIssuer { Name = "Live fund trust", Cik = "0001096012" };
+        db.AddRange(trust, claimant);
+        await db.SaveChangesAsync();
+        db.Add(
+            new FundSeries
+            {
+                LatestNportFilingId = Guid.NewGuid(),
+                IdentityKey = $"cs:{trust.Id}:S000076008",
+                Slug = "ended-fund-s000076008",
+                EquityIssuerId = trust.Id,
+                SeriesId = "S000076008",
+                SeriesName = "ENDED FUND",
+                ClassTickers = ["CPII"],
+            }
+        );
+        await db.SaveChangesAsync();
+        var repository = new FundSeriesRepository(db);
+
+        var own = await repository
+            .ResolveListedClassTicker("cpii", trust.Id)
+            .Select(series => series.SeriesId)
+            .ToListAsync();
+        var other = await repository.ResolveListedClassTicker("CPII", claimant.Id).ToListAsync();
+
+        own.Should().ContainSingle().Which.Should().Be("S000076008");
+        other.Should().BeEmpty();
+    }
+
+    [Fact]
     public void BuildSeriesTickerMap_RefusesSymbolsClaimedByMultipleSeries()
     {
         var map = FundSeriesRefreshService.BuildSeriesTickerMap([
