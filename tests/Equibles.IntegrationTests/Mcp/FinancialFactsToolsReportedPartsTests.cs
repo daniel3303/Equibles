@@ -143,7 +143,7 @@ public class FinancialFactsToolsReportedPartsTests : ParadeDbMcpTestBase
         );
 
     // The alias's own lines are ingested for other filers, never for these.
-    private async Task SeedDepreciation()
+    private async Task SeedDepreciation(decimal? legrandInventoryImpairment = null)
     {
         Concept("DepreciationAndAmortisationExpense");
         var withImpairment = Concept(ReportedDepreciationParts.WithImpairmentTag);
@@ -176,6 +176,13 @@ public class FinancialFactsToolsReportedPartsTests : ParadeDbMcpTestBase
         }
         Add(legrand, goodwillImpairment, 0m);
         Add(legrand, operatingCashFlow, 1_900m);
+        if (legrandInventoryImpairment is { } inventoryImpairment)
+        {
+            var inventories = Concept(
+                "AdjustmentsForImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLossInventories"
+            );
+            Add(legrand, inventories, inventoryImpairment);
+        }
 
         var safran = Report(
             Issuer("SAF", "Safran", "969500UIC89GT3UL7L24"),
@@ -240,6 +247,17 @@ public class FinancialFactsToolsReportedPartsTests : ParadeDbMcpTestBase
         var footnote = DepreciationTotal.ImpairmentSumMarker + ": " + DepreciationTotal.SumNote;
         result.Should().Contain("409,100,000 " + DepreciationTotal.ImpairmentSumMarker);
         result.Should().Contain(footnote);
+    }
+
+    // Made up: an inventory write-down is not the impairment Legrand's lines may include.
+    [Fact]
+    public async Task GetFinancialFact_LegrandLinesBesideAnInventoryImpairment_ReturnsTheirSum()
+    {
+        await SeedDepreciation(legrandInventoryImpairment: 12m);
+
+        var result = await FactsSut().GetFinancialFact("LR", DepreciationTotal.Alias);
+
+        result.Should().Contain("409,100,000 " + DepreciationTotal.ImpairmentSumMarker);
     }
 
     [Fact]

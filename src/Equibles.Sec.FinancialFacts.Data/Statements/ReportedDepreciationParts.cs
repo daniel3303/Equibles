@@ -45,6 +45,25 @@ public static class ReportedDepreciationParts
     public static bool IsImpairmentTag(string tag) =>
         tag?.StartsWith(ImpairmentTagPrefix, StringComparison.Ordinal) == true;
 
+    // The impairment add-backs of receivables, inventories and financial assets: none is impairment of the assets
+    // depreciation writes down.
+    private static readonly string[] OtherImpairmentTagEndings =
+    [
+        "Inventories",
+        "TradeAndOtherReceivables",
+        "LoansAndAdvances",
+        "FinancialAssets",
+    ];
+
+    /// <summary>
+    /// True for an impairment add-back of the assets depreciation writes down, or of assets it does not name. The
+    /// general one stays in, so impairment of receivables tagged on it still counts (Piaggio FY2025: 1.898M beside its
+    /// 1.913M receivables impairment).
+    /// </summary>
+    public static bool IsAssetImpairmentTag(string tag) =>
+        IsImpairmentTag(tag)
+        && !OtherImpairmentTagEndings.Any(ending => tag.EndsWith(ending, StringComparison.Ordinal));
+
     // A line named for provisions, financing costs, a discontinued operation or an "of which" share is not asset
     // depreciation, or repeats another line: BICO FY2025 tags its total "including discontinued operations" beside the
     // discontinued part, Vetoquinol "depreciation and provisions", Barratt "amortisation of facility fees". Names come
@@ -56,9 +75,28 @@ public static class ReportedDepreciationParts
     );
 
     // A line named for impairment includes it whatever its anchor says (Kesko: "depreciation and impairment for
-    // right-of-use assets" anchored under the plain add-back).
+    // right-of-use assets" anchored under the plain add-back). French "dépréciation" is impairment, so it counts
+    // accented or beside a French word, never as the English "depreciation" (Schneider's lines).
     private static readonly Regex NamesImpairment = new(
-        "impair|svalutazion|nedskriv|wertminderung|write-?down|deterioro|waardevermindering",
+        "impair|writedown|writtendown|svalutazion|perdit[ae]divalore|nedskriv|wertminderung|au(ss|ß)erplanm"
+            + "|deterioro|waardevermindering|imparidade|dépr[eé]ciation|depréciation"
+            + "|^(?=.*(amortissement|dotation|immobilisation)).*depreciation|pertesdevaleur|utrat[ay]warto"
+            + "|odpis\\w{0,2}aktualizuj|arvonalentum|arvonalennu|znehodnocen",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
+    // A line under the impairment branch named for receivables, inventories, financial assets or investments states
+    // no impairment of the assets depreciation writes down (Playtech: "impairment of other receivables"; Vidrala:
+    // "deterioro de valor de existencias"; Schneider: "investments in associates and joint ventures").
+    private static readonly Regex NamesOtherImpairment = new(
+        "(?<!otherthantradeandother)receivabl|baddebt|doubtful|debtor|deudor|expectedcredit|creditloss|ifrs9"
+            + "|vatrecover|cr[eé]ances|crediti(?!nstitut)|forderung|fordring|vordering|nale[zż]no|saamis|recebíve"
+            + "|inventor|existencias|rimanenze|magazzin|vorr[aä]te|varulager|varelager|obsolet"
+            + "|(?<!share|equity|rolling)stocks?(?!holder|option|based|award|exchange|market)"
+            + "|(?<!non|otherthan)financialasset|financialfixedasset|financialinstrument|instrumentosfinancieros"
+            + "|strumentifinanziari|instrumentsfinanciers|actifsfinanciers|activosfinancieros|ativosfinanceiros"
+            + "|contractasset|(?<!non)currentasset|(?<!no)circulante|securities|loan"
+            + "|(?<!otherthan)investment(?!propert)|associate|jointventure|equityaccounted|equitymethod|subsidiar",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     );
 
@@ -86,10 +124,11 @@ public static class ReportedDepreciationParts
     /// (<paramref name="statingFacts"/>), and no part is named for something other than depreciation.</item>
     /// </list>
     /// A sum is plain depreciation and amortization only when every part is anchored under the plain add-back, none is
-    /// named for impairment, and the report states impairment on a line of its own (<paramref name="impairmentFacts"/>,
-    /// or a line under the impairment branch): otherwise impairment may sit inside a part (Worldline FY2025 anchors its
-    /// 4,937M "impairment of long-term assets / amortisation of customer relationships" under the plain add-back), so
-    /// the sum includes impairment, and then stands only when no impairment is stated beside it.
+    /// named for impairment, and the report states impairment of the assets depreciation writes down on a line of its
+    /// own (<paramref name="impairmentFacts"/>, or a line under the impairment branch not named for receivables,
+    /// inventories, financial assets or investments): otherwise impairment may sit inside a part (Worldline FY2025
+    /// anchors its 4,937M "impairment of long-term assets / amortisation of customer relationships" under the plain
+    /// add-back), so the sum includes impairment, and then stands only when no such impairment is stated beside it.
     /// </summary>
     public static List<FinancialFact> Sums(
         IReadOnlyCollection<Line> lines,
@@ -161,13 +200,13 @@ public static class ReportedDepreciationParts
             return null;
 
         var separateImpairment = facts
-            .Keys.Where(id => !parts.Contains(id) && IsUnder(id, IsImpairmentTag))
+            .Keys.Where(id => !parts.Contains(id) && StatesAssetImpairment(LineOf(id)))
             .Select(id => facts[id].Value)
             .Concat(impairmentValues)
             .ToList();
         var withImpairment =
             mixed.Count > 0
-            || parts.Any(id => NamesImpairment.IsMatch(LineOf(id).Name ?? ""))
+            || parts.Any(id => NamesImpairment.IsMatch(ConceptNames.Squeezed(LineOf(id).Name)))
             || separateImpairment.Count == 0;
         if (withImpairment && separateImpairment.Any(v => v != 0m))
             return null;
@@ -180,6 +219,10 @@ public static class ReportedDepreciationParts
         sum.Value = values.Sum();
         return sum;
     }
+
+    private static bool StatesAssetImpairment(Line line) =>
+        line?.Under.Any(IsAssetImpairmentTag) == true
+        && !NamesOtherImpairment.IsMatch(ConceptNames.Squeezed(line.Name));
 
     // True when a line of the report bundles the charge without being a part, or a part is wider than a concept
     // another part sits under: either way the parts miss or repeat some of the charge.

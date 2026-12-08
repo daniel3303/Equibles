@@ -443,6 +443,103 @@ public class ReportedDepreciationPartsTests
         sums.Should().BeEmpty();
     }
 
+    // Made up: a receivables write-down beside Legrand's lines is not the impairment they may include.
+    [Fact]
+    public void Sums_PartsWithImpairmentBesideAReceivablesImpairmentLine_KeepTheSum()
+    {
+        var receivables = new CompanyLine(
+            Legrand,
+            Guid.NewGuid(),
+            "legrand:AdjustmentsForImpairmentOfTradeReceivables Adjustments for impairment of trade receivables",
+            [Impairment]
+        );
+
+        var sums = Sums(
+            [.. LegrandAnchors, receivables.Anchors],
+            [.. LegrandYear, receivables.Year(2025, 12m, Constructed)],
+            impairmentFacts: [LegrandImpairment]
+        );
+
+        var sum = sums.Should().ContainSingle().Subject;
+        sum.Value.Should().Be(409_100_000m);
+        sum.FinancialConceptId.Should().Be(DepreciationTotal.ImpairmentInclusiveSumConceptId);
+    }
+
+    // Schneider's report without the 53M on the standard impairment line: its line for associates and joint ventures
+    // states no impairment of the assets its parts write down, so the parts may include it.
+    [Fact]
+    public void Sums_SchneiderPlainLinesBesideOnlyItsAssociatesImpairment_SumsAsIncludingImpairment()
+    {
+        var sums = Sums(SchneiderAnchors, SchneiderYear);
+
+        var sum = sums.Should().ContainSingle().Subject;
+        sum.Value.Should().Be(1_652_000_000m);
+        sum.FinancialConceptId.Should().Be(DepreciationTotal.ImpairmentInclusiveSumConceptId);
+    }
+
+    // Made up: Schneider's lines with the plant line renamed. French "dépréciation" is impairment, the English
+    // "depreciation" is not.
+    [Theory]
+    [InlineData(
+        "Dotations aux amortissements et dépréciations des immobilisations corporelles",
+        true
+    )]
+    [InlineData("dotations aux amortissements et depreciations des immobilisations", true)]
+    [InlineData(
+        "Amortizações, depreciações e perdas por imparidade de ativos fixos tangíveis",
+        true
+    )]
+    [InlineData("Amortyzacja i odpisy z tytułu utraty wartości rzeczowych aktywów trwałych", true)]
+    [InlineData("Poistot ja arvonalentumiset aineellisista hyödykkeistä", true)]
+    [InlineData(
+        "Adjustments for depreciation and write down of property, plant and equipment",
+        true
+    )]
+    [InlineData("Adjustments for depreciation of property, plant and equipment", false)]
+    public void Sums_PartName_DecidesWhetherTheSumIncludesImpairment(string name, bool inclusive)
+    {
+        var plant = new CompanyLine(Schneider, SchneiderPlant.ConceptId, name, [Plain]);
+
+        var sums = Sums(
+            [plant.Anchors, SchneiderIntangibles.Anchors],
+            [plant.Year(2025, 871m), SchneiderIntangibles.Year(2025, 781m)],
+            impairmentFacts: [Restated(SchneiderImpairment, 0m)]
+        );
+
+        var expected = inclusive
+            ? DepreciationTotal.ImpairmentInclusiveSumConceptId
+            : DepreciationTotal.ConceptId;
+        sums.Should().ContainSingle().Which.FinancialConceptId.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(Impairment, true)]
+    [InlineData(
+        "AdjustmentsForImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLossPropertyPlantAndEquipment",
+        true
+    )]
+    [InlineData("AdjustmentsForImpairmentLossRecognisedInProfitOrLossGoodwill", true)]
+    [InlineData(
+        "AdjustmentsForImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLossInventories",
+        false
+    )]
+    [InlineData(
+        "AdjustmentsForImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLossTradeAndOtherReceivables",
+        false
+    )]
+    [InlineData(
+        "AdjustmentsForImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLossLoansAndAdvances",
+        false
+    )]
+    [InlineData(
+        "AdjustmentsForImpairmentLossesReversalOfImpairmentLossesRecognisedInProfitOrLossFinancialAssets",
+        false
+    )]
+    public void IsAssetImpairmentTag_IfrsImpairmentAddBacks(string tag, bool asset)
+    {
+        ReportedDepreciationParts.IsAssetImpairmentTag(tag).Should().Be(asset);
+    }
+
     [Fact]
     public void Sums_OnePartStatingACharge_GivesNone()
     {

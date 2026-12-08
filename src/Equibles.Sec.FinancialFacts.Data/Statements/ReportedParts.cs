@@ -51,11 +51,9 @@ public sealed record ReportedParts(
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     );
 
-    private static readonly Regex NameSeparators = new(@"[\s\-_.,:;()/'’]", RegexOptions.CultureInvariant);
-
     /// <summary>True when a company line's tag and label name borrowed money.</summary>
     public static bool IsDebtName(string name) =>
-        name != null && NamesDebt.IsMatch(NameSeparators.Replace(name, ""));
+        name != null && NamesDebt.IsMatch(ConceptNames.Squeezed(name));
 
     /// <summary>
     /// One company line as one report anchors it: the IFRS concepts it is <paramref name="Under"/> (a part of) and
