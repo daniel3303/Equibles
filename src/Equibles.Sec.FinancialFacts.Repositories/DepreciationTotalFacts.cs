@@ -197,10 +197,7 @@ public static class DepreciationTotalFacts
                     c.Tag,
                 })
                 .ToListAsync(cancellationToken)
-        )
-            .Where(c => statingPairs.Contains((c.Taxonomy, c.Tag)))
-            .Select(c => c.Id)
-            .ToHashSet();
+        ).Where(c => statingPairs.Contains((c.Taxonomy, c.Tag))).Select(c => c.Id).ToHashSet();
         var impairmentIds = ifrsConcepts
             .Where(c => ReportedDepreciationParts.IsImpairmentTag(c.Tag))
             .Select(c => c.Id)
