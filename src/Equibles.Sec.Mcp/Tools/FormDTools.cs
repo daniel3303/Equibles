@@ -9,6 +9,8 @@ using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Extensions;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Extensions;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -70,25 +72,14 @@ public class FormDTools
 
                 var query = _formDRepository.GetByIssuerId((stock).Id);
 
-                DateOnly? fromDay = null;
-                DateOnly? toDay = null;
-
-                if (!string.IsNullOrWhiteSpace(fromDate))
-                {
-                    if (!McpOutput.TryParseDate(fromDate, out var from))
-                        return McpOutput.InvalidArgument("fromDate", fromDate, "yyyy-MM-dd");
-                    fromDay = DateOnly.FromDateTime(from);
-                }
-
-                if (!string.IsNullOrWhiteSpace(toDate))
-                {
-                    if (!McpOutput.TryParseDate(toDate, out var to))
-                        return McpOutput.InvalidArgument("toDate", toDate, "yyyy-MM-dd");
-                    toDay = DateOnly.FromDateTime(to);
-                }
-
-                if (fromDay is { } parsedFrom && toDay is { } parsedTo && parsedFrom > parsedTo)
-                    return "fromDate must be on or before toDate.";
+                var dateError = FilingDateArguments.TryParse(
+                    fromDate,
+                    toDate,
+                    out var fromDay,
+                    out var toDay
+                );
+                if (dateError != null)
+                    return dateError;
                 if (fromDay is { } earliestDay)
                     query = query.Where(f => f.FilingDate >= earliestDay);
                 if (toDay is { } latestDay)
@@ -98,7 +89,7 @@ public class FormDTools
                 if (totalCount == 0)
                 {
                     if (fromDay.HasValue || toDay.HasValue)
-                        return $"No Form D exempt offerings match the requested filing-date range for {ticker} (fromDate={fromDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}, toDate={toDay?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "unbounded"}).";
+                        return $"No Form D exempt offerings match the requested filing-date range for {ticker} ({FilingDateArguments.Describe(fromDay, toDay)}).";
                     return $"No Form D exempt offerings found for {ticker}.";
                 }
 
@@ -142,6 +133,102 @@ public class FormDTools
             },
             "GetFormDOfferings",
             $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}"
+        );
+    }
+
+    [McpServerTool(
+        Name = "SearchFormDOfferings",
+        Title = "Search Exempt Offerings (Form D)",
+        ReadOnly = true
+    )]
+    [Description(
+        "Search SEC Form D exempt offerings (private placements) market-wide, including private companies and funds with no listed stock, one row per offering: the latest notice of each chain, so D/A amendments are never counted twice. Filter by issuer name words or CIK, industry group (e.g., \"Pooled Investment Fund\", \"Biotechnology\") and filing dates; every filter is optional, and with none it lists the newest offerings. Returns the issuer, CIK, state of incorporation, industry, date of first sale, offering amount (a dollar figure or \"Indefinite\"), amounts sold and remaining, minimum investment, number of investors, exemptions, SEC file number and accession number, newest first. Use GetFormDOfferings for one listed company's full notice history by ticker."
+    )]
+    public Task<string> SearchFormDOfferings(
+        [Description(
+            "Optional words of the issuer's name, or its CIK (e.g., \"capital partners\" or 1601807)"
+        )]
+            string query = null,
+        [Description(
+            "Optional industry group as filed (e.g., \"Pooled Investment Fund\", \"Other Technology\", \"Real Estate\")"
+        )]
+            string industryGroup = null,
+        [Description(
+            "Optional earliest filing date of the latest notice, ISO format yyyy-MM-dd (e.g., 2025-01-01)"
+        )]
+            string fromDate = null,
+        [Description(
+            "Optional latest filing date of the latest notice, ISO format yyyy-MM-dd (e.g., 2025-12-31)"
+        )]
+            string toDate = null,
+        [Description(
+            "Maximum number of offerings to return (default: 50, max: 500; values outside 1-500 are clamped)"
+        )]
+            int maxResults = 50,
+        [Description("Number of matching offerings to skip before returning rows (default: 0)")]
+            int offset = 0
+    )
+    {
+        return _runner.Execute(
+            async () =>
+            {
+                var dateError = FilingDateArguments.TryParse(
+                    fromDate,
+                    toDate,
+                    out var fromDay,
+                    out var toDay
+                );
+                if (dateError != null)
+                    return dateError;
+
+                var matches = _formDRepository
+                    .GetLatestNotices()
+                    .Matching(
+                        new FormDOfferingFilter
+                        {
+                            Search = query,
+                            IndustryGroup = industryGroup,
+                            FiledFrom = fromDay,
+                            FiledTo = toDay,
+                        }
+                    );
+
+                var totalCount = await matches.CountAsync();
+                if (totalCount == 0)
+                    return "No Form D exempt offerings match the search.";
+
+                offset = McpLimit.ClampOffset(offset);
+                var filings = await matches
+                    .OrderNewestFirst()
+                    .Skip(offset)
+                    .Take(McpLimit.Clamp(maxResults))
+                    .ToListAsync();
+                if (filings.Count == 0)
+                    return $"No results at offset {offset} - only {totalCount} offerings match; lower offset.";
+
+                var result = MarkdownTable.Start(
+                    $"Exempt offerings (Form D) matching the search, latest notice of each — showing {offset + 1}-{offset + filings.Count} of {totalCount}, newest first:",
+                    "| Filed | Form | Issuer | CIK | Incorporated In | Industry | First Sale | Offering Amount | Sold | Remaining | Min. Investment | Investors | Exemptions | File No. | Accession |",
+                    "|-------|------|--------|-----|-----------------|----------|------------|-----------------|------|-----------|-----------------|-----------|------------|----------|-----------|"
+                );
+
+                result.AppendRows(
+                    filings,
+                    f =>
+                        $"| {f.FilingDate:yyyy-MM-dd} | {(f.IsAmendment ? "D/A" : "D")} | {MarkdownTable.EscapeCell(f.EntityName, "-")} | {f.FilerCik ?? "-"} | {MarkdownTable.EscapeCell(f.JurisdictionOfInc, "-")} | {MarkdownTable.EscapeCell(f.IndustryGroup, "-")} | {(f.DateOfFirstSale.HasValue ? f.DateOfFirstSale.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "-")} | {FormatAmount(f.TotalOfferingAmount, f.IsOfferingAmountIndefinite)} | ${McpFormat.WholeNumber(f.TotalAmountSold)} | {FormatAmount(f.TotalRemaining, f.IsRemainingIndefinite)} | ${McpFormat.WholeNumber(f.MinimumInvestmentAccepted)} | {McpFormat.WholeNumber(f.TotalNumberAlreadyInvested)} | {MarkdownTable.EscapeCell(f.FederalExemptions, "-")} | {f.FileNumber ?? "-"} | {f.AccessionNumber ?? "-"} |"
+                );
+
+                var pagingNote = McpOutput.PagedTruncationNote(filings.Count, totalCount, offset);
+                if (pagingNote.Length > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine(pagingNote);
+                }
+
+                return result.ToString();
+            },
+            "SearchFormDOfferings",
+            $"query: {query}, industryGroup: {industryGroup}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}"
         );
     }
 

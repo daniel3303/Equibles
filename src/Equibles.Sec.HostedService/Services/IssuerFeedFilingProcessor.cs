@@ -7,6 +7,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Contracts;
 using Equibles.Sec.HostedService.Helpers;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Equibles.Sec.HostedService.Services;
 
@@ -57,6 +58,12 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
     protected abstract TEntity ParseFiling(XElement root, Guid companyId, FilingData filing);
 
     protected abstract void LogImported(TEntity entity, string ticker, string accessionNumber);
+
+    // Reads what a form takes from the full submission beyond its XML (e.g. the SEC header).
+    protected virtual void ReadSubmissionHeader(TEntity entity, string submission) { }
+
+    // Runs after the entity is saved, for state that spans rows (e.g. a notice chain's latest flag).
+    protected virtual Task OnSaved(TRepository repository, TEntity entity) => Task.CompletedTask;
 
     public async Task<HashSet<string>> FilterKnownAccessions(
         IReadOnlyCollection<string> accessionNumbers
@@ -132,9 +139,28 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
             return false;
         }
 
+        ReadSubmissionHeader(entity, content);
         repository.Add(entity);
-        await repository.SaveChanges();
+        try
+        {
+            await repository.SaveChanges();
+        }
+        // Another writer (the market-wide daily-index reader) stored the same accession first.
+        catch (DbUpdateException ex)
+            when (ex.InnerException
+                    is PostgresException { SqlState: PostgresErrorCodes.UniqueViolation }
+            )
+        {
+            Logger.LogInformation(
+                "{Form} {AccessionNumber} for {Ticker} was stored by another writer first",
+                FormLabel,
+                filing.AccessionNumber,
+                companyTicker
+            );
+            return false;
+        }
 
+        await OnSaved(repository, entity);
         LogImported(entity, companyTicker, filing.AccessionNumber);
 
         return true;

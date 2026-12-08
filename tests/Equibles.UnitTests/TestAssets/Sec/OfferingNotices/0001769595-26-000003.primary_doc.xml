@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/formc" xmlns:com="http://www.sec.gov/edgar/common">
+  <headerData>
+    <submissionType>C-TR</submissionType>
+    <filerInfo>
+      <filer>
+        <filerCredentials>
+          <filerCik>0001769595</filerCik>
+          <filerCcc>XXXXXXXX</filerCcc>
+        </filerCredentials>
+      </filer>
+      <liveTestFlag>LIVE</liveTestFlag>
+      <flags>
+        <confirmingCopyFlag>false</confirmingCopyFlag>
+        <returnCopyFlag>false</returnCopyFlag>
+        <overrideInternetFlag>false</overrideInternetFlag>
+      </flags>
+    </filerInfo>
+  </headerData>
+  <formData>
+    <issuerInformation>
+      <issuerInfo>
+        <nameOfIssuer>CREX Agent, Inc.</nameOfIssuer>
+        <legalStatus>
+          <legalStatusForm>Corporation</legalStatusForm>
+          <jurisdictionOrganization>DE</jurisdictionOrganization>
+          <dateIncorporation>11-13-2018</dateIncorporation>
+        </legalStatus>
+        <issuerAddress>
+          <com:street1>39169 MORE FERRY RD.</com:street1>
+          <com:city>NORTH BRANCH</com:city>
+          <com:stateOrCountry>MN</com:stateOrCountry>
+          <com:zipCode>55056</com:zipCode>
+        </issuerAddress>
+        <issuerWebsite>www.crexagent.com</issuerWebsite>
+      </issuerInfo>
+      <isCoIssuer>N</isCoIssuer>
+    </issuerInformation>
+    <signatureInfo>
+      <issuerSignature>
+        <issuer>CREX Agent, Inc.</issuer>
+        <issuerSignature>Andrew J Harrington</issuerSignature>
+        <issuerTitle>President/CEO</issuerTitle>
+      </issuerSignature>
+      <signaturePersons>
+        <signaturePerson>
+          <personSignature>Andrew J Harrington</personSignature>
+          <personTitle>President/CEO</personTitle>
+          <signatureDate>11-30-2026</signatureDate>
+        </signaturePerson>
+      </signaturePersons>
+    </signatureInfo>
+  </formData>
+</edgarSubmission>

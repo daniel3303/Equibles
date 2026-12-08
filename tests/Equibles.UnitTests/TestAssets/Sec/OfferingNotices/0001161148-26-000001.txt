@@ -1,0 +1,202 @@
+<SEC-DOCUMENT>0001161148-26-000001.txt : 20261204
+<SEC-HEADER>0001161148-26-000001.hdr.sgml : 20261204
+<ACCEPTANCE-DATETIME>20261204090644
+ACCESSION NUMBER:		0001161148-26-000001
+CONFORMED SUBMISSION TYPE:	D/A
+PUBLIC DOCUMENT COUNT:		1
+ITEM INFORMATION:		Rule 506(b) provides a "safer harbor" for a private offering
+ITEM INFORMATION:		Investment Company Act Section 3(c)
+ITEM INFORMATION:		Section 3(c)(1)
+FILED AS OF DATE:		20261204
+DATE AS OF CHANGE:		20261204
+EFFECTIVENESS DATE:		20261204
+
+FILER:
+
+	COMPANY DATA:
+		COMPANY CONFORMED NAME:			ECP Liquid Fund 1 LLC
+		CENTRAL INDEX KEY:			0001161148
+		ORGANIZATION NAME:
+		EIN:				043523707
+		STATE OF INCORPORATION:			DE
+		FISCAL YEAR END:			1231
+
+	FILING VALUES:
+		FORM TYPE:		D/A
+		SEC ACT:		1933 Act
+		SEC FILE NUMBER:	021-192113
+		FILM NUMBER:		261625733
+
+	BUSINESS ADDRESS:
+		STREET 1:		C/O EPACRIA CAPITAL PARTNERS, LLC
+		STREET 2:		885 ARAPAHOE AVENUE, SUITE 2
+		CITY:			BOULDER
+		STATE:			CO
+		ZIP:			80302
+		BUSINESS PHONE:		(617) 784-2127
+
+	MAIL ADDRESS:
+		STREET 1:		C/O EPACRIA CAPITAL PARTNERS, LLC
+		STREET 2:		885 ARAPAHOE AVENUE, SUITE 2
+		CITY:			BOULDER
+		STATE:			CO
+		ZIP:			80302
+
+	FORMER COMPANY:
+		FORMER CONFORMED NAME:	EAST HILL HEDGE FUND LLC
+		DATE OF NAME CHANGE:	20011018
+</SEC-HEADER>
+<DOCUMENT>
+<TYPE>D/A
+<SEQUENCE>1
+<FILENAME>primary_doc.xml
+<TEXT>
+<XML>
+<?xml version="1.0"?>
+<edgarSubmission>
+
+    <schemaVersion>X0708</schemaVersion>
+
+    <submissionType>D/A</submissionType>
+
+    <testOrLive>LIVE</testOrLive>
+
+    <primaryIssuer>
+        <cik>0001161148</cik>
+        <entityName>ECP Liquid Fund 1 LLC</entityName>
+        <issuerAddress>
+            <street1>C/O EPACRIA CAPITAL PARTNERS, LLC</street1>
+            <street2>885 ARAPAHOE AVENUE, SUITE 2</street2>
+            <city>BOULDER</city>
+            <stateOrCountry>CO</stateOrCountry>
+            <stateOrCountryDescription>COLORADO</stateOrCountryDescription>
+            <zipCode>80302</zipCode>
+        </issuerAddress>
+        <issuerPhoneNumber>(617) 784-2127</issuerPhoneNumber>
+        <jurisdictionOfInc>DELAWARE</jurisdictionOfInc>
+        <edgarPreviousNameList>
+            <previousName>EAST HILL HEDGE FUND LLC</previousName>
+        </edgarPreviousNameList>
+        <entityType>Limited Liability Company</entityType>
+        <yearOfInc>
+            <overFiveYears>true</overFiveYears>
+        </yearOfInc>
+    </primaryIssuer>
+
+    <relatedPersonsList>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>-</firstName>
+                <lastName>Epacria Capital Partners, LLC</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>885 Arapahoe Avenue, Suite 2</street1>
+                <city>Boulder</city>
+                <stateOrCountry>CO</stateOrCountry>
+                <stateOrCountryDescription>COLORADO</stateOrCountryDescription>
+                <zipCode>80302</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Promoter</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification>The Manager of the Issuer.</relationshipClarification>
+        </relatedPersonInfo>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>Thomas</firstName>
+                <middleName>M.</middleName>
+                <lastName>Clay</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>Epacria Capital Partners, LLC</street1>
+                <street2>885 Arapahoe Avenue, Suite 2</street2>
+                <city>Boulder</city>
+                <stateOrCountry>CO</stateOrCountry>
+                <stateOrCountryDescription>COLORADO</stateOrCountryDescription>
+                <zipCode>80302</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Executive Officer</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification>Managing Member of Epacria Capital Partners, LLC, the Manager of the Issuer.</relationshipClarification>
+        </relatedPersonInfo>
+    </relatedPersonsList>
+
+    <offeringData>
+        <industryGroup>
+            <industryGroupType>Pooled Investment Fund</industryGroupType>
+            <investmentFundInfo>
+                <investmentFundType>Hedge Fund</investmentFundType>
+                <is40Act>false</is40Act>
+            </investmentFundInfo>
+        </industryGroup>
+        <issuerSize>
+            <aggregateNetAssetValueRange>$50,000,001 - $100,000,000</aggregateNetAssetValueRange>
+        </issuerSize>
+        <federalExemptionsExclusions>
+            <item>06b</item>
+            <item>3C</item>
+            <item>3C.1</item>
+        </federalExemptionsExclusions>
+        <typeOfFiling>
+            <newOrAmendment>
+                <isAmendment>true</isAmendment>
+                <previousAccessionNumber>0001161148-25-000004</previousAccessionNumber>
+            </newOrAmendment>
+            <dateOfFirstSale>
+                <value>2001-01-18</value>
+            </dateOfFirstSale>
+        </typeOfFiling>
+        <durationOfOffering>
+            <moreThanOneYear>true</moreThanOneYear>
+        </durationOfOffering>
+        <typesOfSecuritiesOffered>
+            <isPooledInvestmentFundType>true</isPooledInvestmentFundType>
+        </typesOfSecuritiesOffered>
+        <businessCombinationTransaction>
+            <isBusinessCombinationTransaction>false</isBusinessCombinationTransaction>
+            <clarificationOfResponse></clarificationOfResponse>
+        </businessCombinationTransaction>
+        <minimumInvestmentAccepted>1000000</minimumInvestmentAccepted>
+        <salesCompensationList></salesCompensationList>
+        <offeringSalesAmounts>
+            <totalOfferingAmount>Indefinite</totalOfferingAmount>
+            <totalAmountSold>26411699</totalAmountSold>
+            <totalRemaining>Indefinite</totalRemaining>
+            <clarificationOfResponse></clarificationOfResponse>
+        </offeringSalesAmounts>
+        <investors>
+            <hasNonAccreditedInvestors>false</hasNonAccreditedInvestors>
+            <totalNumberAlreadyInvested>16</totalNumberAlreadyInvested>
+        </investors>
+        <salesCommissionsFindersFees>
+            <salesCommissions>
+                <dollarAmount>0</dollarAmount>
+            </salesCommissions>
+            <findersFees>
+                <dollarAmount>0</dollarAmount>
+            </findersFees>
+            <clarificationOfResponse></clarificationOfResponse>
+        </salesCommissionsFindersFees>
+        <useOfProceeds>
+            <grossProceedsUsed>
+                <dollarAmount>0</dollarAmount>
+            </grossProceedsUsed>
+            <clarificationOfResponse>Customary advisory fees will be paid to the Manager as provided for in the Issuer's offering materials.</clarificationOfResponse>
+        </useOfProceeds>
+        <signatureBlock>
+            <authorizedRepresentative>false</authorizedRepresentative>
+            <signature>
+                <issuerName>ECP Liquid Fund 1 LLC</issuerName>
+                <signatureName>Thomas M. Clay</signatureName>
+                <nameOfSigner>Thomas M. Clay</nameOfSigner>
+                <signatureTitle>Managing Member of the Manager</signatureTitle>
+                <signatureDate>2026-11-23</signatureDate>
+            </signature>
+        </signatureBlock>
+    </offeringData>
+</edgarSubmission>
+</XML>
+</TEXT>
+</DOCUMENT>
+</SEC-DOCUMENT>

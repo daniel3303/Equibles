@@ -94,6 +94,14 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             .HasForeignKey(row => row.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<FormDRelatedPerson>();
+        builder.Entity<CrowdfundingOffering>(b =>
+        {
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.Property(row => row.FormType).HasConversion(docTypeConversion);
+        });
         builder.Entity<FundSeries>(b =>
         {
             b.HasOne(row => row.Issuer)

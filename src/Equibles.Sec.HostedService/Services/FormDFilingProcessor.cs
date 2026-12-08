@@ -1,7 +1,9 @@
 using System.Globalization;
 using System.Xml.Linq;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Models;
+using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Sec.HostedService.Helpers;
@@ -13,8 +15,9 @@ namespace Equibles.Sec.HostedService.Services;
 /// <summary>
 /// Processes SEC Form D filings — an issuer's notice of an exempt (Regulation D) securities
 /// offering, i.e. a private placement — into structured <see cref="FormDFiling"/> records (plus
-/// the executives, directors and promoters named on the filing). Form D appears in the issuer's
-/// submissions feed, so each notice is attributed to the issuer's stock. Both the original
+/// the executives, directors and promoters named on the filing). This processor reads a held
+/// issuer's submissions feed and attributes each notice to that issuer; the market-wide daily-index
+/// reader stores every other filer's notices through the same parse. Both the original
 /// notice ("D") and its amendments ("D/A") are processed. The XML root is
 /// <c>edgarSubmission</c> with no default namespace, so elements are navigated by local name.
 /// </summary>
@@ -60,7 +63,34 @@ public class FormDFilingProcessor : IssuerFeedFilingProcessor<FormDFiling, FormD
         );
     }
 
-    protected override FormDFiling ParseFiling(XElement root, Guid companyId, FilingData filing)
+    protected override FormDFiling ParseFiling(XElement root, Guid companyId, FilingData filing) =>
+        ParseEntity(root, companyId, filing);
+
+    // The issuer feed fetches the full submission, whose SEC header carries the offering's file number.
+    protected override void ReadSubmissionHeader(FormDFiling entity, string submission) =>
+        SetFileNumber(entity, SecSubmissionHeader.FileNumber(submission));
+
+    protected override Task OnSaved(FormDFilingRepository repository, FormDFiling entity) =>
+        entity.FileNumber == null
+            ? Task.CompletedTask
+            : OfferingNoticeChains.RecomputeFormD(repository, [entity.FileNumber], default);
+
+    /// <summary>
+    /// A notice joins the chain of its file number; one without a number stands as its own latest
+    /// notice until a writer that reads the header names its chain.
+    /// </summary>
+    internal static void SetFileNumber(FormDFiling entity, string fileNumber)
+    {
+        entity.FileNumber = fileNumber;
+        entity.IsLatestNotice = fileNumber == null;
+    }
+
+    /// <summary>
+    /// Parses the notice shared by the issuer feed and the market-wide daily-index reader, or null
+    /// when the XML has no offering data. <paramref name="companyId"/> is null for a filer the
+    /// platform does not hold.
+    /// </summary>
+    internal static FormDFiling ParseEntity(XElement root, Guid? companyId, FilingData filing)
     {
         var offeringData = El(root, "offeringData");
         if (offeringData == null)
@@ -88,6 +118,10 @@ public class FormDFilingProcessor : IssuerFeedFilingProcessor<FormDFiling, FormD
             EquityIssuerId = companyId,
             AccessionNumber = filing.AccessionNumber,
             FilingDate = filing.FilingDate,
+            FilerCik =
+                CikNormalizer.Canonicalize(Val(issuer, "cik"))
+                ?? CikNormalizer.Canonicalize(filing.Cik),
+            IsLatestNotice = true,
             IsAmendment = ParseIsAmendment(typeOfFiling, filing),
             EntityName = Truncate(Val(issuer, "entityName"), 512),
             EntityType = Truncate(Val(issuer, "entityType"), 128),

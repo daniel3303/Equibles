@@ -1,0 +1,104 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/formc" xmlns:com="http://www.sec.gov/edgar/common">
+  <headerData>
+    <submissionType>C-AR/A</submissionType>
+    <filerInfo>
+      <filer>
+        <filerCredentials>
+          <filerCik>0001446275</filerCik>
+          <filerCcc>XXXXXXXX</filerCcc>
+        </filerCredentials>
+      </filer>
+      <period>09-30-2024</period>
+      <liveTestFlag>LIVE</liveTestFlag>
+      <flags>
+        <confirmingCopyFlag>false</confirmingCopyFlag>
+        <returnCopyFlag>false</returnCopyFlag>
+        <overrideInternetFlag>false</overrideInternetFlag>
+      </flags>
+    </filerInfo>
+  </headerData>
+  <formData>
+    <issuerInformation>
+      <issuerInfo>
+        <nameOfIssuer>LiquidPiston, Inc.</nameOfIssuer>
+        <legalStatus>
+          <legalStatusForm>Corporation</legalStatusForm>
+          <jurisdictionOrganization>DE</jurisdictionOrganization>
+          <dateIncorporation>06-21-2024</dateIncorporation>
+        </legalStatus>
+        <issuerAddress>
+          <com:street1>1292A BLUE HILLS AVE.</com:street1>
+          <com:city>BLOOMFIELD</com:city>
+          <com:stateOrCountry>CT</com:stateOrCountry>
+          <com:zipCode>06002</com:zipCode>
+        </issuerAddress>
+        <issuerWebsite>http://liquidpiston.com</issuerWebsite>
+      </issuerInfo>
+      <isCoIssuer>Y</isCoIssuer>
+      <coIssuers>
+        <coIssuerInfo>
+          <nameOfCoIssuer>LiquidPiston 2024 Reg CF SPV, LLC</nameOfCoIssuer>
+          <coIssuerLegalStatus>
+            <legalStatusForm>Limited Liability Company</legalStatusForm>
+            <jurisdictionOrganization>DE</jurisdictionOrganization>
+            <dateIncorporation>06-24-2024</dateIncorporation>
+          </coIssuerLegalStatus>
+          <coIssuerAddress>
+            <com:street1>1292A BLUE HILLS AVE.</com:street1>
+            <com:city>Bloomfield</com:city>
+            <com:stateOrCountry>CT</com:stateOrCountry>
+            <com:zipCode>06002</com:zipCode>
+          </coIssuerAddress>
+        </coIssuerInfo>
+      </coIssuers>
+    </issuerInformation>
+    <offeringInformation>
+    </offeringInformation>
+    <annualReportDisclosureRequirements>
+      <currentEmployees>46.00</currentEmployees>
+      <totalAssetMostRecentFiscalYear>33298412.00</totalAssetMostRecentFiscalYear>
+      <totalAssetPriorFiscalYear>20728900.00</totalAssetPriorFiscalYear>
+      <cashEquiMostRecentFiscalYear>25436722.00</cashEquiMostRecentFiscalYear>
+      <cashEquiPriorFiscalYear>14424557.00</cashEquiPriorFiscalYear>
+      <actReceivedMostRecentFiscalYear>1094165.00</actReceivedMostRecentFiscalYear>
+      <actReceivedPriorFiscalYear>1226610.00</actReceivedPriorFiscalYear>
+      <shortTermDebtMostRecentFiscalYear>5982987.00</shortTermDebtMostRecentFiscalYear>
+      <shortTermDebtPriorFiscalYear>1339034.00</shortTermDebtPriorFiscalYear>
+      <longTermDebtMostRecentFiscalYear>265651.00</longTermDebtMostRecentFiscalYear>
+      <longTermDebtPriorFiscalYear>368997.00</longTermDebtPriorFiscalYear>
+      <revenueMostRecentFiscalYear>9182407.00</revenueMostRecentFiscalYear>
+      <revenuePriorFiscalYear>8170177.00</revenuePriorFiscalYear>
+      <costGoodsSoldMostRecentFiscalYear>7069226.00</costGoodsSoldMostRecentFiscalYear>
+      <costGoodsSoldPriorFiscalYear>3948517.00</costGoodsSoldPriorFiscalYear>
+      <taxPaidMostRecentFiscalYear>70961.00</taxPaidMostRecentFiscalYear>
+      <taxPaidPriorFiscalYear>18422.00</taxPaidPriorFiscalYear>
+      <netIncomeMostRecentFiscalYear>-1524066.00</netIncomeMostRecentFiscalYear>
+      <netIncomePriorFiscalYear>1093427.00</netIncomePriorFiscalYear>
+    </annualReportDisclosureRequirements>
+    <signatureInfo>
+      <issuerSignature>
+        <issuer>LiquidPiston, Inc.</issuer>
+        <issuerSignature>/s/ Alexander Shkolnik</issuerSignature>
+        <issuerTitle>CEO</issuerTitle>
+      </issuerSignature>
+      <signaturePersons>
+        <signaturePerson>
+          <personSignature>/s/ Alexander Shkolnik</personSignature>
+          <personTitle>CEO</personTitle>
+          <signatureDate>06-10-2026</signatureDate>
+        </signaturePerson>
+        <signaturePerson>
+          <personSignature>/s/ Per Suneby</personSignature>
+          <personTitle>Director</personTitle>
+          <signatureDate>06-10-2026</signatureDate>
+        </signaturePerson>
+        <signaturePerson>
+          <personSignature>/s/ Nikolay Shkolnik</personSignature>
+          <personTitle>VP Engineering</personTitle>
+          <signatureDate>06-10-2026</signatureDate>
+        </signaturePerson>
+      </signaturePersons>
+    </signatureInfo>
+  </formData>
+</edgarSubmission>

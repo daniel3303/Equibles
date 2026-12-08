@@ -1,33 +1,53 @@
 using System.ComponentModel.DataAnnotations;
 using System.ComponentModel.DataAnnotations.Schema;
 using Equibles.CommonStocks.Data.Models;
-using Equibles.Sec.Data.Contracts;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Sec.Data.Models;
 
 /// <summary>
 /// A SEC Form D notice — an issuer's report of an exempt (Regulation D) securities offering,
-/// i.e. a private placement. Form D appears in the issuer's EDGAR submissions feed, so each
-/// notice is attributed to the issuer's <see cref="Issuer"/>. Offering amounts can be
+/// i.e. a private placement. Notices reach the table from a held issuer's submissions feed and
+/// from the market-wide daily index; both dedupe on the accession number. Offering amounts can be
 /// reported as the literal "Indefinite" rather than a number; those are stored as <c>null</c>
 /// and flagged via <see cref="IsOfferingAmountIndefinite"/> / <see cref="IsRemainingIndefinite"/>.
 /// </summary>
 [Index(nameof(EquityIssuerId), nameof(FilingDate))]
 [Index(nameof(AccessionNumber), IsUnique = true)]
 [Index(nameof(FilingDate))]
-public class FormDFiling : IIssuerFiling
+[Index(nameof(FileNumber), nameof(FilingDate))]
+[Index(nameof(FilerCik), nameof(FilingDate))]
+[Index(nameof(IsLatestNotice), nameof(FilingDate))]
+public class FormDFiling
 {
     [DatabaseGenerated(DatabaseGeneratedOption.None)]
     public Guid Id { get; set; } = Guid.NewGuid();
 
-    public Guid EquityIssuerId { get; set; }
+    /// <summary>Set only when the filer is an issuer the platform already holds.</summary>
+    public Guid? EquityIssuerId { get; set; }
     public virtual EquityIssuer Issuer { get; set; }
 
     [MaxLength(32)]
     public string AccessionNumber { get; set; }
 
     public DateOnly FilingDate { get; set; }
+
+    /// <summary>The primary issuer's CIK without leading zeros; null on notices stored before it was read.</summary>
+    [MaxLength(16)]
+    public string FilerCik { get; set; }
+
+    /// <summary>
+    /// The offering's SEC file number (e.g. "021-82661"), shared by a notice and its D/A
+    /// amendments; null on notices stored before it was read.
+    /// </summary>
+    [MaxLength(20)]
+    public string FileNumber { get; set; }
+
+    /// <summary>
+    /// True on the newest notice of its file number (a notice without one stands alone), so a
+    /// reader counts each offering once; amendments restate the offering.
+    /// </summary>
+    public bool IsLatestNotice { get; set; }
 
     /// <summary>
     /// True when the submission type is "D/A" (an amendment to a prior Form D) rather than "D".

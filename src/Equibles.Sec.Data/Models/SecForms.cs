@@ -120,6 +120,15 @@ public static class SecForms
         new(DocumentType.Form144, SecFormFamily.Ownership),
         new(DocumentType.FormD, SecFormFamily.Offering),
         new(DocumentType.FormDa, SecFormFamily.Offering, DocumentType.FormD),
+        // Crowdfunding issuers are private companies the issuer feed never follows, so the market-wide
+        // daily-index reader owns these forms and the scraper leaves them unsynced.
+        new(DocumentType.FormC, SecFormFamily.Offering, SyncedByDefault: false),
+        new(DocumentType.FormCa, SecFormFamily.Offering, DocumentType.FormC, false),
+        new(DocumentType.FormCu, SecFormFamily.Offering, SyncedByDefault: false),
+        new(DocumentType.FormCar, SecFormFamily.Offering, SyncedByDefault: false),
+        new(DocumentType.FormCarA, SecFormFamily.Offering, DocumentType.FormCar, false),
+        new(DocumentType.FormCtr, SecFormFamily.Offering, SyncedByDefault: false),
+        new(DocumentType.FormCw, SecFormFamily.Offering, SyncedByDefault: false),
         new(DocumentType.NCen, SecFormFamily.Fund),
         new(DocumentType.NCenA, SecFormFamily.Fund, DocumentType.NCen),
         new(DocumentType.NportP, SecFormFamily.Fund),

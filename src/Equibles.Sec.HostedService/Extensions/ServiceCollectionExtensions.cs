@@ -38,6 +38,12 @@ public static class ServiceCollectionExtensions
         services.AddScoped<IFilingProcessor, FormDFilingProcessor>();
         services.AddScoped<IFilingProcessor, NCenFilingProcessor>();
         services.AddScoped<IFilingProcessor, NportFilingProcessor>();
+        services.AddScoped<IFilingProcessor, CrowdfundingFilingProcessor>();
+        services.AddScoped<CrowdfundingNoticeIngester>();
+        // Lanes run in this order each cycle, so crowdfunding history fills before Form D's.
+        services.AddScoped<IOfferingNoticeLane, CrowdfundingNoticeLane>();
+        services.AddScoped<IOfferingNoticeLane, FormDNoticeLane>();
+        services.AddScoped<OfferingNoticeSweep>();
         services.AddScoped<IDocumentPersistenceService, DocumentPersistenceService>();
         services.AddScoped<ICompanySyncService, CompanySyncService>();
         services.AddScoped<XbrlEnvelopeCaptureService>();
@@ -67,6 +73,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<NportFilingReprocessWorker>();
         services.AddHostedService<NCenFilingReprocessWorker>();
         services.AddHostedService<NportRealtimeWorker>();
+        services.AddHostedService<OfferingNoticeWorker>();
         services.AddHostedService<NCenDataSetWorker>();
         services.AddHostedService<FundSeriesRefreshWorker>();
         services.AddHostedService<IssuerRegistrantProfileRefreshWorker>();

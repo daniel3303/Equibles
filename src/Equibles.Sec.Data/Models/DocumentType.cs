@@ -47,6 +47,16 @@ public sealed class DocumentType
     public static readonly DocumentType Form144 = new("Form144", "144");
     public static readonly DocumentType FormD = new("FormD", "D");
     public static readonly DocumentType FormDa = new("FormDa", "D/A");
+
+    // Regulation Crowdfunding notices: the offering statement and its amendment, a progress update,
+    // the annual report and its amendment, the termination of reporting, and a withdrawn offering.
+    public static readonly DocumentType FormC = new("FormC", "C");
+    public static readonly DocumentType FormCa = new("FormCa", "C/A");
+    public static readonly DocumentType FormCu = new("FormCu", "C-U");
+    public static readonly DocumentType FormCar = new("FormCar", "C-AR");
+    public static readonly DocumentType FormCarA = new("FormCarA", "C-AR/A");
+    public static readonly DocumentType FormCtr = new("FormCtr", "C-TR");
+    public static readonly DocumentType FormCw = new("FormCw", "C-W");
     public static readonly DocumentType NCen = new("NCen", "N-CEN");
     public static readonly DocumentType NCenA = new("NCenA", "N-CEN/A");
     public static readonly DocumentType NportP = new("NportP", "NPORT-P");
@@ -145,6 +155,13 @@ public sealed class DocumentType
         Form144,
         FormD,
         FormDa,
+        FormC,
+        FormCa,
+        FormCu,
+        FormCar,
+        FormCarA,
+        FormCtr,
+        FormCw,
         NCen,
         NCenA,
         NportP,

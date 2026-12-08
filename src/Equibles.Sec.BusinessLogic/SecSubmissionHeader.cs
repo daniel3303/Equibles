@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Text.RegularExpressions;
 using Equibles.Core.Calendars;
 
 namespace Equibles.Sec.BusinessLogic;
@@ -34,4 +35,35 @@ public static class SecSubmissionHeader
 
         return TimeZoneInfo.ConvertTimeToUtc(eastern, UsMarketCalendar.EasternTimeZone);
     }
+
+    // The offering's SEC file number (e.g. "020-37538") from either header spelling: the tagged
+    // .hdr.sgml (<FILE-NUMBER>) or a full submission's text header ("SEC FILE NUMBER:"). Only the
+    // header is read; null when it states none.
+    public static string FileNumber(string header)
+    {
+        if (string.IsNullOrEmpty(header))
+            return null;
+
+        var headerEnd = header.IndexOf("</SEC-HEADER>", StringComparison.OrdinalIgnoreCase);
+        var block = headerEnd < 0 ? header : header[..headerEnd];
+
+        if (SecSgmlEnvelope.TryGetTagValue(block, "FILE-NUMBER", out var tagged))
+            return ValidFileNumber(tagged);
+
+        var match = TextFileNumber.Match(block);
+        return match.Success ? ValidFileNumber(match.Groups[1].Value) : null;
+    }
+
+    private static readonly Regex TextFileNumber = new(
+        @"SEC FILE NUMBER:\s*(\S+)",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled
+    );
+
+    private static readonly Regex FileNumberShape = new(
+        @"^\d{2,3}-\d{3,8}$",
+        RegexOptions.CultureInvariant | RegexOptions.Compiled
+    );
+
+    private static string ValidFileNumber(string value) =>
+        FileNumberShape.IsMatch(value) ? value : null;
 }

@@ -19,20 +19,21 @@ See [`docs/`](docs/README.md) for the user guide and technical documentation.
 
 ## What's Included
 
-Everything marked **Self-hosted** is scraped, stored, and served by this repo — **70 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
+Everything marked **Self-hosted** is scraped, stored, and served by this repo — **73 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
 
 | Domain | Data Source | Self-hosted | [Equibles Cloud](https://equibles.com) | Description |
 |--------|------------|:---:|:---:|-------------|
 | **SEC Filings** | SEC EDGAR | ✅ | ✅ | Annual, quarterly and current reports (10-K, 10-Q, 8-K, 20-F, 6-K, 40-F), proxies (DEF 14A, DEFA14A, PRE 14A), registration statements (S-1, S-3, S-3ASR, S-4, F-1, F-3, F-3ASR, F-4) and final prospectuses (424B4), tender offers (SC TO, SC 14D9) and late-filing notices (NT 10-K, NT 10-Q, NT 20-F), with full-text search |
 | **Financial Statements** | SEC XBRL | ✅ | ✅ | Parsed income statement, balance sheet, and cash flow facts per fiscal period |
 | **Holdings** | SEC 13F-HR | ✅ | ✅ | Institutional ownership — who owns what, how much, and trend over time |
-| **Fund Filings** | SEC NPORT / N-CEN / Form D | ✅ | ✅ | Fund portfolio holdings, registered-fund operations (service providers, fund types, advisers by CRD), and exempt offerings (private placements) |
+| **Fund Filings** | SEC NPORT / N-CEN | ✅ | ✅ | Fund portfolio holdings and registered-fund operations (service providers, fund types, advisers by CRD) |
+| **Private Offerings** | SEC Form C / Form D | ✅ | ✅ | Regulation Crowdfunding offerings (funding portal, security, price, target and maximum amounts, deadline, two years of the issuer's financials) and Regulation D exempt offerings from every EDGAR filer, listed or private, with the latest notice of each offering |
 | **Investment Advisers** | SEC Form ADV | ✅ | ✅ | SEC-registered and exempt reporting advisers — assets under management, main office, employee count, fee structure |
 | **Insider Trading** | SEC Forms 3/4/5/144 | ✅ | ✅ | Director, officer, and 10% owner transactions, annual ownership statements, and proposed (Form 144) sales |
 | **Congressional Trading** | House/Senate disclosures | ✅ | ✅ | Securities transactions by members of Congress, including the filed stock, option, bond, or other instrument |
 | **Short Data** | SEC / FINRA | ✅ | ✅ | Fails-to-deliver (SEC), daily short volume and short interest (FINRA) |
 | **Economic Indicators** | FRED (Federal Reserve), Bank of Canada, Statistics Canada, European Central Bank | ✅ | ✅ | US and Canadian interest rates, inflation, employment, GDP, yield spreads, the ECB's daily euro reference rates, and more |
-| **Stock Prices** | Your [Equibles account](#prices-from-your-equibles-account) | ✅ | ✅ | Daily OHLCV prices with technical indicators (SMA, RSI, MACD) |
+| **Stock Prices** | Your [Equibles account](#configuration) | ✅ | ✅ | Daily OHLCV prices with technical indicators (SMA, RSI, MACD) |
 | **European Listings** | ESMA/FCA FIRDS + exchange directories | ✅ | ✅ | Verified share listings on Euronext (Paris, Amsterdam, Brussels, Dublin, Oslo, Milan, Lisbon), Xetra, Nasdaq Stockholm, Helsinki and Copenhagen (main market and First North), BME, GPW and the London Stock Exchange (main market and AIM), keyed by ISIN and venue, with daily prices in the listing's own currency; every market with a directory adapter runs automatically; the price, dividend, financial-statement and fund-holding MCP tools accept them as `MIC:TICKER` (`XPAR:AIR`; see `docs/equity-identity.md`) |
 | **Futures Positioning** | CFTC | ✅ | ✅ | Commitments of Traders (COT) data for 30+ futures contracts |
 | **Market Indicators** | CBOE | ✅ | ✅ | VIX volatility index (1990+) and put/call ratios by category |
@@ -260,7 +261,7 @@ The MCP server exposes financial data tools for AI assistants (Claude, ChatGPT, 
 By default the table tools return markdown tables. [Graph Compact Format](https://gcformat.com)
 is used instead when it is smaller, otherwise it falls back to markdown. GCF carries the same
 cells the markdown table would show, with the column names factored into a single header and
-the per-cell `| ` padding and separator row dropped.
+the per-cell pipe-and-space padding and separator row dropped.
 
 It reaches the answers rendered through `MarkdownTable.Render`, which today is the short-volume
 and short-interest tools, off-exchange volume, fails-to-deliver, congressional trades and member
@@ -370,9 +371,9 @@ Build first: a plain `dotnet run` restores and prints build output on stdout, wh
 
 ## Tools
 
-This self-hosted build exposes 70 tools over MCP. The hosted server at `https://mcp.equibles.com/mcp` runs this same core and [adds more on top](#whats-included). Full catalog and client setup: [daniel3303/stock-market-mcp-server](https://github.com/daniel3303/stock-market-mcp-server).
+This self-hosted build exposes 73 tools over MCP. The hosted server at `https://mcp.equibles.com/mcp` runs this same core and [adds more on top](#whats-included). Full catalog and client setup: [daniel3303/stock-market-mcp-server](https://github.com/daniel3303/stock-market-mcp-server).
 
-**13F institutional holdings**
+### 13F institutional holdings
 
 - GetInstitutionCloneBacktest — backtest cloning a filer's 13F portfolio vs a benchmark
 - GetTopHolders — top institutional holders of a stock (13F-HR), with each holder's type and measured style, filterable by both
@@ -398,68 +399,71 @@ This self-hosted build exposes 70 tools over MCP. The hosted server at `https://
 - CompareInstitutionPortfolios — portfolio overlap between two institutions
 - GetInstitutionConsensusHoldings — consensus portfolio of 2–25 institutions
 
-**Insider trading**
+### Insider trading
 
 - GetInsiderTransactions — insider transactions from Forms 4/5
 - GetInsiderOwnership — insider ownership ranked by shares
 - GetForm144ProposedSales — proposed sales from Form 144
 - SearchInsiders — strict-first whole-word filed-name search with verified public-name aliases
 
-**SEC filings search**
+### SEC filings search
 
 - SearchDocuments — hybrid keyword+semantic search across all filings, optionally scoped by ticker
 - SearchDocument — search within a single filing
 - ListFilings — browse filings market-wide or for one company, with date/type/8-K item filters
 - ReadDocumentLines — read a line range from a filing
 
-**Funds, ETFs & advisers**
+### Funds, ETFs & advisers
 
 - SearchInvestmentAdvisers — strict-first tokenized adviser-name search (Form ADV)
 - GetInvestmentAdviser — ADV profile by CRD
 - GetFundNcenReports — fund ops from N-CEN with exact directory-identifier resolution
 - GetFundsHoldingStock — funds holding a stock
 - GetFormDOfferings — private placements (Form D)
+- SearchFormDOfferings — market-wide Form D offerings by issuer name, CIK or industry group, latest notice of each
+- GetCrowdfundingOfferings — Regulation Crowdfunding notices (Form C) of one filer, or the newest offerings market-wide
+- SearchCrowdfundingOfferings — crowdfunding offerings by issuer, funding portal, security type, state and target amount
 - GetFailsToDeliver — SEC FTD data
 - SearchFunds — strict-first tokenized fund/registrant/ticker search with verified share-class aliases
 - GetFundProfile — fund profile + NPORT-P holdings with explicit reported-versus-stored coverage counts
 
-**Fundamentals (XBRL)**
+### Fundamentals (XBRL)
 
 - GetFinancialStatement — income/balance/cash-flow statement anchored to one period end; quarterly currency flows are reported discrete quarters or exact derived remainders, never YTD totals
 - GetFinancialFact — one concept over time with exact spans and stale-alias coverage warnings
 - CompareFinancialFact — a concept across companies
 - GetRevenueBreakdown — revenue by segment/geography/product plus reported segment operating income and derived margin
 
-**Economic data (FRED, Bank of Canada, Statistics Canada, European Central Bank)**
+### Economic data (FRED, Bank of Canada, Statistics Canada, European Central Bank)
 
 - GetEconomicIndicator — a curated US or Canadian series, or an ECB euro reference rate
 - GetLatestEconomicIndicators — latest values by category for one country (US, CA or EZ), leaving out series their publisher no longer updates
 - SearchEconomicIndicators — strict-first tokenized curated-series search with standard macro aliases
 - GetEconomicCalendar — US and Canadian macro release calendar
 
-**Futures (CFTC COT)**
+### Futures (CFTC COT)
 
 - GetCftcPositioning — COT positioning for a contract
 - GetLatestCftcPositioning — latest COT snapshot
 - SearchCftcMarkets — strict-first tokenized search by name, code, or standard futures symbol
 
-**Volatility (CBOE)**
+### Volatility (CBOE)
 
 - GetPutCallRatios — put/call ratios
 - GetVixHistory — VIX daily OHLC
 
-**FDA calendar**
+### FDA calendar
 
 - GetFdaAdvisoryCommitteeMeetings — scheduled FDA advisory-committee meetings
 
-**Congressional trading**
+### Congressional trading
 
 - GetCongressionalTrades — trades for a ticker
 - GetMemberTrades — a member's trades
 - GetMemberNetWorth — member net worth history
 - SearchCongressMembers — strict-first tokenized roster search with verified public-name aliases
 
-**Short data (FINRA)**
+### Short data (FINRA)
 
 - GetShortVolume — daily short volume
 - GetShortInterest — bi-monthly short interest
@@ -468,7 +472,7 @@ This self-hosted build exposes 70 tools over MCP. The hosted server at `https://
 - GetShortSqueezeScores — composite squeeze scores
 - GetOffExchangeVolume — dark-pool/OTC volume
 
-**Stock prices**
+### Stock prices
 
 - GetStockPrices — daily OHLCV plus the stored auxiliary adjusted close when it differs
 - GetLatestClosingPrices — latest close/change/volume
@@ -476,7 +480,7 @@ This self-hosted build exposes 70 tools over MCP. The hosted server at `https://
 - GetTechnicalIndicators — several of 66 technical indicators in one call (simple, exponential, weighted, Hull, volume-weighted, double, triple, triangular, Kaufman, T3, smoothed and McGinley moving averages, linear regression, MACD, PPO, APO, ADX, Aroon, Vortex, Ichimoku, Parabolic SAR, Supertrend, Chandelier exits, traditional, Fibonacci and Camarilla pivot points, RSI, Connors RSI, stochastics, Williams %R, CCI, CMO, momentum, rate of change, TRIX, KST, Coppock, DPO, TSI, the Fisher transform, other oscillators, balance of power, Bollinger, Keltner and Donchian channels, moving-average envelopes, ATR, normalized ATR, true range, standard deviation, historical volatility, choppiness, the mass index, OBV, the A/D line, price volume trend, the Chaikin oscillator, MFI, CMF, relative volume, the force index, ease of movement, the volume oscillator)
 - ListTechnicalIndicators — every indicator with its parameters and columns
 
-**Government contracts (USAspending, open.canada.ca)**
+### Government contracts (USAspending, open.canada.ca)
 
 - GetGovernmentContracts — federal contract awards for a company
 - GetTopGovernmentContractors — largest public-company contractors
