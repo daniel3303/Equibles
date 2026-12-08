@@ -664,6 +664,117 @@ public class FundSeriesRefreshServiceTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task ResolveListedClassTicker_IssuersSeriesWithNoClassTicker_ResolvesByItsNewestAnnualReport()
+    {
+        // DVIN's shape: SEC's fund-class directory lists no class for the series, and its newest
+        // annual report lists the symbol on an exchange.
+        await using var db = FreshContext();
+        var trust = new EquityIssuer { Name = "Defined volatility trust", Cik = "0001580843" };
+        var other = new EquityIssuer { Name = "Other trust", Cik = "0001580844" };
+        db.AddRange(trust, other);
+        await db.SaveChangesAsync();
+        db.AddRange(
+            OwnedSeries(trust, "S000091346", []),
+            OwnedSeries(trust, "S000091347", []),
+            OwnedSeries(trust, "S000091348", ["DVSP"])
+        );
+        db.AddRange(
+            AnnualReport("S000091346", new DateOnly(2024, 10, 31), "DVQQ"),
+            AnnualReport("S000091346", new DateOnly(2025, 10, 31), "DVIN"),
+            AnnualReport("S000091347", new DateOnly(2025, 10, 31), "DVQQ")
+        );
+        await db.SaveChangesAsync();
+        var repository = new FundSeriesRepository(db);
+
+        async Task<List<string>> Resolve(string ticker, Guid issuerId) =>
+            await repository
+                .ResolveListedClassTicker(ticker, issuerId)
+                .Select(series => series.SeriesId)
+                .ToListAsync();
+
+        (await Resolve("dvin", trust.Id)).Should().Equal("S000091346");
+        (await Resolve("DVIN", other.Id)).Should().BeEmpty();
+        // Only the newest report speaks: an older one listed DVQQ for the first series too.
+        (await Resolve("DVQQ", trust.Id))
+            .Should()
+            .Equal("S000091347");
+        (await Resolve("DVSP", trust.Id)).Should().Equal("S000091348");
+    }
+
+    [Fact]
+    public async Task ResolveListedClassTicker_TwoSeriesOfTheIssuerListTheSymbol_ResolvesToNothing()
+    {
+        await using var db = FreshContext();
+        var trust = new EquityIssuer { Name = "Defined volatility trust", Cik = "0001580843" };
+        db.Add(trust);
+        await db.SaveChangesAsync();
+        db.AddRange(OwnedSeries(trust, "S000091346", []), OwnedSeries(trust, "S000091347", []));
+        db.AddRange(
+            AnnualReport("S000091346", new DateOnly(2025, 10, 31), "DVIN"),
+            AnnualReport("S000091347", new DateOnly(2025, 10, 31), "DVIN")
+        );
+        await db.SaveChangesAsync();
+
+        (
+            await new FundSeriesRepository(db)
+                .ResolveListedClassTicker("DVIN", trust.Id)
+                .ToListAsync()
+        )
+            .Should()
+            .BeEmpty();
+    }
+
+    private static FundSeries OwnedSeries(
+        EquityIssuer owner,
+        string seriesId,
+        List<string> classTickers
+    ) =>
+        new()
+        {
+            LatestNportFilingId = Guid.NewGuid(),
+            IdentityKey = $"cs:{owner.Id}:{seriesId}",
+            Slug = $"fund-{seriesId.ToLowerInvariant()}",
+            EquityIssuerId = owner.Id,
+            SeriesId = seriesId,
+            SeriesName = $"FUND {seriesId}",
+            ClassTickers = classTickers,
+        };
+
+    private static int _annualReports;
+
+    private static NCenRegistrantReport AnnualReport(
+        string seriesId,
+        DateOnly period,
+        string ticker
+    )
+    {
+        var accession = $"0003000000-26-{Interlocked.Increment(ref _annualReports):D6}";
+        var report = new NCenRegistrantReport
+        {
+            AccessionNumber = accession,
+            RegistrantCik = "1580843",
+            FilingDate = period.AddDays(70),
+            ReportEndingPeriod = period,
+            DataSetYear = period.Year + 1,
+            DataSetQuarter = 1,
+        };
+        var fund = new NCenFundReport
+        {
+            FundId = $"{accession}:{seriesId}",
+            SeriesId = seriesId,
+            RegistrantCik = "1580843",
+            AccessionNumber = accession,
+            FilingDate = report.FilingDate,
+            ReportEndingPeriod = period,
+        };
+        fund.ExchangeListings.Add(
+            new NCenFundExchangeListing { Exchange = "XNMS", Ticker = ticker }
+        );
+        report.Funds.Add(fund);
+        return report;
+    }
+
+    [Fact]
     public void BuildSeriesTickerMap_RefusesSymbolsClaimedByMultipleSeries()
     {
         var map = FundSeriesRefreshService.BuildSeriesTickerMap([

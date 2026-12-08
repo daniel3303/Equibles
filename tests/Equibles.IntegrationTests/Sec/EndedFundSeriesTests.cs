@@ -73,6 +73,23 @@ public class EndedFundSeriesTests : IAsyncLifetime
     }
 
     [Fact]
+    public async Task Load_RegistrantReportedAnotherFiscalYearGroupFirst_KeepsTheSeriesLiveUntilItsOwnGroupReports()
+    {
+        // TBIL's recorded shape: its last annual report covers 2024-08-31, the store lacks its
+        // registrant's 2025-08-31 report, and the registrant's next one covers its April group.
+        const string tbil = "S000077176";
+        await SeedAnnualReport(tbil, new DateOnly(2024, 8, 31), "TBIL");
+        await SeedAnnualReport(SiblingSeries, new DateOnly(2026, 4, 30), "SIBL");
+        await SeedSeries(tbil, new DateOnly(2026, 3, 31), "TBIL");
+
+        (await Load()).Should().NotContainKey(tbil);
+
+        await SeedAnnualReport("S000077177", new DateOnly(2026, 8, 31), "AUGX");
+
+        (await Load()).Should().ContainKey(tbil).WhoseValue.Should().Be(new DateOnly(2026, 3, 31));
+    }
+
+    [Fact]
     public async Task Load_NewestPortfolioReportMarkedFinal_EndsTheSeriesWithoutAnyAnnualReport()
     {
         await SeedSeries("S000076590", new DateOnly(2026, 7, 31), "AGRH", final: true);
@@ -109,7 +126,7 @@ public class EndedFundSeriesTests : IAsyncLifetime
         await using var context = _fixture.CreateDbContext();
         var tickers = await EndedFundSeries.LoadTickers(
             context,
-            [.. (await Load()).Keys],
+            await Load(),
             CancellationToken.None
         );
 
@@ -121,6 +138,7 @@ public class EndedFundSeriesTests : IAsyncLifetime
                 ("SPAX", (Guid?)null, TrustCik),
                 ("SPAX-C", (Guid?)null, TrustCik),
             ]);
+        tickers.Should().OnlyContain(row => row.LastReport == new DateOnly(2025, 1, 31));
     }
 
     private async Task<Dictionary<string, DateOnly>> Load()

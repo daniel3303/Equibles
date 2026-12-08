@@ -383,71 +383,14 @@ public class ListedCusipTransferService
         CancellationToken cancellationToken
     )
     {
-        var seriesIds = (await EndedFundSeries.Load(dbContext, cancellationToken)).Keys.ToArray();
-        var tickers = await EndedFundSeries.LoadTickers(dbContext, seriesIds, cancellationToken);
-        var ciks = tickers
-            .Where(ticker => ticker.EquityIssuerId == null)
-            .Select(ticker => CikOf(ticker.RegistrantCik))
-            .Where(cik => cik != null)
-            .Distinct()
-            .ToList();
-        var issuersByCik = (
-            await dbContext
-                .Set<EquityIssuer>()
-                .Where(issuer => issuer.Cik != null && ciks.Contains(issuer.Cik.TrimStart('0')))
-                .Select(issuer => new { issuer.Id, issuer.Cik })
-                .ToListAsync(cancellationToken)
-        )
-            .GroupBy(issuer => CikOf(issuer.Cik))
-            .Where(holders => holders.Count() == 1)
-            .ToDictionary(holders => holders.Key, holders => holders.Single().Id);
-        var homes = tickers
-            .Select(ticker =>
-                (
-                    Ticker: TickerNormalizer.NormalizeDashListed(ticker.Ticker),
-                    IssuerId: ticker.EquityIssuerId
-                        ?? (
-                            issuersByCik.TryGetValue(CikOf(ticker.RegistrantCik) ?? "", out var id)
-                                ? id
-                                : null
-                        )
-                )
-            )
-            .Where(home => home.Ticker != null && home.IssuerId != null)
-            .Select(home => (home.Ticker, IssuerId: home.IssuerId.Value))
-            .ToHashSet();
-        var homeTickers = homes.Select(home => home.Ticker).Distinct().ToList();
-        var live = (
-            await dbContext
-                .Set<FundSeries>()
-                .Where(series =>
-                    series.EquityIssuerId != null
-                    && (series.SeriesId == null || !seriesIds.Contains(series.SeriesId))
-                    && series.ClassTickers.Any(ticker => homeTickers.Contains(ticker))
-                )
-                .Select(series => new { series.EquityIssuerId, series.ClassTickers })
-                .ToListAsync(cancellationToken)
-        )
-            .SelectMany(series =>
-                series.ClassTickers.Select(ticker => (ticker, series.EquityIssuerId.Value))
-            )
-            .ToHashSet();
-        homes.ExceptWith(live);
-        var ordered = homes
-            .OrderBy(home => home.Ticker, StringComparer.Ordinal)
-            .ThenBy(home => home.IssuerId)
-            .ToList();
+        var ended = await EndedFundSeries.Load(dbContext, cancellationToken);
+        var homes = await EndedFundSeries.LoadHomes(dbContext, ended, cancellationToken);
         return new EndedFunds(
-            seriesIds,
-            [.. ordered.Select(home => home.Ticker)],
-            [.. ordered.Select(home => home.IssuerId)]
+            [.. ended.Keys],
+            [.. homes.Select(home => home.Ticker)],
+            [.. homes.Select(home => home.IssuerId)]
         );
     }
-
-    private static string CikOf(string cik) =>
-        string.IsNullOrWhiteSpace(cik) ? null
-        : cik.Trim().TrimStart('0') is { Length: > 0 } trimmed ? trimmed
-        : null;
 
     /// <summary>Moves every admitted fund and reports what moved.</summary>
     public async Task<Result> Transfer(CancellationToken cancellationToken) =>

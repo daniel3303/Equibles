@@ -1,3 +1,5 @@
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
@@ -11,9 +13,11 @@ namespace Equibles.Sec.Repositories;
 /// </summary>
 /// <remarks>
 /// A series ended when its newest portfolio report is marked final, or when its registrant has
-/// reported a period a year or more after the series' newest annual report, one the series was
-/// due in, and the series has filed no portfolio report for a date after that period. The stored
-/// annual reports can lack one a registrant filed, so a missing report alone ends nothing. A
+/// reported the series' own fiscal year again, a period in the same month a year or more after the
+/// series' newest annual report, and the series has filed no portfolio report for a date after
+/// that period. Only that month's report was due to name the series: the store can lack a whole
+/// fiscal-year group of a registrant, and another group's report never ends a series. A series
+/// whose whole group moved its fiscal year end therefore ends only by a final portfolio report. A
 /// report is superseded within its registrant only, and a series without a SEC id is never read.
 /// </remarks>
 public static class EndedFundSeries
@@ -39,6 +43,7 @@ public static class EndedFundSeries
                 .Where(later =>
                     later.RegistrantCik == last.RegistrantCik
                     && !later.IsSuperseded
+                    && later.ReportEndingPeriod.Month == last.ReportEndingPeriod.Month
                     && later.ReportEndingPeriod >= last.ReportEndingPeriod.AddYears(1)
                 )
                 .Min(later => (DateOnly?)later.ReportEndingPeriod)
@@ -86,16 +91,24 @@ public static class EndedFundSeries
             );
 
     /// <summary>
-    /// Every ticker the given series carried: each class ticker of their fund-directory rows, and
-    /// each ticker their newest annual report lists on an exchange or for a share class.
+    /// Whether a date falls more than a quarter after a series' last report. Trading or positions
+    /// that late belong to whatever carries the symbol or the CUSIP now, never to the ended fund.
+    /// </summary>
+    public static bool IsAfterItsEnd(DateOnly date, DateOnly lastReport) =>
+        date > lastReport.AddMonths(3);
+
+    /// <summary>
+    /// Every ticker the given ended series (from <see cref="Load"/>) carried: each class ticker of
+    /// their fund-directory rows, and each ticker their newest annual report lists on an exchange or
+    /// for a share class, with the series' last report.
     /// </summary>
     public static async Task<List<EndedSeriesTicker>> LoadTickers(
         DbContext dbContext,
-        IReadOnlyCollection<string> seriesIds,
+        IReadOnlyDictionary<string, DateOnly> ended,
         CancellationToken cancellationToken
     )
     {
-        var ids = seriesIds as string[] ?? [.. seriesIds];
+        string[] ids = [.. ended.Keys];
         if (ids.Length == 0)
             return [];
         var reports = dbContext.Set<NCenFundReport>();
@@ -150,6 +163,100 @@ public static class EndedFundSeries
                     }
             )
             .ToListAsync(cancellationToken);
-        return [.. directory, .. listed, .. classes];
+        return
+        [
+            .. directory
+                .Concat(listed)
+                .Concat(classes)
+                .Select(row => new EndedSeriesTicker
+                {
+                    SeriesId = row.SeriesId,
+                    Ticker = row.Ticker,
+                    EquityIssuerId = row.EquityIssuerId,
+                    RegistrantCik = row.RegistrantCik,
+                    LastReport = ended[row.SeriesId],
+                }),
+        ];
     }
+
+    /// <summary>
+    /// Each symbol an ended series carried, with the issuer whose fund it was: the owner of its
+    /// fund-directory row, or the one issuer holding the CIK that filed its annual report. A symbol
+    /// a live series of that issuer still carries has no home there. The newest last report wins
+    /// when several ended series of one issuer carried the symbol.
+    /// </summary>
+    public static async Task<List<EndedSeriesHome>> LoadHomes(
+        DbContext dbContext,
+        IReadOnlyDictionary<string, DateOnly> ended,
+        CancellationToken cancellationToken
+    )
+    {
+        var tickers = await LoadTickers(dbContext, ended, cancellationToken);
+        var ciks = tickers
+            .Where(ticker => ticker.EquityIssuerId == null)
+            .Select(ticker => CikOf(ticker.RegistrantCik))
+            .Where(cik => cik != null)
+            .Distinct()
+            .ToList();
+        var issuersByCik = (
+            await dbContext
+                .Set<EquityIssuer>()
+                .Where(issuer => issuer.Cik != null && ciks.Contains(issuer.Cik.TrimStart('0')))
+                .Select(issuer => new { issuer.Id, issuer.Cik })
+                .ToListAsync(cancellationToken)
+        )
+            .GroupBy(issuer => CikOf(issuer.Cik))
+            .Where(holders => holders.Count() == 1)
+            .ToDictionary(holders => holders.Key, holders => holders.Single().Id);
+        var homes = tickers
+            .Select(ticker =>
+                (
+                    Ticker: TickerNormalizer.NormalizeDashListed(ticker.Ticker),
+                    IssuerId: ticker.EquityIssuerId
+                        ?? (
+                            issuersByCik.TryGetValue(CikOf(ticker.RegistrantCik) ?? "", out var id)
+                                ? id
+                                : null
+                        ),
+                    ticker.LastReport
+                )
+            )
+            .Where(home => home.Ticker != null && home.IssuerId != null)
+            .GroupBy(home => (home.Ticker, IssuerId: home.IssuerId.Value))
+            .ToDictionary(home => home.Key, home => home.Max(row => row.LastReport));
+        var homeTickers = homes.Keys.Select(home => home.Ticker).Distinct().ToList();
+        string[] seriesIds = [.. ended.Keys];
+        var live = (
+            await dbContext
+                .Set<FundSeries>()
+                .Where(series =>
+                    series.EquityIssuerId != null
+                    && (series.SeriesId == null || !seriesIds.Contains(series.SeriesId))
+                    && series.ClassTickers.Any(ticker => homeTickers.Contains(ticker))
+                )
+                .Select(series => new { series.EquityIssuerId, series.ClassTickers })
+                .ToListAsync(cancellationToken)
+        )
+            .SelectMany(series =>
+                series.ClassTickers.Select(ticker => (ticker, series.EquityIssuerId.Value))
+            )
+            .ToHashSet();
+        return
+        [
+            .. homes
+                .Where(home => !live.Contains(home.Key))
+                .OrderBy(home => home.Key.Ticker, StringComparer.Ordinal)
+                .ThenBy(home => home.Key.IssuerId)
+                .Select(home => new EndedSeriesHome(
+                    home.Key.Ticker,
+                    home.Key.IssuerId,
+                    home.Value
+                )),
+        ];
+    }
+
+    private static string CikOf(string cik) =>
+        string.IsNullOrWhiteSpace(cik) ? null
+        : cik.Trim().TrimStart('0') is { Length: > 0 } trimmed ? trimmed
+        : null;
 }

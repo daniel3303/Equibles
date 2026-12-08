@@ -598,7 +598,6 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     {
         NamedByTheDirectory,
         NamedByItsAnnualReport,
-        RegistrantReportedAnotherFiscalYearEndSince,
     }
 
     /// <summary>What shows a series its registrant's later report might seem to leave out is still there.</summary>
@@ -607,6 +606,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         InTheRegistrantsLaterReportToo,
         ChangedItsFiscalYearEnd,
         RegistrantReportedLessThanAYearLater,
+        RegistrantReportedAnotherFiscalYearGroupSince,
         FiledAPortfolioReportSince,
     }
 
@@ -704,7 +704,6 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     [Theory]
     [InlineData(EndedSeries.NamedByTheDirectory)]
     [InlineData(EndedSeries.NamedByItsAnnualReport)]
-    [InlineData(EndedSeries.RegistrantReportedAnotherFiscalYearEndSince)]
     public async Task Transfer_SeriesItsRegistrantHasSinceReportedWithout_LeavesTheClaimAndItsPositions(
         EndedSeries ended
     )
@@ -715,10 +714,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         var named = ended != EndedSeries.NamedByItsAnnualReport;
         await Seed(named ? Doubt.None : Doubt.NoFundSeries);
         await SeedAnnualReport(TrustCik, "S000006411", FundTicker, year: 2024);
-        if (ended == EndedSeries.RegistrantReportedAnotherFiscalYearEndSince)
-            await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker, month: 12);
-        else
-            await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker);
+        await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker);
         if (named)
             await SetLatestPortfolioReport("S000006411", new DateOnly(2025, 1, 31));
         var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
@@ -734,6 +730,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     [InlineData(LiveSeries.InTheRegistrantsLaterReportToo)]
     [InlineData(LiveSeries.ChangedItsFiscalYearEnd)]
     [InlineData(LiveSeries.RegistrantReportedLessThanAYearLater)]
+    [InlineData(LiveSeries.RegistrantReportedAnotherFiscalYearGroupSince)]
     [InlineData(LiveSeries.FiledAPortfolioReportSince)]
     public async Task Transfer_SeriesNotShownToHaveEnded_MovesTheClaimAndItsPositions(
         LiveSeries live
@@ -758,6 +755,11 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
             case LiveSeries.RegistrantReportedLessThanAYearLater:
                 // A sibling's later fiscal year end is no report the series was due in.
                 await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker, month: 6);
+                break;
+            case LiveSeries.RegistrantReportedAnotherFiscalYearGroupSince:
+                // A December group's report a year on names nothing of an October series: only its
+                // own fiscal year's report was due to.
+                await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker, month: 12);
                 break;
             default:
                 // The annual report the series was due in never reached the store.

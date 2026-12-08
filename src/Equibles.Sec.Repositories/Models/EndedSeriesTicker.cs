@@ -13,4 +13,7 @@ public sealed class EndedSeriesTicker
 
     public Guid? EquityIssuerId { get; init; }
     public string RegistrantCik { get; init; }
+
+    /// <summary>The series' last report (<see cref="EndedSeries.LastReportPeriod"/>).</summary>
+    public DateOnly LastReport { get; init; }
 }

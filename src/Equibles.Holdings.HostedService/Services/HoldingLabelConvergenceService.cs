@@ -77,6 +77,13 @@ public class HoldingLabelConvergenceService
         /// fund's history moves onto its own retired listing once another fund presents the issuer.
         /// </summary>
         public List<string> EndedSeriesTickers { get; set; } = [];
+
+        /// <summary>
+        /// The last report of the ended series behind each of <see cref="EndedSeriesTickers"/>;
+        /// positions dated more than a quarter later belong to whatever fund holds the CUSIP now.
+        /// </summary>
+        public Dictionary<string, DateOnly> EndedSeriesLastReports { get; set; } =
+            new(StringComparer.Ordinal);
     }
 
     /// <summary>
@@ -115,7 +122,7 @@ public class HoldingLabelConvergenceService
     {
         var ended = await EndedFundSeries.Load(dbContext, cancellationToken);
         return new EndedSeriesCarriers(
-            await EndedFundSeries.LoadTickers(dbContext, [.. ended.Keys], cancellationToken)
+            await EndedFundSeries.LoadTickers(dbContext, ended, cancellationToken)
         );
     }
 
@@ -132,7 +139,23 @@ public class HoldingLabelConvergenceService
         public string Cusip { get; init; }
         public string ListedTicker { get; init; }
         public int Count { get; init; }
+
+        /// <summary>The newest report date among the label's positions.</summary>
+        public DateOnly Newest { get; init; }
     }
+
+    /// <summary>
+    /// A move onto an ended series' retired class that the pass refuses: positions dated more than a
+    /// quarter after the series' last report cannot be that fund's.
+    /// </summary>
+    internal sealed record HeldMove(
+        Guid EquityIssuerId,
+        string Cusip,
+        string Ticker,
+        int Count,
+        DateOnly Newest,
+        DateOnly LastReport
+    );
 
     internal sealed record Relabel(
         Guid EquityIssuerId,
@@ -266,20 +289,31 @@ public class HoldingLabelConvergenceService
         var series = carried
             .GroupBy(row => row.SeriesId, StringComparer.Ordinal)
             .Select(rows =>
-                rows.Select(row => TickerNormalizer.NormalizeDashListed(row.Ticker))
-                    .Where(ticker => ticker != null)
-                    .ToHashSet(StringComparer.Ordinal)
+                (
+                    Tickers: rows.Select(row => TickerNormalizer.NormalizeDashListed(row.Ticker))
+                        .Where(ticker => ticker != null)
+                        .ToHashSet(StringComparer.Ordinal),
+                    LastReport: rows.Max(row => row.LastReport)
+                )
             )
-            .Where(tickers => !tickers.Contains(issuer.PresentationTicker ?? ""))
+            .Where(ended => !ended.Tickers.Contains(issuer.PresentationTicker ?? ""))
             .ToList();
         issuer.EndedSeriesTickers = issuer
             .RetiredSiblingTickers.Where(ticker =>
                 !issuer.LiveTickers.Contains(ticker, StringComparer.Ordinal)
-                && series.Any(tickers => tickers.Contains(ticker))
+                && series.Any(ended => ended.Tickers.Contains(ticker))
             )
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToList();
+        issuer.EndedSeriesLastReports = issuer.EndedSeriesTickers.ToDictionary(
+            ticker => ticker,
+            ticker =>
+                series
+                    .Where(ended => ended.Tickers.Contains(ticker))
+                    .Max(ended => ended.LastReport),
+            StringComparer.Ordinal
+        );
     }
 
     internal static void MarkVacatedTickers(
@@ -346,16 +380,19 @@ public class HoldingLabelConvergenceService
                 Cusip = group.Key.Cusip,
                 ListedTicker = group.Key.ListedTicker,
                 Count = group.Count(),
+                Newest = group.Max(holding => holding.ReportDate),
             });
 
     /// <summary>
     /// Decides which stored labels move. Sibling moves come first, so a primary row vacates its key
-    /// before a vacated sibling's or a presentation-ticker row of the same position claims it.
+    /// before a vacated sibling's or a presentation-ticker row of the same position claims it. A
+    /// move onto an ended series' class whose positions postdate the fund goes to <paramref name="held"/>.
     /// </summary>
     internal static List<Relabel> Plan(
         IEnumerable<StoredLabel> labels,
         IReadOnlyDictionary<Guid, CandidateIssuer> issuers,
-        IReadOnlyDictionary<string, CusipTarget> mapping
+        IReadOnlyDictionary<string, CusipTarget> mapping,
+        ICollection<HeldMove> held = null
     )
     {
         var siblingMoves = new List<Relabel>();
@@ -376,7 +413,12 @@ public class HoldingLabelConvergenceService
 
             if (label.ListedTicker == null)
             {
-                if (resolvesHere && resolved != null && CanMoveOnto(issuer, resolved, label.Cusip))
+                if (
+                    resolvesHere
+                    && resolved != null
+                    && CanMoveOnto(issuer, resolved, label.Cusip)
+                    && !HoldsAfterItsEnd(issuer, resolved, label, held)
+                )
                     siblingMoves.Add(
                         new Relabel(label.EquityIssuerId, label.Cusip, null, resolved, label.Count)
                     );
@@ -404,6 +446,7 @@ public class HoldingLabelConvergenceService
                     resolved == null
                         ? issuer.PresentationIdentified
                         : CanMoveOnto(issuer, resolved, label.Cusip)
+                            && !HoldsAfterItsEnd(issuer, resolved, label, held)
                 )
             )
             {
@@ -419,6 +462,33 @@ public class HoldingLabelConvergenceService
             }
         }
         return [.. siblingMoves, .. vacatedMoves, .. primaryMoves];
+    }
+
+    // An ended fund's CUSIP can be reused by the fund that took its symbol, so positions dated after
+    // the series' last report plus a quarter stay where they are until a stored fact routes them.
+    private static bool HoldsAfterItsEnd(
+        CandidateIssuer issuer,
+        string ticker,
+        StoredLabel label,
+        ICollection<HeldMove> held
+    )
+    {
+        if (
+            !issuer.EndedSeriesLastReports.TryGetValue(ticker, out var lastReport)
+            || !EndedFundSeries.IsAfterItsEnd(label.Newest, lastReport)
+        )
+            return false;
+        held?.Add(
+            new HeldMove(
+                label.EquityIssuerId,
+                label.Cusip,
+                ticker,
+                label.Count,
+                label.Newest,
+                lastReport
+            )
+        );
+        return true;
     }
 
     // A sibling label needs a settled presentation and a class still trading, or a retired class
@@ -458,7 +528,17 @@ public class HoldingLabelConvergenceService
         if (issuer.AdmittedRetiredCusips.Count > 0)
             parts.Add("retired:" + string.Join(",", issuer.AdmittedRetiredCusips));
         if (issuer.EndedSeriesTickers.Count > 0)
-            parts.Add("ended:" + string.Join(",", issuer.EndedSeriesTickers));
+            parts.Add(
+                "ended:"
+                    + string.Join(
+                        ",",
+                        issuer.EndedSeriesTickers.Select(ticker =>
+                            issuer.EndedSeriesLastReports.TryGetValue(ticker, out var lastReport)
+                                ? $"{ticker}@{lastReport:O}"
+                                : ticker
+                        )
+                    )
+            );
         if (issuer.VacatedTickers.Count > 0)
             parts.Add("vacated:" + string.Join(",", issuer.VacatedTickers));
         foreach (
@@ -533,6 +613,7 @@ public class HoldingLabelConvergenceService
         var relabelled = 0;
         var occupied = 0;
         var changedQuarters = new HashSet<DateOnly>();
+        var held = new List<HeldMove>();
         foreach (var batch in due.Chunk(IssuerBatchSize))
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -583,10 +664,12 @@ public class HoldingLabelConvergenceService
                 entry => entry.Issuer.Id,
                 entry => entry.Fingerprint
             );
-            foreach (
-                var issuerMoves in Plan(labels, issuers, mapping)
-                    .GroupBy(move => move.EquityIssuerId)
-            )
+            var batchHeld = new List<HeldMove>();
+            var moves = Plan(labels, issuers, mapping, batchHeld);
+            // A held issuer is planned again every pass, so its warning lists the open work.
+            held.AddRange(batchHeld);
+            unsettled.UnionWith(batchHeld.Select(move => move.EquityIssuerId));
+            foreach (var issuerMoves in moves.GroupBy(move => move.EquityIssuerId))
             {
                 try
                 {
@@ -629,6 +712,8 @@ public class HoldingLabelConvergenceService
             );
         }
 
+        foreach (var move in held)
+            LogHeldMove(move);
         if (relabelled > 0 || occupied > 0)
         {
             _logger.LogWarning(
@@ -685,17 +770,38 @@ public class HoldingLabelConvergenceService
         await using var transaction = await dbContext.Database.BeginTransactionAsync(
             cancellationToken
         );
-        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+        await LockIssuer(dbContext, issuerId, cancellationToken);
+        if (
+            (
+                await LoadIdentity(dbContext, stockRepo, issuerId, ended, cancellationToken)
+            )?.Fingerprint != plannedFingerprint
+        )
+            return null;
+        var applied = await ApplyMoves(dbContext, issuerId, moves, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return applied;
+    }
+
+    private static Task LockIssuer(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        CancellationToken cancellationToken
+    ) =>
+        dbContext.Database.ExecuteSqlInterpolatedAsync(
             $"""
             SELECT "Id" FROM "EquityIssuer" WHERE "Id" = {issuerId} FOR NO KEY UPDATE
             """,
             cancellationToken
         );
-        if (
-            await CurrentFingerprint(dbContext, stockRepo, issuerId, ended, cancellationToken)
-            != plannedFingerprint
-        )
-            return null;
+
+    // Runs inside a transaction holding the issuer's lock.
+    private static async Task<(int Moved, List<DateOnly> Dates)> ApplyMoves(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        List<Relabel> moves,
+        CancellationToken cancellationToken
+    )
+    {
         var dates = new List<DateOnly>();
         foreach (var move in moves)
         {
@@ -749,7 +855,6 @@ public class HoldingLabelConvergenceService
             changedDates,
             cancellationToken
         );
-        await transaction.CommitAsync(cancellationToken);
         return (dates.Count, changedDates);
     }
 
@@ -757,6 +862,21 @@ public class HoldingLabelConvergenceService
     // CUSIPs count, and every issuer's claims on those CUSIPs decide how they resolve. The ended
     // series are the pass's own read: SEC facts, not an identity a writer changes under the lock.
     internal static async Task<string> CurrentFingerprint(
+        EquiblesFinancialDbContext dbContext,
+        EquityIssuerRepository stockRepo,
+        Guid issuerId,
+        EndedSeriesCarriers ended,
+        CancellationToken cancellationToken
+    ) =>
+        (await LoadIdentity(dbContext, stockRepo, issuerId, ended, cancellationToken))?.Fingerprint;
+
+    internal sealed record IssuerIdentity(
+        CandidateIssuer Issuer,
+        IReadOnlyDictionary<string, CusipTarget> Mapping,
+        string Fingerprint
+    );
+
+    private static async Task<IssuerIdentity> LoadIdentity(
         EquiblesFinancialDbContext dbContext,
         EquityIssuerRepository stockRepo,
         Guid issuerId,
@@ -802,6 +922,112 @@ public class HoldingLabelConvergenceService
                 )
                 .Select(target => target.ListedTicker)
         );
-        return Fingerprint(issuer, cusips, mapping);
+        return new IssuerIdentity(issuer, mapping, Fingerprint(issuer, cusips, mapping));
     }
+
+    /// <summary>
+    /// Converges the given issuers' stored labels inside the caller's open transaction, so a
+    /// directory writer that changes an issuer's presentation commits the relabel with it and no
+    /// reader ever sees one fund's positions as another's holders. The caller has saved its
+    /// changes; issuers whose identity this pass does not settle are left to the bulk cycle.
+    /// </summary>
+    public static async Task<int> ConvergeWithin(
+        EquiblesFinancialDbContext dbContext,
+        EquityIssuerRepository stockRepo,
+        IReadOnlyCollection<Guid> issuerIds,
+        ILogger logger,
+        CancellationToken cancellationToken
+    )
+    {
+        if (issuerIds.Count == 0)
+            return 0;
+        if (dbContext.Database.CurrentTransaction == null)
+            throw new InvalidOperationException(
+                "Stored labels converge within the caller's transaction only"
+            );
+        var ended = await LoadEndedSeriesCarriers(dbContext, cancellationToken);
+        var relabelled = 0;
+        var settled = new List<(CandidateIssuer Issuer, string Fingerprint)>();
+        foreach (var issuerId in issuerIds.Distinct())
+        {
+            await LockIssuer(dbContext, issuerId, cancellationToken);
+            var identity = await LoadIdentity(
+                dbContext,
+                stockRepo,
+                issuerId,
+                ended,
+                cancellationToken
+            );
+            if (identity == null)
+                continue;
+            var issuer = identity.Issuer;
+            var labels = await BuildStoredLabelQuery(dbContext, issuerId, null)
+                .ToListAsync(cancellationToken);
+            if (issuer.PresentationTicker != null)
+                labels.AddRange(
+                    await BuildStoredLabelQuery(dbContext, issuerId, issuer.PresentationTicker)
+                        .ToListAsync(cancellationToken)
+                );
+            if (issuer.VacatedTickers.Count > 0)
+                labels.AddRange(
+                    await BuildVacatedLabelQuery(dbContext, issuerId, issuer.VacatedTickers)
+                        .ToListAsync(cancellationToken)
+                );
+            var held = new List<HeldMove>();
+            var moves = Plan(
+                labels,
+                new Dictionary<Guid, CandidateIssuer> { [issuerId] = issuer },
+                identity.Mapping,
+                held
+            );
+            if (moves.Count > 0)
+                relabelled += (
+                    await ApplyMoves(dbContext, issuerId, moves, cancellationToken)
+                ).Moved;
+            foreach (var move in held)
+                HeldMoveLog(
+                    logger,
+                    move.EquityIssuerId,
+                    move.Count,
+                    move.Cusip,
+                    move.Newest,
+                    move.Ticker,
+                    move.LastReport,
+                    null
+                );
+            if (held.Count == 0)
+                settled.Add((issuer, identity.Fingerprint));
+        }
+        await RecordConverged(dbContext, settled, cancellationToken);
+        return relabelled;
+    }
+
+    private void LogHeldMove(HeldMove move) =>
+        HeldMoveLog(
+            _logger,
+            move.EquityIssuerId,
+            move.Count,
+            move.Cusip,
+            move.Newest,
+            move.Ticker,
+            move.LastReport,
+            null
+        );
+
+    private static readonly Action<
+        ILogger,
+        Guid,
+        int,
+        string,
+        DateOnly,
+        string,
+        DateOnly,
+        Exception
+    > HeldMoveLog = LoggerMessage.Define<Guid, int, string, DateOnly, string, DateOnly>(
+        LogLevel.Warning,
+        new EventId(1, nameof(HeldMoveLog)),
+        "Held stored positions of issuer {IssuerId} on their label: {Count} under CUSIP {Cusip} are "
+            + "dated up to {Newest}, more than a quarter after ended fund series ticker {Ticker} last "
+            + "reported on {LastReport}, and no stored fact says which fund holds that CUSIP now"
+    );
 }

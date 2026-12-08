@@ -123,6 +123,20 @@ public class CompanySyncService : ICompanySyncService
                     .Where(ticker => ticker != null)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
                     .ToList();
+                var kept = await WithoutGivenUpTickers(
+                    state.IssuerIdByCik.TryGetValue(canonicalCik, out var ownerId) ? ownerId : null,
+                    normalizedTickers,
+                    state
+                );
+                if (kept.Count == 0 && normalizedTickers.Count > 0)
+                {
+                    _logger.LogInformation(
+                        "CIK {Cik} lists only symbols its ended fund series gave up; its listings stay as they are",
+                        secCompany.Cik
+                    );
+                    continue;
+                }
+                normalizedTickers = kept;
                 var primaryTicker = UsPresentationTicker.Choose(
                     normalizedTickers,
                     state.FiledSecurityTypesByCik.GetValueOrDefault(canonicalCik)
@@ -320,6 +334,52 @@ public class CompanySyncService : ICompanySyncService
             "Cleared the SEC ticker placeholder from {Count} issuer descriptions",
             cleared
         );
+    }
+
+    // SEC's company directory keeps a closed fund's ticker for months, so a symbol the issuer's own
+    // ended series gave up (EndedFundSeries.LoadHomes) is never adopted, presented or reactivated
+    // here. A listing of it still trading is left to the reference sync, which holds it while it
+    // trades; the symbol returns once the series files again.
+    private static async Task<List<string>> WithoutGivenUpTickers(
+        Guid? issuerId,
+        List<string> tickers,
+        StockSyncState state
+    )
+    {
+        if (issuerId == null || tickers.Count == 0)
+            return tickers;
+        if (state.GivenUpTickers == null)
+        {
+            var ended = await EndedFundSeries.Load(state.DbContext, CancellationToken.None);
+            state.GivenUpTickers = (
+                await EndedFundSeries.LoadHomes(state.DbContext, ended, CancellationToken.None)
+            )
+                .GroupBy(home => home.IssuerId)
+                .ToDictionary(
+                    homes => homes.Key,
+                    homes => homes.Select(home => home.Ticker).ToHashSet(StringComparer.Ordinal)
+                );
+        }
+        if (!state.GivenUpTickers.TryGetValue(issuerId.Value, out var givenUp))
+            return tickers;
+        var trading = (
+            state.ExistingStocks.FirstOrDefault(stock => stock.Id == issuerId)?.Securities ?? []
+        )
+            .SelectMany(security => security.Listings)
+            .Where(listing =>
+                listing.MarketCountryCode == "US" && listing.Active && listing.DelistedOn == null
+            )
+            .Select(listing => TickerNormalizer.NormalizeDashListed(listing.Ticker))
+            .Where(ticker => ticker != null)
+            .ToHashSet(StringComparer.Ordinal);
+        return
+        [
+            .. tickers.Where(ticker =>
+                TickerNormalizer.NormalizeDashListed(ticker) is not { } symbol
+                || !givenUp.Contains(symbol)
+                || trading.Contains(symbol)
+            ),
+        ];
     }
 
     // SEC's directory may list a symbol another issuer's active listing holds; the claimant keeps it
@@ -1945,5 +2005,8 @@ public class CompanySyncService : ICompanySyncService
         public Dictionary<string, HashSet<Guid>> UsClaimants { get; init; } = [];
 
         public Dictionary<Guid, List<RegisteredSymbol>> RegisteredSymbolsByIssuer { get; } = [];
+
+        // Issuer -> symbols its own ended fund series gave up; read once per run, when first needed.
+        public Dictionary<Guid, HashSet<string>> GivenUpTickers { get; set; }
     }
 }

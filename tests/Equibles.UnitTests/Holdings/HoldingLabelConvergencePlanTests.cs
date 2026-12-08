@@ -395,14 +395,90 @@ public class HoldingLabelConvergencePlanTests
             RetiredSiblingTickers = ["AGRH"],
         };
 
-    private static EndedSeriesTicker Carried(string seriesId, string ticker, Guid? issuerId) =>
+    private static EndedSeriesTicker Carried(
+        string seriesId,
+        string ticker,
+        Guid? issuerId,
+        DateOnly lastReport = default
+    ) =>
         new()
         {
             SeriesId = seriesId,
             Ticker = ticker,
             EquityIssuerId = issuerId,
             RegistrantCik = "1524513",
+            LastReport = lastReport,
         };
+
+    // FIXT's shape: 13F filers keep reporting the ended fund's CUSIP more than a quarter after its
+    // last report, for whichever fund trades it now, so those positions never become the fund's.
+    [Fact]
+    public void Plan_PrimaryRowsDatedAfterTheEndedSeriesLastReport_AreHeld()
+    {
+        var issuer = ClosedFundTrust();
+        AdmitEndedSeries(
+            issuer,
+            [Carried("S000076590", "AGRH", Issuer, new DateOnly(2024, 7, 31))]
+        );
+        var held = new List<HeldMove>();
+
+        var moves = Plan(
+            [Label("46431W531", null, newest: new DateOnly(2025, 6, 30))],
+            new Dictionary<Guid, CandidateIssuer> { [Issuer] = issuer },
+            Mapping(("46431W531", Issuer, "AGRH")),
+            held
+        );
+
+        moves.Should().BeEmpty();
+        held.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Be(
+                new HeldMove(
+                    Issuer,
+                    "46431W531",
+                    "AGRH",
+                    1,
+                    new DateOnly(2025, 6, 30),
+                    new DateOnly(2024, 7, 31)
+                )
+            );
+    }
+
+    [Fact]
+    public void Plan_PrimaryRowsWithinAQuarterOfTheEndedSeriesLastReport_Move()
+    {
+        var issuer = ClosedFundTrust();
+        AdmitEndedSeries(
+            issuer,
+            [Carried("S000076590", "AGRH", Issuer, new DateOnly(2026, 7, 31))]
+        );
+        var held = new List<HeldMove>();
+
+        var moves = Plan(
+            [Label("46431W531", null, newest: new DateOnly(2026, 9, 30))],
+            new Dictionary<Guid, CandidateIssuer> { [Issuer] = issuer },
+            Mapping(("46431W531", Issuer, "AGRH")),
+            held
+        );
+
+        moves.Should().ContainSingle().Which.ToTicker.Should().Be("AGRH");
+        held.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Fingerprint_EndedSeriesLastReportChanges_ChangesIt()
+    {
+        var earlier = ClosedFundTrust();
+        AdmitEndedSeries(
+            earlier,
+            [Carried("S000076590", "AGRH", Issuer, new DateOnly(2026, 6, 30))]
+        );
+        var later = ClosedFundTrust();
+        AdmitEndedSeries(later, [Carried("S000076590", "AGRH", Issuer, new DateOnly(2026, 7, 31))]);
+
+        Fingerprint(later, [], Mapping()).Should().NotBe(Fingerprint(earlier, [], Mapping()));
+    }
 
     [Fact]
     public void Plan_PrimaryRowOfAnEndedSeriesRetiredClass_MovesOntoItBesideAnUnidentifiedPresentation()
@@ -643,13 +719,14 @@ public class HoldingLabelConvergencePlanTests
         Fingerprint(Seritage(), [], Mapping()).Should().NotBe(Fingerprint(claimed, [], Mapping()));
     }
 
-    private static StoredLabel Label(string cusip, string ticker) =>
+    private static StoredLabel Label(string cusip, string ticker, DateOnly newest = default) =>
         new()
         {
             EquityIssuerId = Issuer,
             Cusip = cusip,
             ListedTicker = ticker,
             Count = 1,
+            Newest = newest,
         };
 
     private static Dictionary<string, CusipTarget> Mapping(
