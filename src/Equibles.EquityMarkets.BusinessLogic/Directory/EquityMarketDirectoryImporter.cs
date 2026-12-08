@@ -125,6 +125,7 @@ public class EquityMarketDirectoryImporter(
                 MarketCountryCode = market.CountryCode,
                 MarketIdentifierCodes = market.MarketIdentifierCodes,
                 ExchangeTradedProducts = products,
+                ProvesNoListing = snapshot.ProvesNoListing,
                 ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
                 Listings = snapshot
                     .Rows.Select(row => new EquityDirectoryListingKey(
