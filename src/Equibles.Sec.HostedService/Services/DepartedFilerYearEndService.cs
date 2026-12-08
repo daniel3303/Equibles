@@ -1,3 +1,4 @@
+using System.Data;
 using System.Net;
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Helpers;
@@ -113,30 +114,48 @@ public class DepartedFilerYearEndService(
             )
                 continue;
 
+            var (recordedMonth, recordedDay, cik) = (
+                issuer.FiscalYearEndMonth,
+                issuer.FiscalYearEndDay,
+                issuer.Cik
+            );
             var chosen = ReportedFiscalYearEnd.ChooseFromReportsAlone(
                 metadata.AnnualReportPeriodEnds,
                 metadata.TransitionAnnualReportPeriodEnds,
                 metadata.QuarterlyReportPeriodEnds,
-                issuer.FiscalYearEndMonth,
-                issuer.FiscalYearEndDay,
+                recordedMonth,
+                recordedDay,
                 today
             );
-            // The request waited on the shared rate limiter, so the issuer is checked once more.
+            if (chosen is not { } yearEnd)
+                continue;
+
+            // Written under the issuer's write lock, as company sync writes it: the request waited
+            // on the shared rate limiter, and a relisting, another CIK or another year end
+            // committed since leaves the issuer to the next pass or to the filing scraper.
+            await using var transaction = await issuerRepository.CreateTransaction(
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            );
+            var locked = await issuerRepository.GetForUpdate(id, cancellationToken);
             if (
-                chosen is not { } yearEnd
-                || !await Departed(id)
-                    .AnyAsync(current => current.Cik == issuer.Cik, cancellationToken)
+                locked == null
+                || locked.Cik != cik
+                || locked.FiscalYearEndMonth != recordedMonth
+                || locked.FiscalYearEndDay != recordedDay
+                || !await Departed(id).AnyAsync(cancellationToken)
             )
                 continue;
 
             logger.LogInformation(
                 "Departed filer {Cik} is recorded with fiscal year end month {Recorded}; its annual reports close on {Month}-{Day}, which is recorded instead",
-                issuer.Cik,
-                issuer.FiscalYearEndMonth,
+                cik,
+                recordedMonth,
                 yearEnd.Month,
                 yearEnd.Day
             );
-            await identityManager.SetFiscalYearEnd(issuer, yearEnd.Month, yearEnd.Day);
+            await identityManager.SetFiscalYearEnd(locked, yearEnd.Month, yearEnd.Day);
+            await transaction.CommitAsync(cancellationToken);
         }
         return true;
     }
