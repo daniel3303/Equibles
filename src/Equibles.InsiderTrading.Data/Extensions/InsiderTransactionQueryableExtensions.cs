@@ -37,4 +37,57 @@ public static class InsiderTransactionQueryableExtensions
     {
         return query.Where(t => t.RepeatOfAccessionNumber == null);
     }
+
+    /// <summary>
+    /// Related owners (a fund, its general partner, a director who manages it) each file a Form 4
+    /// for one trade, matching on date, code, shares, price and post-trade holding. Indirect copies
+    /// are dropped behind a Direct report, or behind the lowest-accession Indirect one; Direct rows
+    /// always count, so unrelated insiders buying identical allotments are never merged.
+    /// </summary>
+    public static IQueryable<InsiderTransaction> ExcludeRelatedOwnerDuplicates(
+        this IQueryable<InsiderTransaction> query
+    ) => ExcludeRelatedOwnerDuplicates(query, openMarketOnly: false);
+
+    /// <summary>
+    /// <see cref="ExcludeRelatedOwnerDuplicates(IQueryable{InsiderTransaction})"/> on open-market
+    /// purchases and sales only. Directors given equal awards, each held through its own plan or
+    /// trustee, match on every field yet are separate transactions, so every other code keeps every
+    /// row: hiding a real grant is worse than listing a related owner's grant twice.
+    /// </summary>
+    public static IQueryable<InsiderTransaction> ExcludeRelatedOwnerOpenMarketDuplicates(
+        this IQueryable<InsiderTransaction> query
+    ) => ExcludeRelatedOwnerDuplicates(query, openMarketOnly: true);
+
+    private static IQueryable<InsiderTransaction> ExcludeRelatedOwnerDuplicates(
+        IQueryable<InsiderTransaction> query,
+        bool openMarketOnly
+    )
+    {
+        var counted = query;
+        return counted.Where(r =>
+            r.OwnershipNature == OwnershipNature.Direct
+            || (
+                openMarketOnly
+                && r.TransactionCode != TransactionCode.Purchase
+                && r.TransactionCode != TransactionCode.Sale
+            )
+            || !counted.Any(s =>
+                s.InsiderOwnerId != r.InsiderOwnerId
+                && s.EquityIssuerId == r.EquityIssuerId
+                && s.TransactionDate == r.TransactionDate
+                && s.TransactionCode == r.TransactionCode
+                && s.Shares == r.Shares
+                && s.PricePerShare == r.PricePerShare
+                && s.SharesOwnedAfter == r.SharesOwnedAfter
+                && (
+                    s.OwnershipNature == OwnershipNature.Direct
+                    || s.AccessionNumber.CompareTo(r.AccessionNumber) < 0
+                    || (
+                        s.AccessionNumber == r.AccessionNumber
+                        && s.TransactionOrder < r.TransactionOrder
+                    )
+                )
+            )
+        );
+    }
 }

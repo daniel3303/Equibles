@@ -42,6 +42,9 @@ public class CompanyMetadata
     /// <summary>The distinct period ends the quarterly reports among the recent filings close, newest first.</summary>
     public List<DateOnly> QuarterlyReportPeriodEnds { get; set; } = [];
 
+    /// <summary>The period ends among them that a quarterly transition report (10-QT) closes, newest first.</summary>
+    public List<DateOnly> TransitionQuarterlyReportPeriodEnds { get; set; } = [];
+
     /// <summary>The file number EDGAR indexes the newest 10-K or 10-Q under, from the recent filings; null when none is listed.</summary>
     public string PeriodicReportFileNumber { get; set; }
 

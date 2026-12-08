@@ -43,6 +43,7 @@ public class FinancialStatementTools
     // Optional: without it, capital expenditures read only the lines the alias names.
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
+    private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
 
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
@@ -54,9 +55,11 @@ public class FinancialStatementTools
         DocumentRepository documentRepository = null,
         ReleaseStatementFigureRepository releaseFigureRepository = null,
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
-        IEnumerable<IStandInFactSource> standInSources = null
+        IEnumerable<IStandInFactSource> standInSources = null,
+        ReportedFinancialStatementRepository reportedStatementRepository = null
     )
     {
+        _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _standInSources = [.. standInSources ?? []];
         _documentRepository = documentRepository;
@@ -73,7 +76,8 @@ public class FinancialStatementTools
         "Get a company's income statement, balance sheet, or cash-flow statement for a "
             + "given fiscal year and period, sourced from SEC Company Facts (structured XBRL), or from the issuer's regulatory filings for a listing outside the US. "
             + "Returns the standard line items (e.g. revenue, net income, total assets, "
-            + "operating cash flow) with the latest-restated value for one exact statement "
+            + "operating cash flow), plus the lines the company states itself that they lack, "
+            + "with the latest-restated value for one exact statement "
             + "period end. Quarterly flow rows are always discrete quarters: when the filer "
             + "reports only cumulative year-to-date values in a currency, the quarter is derived by "
             + "exact subtraction from the preceding cumulative period and marked Derived. "
@@ -547,6 +551,37 @@ public class FinancialStatementTools
             }
         }
 
+        // The filer's own face lines the template has no place for (FilerStatementLines), each
+        // read for the exact period the lines above show.
+        var filerStatement =
+            _reportedStatementRepository == null
+                ? null
+                : await FilerStatementLineFacts.ForStatement(
+                    knownFacts,
+                    _financialConceptRepository,
+                    _reportedStatementRepository,
+                    stock.Id,
+                    statementType,
+                    selectedPeriod,
+                    statementLines,
+                    latestByConcept.Values,
+                    knownOn
+                );
+        if (filerStatement != null)
+        {
+            statementLines = filerStatement.Lines;
+            // The caller's lookup serves every period it tries; this period's filer lines stay its own.
+            conceptIdByKey = new(conceptIdByKey);
+            foreach (var (key, conceptId) in filerStatement.ConceptIdByKey)
+            {
+                conceptIdByKey.TryAdd(key, conceptId);
+            }
+            foreach (var (conceptId, fact) in filerStatement.Facts)
+            {
+                latestByConcept.TryAdd(conceptId, fact);
+            }
+        }
+
         var splitSensitive = statementLines.Any(line =>
         {
             var (reportedConcept, fact) = StatementLineFacts.PickConceptFact(
@@ -751,7 +786,10 @@ public class FinancialStatementTools
             lines.Add(
                 new FinancialStatementCaptureLine(
                     line.Label,
-                    line.Alias,
+                    // A filer line has no alias GetFinancialFact reads, so its card row has no drill.
+                    FilerStatementLines.IsFilerLine(line)
+                        ? null
+                        : line.Alias,
                     basis,
                     new FinancialFactCaptureRow(
                         FiscalYearLabel.For(fact.FiscalYear, stock),

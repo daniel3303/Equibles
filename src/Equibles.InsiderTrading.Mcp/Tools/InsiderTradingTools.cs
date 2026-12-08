@@ -198,6 +198,12 @@ public class InsiderTradingTools
                     filtered = true;
                 }
 
+                // A fund and its general partner each report one open-market trade; it is listed
+                // once. Grants and other codes keep every row, since separate insiders' equal awards
+                // match on every field. The filters come first, so asking for the fund by name still
+                // finds its report.
+                query = query.ExcludeRelatedOwnerOpenMarketDuplicates();
+
                 var total = await query.CountAsync();
                 var page = await InsiderTransactionPages.Read(query, offset, maxResults);
                 var transactions = page.Rows;
@@ -659,7 +665,8 @@ public class InsiderTradingTools
             security,
             t.OwnershipNature.NameForHumans(),
             plan,
-            holding
+            holding,
+            t.SecurityKind
         );
     }
 

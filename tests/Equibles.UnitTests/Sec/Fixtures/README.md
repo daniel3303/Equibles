@@ -6,3 +6,11 @@ Recorded 2026-11-29 UTC from EDGAR: each filing's index page, `https://www.sec.g
 |---|---|---|
 | `edgar-index-miller-industries-10k-0001104659-26-023486.htm` | Miller Industries 10-K, CIK 924822 | `fbeb0be236bf1a85ff7e644cd8a3b752296ee3bbdc1cc98931cd622fdba6044c` |
 | `edgar-index-sk-telecom-20f-0001193125-26-188763.htm` | SK Telecom 20-F, CIK 1015650 | `dbf9f63db12cfd44deba6c0565ed3f338b56648ba43adc78b31322e6f520d916` |
+
+Recorded 2026-12-07 UTC: a company in its first year of reporting (BitGo Holdings, CIK 1740604), whose EDGAR record states a January year end while its reports close December 31.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `submissions-bitgo-periodic-reports.json` | `https://data.sec.gov/submissions/CIK{cik}.json`, cut to the stated fiscal year end and the 10-K and 10-Q rows | `484697d93f602a2d509503e393ecaec7c63be152984505dbe2d3acdb516567b4` |
+| `companyfacts-bitgo-first-year-quarters.json` | `https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json`, cut to 17 `us-gaap` concepts, descriptions removed | `8a2348969f223164a0142ba48664d32cfec925d9c28cd986b9dbe6eb464ee662` |
+| `reported-income-statement-bitgo-10q-0001740604-26-000069.json` | The income statement of the 10-Q for the quarter ended 2026-09-30 as `RFileStatementParser` reads its R file, cut after the first share-class block | `5c77c5f83e9851aa0219315eb1ded6ff0798435b7ef0be1a1dccb363621fc578` |

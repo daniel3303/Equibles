@@ -247,6 +247,8 @@ public class SecEdgarClient : ISecEdgarClient
                 QuarterlyReportPeriodEnds = SecRegistrantFilings.QuarterlyReportPeriodEnds(
                     recentFilings
                 ),
+                TransitionQuarterlyReportPeriodEnds =
+                    SecRegistrantFilings.TransitionQuarterlyReportPeriodEnds(recentFilings),
                 PeriodicReportFileNumber = SecRegistrantFilings.PeriodicReportFileNumber(
                     recentFilings
                 ),
