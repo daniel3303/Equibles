@@ -44,6 +44,30 @@ public class NewColumnStatisticsTests
         );
     }
 
+    // An analyze of named columns gathers nothing for an index on an expression, so such a table
+    // is analyzed whole.
+    [Fact]
+    public async Task IndexOnAnExpressionOfTheNewColumn_IsMeasuredToo()
+    {
+        await InScratchDatabase(
+            async (setup, database) =>
+            {
+                await Execute(
+                    setup,
+                    $"""
+                    {AnalyzedTableWithANewColumn}
+                    CREATE INDEX "IX_Trade_RepeatOfFold" ON "Trade" (lower("RepeatOf"));
+                    """
+                );
+                await using var context = ContextFor(database);
+
+                await context.MeasureNewColumns(NullLogger.Instance);
+
+                (await MeasuredColumns(setup, "IX_Trade_RepeatOfFold")).Should().NotBeEmpty();
+            }
+        );
+    }
+
     // A migration that creates a table and fills it in one go leaves it with rows and no
     // statistics at all.
     [Fact]
@@ -94,6 +118,10 @@ public class NewColumnStatisticsTests
                         WITH (autovacuum_enabled = false);
                     INSERT INTO "Computed" ("Id") SELECT generate_series(1, 2000);
                     ANALYZE "Computed";
+                    CREATE TABLE "Place" ("Id" int, "Shape" geometry)
+                        WITH (autovacuum_enabled = false);
+                    INSERT INTO "Place" ("Id") SELECT generate_series(1, 2000);
+                    ANALYZE "Place";
                     """
                 );
                 // The image's own extension tables are the proof for the extension rule: they hold
@@ -125,6 +153,11 @@ public class NewColumnStatisticsTests
                     CREATE TABLE "Foreign" ("Id" int) WITH (autovacuum_enabled = false);
                     INSERT INTO "Foreign" SELECT generate_series(1, 2000);
                     ANALYZE "Foreign";
+                    CREATE TABLE "Guarded" ("Id" int) WITH (autovacuum_enabled = false);
+                    INSERT INTO "Guarded" SELECT generate_series(1, 2000);
+                    ALTER TABLE "Guarded" OWNER TO {role};
+                    ALTER TABLE "Guarded" ENABLE ROW LEVEL SECURITY;
+                    ALTER TABLE "Guarded" FORCE ROW LEVEL SECURITY;
                     """
                 );
                 await using var context = ContextFor(database, role, "scratch");
@@ -146,16 +179,22 @@ public class NewColumnStatisticsTests
             {
                 await Execute(setup, AnalyzedTableWithANewColumn);
                 await using var context = ContextFor(database);
+                // Sized for index rebuilds, as after migrations: only the lock wait can end the
+                // analyze within the time asserted below.
+                context.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
                 var shortWait = TimeSpan.FromMilliseconds(200);
 
                 // What a vacuum or an index build on the table holds.
                 await using (var held = await setup.BeginTransactionAsync())
                 {
                     await Execute(setup, "LOCK TABLE \"Trade\" IN SHARE UPDATE EXCLUSIVE MODE");
+                    var waited = System.Diagnostics.Stopwatch.StartNew();
 
                     (await context.MeasureNewColumns(NullLogger.Instance, shortWait))
                         .Should()
                         .BeEmpty();
+
+                    waited.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(20));
                     await held.RollbackAsync();
                 }
 

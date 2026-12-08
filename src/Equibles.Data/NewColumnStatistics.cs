@@ -31,10 +31,18 @@ public static class NewColumnStatistics
     // is refused) or under forced row security, a column whose statistics are switched off, a
     // virtual generated column, and a column whose type brings its own analyzer from an extension
     // (a geometry column of empty values). A table an extension installed is the extension's to
-    // keep. pg_stats, unlike pg_statistic, is readable by the role that owns the tables.
+    // keep. pg_stats, unlike pg_statistic, is readable by the role that owns the tables. The last
+    // column says the whole table must be analyzed: one never analyzed, or one with an index on an
+    // expression, whose statistics an analyze of named columns does not gather.
     private const string UnmeasuredColumnsByTable = """
         SELECT format('%I.%I', n.nspname, c.relname),
-               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum)
+               string_agg(format('%I', a.attname), ', ' ORDER BY a.attnum),
+               c.reltuples < 0 OR EXISTS (
+                   SELECT 1
+                   FROM pg_index AS i
+                   WHERE i.indrelid = c.oid
+                     AND i.indexprs IS NOT NULL
+               )
         FROM pg_attribute AS a
         JOIN pg_class AS c ON c.oid = a.attrelid
         JOIN pg_namespace AS n ON n.oid = c.relnamespace
@@ -71,7 +79,7 @@ public static class NewColumnStatistics
                 AND s.tablename = c.relname
                 AND s.attname = a.attname
           )
-        GROUP BY n.nspname, c.relname
+        GROUP BY n.nspname, c.relname, c.oid, c.reltuples
         ORDER BY 1
         """;
 
@@ -91,17 +99,21 @@ public static class NewColumnStatistics
         var analyzed = new List<string>();
         var connection = dbContext.Database.GetDbConnection();
         var timeoutSeconds = dbContext.Database.GetCommandTimeout();
-        var lockWaitMilliseconds = (long)(lockWait ?? DefaultLockWait).TotalMilliseconds;
+        // Zero would mean no limit to PostgreSQL, the wait this exists to bound.
+        var lockWaitMilliseconds = Math.Max(
+            1,
+            (long)(lockWait ?? DefaultLockWait).TotalMilliseconds
+        );
         var opened = connection.State != ConnectionState.Open;
         try
         {
             if (opened)
                 await connection.OpenAsync(cancellationToken);
 
-            foreach (
-                var (table, columns) in await Find(connection, timeoutSeconds, cancellationToken)
-            )
+            var tables = await Find(connection, timeoutSeconds, cancellationToken);
+            for (var index = 0; index < tables.Count; index++)
             {
+                var (table, columns, whole) = tables[index];
                 try
                 {
                     // Names come from format('%I'), quoted by the server. The lock wait is local
@@ -113,7 +125,7 @@ public static class NewColumnStatistics
                     analyze.Transaction = transaction;
                     analyze.CommandText = string.Create(
                         CultureInfo.InvariantCulture,
-                        $"SET LOCAL lock_timeout = {lockWaitMilliseconds}; ANALYZE {table} ({columns})"
+                        $"SET LOCAL lock_timeout = {lockWaitMilliseconds}; ANALYZE {table}{(whole ? "" : $" ({columns})")}"
                     );
                     if (timeoutSeconds.HasValue)
                         analyze.CommandTimeout = timeoutSeconds.Value;
@@ -130,7 +142,15 @@ public static class NewColumnStatistics
                         columns
                     );
                     if (connection.State != ConnectionState.Open)
+                    {
+                        if (index + 1 < tables.Count)
+                            logger.LogWarning(
+                                "The connection closed; {Count} more table(s) keep a column without planner statistics until the next start: {Tables}.",
+                                tables.Count - index - 1,
+                                string.Join(", ", tables.Skip(index + 1).Select(t => t.Table))
+                            );
                         break;
+                    }
                 }
             }
         }
@@ -157,7 +177,7 @@ public static class NewColumnStatistics
         return analyzed;
     }
 
-    private static async Task<List<(string Table, string Columns)>> Find(
+    private static async Task<List<(string Table, string Columns, bool Whole)>> Find(
         DbConnection connection,
         int? timeoutSeconds,
         CancellationToken cancellationToken
@@ -168,10 +188,10 @@ public static class NewColumnStatistics
         if (timeoutSeconds.HasValue)
             find.CommandTimeout = timeoutSeconds.Value;
 
-        var tables = new List<(string, string)>();
+        var tables = new List<(string, string, bool)>();
         await using var reader = await find.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
-            tables.Add((reader.GetString(0), reader.GetString(1)));
+            tables.Add((reader.GetString(0), reader.GetString(1), reader.GetBoolean(2)));
         return tables;
     }
 }
