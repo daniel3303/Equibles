@@ -1,6 +1,7 @@
 using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
@@ -278,7 +279,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         var before = await Reader(cache).Read(_nvda, "NVDA");
         before.Rows.Single(row => row.Name == "Russell Investments").ChangeShares.Should().BeNull();
 
-        await FileLateRussellQ1(withRollup: true);
+        await FileLateRussellQ1();
         var after = await Reader(cache).Read(_nvda, "NVDA");
 
         after.Complete.Should().BeTrue();
@@ -287,51 +288,386 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         row.PriorAsOf.Should().Be(Q1);
     }
 
-    // While a quarter waits for its rebuild an import may still be running, and it commits a
-    // filing's positions before the filing's rollup. Russell's late Q1 positions, of another stock
-    // and with no rollup yet, move no fingerprinted input, so the read reaches them when the short
-    // entry lifetime ends.
+    // A quarter waiting for its snapshot rebuild leaves the entry its whole lifetime: only a
+    // committed change to an input replaces it, and the lifetime bounds memory, not staleness.
     [Fact]
-    public async Task Read_PositionsAheadOfTheirRollupReachTheReadWhenTheSettlingLifetimeEnds()
+    public async Task Read_AnEntryAnswersForItsWholeLifetimeWhileNoInputChanges()
     {
         await using (var write = Fixture.CreateDbContext())
         {
-            write.Add(new AumQuarterlySnapshot { ReportDate = Q1, DirtyAt = DateTime.UtcNow });
+            write.Add(new AumQuarterlySnapshot { ReportDate = Q2, DirtyAt = DateTime.UtcNow });
             await write.SaveChangesAsync();
         }
         var clock = new CacheClock();
         var cache = new MemoryCache(new MemoryCacheOptions { Clock = clock });
         await Reader(cache).Read(_nvda, "NVDA");
 
-        await FileLateRussellQ1(withRollup: false);
+        clock.Advance(TimeSpan.FromMinutes(29));
         var within = await Reader(cache).Read(_nvda, "NVDA");
-        clock.Advance(StockOwnershipReader.SettlingCacheDuration + TimeSpan.FromSeconds(1));
+        clock.Advance(TimeSpan.FromMinutes(2));
         var after = await Reader(cache).Read(_nvda, "NVDA");
 
         within.Complete.Should().BeFalse();
         after.Complete.Should().BeTrue();
-        after
-            .Rows.Single(row => row.Name == "Russell Investments")
-            .ChangeShares.Should()
-            .Be(50_000);
     }
 
-    // With every quarter rebuilt, the positions and rollups the read used have all landed, so the
-    // entry outlives the settling lifetime.
-    [Fact]
-    public async Task Read_WithEveryQuarterRebuiltKeepsTheEntryPastTheSettlingLifetime()
+    public static TheoryData<string> ListInputs =>
+        [
+            "13D/G filing",
+            "insider transaction",
+            "fund report",
+            "holder name",
+            "holder profile",
+            "holder succession",
+            "holder metrics",
+            "holder links",
+            "split",
+            "shares outstanding",
+            "13D purpose",
+            "withheld report",
+            "zero restatement",
+            "unversioned lane",
+        ];
+
+    // Every input of the list, each lane and the holder-level reads, replaces a cached read the
+    // moment a write to it commits.
+    [Theory]
+    [MemberData(nameof(ListInputs))]
+    public async Task Read_AWriteToAnyInputOfTheListReplacesTheCachedRead(string input)
     {
-        var clock = new CacheClock();
-        var cache = new MemoryCache(new MemoryCacheOptions { Clock = clock });
+        var inputs = new MutableInputs();
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        StockOwnershipReader Read() =>
+            Reader(
+                cache,
+                purposeSource: inputs.Purposes,
+                lanes: [inputs.Lane],
+                sharesOutstanding: () => inputs.SharesOutstanding
+            );
+        (await Read().Read(_nvda, "NVDA")).Complete.Should().BeTrue();
+        (await Read().Read(_nvda, "NVDA")).Complete.Should().BeFalse();
+
+        await Write(input, _nvda, inputs);
+        var read = await Read().Read(_nvda, "NVDA");
+
+        read.Complete.Should().BeTrue(input);
+    }
+
+    public static TheoryData<string> StockInputs =>
+        ["13F position", "13D/G filing", "insider transaction", "split"];
+
+    // A stock-scoped input written for another stock leaves the cached read in place.
+    [Theory]
+    [MemberData(nameof(StockInputs))]
+    public async Task Read_AWriteForAnotherStockKeepsTheCachedRead(string input)
+    {
+        var inputs = new MutableInputs();
+        var cache = new MemoryCache(new MemoryCacheOptions());
         await Reader(cache).Read(_nvda, "NVDA");
 
-        clock.Advance(StockOwnershipReader.SettlingCacheDuration + TimeSpan.FromSeconds(1));
+        await Write(input, _other, inputs);
         var read = await Reader(cache).Read(_nvda, "NVDA");
 
-        read.Complete.Should().BeFalse();
+        read.Complete.Should().BeFalse(input);
     }
 
-    private async Task FileLateRussellQ1(bool withRollup)
+    // In the open quarter's combined view a holder yet to file is carried at its previous
+    // position. Its new 13F, without the stock, ends the position, although none of the stock's
+    // own rows changed.
+    [Fact]
+    public async Task Read_ACarriedHolderFilingTheNewQuarterWithoutTheStockReplacesTheCachedRead()
+    {
+        var openQ2 = Q2.AddDays(20);
+        Guid carriedId;
+        await using (var write = Fixture.CreateDbContext())
+        {
+            var carried = new InstitutionalHolder { Cik = "4400", Name = "Carried Capital" };
+            write.Add(carried);
+            write.Add(Position(_nvda, carried, Q1, 40_000, "cc-q1"));
+            write.Add(Rollup(carried, Q1, "cc-q1", 1));
+            await write.SaveChangesAsync();
+            carriedId = carried.Id;
+        }
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        var before = await Reader(cache, today: openQ2).Read(_nvda, "NVDA");
+        before.Anchor.IsCombined.Should().BeTrue();
+        before.Rows.Should().Contain(row => row.Name == "Carried Capital" && row.Carried);
+
+        await using (var write = Fixture.CreateDbContext())
+        {
+            var carried = await write
+                .Set<InstitutionalHolder>()
+                .SingleAsync(h => h.Id == carriedId);
+            write.Add(Position(_other, carried, Q2, 9_000, "cc-q2"));
+            write.Add(Rollup(carried, Q2, "cc-q2", 1));
+            await write.SaveChangesAsync();
+        }
+        var after = await Reader(cache, today: openQ2).Read(_nvda, "NVDA");
+
+        after.Complete.Should().BeTrue();
+        after.Rows.Should().NotContain(row => row.Name == "Carried Capital" && row.Carried);
+    }
+
+    // A complete read neither reads the version nor writes the slot.
+    [Fact]
+    public async Task Read_ACompleteReadLeavesTheSlotEmpty()
+    {
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        await Reader(cache).Read(_nvda, "NVDA", complete: true);
+
+        var read = await Reader(cache).Read(_nvda, "NVDA");
+
+        read.Complete.Should().BeTrue();
+    }
+
+    // Without the database's change log no version can be trusted, so nothing is cached.
+    [Fact]
+    public async Task Read_WithoutTheChangeLogNothingIsCached()
+    {
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        await Reader(cache, withChangeLog: false).Read(_nvda, "NVDA");
+
+        var read = await Reader(cache, withChangeLog: false).Read(_nvda, "NVDA");
+
+        read.Complete.Should().BeTrue();
+    }
+
+    private async Task Write(string input, EquityIssuer stock, MutableInputs inputs)
+    {
+        await using var write = Fixture.CreateDbContext();
+        var fmr = await write.Set<InstitutionalHolder>().SingleAsync(h => h.Cik == "315066");
+        switch (input)
+        {
+            case "13F position":
+                await write
+                    .Set<InstitutionalHolding>()
+                    .Where(h => h.EquityIssuerId == stock.Id && h.FilingType == FilingType.Form13F)
+                    .ExecuteUpdateAsync(set => set.SetProperty(h => h.Shares, h => h.Shares + 1));
+                return;
+            case "13D/G filing":
+                write.Add(
+                    new InstitutionalHolding
+                    {
+                        EquityIssuerId = stock.Id,
+                        InstitutionalHolderId = fmr.Id,
+                        ReportDate = new DateOnly(2026, 10, 2),
+                        FilingDate = new DateOnly(2026, 10, 9),
+                        Shares = 600_000,
+                        ShareType = ShareType.Shares,
+                        InvestmentDiscretion = InvestmentDiscretion.Sole,
+                        FilingType = FilingType.Schedule13G,
+                        AccessionNumber = "g-fmr-new",
+                    }
+                );
+                break;
+            case "insider transaction":
+                var owner = await write.Set<InsiderOwner>().FirstAsync();
+                write.Add(
+                    new InsiderTransaction
+                    {
+                        EquityIssuerId = stock.Id,
+                        InsiderOwnerId = owner.Id,
+                        TransactionDate = new DateOnly(2026, 11, 2),
+                        FilingDate = new DateOnly(2026, 11, 4),
+                        TransactionCode = TransactionCode.Sale,
+                        Shares = 100,
+                        PricePerShare = 50m,
+                        AcquiredDisposed = AcquiredDisposed.Disposed,
+                        SharesOwnedAfter = 700_000,
+                        OwnershipNature = OwnershipNature.Direct,
+                        SecurityTitle = "Common Stock",
+                        AccessionNumber = "f4-new",
+                        SecurityKind = InsiderSecurityKind.NonDerivative,
+                    }
+                );
+                break;
+            case "fund report":
+                await write
+                    .Set<FundSeries>()
+                    .ExecuteUpdateAsync(set =>
+                        set.SetProperty(
+                            series => series.SeriesName,
+                            series => series.SeriesName + " Fund"
+                        )
+                    );
+                return;
+            case "holder name":
+                fmr.Name = "FMR LLC (Fidelity)";
+                break;
+            case "holder profile":
+                write.Add(
+                    new InstitutionalHolderProfile
+                    {
+                        InstitutionalHolderId = fmr.Id,
+                        EntityType = HolderEntityType.RegisteredAdviser,
+                    }
+                );
+                break;
+            case "holder succession":
+                var russell = await write
+                    .Set<InstitutionalHolder>()
+                    .SingleAsync(h => h.Cik == "1692234");
+                write.Add(
+                    new HolderSuccession
+                    {
+                        PredecessorHolderId = russell.Id,
+                        SuccessorHolderId = fmr.Id,
+                        SuccessorFirstReportDate = Q2,
+                    }
+                );
+                break;
+            case "holder metrics":
+                write.Add(
+                    new HolderQuarterlyMetrics
+                    {
+                        InstitutionalHolderId = fmr.Id,
+                        ReportDate = Q2,
+                        EquityAum = 1,
+                        StyleBand = HolderStyleBand.IndexLike,
+                    }
+                );
+                break;
+            case "holder links":
+                await new HolderLinkRefreshService(
+                    write,
+                    [],
+                    NullLogger<HolderLinkRefreshService>()
+                ).Run(Today, CancellationToken.None);
+                return;
+            case "split":
+                write.Add(
+                    new StockSplit
+                    {
+                        EquityIssuerId = stock.Id,
+                        EffectiveDate = Today.AddDays(-5),
+                        Numerator = 2,
+                        Denominator = 1,
+                    }
+                );
+                break;
+            case "shares outstanding":
+                inputs.SharesOutstanding += 1_000;
+                return;
+            case "13D purpose":
+                inputs.Purposes.Purpose = new StatedPurpose(StatedPurposeState.NoneStated, []);
+                return;
+            case "withheld report":
+                write.Add(
+                    new Form13FConfidentialFiling
+                    {
+                        AccessionNumber = "ct-q2",
+                        FilerCik = "1692234",
+                        ReportDate = Q2,
+                        FilingDate = Q2.AddDays(45),
+                        DisclosedPositionCount = 0,
+                    }
+                );
+                break;
+            case "zero restatement":
+                write.Add(
+                    new InstitutionalFiling
+                    {
+                        AccessionNumber = "zero-q2",
+                        InstitutionalHolderId = fmr.Id,
+                        ReportDate = Q2,
+                        FilingDate = Q2.AddDays(90),
+                        FilingType = FilingType.Form13F,
+                        IsAmendment = true,
+                        DeclaredTotalValue = 0,
+                    }
+                );
+                break;
+            case "unversioned lane":
+                inputs.Lane.Shares += 1;
+                return;
+            default:
+                throw new ArgumentOutOfRangeException(nameof(input), input, null);
+        }
+        await write.SaveChangesAsync();
+    }
+
+    // What a test changes outside the database: the share count, a 13D's purpose and an
+    // unversioned lane's row.
+    private sealed class MutableInputs
+    {
+        public long SharesOutstanding { get; set; } =
+            StockOwnershipReaderPostgresTests.SharesOutstanding;
+        public MutablePurposes Purposes { get; } = new();
+        public MutableLane Lane { get; } = new();
+    }
+
+    private sealed class MutablePurposes : IBeneficialOwnershipPurposeSource
+    {
+        public StatedPurpose Purpose { get; set; } = new(StatedPurposeState.Stated, []);
+
+        public Task<IReadOnlyDictionary<string, StatedPurpose>> Read(
+            IReadOnlyCollection<string> accessionNumbers,
+            CancellationToken cancellationToken = default
+        ) =>
+            Task.FromResult<IReadOnlyDictionary<string, StatedPurpose>>(
+                accessionNumbers.ToDictionary(accession => accession, _ => Purpose)
+            );
+    }
+
+    private sealed class MutableLane : IHolderSourceContributor
+    {
+        public long Shares { get; set; } = 1_000;
+
+        public Task<IReadOnlyList<StockHolderRow>> Read(
+            StockOwnershipScope scope,
+            CancellationToken cancellationToken = default
+        ) =>
+            Task.FromResult<IReadOnlyList<StockHolderRow>>([
+                new StockHolderRow
+                {
+                    HolderKey = new StockHolderKey(StockHolderKeyKind.Opaque, "outside"),
+                    Source = StockHolderSource.NonUs,
+                    Name = "Outside Holder",
+                    Shares = Shares,
+                    AsOf = Q2,
+                },
+            ]);
+    }
+
+    private static InstitutionalHolding Position(
+        EquityIssuer stock,
+        InstitutionalHolder holder,
+        DateOnly quarter,
+        long shares,
+        string accession
+    ) =>
+        new()
+        {
+            EquityIssuerId = stock.Id,
+            InstitutionalHolderId = holder.Id,
+            ReportDate = quarter,
+            FilingDate = quarter.AddDays(30),
+            Shares = shares,
+            Value = shares * 100,
+            ShareType = ShareType.Shares,
+            InvestmentDiscretion = InvestmentDiscretion.Sole,
+            FilingType = FilingType.Form13F,
+            AccessionNumber = accession,
+        };
+
+    private static InstitutionalFiling Rollup(
+        InstitutionalHolder holder,
+        DateOnly quarter,
+        string accession,
+        int positions
+    ) =>
+        new()
+        {
+            AccessionNumber = accession,
+            InstitutionalHolderId = holder.Id,
+            ReportDate = quarter,
+            FilingDate = quarter.AddDays(30),
+            FilingType = FilingType.Form13F,
+            PositionCount = positions,
+            TotalValue = 1,
+        };
+
+    private async Task FileLateRussellQ1()
     {
         await using var write = Fixture.CreateDbContext();
         var russell = await write
@@ -352,19 +688,18 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
                 AccessionNumber = "ru-q1-late",
             }
         );
-        if (withRollup)
-            write.Add(
-                new InstitutionalFiling
-                {
-                    AccessionNumber = "ru-q1-late",
-                    InstitutionalHolderId = russell.Id,
-                    ReportDate = Q1,
-                    FilingDate = Q1.AddDays(120),
-                    FilingType = FilingType.Form13F,
-                    PositionCount = 1,
-                    TotalValue = 700_000,
-                }
-            );
+        write.Add(
+            new InstitutionalFiling
+            {
+                AccessionNumber = "ru-q1-late",
+                InstitutionalHolderId = russell.Id,
+                ReportDate = Q1,
+                FilingDate = Q1.AddDays(120),
+                FilingType = FilingType.Form13F,
+                PositionCount = 1,
+                TotalValue = 700_000,
+            }
+        );
         await write.SaveChangesAsync();
     }
 
@@ -688,17 +1023,21 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         bool foreignPrivateIssuer = false,
         IBeneficialOwnershipPurposeSource purposeSource = null,
         IReadOnlyList<IHolderSourceContributor> lanes = null,
-        EquiblesFinancialDbContext context = null
+        EquiblesFinancialDbContext context = null,
+        DateOnly? today = null,
+        Func<long> sharesOutstanding = null,
+        bool withChangeLog = true
     )
     {
         var db = context ?? DbContext;
         var holdingRepository = new InstitutionalHoldingRepository(db);
         var holderRepository = new InstitutionalHolderRepository(db);
         var rollupReader = new HolderRollupReader(holderRepository);
+        var changes = withChangeLog ? new HolderListChangeRepository(db) : null;
         var shares = Substitute.For<ISharesOutstandingProvider>();
         shares
             .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
-            .Returns(SharesOutstanding);
+            .Returns(_ => sharesOutstanding?.Invoke() ?? SharesOutstanding);
         shares
             .IsForeignPrivateIssuer(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
             .Returns(foreignPrivateIssuer);
@@ -710,7 +1049,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
                 new FundContributor(
                     new NportFilingRepository(db),
                     new FundSeriesRepository(db),
-                    rollupReader
+                    rollupReader,
+                    changes
                 ),
                 .. (lanes ?? []),
             ],
@@ -721,8 +1061,9 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             rollupReader,
             cache ?? new MemoryCache(new MemoryCacheOptions()),
             shares,
-            new FixedTime(Today),
-            purposeSource
+            new FixedTime(today ?? Today),
+            purposeSource,
+            changes
         );
     }
 

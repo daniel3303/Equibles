@@ -16,9 +16,11 @@ using Xunit;
 namespace Equibles.IntegrationTests.Holdings;
 
 /// <summary>
-/// Proves the planner reads the holder list's 13F lane and its cache fingerprint inside their
-/// indexes: the exact commands are re-run under EXPLAIN against the migrated schema. A large
-/// stock has thousands of filers a quarter, and a heap visit per row was most of its cold read.
+/// Proves the holder list's 13F lane and its cache fingerprint can be read inside their indexes:
+/// the exact commands are re-run under EXPLAIN against the migrated schema with sequential and
+/// bitmap scans disabled, so these tests pin index coverage, not the planner's choice on
+/// production statistics, which the production EXPLAIN checks. A large stock has thousands of
+/// filers a quarter, and a heap visit per row was most of its cold read.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class HolderListIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifetime
@@ -255,6 +257,8 @@ public class HolderListIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifetime
             AccessionNumber = accession,
         };
 
+    // A test table holds too few rows for the planner to prefer an index on cost, so sequential
+    // and bitmap scans are switched off and the plan shows which index can serve the read.
     private async Task<string> Explain(CapturedCommand command)
     {
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);

@@ -472,6 +472,7 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<ProcessedFiling>();
         builder.Entity<HoldingsImportFailure>();
         builder.Entity<HoldingLabelConvergenceState>();
+        builder.Entity<HolderListChange>();
         builder.Entity<InstitutionalFiling>();
         builder.Entity<RealtimeSweepState>();
         builder.Entity<BeneficialOwnershipFiling>();

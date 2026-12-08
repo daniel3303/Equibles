@@ -13,7 +13,7 @@ namespace Equibles.Holdings.BusinessLogic.Ownership;
 /// window's combined view on a primary stock, as filed otherwise), compared with the filer's own
 /// 13F for the quarter before the row's report date. Principal amounts and option legs are left out.
 /// </summary>
-public class Form13FContributor : IHolderSourceContributor
+public class Form13FContributor : IVersionedHolderSourceContributor
 {
     private readonly InstitutionalHoldingRepository _holdingRepository;
     private readonly InstitutionalHolderRepository _holderRepository;
@@ -29,6 +29,37 @@ public class Form13FContributor : IHolderSourceContributor
         _holderRepository = holderRepository;
         _corpusCoverage = corpusCoverage ?? HoldingsCorpusCoverage.Default;
     }
+
+    /// <summary>
+    /// A content hash of what the lane reads in the 13F tables: the listing's rows in every quarter
+    /// it compares, every filer's 13F report and every withheld report in those quarters. Holder
+    /// names, books and successions are versioned by the reader.
+    /// </summary>
+    public async Task<string> ReadVersion(
+        StockOwnershipScope scope,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (scope.Anchor is not { } anchor)
+            return "none";
+        var fingerprint = await _holdingRepository.GetHolderListFingerprint(
+            scope.Stock,
+            scope.ExactListing ? scope.ListedTicker : null,
+            FingerprintDates(anchor),
+            cancellationToken
+        );
+        return fingerprint.ToString();
+    }
+
+    // Every quarter the lane reads: the presented ones (the carried quarter too in the combined
+    // view) and the quarter before each, whose filings decide which filers compare.
+    internal static DateOnly[] FingerprintDates(StockQuarterAnchor anchor) =>
+        new[] { anchor.ReportDate }
+            .Concat(anchor.IsCombined ? [anchor.PreviousReportDate!.Value] : [])
+            .SelectMany(date => new[] { date, HoldingsCorpusCoverage.PreviousQuarterEnd(date) })
+            .Distinct()
+            .Order()
+            .ToArray();
 
     public async Task<IReadOnlyList<StockHolderRow>> Read(
         StockOwnershipScope scope,
@@ -119,8 +150,11 @@ public class Form13FContributor : IHolderSourceContributor
                         value is { } v && book > 0 ? Math.Round(100m * v / book, 4) : null,
                     AsOf = date,
                     FilingDate = holder.Max(p => p.FilingDate),
+                    // The accession breaks a same-day tie, so the row names one filing
+                    // whatever order the rows were read in.
                     Accession = holder
                         .OrderByDescending(p => p.FilingDate)
+                        .ThenByDescending(p => p.AccessionNumber, StringComparer.Ordinal)
                         .Select(p => p.AccessionNumber)
                         .FirstOrDefault(),
                     Carried = anchor.IsCombined && date != anchor.ReportDate,

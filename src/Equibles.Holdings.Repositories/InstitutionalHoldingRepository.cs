@@ -1081,11 +1081,12 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
         CancellationToken cancellationToken = default
     ) => GetHolderQuarterlySnapshotsSnapshotBacked([holder.Id], cancellationToken);
 
-    // Version stamp for process-local market-aggregate caches. DirtyAt is set in the import
-    // transaction and cleared only after every quarter snapshot has rebuilt, so callers bypass
-    // the process cache during the ingest-to-refresh gap while still serving the bounded existing
-    // snapshot. ComputedAt changes on every completed rebuild and invalidates the fixed cache key
-    // without an inter-process signal.
+    // Version stamp for process-local market-aggregate caches. DirtyAt is stamped by a consumer
+    // after an import commits its rollups and publishes over the bus, and cleared only after every
+    // quarter snapshot has rebuilt, so callers bypass the process cache from then until the
+    // refresh, while still serving the bounded existing snapshot; between the commit and that
+    // stamp the quarter still reads clean. ComputedAt changes on every completed rebuild and
+    // invalidates the fixed cache key without an inter-process signal.
     public async Task<HoldingsSnapshotState> GetMarketActivitySnapshotState(
         DateOnly reportDate,
         DateOnly previousReportDate,
@@ -1110,18 +1111,6 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 .MaxAsync(cancellationToken);
         return new HoldingsSnapshotState(dirty, computedAt);
     }
-
-    /// <summary>Whether any of the quarters still waits for its snapshot rebuild.</summary>
-    public Task<bool> HasDirtyQuarter(
-        IReadOnlyCollection<DateOnly> reportDates,
-        CancellationToken cancellationToken = default
-    ) =>
-        DbContext
-            .Set<AumQuarterlySnapshot>()
-            .AnyAsync(
-                s => reportDates.Contains(s.ReportDate) && s.DirtyAt != null,
-                cancellationToken
-            );
 
     // Per-holder counterpart used by InstitutionPortfolioSummaryProvider. Both quarter stamps
     // participate because turnover reads current and prior positions; a rebuild of either side

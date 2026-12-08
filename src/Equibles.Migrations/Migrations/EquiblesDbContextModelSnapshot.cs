@@ -3829,6 +3829,29 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("HolderLinkEvidence");
                 });
 
+            modelBuilder.Entity("Equibles.Holdings.Data.Models.HolderListChange", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<long>("Weight")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Key", "Weight");
+
+                    b.ToTable("HolderListChange");
+                });
+
             modelBuilder.Entity("Equibles.Holdings.Data.Models.HolderPositionCostBasis", b =>
                 {
                     b.Property<Guid>("Id")

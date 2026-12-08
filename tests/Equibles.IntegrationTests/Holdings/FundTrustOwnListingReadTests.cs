@@ -243,6 +243,56 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
             .BeEquivalentTo(summed);
     }
 
+    // One listing's version moves with that listing's rows only: a sibling series' change leaves
+    // it, so a trust's cached list survives the other series' filings.
+    [Fact]
+    public async Task ReadVersion_ASiblingSeriesChangeKeepsTheListingsVersion()
+    {
+        var stock = await Seed(OrdinaryIssuers);
+        var before = await Version(stock, Primary);
+        var sibling = await Version(stock, Sibling);
+
+        await using (var write = fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h => h.EquityIssuerId == stock && h.ListedTicker == Sibling)
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.Shares, h => h.Shares + 1));
+
+        (await Version(stock, Primary)).Should().Be(before);
+        (await Version(stock, Sibling)).Should().NotBe(sibling);
+    }
+
+    // Label convergence moving a row onto the listing changes the listing's version.
+    [Fact]
+    public async Task ReadVersion_ARowRelabelledOntoTheListingChangesItsVersion()
+    {
+        var stock = await Seed(OrdinaryIssuers);
+        var before = await Version(stock, Primary);
+
+        await using (var write = fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h =>
+                    h.EquityIssuerId == stock
+                    && h.ListedTicker == Sibling
+                    && h.ReportDate == Q2
+                    && h.InstitutionalHolder.Cik == "8000000007"
+                )
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.ListedTicker, Primary));
+
+        (await Version(stock, Primary)).Should().NotBe(before);
+    }
+
+    private async Task<string> Version(Guid stock, string listedTicker)
+    {
+        await using var context = fixture.CreateDbContext();
+        var issuer = await LoadIssuer(context, stock);
+        return await new Form13FContributor(
+            new InstitutionalHoldingRepository(context),
+            new InstitutionalHolderRepository(context)
+        ).ReadVersion(Scope(issuer, listedTicker));
+    }
+
     private static StockOwnershipScope Scope(EquityIssuer issuer, string listedTicker) =>
         new()
         {
