@@ -10,7 +10,8 @@ namespace Equibles.Sec.HostedService;
 /// Runs <see cref="IssuerRegistrantProfileRefreshService"/> in the worker process, so it shares the
 /// single SEC rate limiter with the other EDGAR scrapers. While full batches are due (a cold start)
 /// the next batch follows after the continuation pause; afterwards each hourly cycle finds only the
-/// profiles that aged out, and a restart picks the queue up where it stopped.
+/// profiles that aged out, and a restart picks the queue up where it stopped. Once a day it also
+/// runs <see cref="DepartedFilerYearEndService"/>, which reads the same EDGAR header.
 /// </summary>
 public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
 {
@@ -18,6 +19,8 @@ public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
     internal const int IssuersPerCycle = 2000;
 
     private readonly IConfiguration _configuration;
+
+    private readonly DailyPass _departedYearEnds = new(TimeSpan.FromHours(1));
 
     protected override string WorkerName => "Issuer registrant profile refresh";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(1);
@@ -48,5 +51,35 @@ public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
             .Run(IssuersPerCycle, stoppingToken);
         if (run.MoreDue)
             RequestImmediateContinuation();
+
+        // A report that changes a departed filer's year end arrives no faster than daily, and an
+        // SEC outage must not be retried on the profile queue's own continuation.
+        if (!_departedYearEnds.IsDue(DateTime.UtcNow))
+            return;
+        var completed = await scope
+            .ServiceProvider.GetRequiredService<DepartedFilerYearEndService>()
+            .Run(stoppingToken);
+        _departedYearEnds.Record(completed, DateTime.UtcNow);
+    }
+
+    /// <summary>
+    /// When a once-a-day pass runs next: on the first cycle of a new UTC day after it completed,
+    /// or once the retry pause has passed after it was interrupted.
+    /// </summary>
+    internal sealed class DailyPass(TimeSpan retryAfter)
+    {
+        private DateOnly? _completedOn;
+        private DateTime _notBefore = DateTime.MinValue;
+
+        public bool IsDue(DateTime utcNow) =>
+            _completedOn != DateOnly.FromDateTime(utcNow) && utcNow >= _notBefore;
+
+        public void Record(bool completed, DateTime utcNow)
+        {
+            if (completed)
+                _completedOn = DateOnly.FromDateTime(utcNow);
+            else
+                _notBefore = utcNow + retryAfter;
+        }
     }
 }

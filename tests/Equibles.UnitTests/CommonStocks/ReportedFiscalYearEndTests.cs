@@ -270,4 +270,85 @@ public class ReportedFiscalYearEndTests
             .Should()
             .Be(((int, int?))(2, 28));
     }
+
+    private static (int Month, int Day)? ChooseFromReportsAlone(
+        string recorded,
+        string annualEnds,
+        string quarterEnds,
+        string transitionAnnualEnds = ""
+    ) =>
+        ReportedFiscalYearEnd.ChooseFromReportsAlone(
+            annualEnds.Split(',').Select(DateOnly.Parse).ToList(),
+            transitionAnnualEnds
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(DateOnly.Parse)
+                .ToList(),
+            quarterEnds
+                .Split(',', StringSplitOptions.RemoveEmptyEntries)
+                .Select(DateOnly.Parse)
+                .ToList(),
+            recorded == null ? null : int.Parse(recorded[..2]),
+            recorded == null ? null : int.Parse(recorded[2..]),
+            Today
+        );
+
+    [Theory]
+    // Taken private in mid-2026: recorded June 30, every annual report closes December 31.
+    [InlineData("0630", "2025-12-31,2024-12-31", "2026-03-31,2025-09-30,2025-06-30", 12, 31)]
+    // Acquired in 2026: recorded December 31, the year closes January 31.
+    [InlineData("1231", "2026-01-31,2025-01-31", "2026-04-30,2025-10-31,2025-07-31", 1, 31)]
+    // No year end recorded yet.
+    [InlineData(null, "2025-12-31,2024-12-31", "", 12, 31)]
+    public void ChooseFromReportsAlone_CurrentAgreeingReportsOffTheRecordedMonth_SetTheYearEnd(
+        string recorded,
+        string annualEnds,
+        string quarterEnds,
+        int month,
+        int day
+    )
+    {
+        ChooseFromReportsAlone(recorded, annualEnds, quarterEnds).Should().Be((month, day));
+    }
+
+    [Theory]
+    // Acquired in 2022: the reports close around October 31 but are no longer current.
+    [InlineData("1231", "2021-10-31,2020-11-01", "2022-01-30,2021-08-01")]
+    // A transition report (to December 31) follows the last year on the May calendar.
+    [InlineData("1231", "2025-12-31,2025-05-25,2024-05-26", "2026-03-31")]
+    // A quarter after the newest annual report closes off its calendar.
+    [InlineData("1231", "2025-06-30,2024-06-30", "2025-11-30")]
+    // The reports close on the recorded month, a 52/53-week year recorded in early January too.
+    [InlineData("1231", "2025-12-31,2024-12-31", "2026-03-31")]
+    [InlineData("0103", "2025-12-28,2024-12-29", "2026-03-29")]
+    // One annual report proves nothing without the record.
+    [InlineData("0630", "2025-12-31", "2026-03-31")]
+    public void ChooseFromReportsAlone_AnythingLess_LeavesTheRecordedYearEnd(
+        string recorded,
+        string annualEnds,
+        string quarterEnds
+    )
+    {
+        ChooseFromReportsAlone(recorded, annualEnds, quarterEnds).Should().BeNull();
+    }
+
+    [Theory]
+    // A transition report closing 353 days after the last ordinary year, on its month.
+    [InlineData("2025-12-19,2024-12-31", "2025-12-19")]
+    // The year after it: the older of the two newest is still the transition report.
+    [InlineData("2025-12-31,2024-12-31", "2024-12-31")]
+    public void ChooseFromReportsAlone_ATransitionReportAmongTheTwoNewest_LeavesTheRecordedYearEnd(
+        string annualEnds,
+        string transitionAnnualEnds
+    )
+    {
+        ChooseFromReportsAlone("0630", annualEnds, "", transitionAnnualEnds).Should().BeNull();
+    }
+
+    [Fact]
+    public void ChooseFromReportsAlone_ATransitionReportOlderThanTheTwoNewest_NoLongerDecides()
+    {
+        ChooseFromReportsAlone("0630", "2025-12-31,2024-12-31,2023-12-31", "", "2023-12-31")
+            .Should()
+            .Be((12, 31));
+    }
 }
