@@ -24,6 +24,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- `docs/equity-identity.md` no longer describes a one-time re-read of every issuer holding an unattributed split: that backfill is retired, and an issuer's own full-history replacement is what settles such a split.
 - The embedding worker saves a batch's embeddings together instead of once per document, so each document no longer costs a database round trip of its own. When that save fails, each document is saved on its own again and a document whose rows still fail is skipped as before; its rows are no longer retried with the next document's save.
 - `GetInsiderTransactions` pages hold whole trade days. A page owns the days that begin among the rows asked for and reads up to 200 rows past its edge to finish the last of them, and a page asked inside a day an earlier page finished starts after that day, so paging by the offset each answer states or by any fixed step shows every transaction once. The answer states the next offset, the row after its last whole day; an offset that falls wholly inside a finished day returns no rows and the offset to continue at. A day longer than 200 rows runs across pages, and the answer says so. `InsiderTransactionsCapture.Offset` is the row the page starts at, and `StartsMidDay` and `EndsMidDay` mark a page inside such a day.
 - The real-time 13F importer batches holdings-table maintenance across catch-up cycles. It vacuums after a sweep with writes drains and at hourly intervals during a long replay.
