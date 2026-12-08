@@ -131,10 +131,8 @@ public sealed class EquityPresentationMoveRecorder : SaveChangesInterceptor
                 {
                     move.WithheldSharesOutstanding = pending.WithheldSharesOutstanding;
                     move.WithheldMarketCapitalization = pending.WithheldMarketCapitalization;
-                    context
-                        .Entry(pending)
-                        .Property(carried => carried.SettledAt)
-                        .CurrentValue = move.MovedAt;
+                    context.Entry(pending).Property(carried => carried.SettledAt).CurrentValue =
+                        move.MovedAt;
                 }
             }
             context.Add(move);
