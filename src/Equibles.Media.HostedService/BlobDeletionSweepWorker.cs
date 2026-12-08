@@ -1,6 +1,7 @@
 using System.Text.RegularExpressions;
 using Equibles.Media.BusinessLogic.Configuration;
 using Equibles.Media.BusinessLogic.Storage;
+using Equibles.Media.BusinessLogic.Storage.Objects;
 using Equibles.Media.Data.Models;
 using Equibles.Media.HostedService.Configuration;
 using Equibles.Media.HostedService.Models;
@@ -36,6 +37,8 @@ namespace Equibles.Media.HostedService;
 /// it finished, since a walk of the whole store on a spinning disk outlasts the gap between
 /// deploys. Only files named as a 64-hex digest inside the store root are ever touched; temp
 /// files and anything else are ignored. Runs only when the store and the sweep are enabled.
+/// A store kept in a bucket is swept by <see cref="BucketBlobSweep"/> instead, and its root on
+/// disk is left alone.
 /// </summary>
 public class BlobDeletionSweepWorker : BackgroundService
 {
@@ -55,6 +58,9 @@ public class BlobDeletionSweepWorker : BackgroundService
     protected virtual TimeSpan FailureRetryDelay => TimeSpan.FromHours(1);
     protected virtual TimeSpan CheckpointInterval => TimeSpan.FromSeconds(30);
 
+    // How many listed bucket keys the sweep checks against the database, and settles, at a time.
+    protected virtual int BucketChunkSize => 2000;
+
     // A misconfigured tiny grace (e.g. 0) would let the sweep race blobs whose rows are
     // still inside an uncommitted write window, causing hours-long read outages until the
     // purge restores them. Clamp to a floor no configuration can go below.
@@ -72,6 +78,8 @@ public class BlobDeletionSweepWorker : BackgroundService
         _sweepOptions = sweepOptions.Value;
         _logger = logger;
     }
+
+    private bool InBucket => _storageOptions.ObjectStore?.Enabled == true;
 
     private int EffectiveGraceHours => Math.Max(_sweepOptions.GraceHours, MinimumGraceHours);
 
@@ -101,8 +109,12 @@ public class BlobDeletionSweepWorker : BackgroundService
             var delay = TickInterval;
             try
             {
-                var root = ExistingStoreRoot();
-                if (root != null)
+                var root = InBucket ? null : ExistingStoreRoot();
+                if (InBucket)
+                {
+                    delay = await SweepBucketIfDue(stoppingToken);
+                }
+                else if (root != null)
                 {
                     var due = NextRunDelay(
                         new BlobSweepStateStore(root, _logger).Load(),
@@ -161,6 +173,45 @@ public class BlobDeletionSweepWorker : BackgroundService
         }
 
         return remaining < TickInterval ? remaining : TickInterval;
+    }
+
+    /// <summary>
+    /// Runs the sweep on a bucket-backed store when one is due, and returns how long to wait
+    /// before asking again. The store's root on disk is never walked or changed in this mode.
+    /// </summary>
+    internal async Task<TimeSpan> SweepBucketIfDue(CancellationToken cancellationToken)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var sweep = new BucketBlobSweep(
+            scope.ServiceProvider.GetRequiredService<IObjectStore>(),
+            _sweepOptions,
+            EffectiveGraceHours,
+            CheckpointInterval,
+            _logger
+        )
+        {
+            QueryChunkSize = BucketChunkSize,
+        };
+        var due = NextRunDelay(await sweep.LoadState(cancellationToken), DateTime.UtcNow);
+        if (due > TimeSpan.Zero)
+        {
+            return due;
+        }
+
+        var checkers = scope.ServiceProvider.GetServices<IBlobReferenceChecker>().ToList();
+        if (checkers.Count == 0)
+        {
+            throw new InvalidOperationException(
+                "No IBlobReferenceChecker is registered; refusing to sweep without a reference check."
+            );
+        }
+
+        await sweep.SweepOnce(
+            scope.ServiceProvider.GetRequiredService<Equibles.Data.EquiblesFinancialDbContext>(),
+            checkers,
+            cancellationToken
+        );
+        return TickInterval;
     }
 
     private string ExistingStoreRoot()

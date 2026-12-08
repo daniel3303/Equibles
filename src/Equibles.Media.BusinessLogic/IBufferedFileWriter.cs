@@ -12,7 +12,9 @@ public interface IBufferedFileWriter
 {
     /// <summary>
     /// <see cref="IFileManager.SaveInternalFile"/> without the per-file fsync; the database
-    /// backend, which has no buffered mode, saves as usual.
+    /// backend, which has no buffered mode, saves as usual. The store may still be reading
+    /// <paramref name="content"/> after this returns, so leave the array unchanged until
+    /// <see cref="SyncStore"/>.
     /// </summary>
     public Task<File> SaveInternalFileBuffered(
         byte[] content,

@@ -82,6 +82,8 @@
     <PackageVersion Include="Serilog.Settings.Configuration" Version="10.0.1" />
     <PackageVersion Include="Serilog.Sinks.Console" Version="6.1.1" />
     <PackageVersion Include="Serilog.Sinks.File" Version="7.0.0" />
+    <!-- Object storage (S3-compatible buckets) -->
+    <PackageVersion Include="AWSSDK.S3" Version="4.1.0" />
     <!-- Media / Image -->
     <PackageVersion Include="MimeTypeMapOfficial" Version="1.0.17" />
     <PackageVersion Include="SixLabors.ImageSharp" Version="3.1.12" />
