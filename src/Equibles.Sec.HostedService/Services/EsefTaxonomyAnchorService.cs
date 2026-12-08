@@ -1,3 +1,4 @@
+using System.Net;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.XbrlFilings;
 using Equibles.Integrations.XbrlFilings.Models;
@@ -54,13 +55,18 @@ public class EsefTaxonomyAnchorService(
             .ToListAsync(cancellationToken);
         var filings = new Dictionary<string, List<XbrlFiling>>(StringComparer.Ordinal);
         foreach (var document in due)
-            await Read(
-                document.Id,
-                document.SourceUrl,
-                document.LegalEntityIdentifier,
-                filings,
-                cancellationToken
-            );
+        {
+            if (
+                !await Read(
+                    document.Id,
+                    document.SourceUrl,
+                    document.LegalEntityIdentifier,
+                    filings,
+                    cancellationToken
+                )
+            )
+                break;
+        }
     }
 
     // Reports read from filings.xbrl.org whose consolidated facts include the filer's own concepts, not yet read at
@@ -96,7 +102,8 @@ public class EsefTaxonomyAnchorService(
             .OrderByDescending(document => document.ReportingDate)
             .ThenBy(document => document.Id);
 
-    private async Task Read(
+    // False when the host refused the read, which ends the batch: every later read would be refused too.
+    private async Task<bool> Read(
         Guid documentId,
         string sourceUrl,
         string lei,
@@ -124,6 +131,15 @@ public class EsefTaxonomyAnchorService(
                 await client.GetPackageTaxonomy(packageUrl, cancellationToken)
             );
         }
+        // A host refusing requests says nothing about the report, so the try is not charged to it.
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            logger.LogInformation(
+                "ESEF package taxonomy reads stop for this cycle at document {DocumentId}: the host is refusing requests",
+                documentId
+            );
+            return false;
+        }
         // Whatever a remote index or package does wrong is this report's failed try: an exception that escaped would
         // leave the report unrecorded and first in every later batch. Database errors in Store still propagate.
         catch (Exception ex)
@@ -139,7 +155,7 @@ public class EsefTaxonomyAnchorService(
             read.NextAttemptAt = clock.GetUtcNow().UtcDateTime.AddDays(Math.Pow(4, read.Attempts));
             read.Failure = ex.Message.Length > 300 ? ex.Message[..300] : ex.Message;
             await reads.SaveChanges();
-            return;
+            return true;
         }
         await Store(documentId, taxonomy, cancellationToken);
         read.Version = Version;
@@ -148,6 +164,7 @@ public class EsefTaxonomyAnchorService(
         read.NextAttemptAt = null;
         read.Failure = null;
         await reads.SaveChanges();
+        return true;
     }
 
     private async Task<Uri> PackageUrl(
