@@ -5,6 +5,7 @@ using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -311,6 +312,86 @@ public class HoldingLabelConvergenceServiceTests : IAsyncLifetime
         (await CreateService().Converge(CancellationToken.None)).Should().Be(0);
 
         (await Reload(labelled)).ListedTicker.Should().Be("BF-A");
+    }
+
+    // AGRH's shape: the trust's presented fund closed and a sibling fund presents it now. The
+    // closed fund's history must leave the new presentation for its own retired listing, which
+    // only its ended SEC series proves a different security; the sibling's label becomes primary.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Converge_ClosedFundsHistory_MovesOntoItsRetiredListingOnlyOnceItsSeriesEnded(
+        bool ended
+    )
+    {
+        const string closedCusip = "46431W531";
+        const string liveCusip = "46431W598";
+        var trust = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CMDY",
+            Name: "iShares U.S. ETF Trust",
+            Cik: "1524513",
+            ReferenceTickers: ["CMDY"]
+        );
+        var closed = Equibles.CommonStocks.Data.Helpers.UsEquityDirectory.GetOrAddListing(
+            trust,
+            "AGRH"
+        );
+        closed.Security.Cusip = closedCusip;
+        closed.WasReferenceListed = true;
+        closed.Active = false;
+        closed.DelistedOn = new DateOnly(2026, 7, 31);
+        var finalReport = new NportFiling
+        {
+            RegistrantCik = "1524513",
+            AccessionNumber = "0001752724-26-000001",
+            FilingDate = new DateOnly(2026, 9, 25),
+            ReportPeriodDate = new DateOnly(2026, 7, 31),
+            ReportPeriodEnd = new DateOnly(2026, 7, 31),
+            SeriesId = "S000076590",
+            IsFinalFiling = ended,
+        };
+        await using (var seed = FreshContext())
+        {
+            seed.Set<EquityIssuer>().Add(trust);
+            seed.Set<NportFiling>().Add(finalReport);
+            seed.Set<FundSeries>()
+                .Add(
+                    new FundSeries
+                    {
+                        IdentityKey = $"cs:{trust.Id}:S000076590",
+                        Slug = "interest-rate-hedged-aggregate-bond",
+                        EquityIssuerId = trust.Id,
+                        RegistrantCik = "1524513",
+                        SeriesId = "S000076590",
+                        SeriesName = "iShares Interest Rate Hedged U.S. Aggregate Bond ETF",
+                        ClassTickers = ["AGRH"],
+                        LatestNportFilingId = finalReport.Id,
+                        LatestReportPeriodDate = finalReport.ReportPeriodDate,
+                        LatestFilingDate = finalReport.FilingDate,
+                    }
+                );
+            seed.Set<EquityListingCusipEvidence>()
+                .Add(
+                    new EquityListingCusipEvidence
+                    {
+                        EquityIssuerId = trust.Id,
+                        ListedTicker = "CMDY",
+                        Cusip = liveCusip,
+                    }
+                );
+            await seed.SaveChangesAsync();
+        }
+        _issuerId = trust.Id;
+        var closedRow = await SeedHolding(closedCusip, null, shares: 3);
+        var liveRow = await SeedHolding(liveCusip, "CMDY", shares: 8);
+
+        (await CreateService().Converge(CancellationToken.None)).Should().Be(ended ? 2 : 0);
+
+        (await Reload(closedRow)).ListedTicker.Should().Be(ended ? "AGRH" : null);
+        // Without the move the sibling's row cannot take the primary key the closed fund holds.
+        (await Reload(liveRow))
+            .ListedTicker.Should()
+            .Be(ended ? null : "CMDY");
     }
 
     private async Task RetireClassA(bool coRegistered, string statedCusip = ClassACusip)

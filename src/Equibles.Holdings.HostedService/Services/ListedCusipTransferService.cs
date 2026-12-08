@@ -1,6 +1,10 @@
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -36,12 +40,20 @@ namespace Equibles.Holdings.HostedService.Services;
 /// among the series naming the symbol, and proves nothing.
 /// </para>
 /// <para>
-/// Either way a series that ended proves nothing: its last report names the symbol for ever,
-/// while the listing can outlive the fund and the symbol pass to another issuer's. A series
-/// ended when its registrant has reported a period a year or more after the series' newest
-/// annual report, one the series was due in, and the series has filed no portfolio report for
-/// a date after that period: the stored annual reports can lack one a registrant filed, so a
-/// missing report alone ends nothing.
+/// Either way a series that ended (<see cref="EndedFundSeries"/>) proves nothing: its last report
+/// names the symbol for ever, while the listing can outlive the fund and the symbol pass to
+/// another issuer's. Another issuer's ended series is left out of both lookups, so the live fund
+/// that took the symbol speaks alone; the listing issuer's own still counts, since a claim beside
+/// its closed fund and its successor could be either's.
+/// </para>
+/// <para>
+/// An ended fund's own claim goes home. Where an ended series carried the symbol, a claim whose
+/// earlier issuer's listing is as above moves to the issuer whose fund that series was, its
+/// fund-directory owner or the one issuer holding the CIK that filed its last annual report,
+/// when that issuer's listing of the symbol was its product (reference listed once, or given a
+/// delisting date), none of its listings of the symbol trades or holds a CUSIP, and none of its
+/// live series carries the symbol. The issuer number proves the claim as below; a claim two
+/// issuers prove moves to neither.
 /// </para>
 /// <para>
 /// The issuer number is what keeps a recycled symbol out. The earlier issuer can hold two claims
@@ -107,7 +119,8 @@ public class ListedCusipTransferService
     /// </remarks>
     internal static IQueryable<ListedCusipTransferCandidate> BuildCandidateQuery(
         EquiblesFinancialDbContext dbContext,
-        string listedTicker
+        string listedTicker,
+        EndedFunds ended
     ) =>
         dbContext.Database.SqlQuery<ListedCusipTransferCandidate>(
             $"""
@@ -162,6 +175,8 @@ public class ListedCusipTransferService
                            min(f."SeriesId") AS "SeriesId"
                     FROM "FundSeries" AS f
                     WHERE f."ClassTickers" @> ARRAY[live."ListedTicker"::text]
+                      AND NOT (coalesce(f."SeriesId" = ANY ({ended.SeriesIds}::text[]), false)
+                               AND f."EquityIssuerId" IS DISTINCT FROM live."ToIssuerId")
                 ) AS directory
                 LEFT JOIN LATERAL (
                     SELECT count(DISTINCT r."SeriesId") AS "Series",
@@ -178,6 +193,8 @@ public class ListedCusipTransferService
                     JOIN "NCenFundReport" AS r ON r."Id" = x."FundReportId"
                     WHERE x."Ticker" = live."ListedTicker"
                       AND NOT r."IsSuperseded" AND r."SeriesId" <> ''
+                      AND NOT (r."SeriesId" = ANY ({ended.SeriesIds}::text[])
+                               AND ltrim(r."RegistrantCik", '0') IS DISTINCT FROM live."ToCik")
                       AND NOT EXISTS (
                           SELECT 1 FROM "NCenFundReport" AS newer
                           WHERE newer."SeriesId" = r."SeriesId" AND NOT newer."IsSuperseded"
@@ -185,28 +202,39 @@ public class ListedCusipTransferService
                 ) AS report ON directory."Series" = 0
                 WHERE ((directory."Series" = 1 AND directory."Listed" = 1)
                        OR (directory."Series" = 0 AND report."Series" = 1 AND report."Listed"))
+                  AND NOT coalesce(
+                      coalesce(directory."SeriesId", report."SeriesId") = ANY ({ended.SeriesIds}::text[]),
+                      false)
+            ), home AS MATERIALIZED (
+                SELECT own."Id", own."EquityIssuerId", own."ListedTicker", own."Cusip",
+                       upper(left(own."Cusip", 6)) AS "IssuerNumber",
+                       issuer."Id" AS "ToIssuerId", nullif(ltrim(issuer."Cik", '0'), '') AS "ToCik"
+                FROM own
+                JOIN unnest({ended.HomeTickers}::text[], {ended.HomeIssuerIds}::uuid[])
+                     AS ended(ticker, issuer)
+                  ON ended.ticker = own."ListedTicker" AND ended.issuer <> own."EquityIssuerId"
+                JOIN "EquityIssuer" AS issuer ON issuer."Id" = ended.issuer
+                WHERE length(own."Cusip") >= 6
+                  AND EXISTS (
+                      SELECT 1 FROM "EquityListing" AS l
+                      JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
+                      WHERE l."MarketCountryCode" = 'US' AND l."Ticker" = own."ListedTicker"
+                        AND s."EquityIssuerId" = issuer."Id"
+                        AND (l."WasReferenceListed" OR l."DelistedOn" IS NOT NULL))
                   AND NOT EXISTS (
-                      SELECT 1
-                      FROM "NCenFundReport" AS last
-                      CROSS JOIN LATERAL (
-                          SELECT min(later."ReportEndingPeriod") AS "Period"
-                          FROM "NCenFundReport" AS later
-                          WHERE later."RegistrantCik" = last."RegistrantCik"
-                            AND NOT later."IsSuperseded"
-                            AND later."ReportEndingPeriod"
-                                >= (last."ReportEndingPeriod" + interval '1 year')::date
-                      ) AS due
-                      WHERE last."SeriesId" = coalesce(directory."SeriesId", report."SeriesId")
-                        AND last."SeriesId" <> '' AND NOT last."IsSuperseded"
-                        AND NOT EXISTS (
-                            SELECT 1 FROM "NCenFundReport" AS newer
-                            WHERE newer."SeriesId" = last."SeriesId" AND NOT newer."IsSuperseded"
-                              AND newer."ReportEndingPeriod" > last."ReportEndingPeriod")
-                        AND due."Period" IS NOT NULL
-                        AND NOT EXISTS (
-                            SELECT 1 FROM "FundSeries" AS alive
-                            WHERE alive."SeriesId" = last."SeriesId"
-                              AND alive."LatestReportPeriodDate" > due."Period"))
+                      SELECT 1 FROM "EquityListing" AS l
+                      JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
+                      WHERE l."MarketCountryCode" = 'US' AND l."Ticker" = own."ListedTicker"
+                        AND s."EquityIssuerId" = issuer."Id"
+                        AND (l."Active" OR s."Cusip" IS NOT NULL))
+            ), destined AS MATERIALIZED (
+                SELECT fund."Id", fund."EquityIssuerId", fund."ListedTicker", fund."Cusip",
+                       fund."IssuerNumber", fund."ToIssuerId", fund."ToCik"
+                FROM fund
+                UNION ALL
+                SELECT home."Id", home."EquityIssuerId", home."ListedTicker", home."Cusip",
+                       home."IssuerNumber", home."ToIssuerId", home."ToCik"
+                FROM home
             ), numbered AS MATERIALIZED (
                 SELECT fund."Id", fund."EquityIssuerId", fund."ListedTicker", fund."Cusip",
                        fund."IssuerNumber", fund."ToIssuerId", fund."ToCik",
@@ -222,7 +250,7 @@ public class ListedCusipTransferService
                            SELECT 1 FROM "EquityIssuerCusipAlias" AS held
                            WHERE held."EquityIssuerId" = fund."ToIssuerId"
                              AND upper(left(held."Cusip", 6)) = fund."IssuerNumber")) AS "Held"
-                FROM fund
+                FROM destined AS fund
             ), peer AS MATERIALIZED (
                 SELECT DISTINCT need."IssuerNumber", upper(e."Cusip") AS "Cusip"
                 FROM (
@@ -303,18 +331,24 @@ public class ListedCusipTransferService
                 HAVING count(DISTINCT o."Cik") = 1 AND bool_and(o."Cik" IS NOT NULL)
                    AND count(DISTINCT said."Reporter") >= 2
             )
-            SELECT n."Id" AS "EvidenceId", n."EquityIssuerId" AS "FromIssuerId",
-                   n."ToIssuerId", n."ListedTicker", n."Cusip"
-            FROM numbered AS n
-            WHERE (n."Held"
-                   OR EXISTS (
-                          SELECT 1 FROM witness AS w
-                          WHERE w."IssuerNumber" = n."IssuerNumber" AND w."Cik" = n."ToCik"))
-              AND (NOT EXISTS (SELECT 1 FROM said WHERE said."Cusip" = upper(n."Cusip"))
-                   OR EXISTS (
-                          SELECT 1 FROM stated
-                          WHERE stated."Cusip" = upper(n."Cusip") AND stated."Cik" = n."ToCik"))
-            ORDER BY n."EquityIssuerId", n."ListedTicker", n."Cusip"
+            SELECT admitted."EvidenceId", admitted."FromIssuerId", admitted."ToIssuerId",
+                   admitted."ListedTicker", admitted."Cusip"
+            FROM (
+                SELECT n."Id" AS "EvidenceId", n."EquityIssuerId" AS "FromIssuerId",
+                       n."ToIssuerId", n."ListedTicker", n."Cusip",
+                       count(*) OVER (PARTITION BY n."Id") AS "Destinations"
+                FROM numbered AS n
+                WHERE (n."Held"
+                       OR EXISTS (
+                              SELECT 1 FROM witness AS w
+                              WHERE w."IssuerNumber" = n."IssuerNumber" AND w."Cik" = n."ToCik"))
+                  AND (NOT EXISTS (SELECT 1 FROM said WHERE said."Cusip" = upper(n."Cusip"))
+                       OR EXISTS (
+                              SELECT 1 FROM stated
+                              WHERE stated."Cusip" = upper(n."Cusip") AND stated."Cik" = n."ToCik"))
+            ) AS admitted
+            WHERE admitted."Destinations" = 1
+            ORDER BY admitted."FromIssuerId", admitted."ListedTicker", admitted."Cusip"
             """
         );
 
@@ -327,8 +361,95 @@ public class ListedCusipTransferService
         List<ListedCusipTransferCandidate> Candidates,
         List<ListedCusipTransferCandidate> Siblings,
         Dictionary<(Guid IssuerId, string ListedTicker), int> Strays,
-        Dictionary<Guid, int> Merges
+        Dictionary<Guid, int> Merges,
+        EndedFunds Ended
     );
+
+    /// <summary>
+    /// The ended series (<see cref="EndedFundSeries"/>) and, for each symbol one of them carried,
+    /// the issuer whose fund it was: the owner of its fund-directory row, or the one issuer holding
+    /// the CIK that filed its annual report. A symbol a live series of that issuer still carries
+    /// has no home there. Read once per pass, so a fund's re-read under the locks answers as the
+    /// pass did.
+    /// </summary>
+    internal sealed record EndedFunds(
+        string[] SeriesIds,
+        string[] HomeTickers,
+        Guid[] HomeIssuerIds
+    );
+
+    internal static async Task<EndedFunds> LoadEndedFunds(
+        EquiblesFinancialDbContext dbContext,
+        CancellationToken cancellationToken
+    )
+    {
+        var seriesIds = (await EndedFundSeries.Load(dbContext, cancellationToken)).Keys.ToArray();
+        var tickers = await EndedFundSeries
+            .Tickers(dbContext, seriesIds)
+            .ToListAsync(cancellationToken);
+        var ciks = tickers
+            .Where(ticker => ticker.EquityIssuerId == null)
+            .Select(ticker => CikOf(ticker.RegistrantCik))
+            .Where(cik => cik != null)
+            .Distinct()
+            .ToList();
+        var issuersByCik = (
+            await dbContext
+                .Set<EquityIssuer>()
+                .Where(issuer => issuer.Cik != null && ciks.Contains(issuer.Cik.TrimStart('0')))
+                .Select(issuer => new { issuer.Id, issuer.Cik })
+                .ToListAsync(cancellationToken)
+        )
+            .GroupBy(issuer => CikOf(issuer.Cik))
+            .Where(holders => holders.Count() == 1)
+            .ToDictionary(holders => holders.Key, holders => holders.Single().Id);
+        var homes = tickers
+            .Select(ticker =>
+                (
+                    Ticker: TickerNormalizer.NormalizeDashListed(ticker.Ticker),
+                    IssuerId: ticker.EquityIssuerId
+                        ?? (
+                            issuersByCik.TryGetValue(CikOf(ticker.RegistrantCik) ?? "", out var id)
+                                ? id
+                                : null
+                        )
+                )
+            )
+            .Where(home => home.Ticker != null && home.IssuerId != null)
+            .Select(home => (home.Ticker, IssuerId: home.IssuerId.Value))
+            .ToHashSet();
+        var homeTickers = homes.Select(home => home.Ticker).Distinct().ToList();
+        var live = (
+            await dbContext
+                .Set<FundSeries>()
+                .Where(series =>
+                    series.EquityIssuerId != null
+                    && !seriesIds.Contains(series.SeriesId)
+                    && series.ClassTickers.Any(ticker => homeTickers.Contains(ticker))
+                )
+                .Select(series => new { series.EquityIssuerId, series.ClassTickers })
+                .ToListAsync(cancellationToken)
+        )
+            .SelectMany(series =>
+                series.ClassTickers.Select(ticker => (ticker, series.EquityIssuerId.Value))
+            )
+            .ToHashSet();
+        homes.ExceptWith(live);
+        var ordered = homes
+            .OrderBy(home => home.Ticker, StringComparer.Ordinal)
+            .ThenBy(home => home.IssuerId)
+            .ToList();
+        return new EndedFunds(
+            seriesIds,
+            [.. ordered.Select(home => home.Ticker)],
+            [.. ordered.Select(home => home.IssuerId)]
+        );
+    }
+
+    private static string CikOf(string cik) =>
+        string.IsNullOrWhiteSpace(cik) ? null
+        : cik.Trim().TrimStart('0') is { Length: > 0 } trimmed ? trimmed
+        : null;
 
     /// <summary>Moves every admitted fund and reports what moved.</summary>
     public async Task<Result> Transfer(CancellationToken cancellationToken) =>
@@ -339,12 +460,15 @@ public class ListedCusipTransferService
         List<ListedCusipTransferCandidate> candidates;
         List<ListedCusipTransferCandidate> siblings;
         Dictionary<Guid, int> merges;
+        EndedFunds ended;
         await using (var scope = _scopeFactory.CreateAsyncScope())
         {
             var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             if (dbContext.Database.IsRelational())
                 dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(2));
-            candidates = await BuildCandidateQuery(dbContext, null).ToListAsync(cancellationToken);
+            ended = await LoadEndedFunds(dbContext, cancellationToken);
+            candidates = await BuildCandidateQuery(dbContext, null, ended)
+                .ToListAsync(cancellationToken);
             // Read before the stray labels, never after: a merge this count misses committed later
             // than it, so the transfer's own count under the locks sees it and stands down.
             var issuerIds = candidates
@@ -373,29 +497,41 @@ public class ListedCusipTransferService
             );
         }
         var strays = await CountStrayLabels(candidates, siblings, cancellationToken);
-        return new Survey(candidates, siblings, strays, merges);
+        return new Survey(candidates, siblings, strays, merges, ended);
     }
 
     internal async Task<Result> Move(Survey survey, CancellationToken cancellationToken)
     {
-        var (candidates, siblings, strays, merges) = survey;
-        var siblingIds = siblings.ToLookup(claim => claim.ListedTicker, claim => claim.EvidenceId);
+        var (candidates, siblings, strays, merges, ended) = survey;
+        var siblingIds = siblings.ToLookup(
+            claim => (claim.ToIssuerId, claim.ListedTicker),
+            claim => claim.EvidenceId
+        );
         var funds = 0;
         var claims = 0;
         var positions = 0;
         var occupied = 0;
         var failed = 0;
-        foreach (var fund in candidates.GroupBy(candidate => candidate.ListedTicker))
+        // One symbol can hold two funds: the one listing it now and an ended one that listed it
+        // before, each moving to its own issuer.
+        foreach (
+            var fund in candidates.GroupBy(candidate =>
+                (candidate.ListedTicker, candidate.ToIssuerId)
+            )
+        )
         {
+            var listedTicker = fund.Key.ListedTicker;
             cancellationToken.ThrowIfCancellationRequested();
             var issuerIds = fund.SelectMany(claim => new[] { claim.FromIssuerId, claim.ToIssuerId })
                 .Distinct()
                 .ToList();
-            var stray = issuerIds.Sum(issuerId => strays.GetValueOrDefault((issuerId, fund.Key)));
+            var stray = issuerIds.Sum(issuerId =>
+                strays.GetValueOrDefault((issuerId, listedTicker))
+            );
             if (stray > 0)
             {
                 occupied += stray;
-                LogHeldBack(fund.Key, stray);
+                LogHeldBack(listedTicker, stray);
                 continue;
             }
             // One scope per fund: a failed transfer leaves no tracked state for the next.
@@ -413,8 +549,9 @@ public class ListedCusipTransferService
                     dbContext,
                     stockRepo,
                     [.. fund],
-                    [.. siblingIds[fund.Key]],
+                    [.. siblingIds[(fund.Key.ToIssuerId, listedTicker)]],
                     issuerIds.Sum(issuerId => merges.GetValueOrDefault(issuerId)),
+                    ended,
                     cancellationToken
                 );
             }
@@ -426,7 +563,7 @@ public class ListedCusipTransferService
                 _logger.LogWarning(
                     exception,
                     "Listed-CUSIP transfer: {ListedTicker} was not moved",
-                    fund.Key
+                    listedTicker
                 );
                 continue;
             }
@@ -435,7 +572,7 @@ public class ListedCusipTransferService
             if (moved.Value.Occupied > 0)
             {
                 occupied += moved.Value.Occupied;
-                LogHeldBack(fund.Key, moved.Value.Occupied);
+                LogHeldBack(listedTicker, moved.Value.Occupied);
                 continue;
             }
             funds++;
@@ -459,6 +596,7 @@ public class ListedCusipTransferService
         List<ListedCusipTransferCandidate> claims,
         HashSet<Guid> siblingsSeen,
         int mergesSeen,
+        EndedFunds ended,
         CancellationToken cancellationToken
     )
     {
@@ -485,11 +623,13 @@ public class ListedCusipTransferService
         // costs ten times the read itself; the locks are held meanwhile.
         await dbContext.Database.ExecuteSqlRawAsync("SET LOCAL jit = off", cancellationToken);
         // The directory or the claims may have changed since the pass listed this fund.
-        var current = await BuildCandidateQuery(dbContext, listedTicker)
-            .ToListAsync(cancellationToken);
+        var current = (
+            await BuildCandidateQuery(dbContext, listedTicker, ended).ToListAsync(cancellationToken)
+        )
+            .Where(claim => claim.ToIssuerId == toIssuerId)
+            .ToList();
         if (
             current.Count != claims.Count
-            || current.Any(claim => claim.ToIssuerId != toIssuerId)
             || !current
                 .Select(claim => (claim.EvidenceId, claim.FromIssuerId))
                 .ToHashSet()

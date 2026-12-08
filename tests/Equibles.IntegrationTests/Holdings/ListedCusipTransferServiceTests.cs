@@ -774,6 +774,116 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         (await Reload(fund)).EquityIssuerId.Should().Be(_trustId);
     }
 
+    [Fact]
+    public async Task Transfer_SeriesWhoseNewestPortfolioReportIsFinal_LeavesTheClaimAndItsPositions()
+    {
+        // The same fund as the moving one, except that its last portfolio report says it closed.
+        await Seed(Doubt.None);
+        await MarkLatestPortfolioReportFinal("S000006411");
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Fact]
+    public async Task Transfer_EndedFundsClaimLeftOnAnotherIssuer_ReturnsHomeWithItsPositions()
+    {
+        // SPAX's shape: the trust's fund closed and its retired listing kept the symbol, while
+        // the fails archive recorded both the closed fund's CUSIP and the CUSIP of the fund that
+        // took the symbol later on the issuer it parked the symbol on. Only the closed fund's
+        // CUSIP states the trust's issuer number, so only it goes home.
+        await Seed(Doubt.None);
+        await EndTrustSeriesAndRetireItsListing();
+        var laterClaim = await SeedClaim(_sponsorId, FundTicker, LaterFundCusip);
+        var closed = await SeedHolding(
+            _sponsorId,
+            FundCusip,
+            FundTicker,
+            reportDate: Quarter.AddMonths(-15),
+            withManagerLeg: true
+        );
+        var later = await SeedHolding(_sponsorId, LaterFundCusip, FundTicker);
+
+        var first = await CreateService().Transfer(CancellationToken.None);
+        var second = await CreateService().Transfer(CancellationToken.None);
+
+        first.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
+        second.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_trustId);
+        var home = await Reload(closed);
+        home.EquityIssuerId.Should().Be(_trustId);
+        home.ListedTicker.Should().Be(FundTicker);
+        (await ClaimOwner(laterClaim)).Should().Be(_sponsorId);
+        (await Reload(later)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Fact]
+    public async Task Transfer_EndedFundsListingStillTrades_LeavesItsClaimWhereItIs()
+    {
+        // Until the reference sync retires the closed fund's listing, nothing proves the symbol
+        // left it, so its claim waits where the archive recorded it.
+        await Seed(Doubt.None);
+        await EndTrustSeriesAndRetireItsListing(retire: false);
+        var closed = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(closed)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Fact]
+    public async Task Transfer_SymbolOfAnEndedFundListedByAnotherIssuersLiveFund_SendsEachClaimToItsOwnFund()
+    {
+        // CPII's shape: the fund-class directory still names only the closed series, the fund
+        // trading under the symbol now is named by its own annual report, and the archive left
+        // both funds' CUSIPs on one issuer. Each claim follows the issuer its number proves.
+        await Seed(Doubt.SecondIssuerListsTheSymbol);
+        await EndTrustSeriesAndRetireItsListing();
+        var otherId = await IssuerByCik(OtherCik);
+        await SeedAnnualReport(OtherCik, "S000009999", FundTicker);
+        await SeedClaim(otherId, "OTHB", "26923V100");
+        var laterClaim = await SeedClaim(_sponsorId, FundTicker, LaterFundCusip);
+        var closed = await SeedHolding(
+            _sponsorId,
+            FundCusip,
+            FundTicker,
+            reportDate: Quarter.AddMonths(-15)
+        );
+        var later = await SeedHolding(_sponsorId, LaterFundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(2, 2, 2, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_trustId);
+        (await Reload(closed)).EquityIssuerId.Should().Be(_trustId);
+        (await ClaimOwner(laterClaim)).Should().Be(otherId);
+        (await Reload(later)).EquityIssuerId.Should().Be(otherId);
+    }
+
+    [Fact]
+    public async Task Transfer_ClaimBothTheEndedFundsIssuerAndTheLiveListerProve_MovesToNeither()
+    {
+        await Seed(Doubt.SecondIssuerListsTheSymbol);
+        await EndTrustSeriesAndRetireItsListing();
+        var otherId = await IssuerByCik(OtherCik);
+        await SeedAnnualReport(OtherCik, "S000009999", FundTicker);
+        // The live lister holds the trust's issuer number too, so the claim could be either's.
+        await SeedClaim(otherId, "OTHB", "81369Y100");
+        var closed = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(closed)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
     [Theory]
     [InlineData(LeiSource.AnnualReportOfTheFund)]
     [InlineData(LeiSource.AnnualReportOfTheRegistrant)]
@@ -1252,6 +1362,59 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         await using var seed = FreshContext();
         seed.Set<NCenRegistrantReport>().Add(report);
         await seed.SaveChangesAsync();
+    }
+
+    // The trust's fund closed: its registrant reported a later year without it, and the
+    // reference sync retired its listing with the date of its last report.
+    private async Task EndTrustSeriesAndRetireItsListing(bool retire = true)
+    {
+        var lastReport = new DateOnly(2025, 1, 31);
+        await SeedAnnualReport(TrustCik, "S000006411", FundTicker, year: 2024);
+        await SeedAnnualReport(TrustCik, "S000006412", SiblingTicker);
+        await SetLatestPortfolioReport("S000006411", lastReport);
+        if (!retire)
+            return;
+        await using var seed = FreshContext();
+        var listing = await seed.Set<EquityListing>()
+            .SingleAsync(listing =>
+                listing.Ticker == FundTicker && listing.Security.EquityIssuerId == _trustId
+            );
+        listing.IsReferenceListed = false;
+        listing.IsDirectoryListed = false;
+        listing.Active = false;
+        listing.DelistedOn = lastReport;
+        await seed.SaveChangesAsync();
+    }
+
+    private async Task MarkLatestPortfolioReportFinal(string seriesId)
+    {
+        var filing = new NportFiling
+        {
+            RegistrantCik = TrustCik,
+            AccessionNumber = $"0003000000-26-{++_filings:D6}",
+            FilingDate = Quarter.AddDays(55),
+            ReportPeriodDate = Quarter,
+            ReportPeriodEnd = Quarter,
+            SeriesId = seriesId,
+            IsFinalFiling = true,
+        };
+        await using var seed = FreshContext();
+        seed.Set<NportFiling>().Add(filing);
+        await seed.SaveChangesAsync();
+        await seed.Set<FundSeries>()
+            .Where(series => series.SeriesId == seriesId)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(series => series.LatestNportFilingId, filing.Id)
+            );
+    }
+
+    private async Task<Guid> IssuerByCik(string cik)
+    {
+        await using var read = FreshContext();
+        return await read.Set<EquityIssuer>()
+            .Where(issuer => issuer.Cik == cik)
+            .Select(issuer => issuer.Id)
+            .SingleAsync();
     }
 
     // The date of the newest portfolio report the fund-class directory holds for a series.

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using Equibles.CommonStocks.BusinessLogic;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -8,6 +9,8 @@ using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Sec.FinancialFacts.Data.Registrations;
+using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -32,6 +35,7 @@ public class HoldingLabelConvergenceService
     internal sealed class CandidateIssuer
     {
         public Guid Id { get; init; }
+        public string Cik { get; init; }
         public string PresentationTicker { get; init; }
 
         /// <summary>
@@ -66,6 +70,53 @@ public class HoldingLabelConvergenceService
         /// presentation on one 12(b) cover page, under a CUSIP stated for that exact ticker.
         /// </summary>
         public List<string> AdmittedRetiredCusips { get; set; } = [];
+
+        /// <summary>
+        /// Retired tickers a series of the issuer that has ended carried, where that series did
+        /// not carry the presentation's: distinct SEC series are distinct securities, so the
+        /// fund's history moves onto its own retired listing once another fund presents the issuer.
+        /// </summary>
+        public List<string> EndedSeriesTickers { get; set; } = [];
+    }
+
+    /// <summary>
+    /// The tickers every ended series (<see cref="EndedFundSeries"/>) carried, by the issuer owning
+    /// its fund-directory row or, for a ticker only its annual report lists, by its registrant CIK.
+    /// </summary>
+    internal sealed class EndedSeriesCarriers
+    {
+        private readonly ILookup<Guid, EndedSeriesTicker> _byIssuer;
+        private readonly ILookup<string, EndedSeriesTicker> _byCik;
+
+        public EndedSeriesCarriers(IEnumerable<EndedSeriesTicker> tickers)
+        {
+            var rows = tickers.ToList();
+            _byIssuer = rows.Where(row => row.EquityIssuerId != null)
+                .ToLookup(row => row.EquityIssuerId.Value);
+            _byCik = rows.Where(row =>
+                    row.EquityIssuerId == null && CikOf(row.RegistrantCik) != null
+                )
+                .ToLookup(row => CikOf(row.RegistrantCik), StringComparer.Ordinal);
+        }
+
+        public IEnumerable<EndedSeriesTicker> Of(CandidateIssuer issuer) =>
+            _byIssuer[issuer.Id].Concat(CikOf(issuer.Cik) is { } cik ? _byCik[cik] : []);
+
+        private static string CikOf(string cik) =>
+            string.IsNullOrWhiteSpace(cik) ? null
+            : cik.Trim().TrimStart('0') is { Length: > 0 } trimmed ? trimmed
+            : null;
+    }
+
+    internal static async Task<EndedSeriesCarriers> LoadEndedSeriesCarriers(
+        EquiblesFinancialDbContext dbContext,
+        CancellationToken cancellationToken
+    )
+    {
+        var ended = await EndedFundSeries.Load(dbContext, cancellationToken);
+        return new EndedSeriesCarriers(
+            await EndedFundSeries.Tickers(dbContext, [.. ended.Keys]).ToListAsync(cancellationToken)
+        );
     }
 
     internal sealed class RetiredCusipStatement
@@ -129,6 +180,7 @@ public class HoldingLabelConvergenceService
             .Select(issuer => new CandidateIssuer
             {
                 Id = issuer.Id,
+                Cik = issuer.Cik,
                 PresentationTicker = issuer.Presentation.Listing.Ticker,
                 PresentationIdentified =
                     issuer.Presentation.Listing.Security.Cusip != null
@@ -205,6 +257,30 @@ public class HoldingLabelConvergenceService
             .Distinct(StringComparer.Ordinal)
             .Order(StringComparer.Ordinal)
             .ToList();
+
+    internal static void AdmitEndedSeries(
+        CandidateIssuer issuer,
+        IEnumerable<EndedSeriesTicker> carried
+    )
+    {
+        var series = carried
+            .GroupBy(row => row.SeriesId, StringComparer.Ordinal)
+            .Select(rows =>
+                rows.Select(row => TickerNormalizer.NormalizeDashListed(row.Ticker))
+                    .Where(ticker => ticker != null)
+                    .ToHashSet(StringComparer.Ordinal)
+            )
+            .Where(tickers => !tickers.Contains(issuer.PresentationTicker ?? ""))
+            .ToList();
+        issuer.EndedSeriesTickers = issuer
+            .RetiredSiblingTickers.Where(ticker =>
+                !issuer.LiveTickers.Contains(ticker, StringComparer.Ordinal)
+                && series.Any(tickers => tickers.Contains(ticker))
+            )
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+    }
 
     internal static void MarkVacatedTickers(
         CandidateIssuer issuer,
@@ -347,15 +423,19 @@ public class HoldingLabelConvergenceService
 
     // A sibling label needs a settled presentation and a class still trading, or a retired class
     // the archive and the cover page both prove, since a renamed predecessor shares a CUSIP prefix.
+    // An ended series' retired class needs neither: its own SEC series id proves it another security.
     private static bool CanMoveOnto(CandidateIssuer issuer, string ticker, string cusip) =>
         !string.Equals(ticker, issuer.PresentationTicker, StringComparison.Ordinal)
-        && issuer.PresentationIdentified
         && (
-            issuer.LiveTickers.Contains(ticker, StringComparer.Ordinal)
-            || issuer.AdmittedRetiredCusips.Contains(
-                RetiredCusipKey(ticker, cusip),
-                StringComparer.Ordinal
-            )
+            issuer.EndedSeriesTickers.Contains(ticker, StringComparer.Ordinal)
+            || issuer.PresentationIdentified
+                && (
+                    issuer.LiveTickers.Contains(ticker, StringComparer.Ordinal)
+                    || issuer.AdmittedRetiredCusips.Contains(
+                        RetiredCusipKey(ticker, cusip),
+                        StringComparer.Ordinal
+                    )
+                )
         );
 
     /// <summary>
@@ -377,6 +457,8 @@ public class HoldingLabelConvergenceService
         };
         if (issuer.AdmittedRetiredCusips.Count > 0)
             parts.Add("retired:" + string.Join(",", issuer.AdmittedRetiredCusips));
+        if (issuer.EndedSeriesTickers.Count > 0)
+            parts.Add("ended:" + string.Join(",", issuer.EndedSeriesTickers));
         if (issuer.VacatedTickers.Count > 0)
             parts.Add("vacated:" + string.Join(",", issuer.VacatedTickers));
         foreach (
@@ -405,8 +487,12 @@ public class HoldingLabelConvergenceService
 
         var candidates = await BuildCandidateQuery(dbContext).ToListAsync(cancellationToken);
         var registrations = await CoverPageRegistration.Load(dbContext, null, cancellationToken);
+        var ended = await LoadEndedSeriesCarriers(dbContext, cancellationToken);
         foreach (var candidate in candidates)
+        {
             AdmitRetiredSiblings(candidate, registrations.GetValueOrDefault(candidate.Id, []));
+            AdmitEndedSeries(candidate, ended.Of(candidate));
+        }
         var claims = await CusipResolution.Load(
             stockRepo,
             stockRepo.GetAll(),
@@ -510,6 +596,7 @@ public class HoldingLabelConvergenceService
                         issuerMoves.Key,
                         fingerprints[issuerMoves.Key],
                         [.. issuerMoves],
+                        ended,
                         cancellationToken
                     );
                     if (applied == null)
@@ -591,6 +678,7 @@ public class HoldingLabelConvergenceService
         Guid issuerId,
         string plannedFingerprint,
         List<Relabel> moves,
+        EndedSeriesCarriers ended,
         CancellationToken cancellationToken
     )
     {
@@ -604,7 +692,7 @@ public class HoldingLabelConvergenceService
             cancellationToken
         );
         if (
-            await CurrentFingerprint(dbContext, stockRepo, issuerId, cancellationToken)
+            await CurrentFingerprint(dbContext, stockRepo, issuerId, ended, cancellationToken)
             != plannedFingerprint
         )
             return null;
@@ -666,11 +754,13 @@ public class HoldingLabelConvergenceService
     }
 
     // Re-derives one issuer's fingerprint the way the pass does: its own claims decide which
-    // CUSIPs count, and every issuer's claims on those CUSIPs decide how they resolve.
+    // CUSIPs count, and every issuer's claims on those CUSIPs decide how they resolve. The ended
+    // series are the pass's own read: SEC facts, not an identity a writer changes under the lock.
     internal static async Task<string> CurrentFingerprint(
         EquiblesFinancialDbContext dbContext,
         EquityIssuerRepository stockRepo,
         Guid issuerId,
+        EndedSeriesCarriers ended,
         CancellationToken cancellationToken
     )
     {
@@ -685,6 +775,7 @@ public class HoldingLabelConvergenceService
             cancellationToken
         );
         AdmitRetiredSiblings(issuer, registrations.GetValueOrDefault(issuerId, []));
+        AdmitEndedSeries(issuer, ended.Of(issuer));
         var own = await CusipResolution.Load(
             stockRepo,
             stockRepo.GetAll().Where(stock => stock.Id == issuerId),

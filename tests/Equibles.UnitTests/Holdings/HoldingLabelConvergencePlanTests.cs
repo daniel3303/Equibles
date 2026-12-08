@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.BusinessLogic;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Holdings.HostedService.Services;
+using Equibles.Sec.Repositories.Models;
 using static Equibles.Holdings.HostedService.Services.HoldingLabelConvergenceService;
 
 namespace Equibles.UnitTests.Holdings;
@@ -378,6 +379,103 @@ public class HoldingLabelConvergencePlanTests
         AdmitRetiredSiblings(after, [("LBRDK", "a-1"), ("LBRDA", "a-1")]);
 
         Fingerprint(after, [], Mapping()).Should().NotBe(Fingerprint(before, [], Mapping()));
+    }
+
+    // AGRH's shape: a sibling fund presents the trust once the presented fund closed, and the
+    // presentation holds no CUSIP yet.
+    private static CandidateIssuer ClosedFundTrust() =>
+        new()
+        {
+            Id = Issuer,
+            Cik = "0001524513",
+            PresentationTicker = "CMDY",
+            PresentationIdentified = false,
+            LiveTickers = ["CMDY"],
+            UsTickers = ["CMDY", "AGRH"],
+            RetiredSiblingTickers = ["AGRH"],
+        };
+
+    private static EndedSeriesTicker Carried(string seriesId, string ticker, Guid? issuerId) =>
+        new()
+        {
+            SeriesId = seriesId,
+            Ticker = ticker,
+            EquityIssuerId = issuerId,
+            RegistrantCik = "1524513",
+        };
+
+    [Fact]
+    public void Plan_PrimaryRowOfAnEndedSeriesRetiredClass_MovesOntoItBesideAnUnidentifiedPresentation()
+    {
+        var issuer = ClosedFundTrust();
+        AdmitEndedSeries(issuer, [Carried("S000076590", "AGRH", Issuer)]);
+
+        var moves = Plan(
+            [Label("46431W531", null)],
+            new Dictionary<Guid, CandidateIssuer> { [Issuer] = issuer },
+            Mapping(("46431W531", Issuer, "AGRH"))
+        );
+
+        moves.Should().ContainSingle().Which.ToTicker.Should().Be("AGRH");
+    }
+
+    [Fact]
+    public void AdmitEndedSeries_TickerOnlyTheRegistrantsAnnualReportLists_IsAdmittedByCik()
+    {
+        // DVIN's shape: the fund-class directory dropped the closed fund's ticker.
+        var issuer = ClosedFundTrust();
+        var carriers = new EndedSeriesCarriers([Carried("S000076590", "agrh", null)]);
+
+        AdmitEndedSeries(issuer, carriers.Of(issuer));
+
+        issuer.EndedSeriesTickers.Should().Equal("AGRH");
+    }
+
+    [Fact]
+    public void AdmitEndedSeries_SeriesThatAlsoCarriedThePresentation_AdmitsNothing()
+    {
+        // One series under both tickers may be one fund renamed, so its history stays primary.
+        var issuer = ClosedFundTrust();
+
+        AdmitEndedSeries(
+            issuer,
+            [Carried("S000076590", "AGRH", Issuer), Carried("S000076590", "CMDY", Issuer)]
+        );
+
+        issuer.EndedSeriesTickers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void AdmitEndedSeries_TickerStillTrading_AdmitsNothing()
+    {
+        var issuer = ClosedFundTrust();
+        issuer.LiveTickers.Add("AGRH");
+
+        AdmitEndedSeries(issuer, [Carried("S000076590", "AGRH", Issuer)]);
+
+        issuer.EndedSeriesTickers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void AdmitEndedSeries_AnotherIssuersSeries_AdmitsNothingHere()
+    {
+        var issuer = ClosedFundTrust();
+        var carriers = new EndedSeriesCarriers([Carried("S000076590", "AGRH", OtherIssuer)]);
+
+        AdmitEndedSeries(issuer, carriers.Of(issuer));
+
+        issuer.EndedSeriesTickers.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Fingerprint_AdmittingAnEndedSeriesClass_ChangesIt()
+    {
+        var after = ClosedFundTrust();
+        AdmitEndedSeries(after, [Carried("S000076590", "AGRH", Issuer)]);
+
+        Fingerprint(after, [], Mapping())
+            .Should()
+            .NotBe(Fingerprint(ClosedFundTrust(), [], Mapping()));
     }
 
     private static CandidateIssuer Seritage(bool identified = true)
