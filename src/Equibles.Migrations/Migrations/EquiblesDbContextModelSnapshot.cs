@@ -6110,6 +6110,198 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("CompanyFilingSyncState");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.CrowdfundingOffering", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccessionNumber")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<decimal?>("AccountsReceivable")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("AccountsReceivablePriorYear")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("AmendmentDescription")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<decimal?>("Cash")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("CashPriorYear")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("City")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<decimal?>("CostOfGoodsSold")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("CostOfGoodsSoldPriorYear")
+                        .HasColumnType("numeric");
+
+                    b.Property<DateTime>("CreationTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateOnly?>("DateOrganized")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("Deadline")
+                        .HasColumnType("date");
+
+                    b.Property<int?>("EmployeeCount")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid?>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("FileNumber")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("FilerCik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<DateOnly>("FilingDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("FormType")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("IntermediaryCik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("IntermediaryCompensation")
+                        .HasMaxLength(2000)
+                        .HasColumnType("character varying(2000)");
+
+                    b.Property<string>("IntermediaryName")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<bool>("IsLatestNotice")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("IssuerName")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("Jurisdiction")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("LegalForm")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<decimal?>("LongTermDebt")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("LongTermDebtPriorYear")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("MaximumAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("NetIncome")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("NetIncomePriorYear")
+                        .HasColumnType("numeric");
+
+                    b.Property<bool?>("OversubscriptionAccepted")
+                        .HasColumnType("boolean");
+
+                    b.Property<string>("OversubscriptionAllocation")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
+
+                    b.Property<string>("OversubscriptionDescription")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<decimal?>("Price")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("ProgressUpdate")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.Property<DateOnly?>("ReportPeriod")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("Revenue")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("RevenuePriorYear")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("SecurityCount")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("SecurityDescription")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<string>("SecurityType")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<decimal?>("ShortTermDebt")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("ShortTermDebtPriorYear")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("StateOrCountry")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<decimal?>("TargetAmount")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("TaxesPaid")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("TaxesPaidPriorYear")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("TotalAssets")
+                        .HasColumnType("numeric");
+
+                    b.Property<decimal?>("TotalAssetsPriorYear")
+                        .HasColumnType("numeric");
+
+                    b.Property<string>("Website")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AccessionNumber")
+                        .IsUnique();
+
+                    b.HasIndex("FilingDate");
+
+                    b.HasIndex("EquityIssuerId", "FilingDate");
+
+                    b.HasIndex("FileNumber", "FilingDate");
+
+                    b.HasIndex("FilerCik", "FilingDate");
+
+                    b.HasIndex("IsLatestNotice", "FilingDate");
+
+                    b.ToTable("CrowdfundingOffering");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.Document", b =>
                 {
                     b.Property<Guid>("Id")
@@ -6885,12 +7077,20 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(128)
                         .HasColumnType("character varying(128)");
 
-                    b.Property<Guid>("EquityIssuerId")
+                    b.Property<Guid?>("EquityIssuerId")
                         .HasColumnType("uuid");
 
                     b.Property<string>("FederalExemptions")
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
+
+                    b.Property<string>("FileNumber")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("FilerCik")
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
 
                     b.Property<DateOnly>("FilingDate")
                         .HasColumnType("date");
@@ -6903,6 +7103,9 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("character varying(128)");
 
                     b.Property<bool>("IsAmendment")
+                        .HasColumnType("boolean");
+
+                    b.Property<bool>("IsLatestNotice")
                         .HasColumnType("boolean");
 
                     b.Property<bool>("IsOfferingAmountIndefinite")
@@ -6941,6 +7144,12 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("FilingDate");
 
                     b.HasIndex("EquityIssuerId", "FilingDate");
+
+                    b.HasIndex("FileNumber", "FilingDate");
+
+                    b.HasIndex("FilerCik", "FilingDate");
+
+                    b.HasIndex("IsLatestNotice", "FilingDate");
 
                     b.ToTable("FormDFiling");
                 });
@@ -9181,6 +9390,16 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Issuer");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.CrowdfundingOffering", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("Issuer");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.Document", b =>
                 {
                     b.HasOne("Equibles.Media.Data.Models.File", "AsFiledHtmlContent")
@@ -9270,8 +9489,7 @@ namespace Equibles.Migrations.Migrations
                     b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
                         .WithMany()
                         .HasForeignKey("EquityIssuerId")
-                        .OnDelete(DeleteBehavior.Restrict)
-                        .IsRequired();
+                        .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Issuer");
                 });

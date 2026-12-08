@@ -2,10 +2,12 @@ using System.Globalization;
 using System.Xml.Linq;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Models;
+using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Sec.HostedService.Helpers;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 using static Equibles.Sec.HostedService.Helpers.EdgarXmlSubmissionParser;
 
 namespace Equibles.Sec.HostedService.Services;
@@ -13,10 +15,11 @@ namespace Equibles.Sec.HostedService.Services;
 /// <summary>
 /// Processes SEC Form D filings — an issuer's notice of an exempt (Regulation D) securities
 /// offering, i.e. a private placement — into structured <see cref="FormDFiling"/> records (plus
-/// the executives, directors and promoters named on the filing). Form D appears in the issuer's
-/// submissions feed, so each notice is attributed to the issuer's stock. Both the original
-/// notice ("D") and its amendments ("D/A") are processed. The XML root is
-/// <c>edgarSubmission</c> with no default namespace, so elements are navigated by local name.
+/// the executives, directors and promoters named on the filing). This path reads a held issuer's
+/// submissions feed and attributes each notice to that issuer; the market-wide daily-index reader
+/// shares <see cref="ParseEntity"/> for every other filer. Both the original notice ("D") and its
+/// amendments ("D/A") are processed. The XML root is <c>edgarSubmission</c> with no default
+/// namespace, so elements are navigated by local name.
 /// </summary>
 public class FormDFilingProcessor : IssuerFeedFilingProcessor<FormDFiling, FormDFilingRepository>
 {
@@ -60,7 +63,52 @@ public class FormDFilingProcessor : IssuerFeedFilingProcessor<FormDFiling, FormD
         );
     }
 
-    protected override FormDFiling ParseFiling(XElement root, Guid companyId, FilingData filing)
+    protected override FormDFiling ParseFiling(XElement root, Guid companyId, FilingData filing) =>
+        ParseEntity(root, companyId, filing);
+
+    // The full submission carries the SEC header, the only place a notice's file number is stated.
+    protected override FormDFiling ParseSubmission(
+        XElement root,
+        Guid companyId,
+        FilingData filing,
+        string content
+    )
+    {
+        var entity = ParseEntity(root, companyId, filing);
+        if (entity != null)
+            ApplyHeader(entity, SecSubmissionFilers.Parse(content));
+        return entity;
+    }
+
+    protected override Task BeforeStore(FormDFilingRepository repository, FormDFiling entity) =>
+        OfferingNoticeChain.Stage(repository, entity, CancellationToken.None);
+
+    // A notice the market-wide reader stored before its issuer was held is claimed by the issuer
+    // whose feed lists it, so a co-issuer that joins later still sees its notices.
+    protected override async Task ClaimUnattributed(
+        FormDFilingRepository repository,
+        string accessionNumber,
+        Guid companyId
+    )
+    {
+        var unattributed = await repository
+            .GetByAccessionNumber(accessionNumber)
+            .Where(row => row.EquityIssuerId == null)
+            .FirstOrDefaultAsync();
+        if (unattributed == null)
+            return;
+
+        unattributed.EquityIssuerId = companyId;
+        await repository.SaveChanges();
+    }
+
+    /// <summary>
+    /// The notice <paramref name="root"/> states, attributed to <paramref name="issuerId"/> (null
+    /// for a filer that is no held issuer), or null when it has no offering data. The primary
+    /// issuer's CIK becomes <see cref="FormDFiling.FilerCik"/>; the file number needs the header
+    /// (<see cref="ApplyHeader"/>).
+    /// </summary>
+    internal static FormDFiling ParseEntity(XElement root, Guid? issuerId, FilingData filing)
     {
         var offeringData = El(root, "offeringData");
         if (offeringData == null)
@@ -85,8 +133,9 @@ public class FormDFilingProcessor : IssuerFeedFilingProcessor<FormDFiling, FormD
 
         var entity = new FormDFiling
         {
-            EquityIssuerId = companyId,
+            EquityIssuerId = issuerId,
             AccessionNumber = filing.AccessionNumber,
+            FilerCik = CrowdfundingOfferingRepository.PaddedCik(Val(issuer, "cik")),
             FilingDate = filing.FilingDate,
             IsAmendment = ParseIsAmendment(typeOfFiling, filing),
             EntityName = Truncate(Val(issuer, "entityName"), 512),
@@ -125,6 +174,21 @@ public class FormDFilingProcessor : IssuerFeedFilingProcessor<FormDFiling, FormD
         }
 
         return entity;
+    }
+
+    /// <summary>
+    /// Stamps the file number the primary issuer files under, read from the submission header; a
+    /// notice whose header names one filer takes that filer's number.
+    /// </summary>
+    internal static void ApplyHeader(FormDFiling entity, SecSubmissionFilers header)
+    {
+        var fileNumber =
+            header.FileNumberOf(entity.FilerCik)
+            ?? (header.Filers.Count == 1 ? header.Filers[0].FileNumber : null);
+        entity.FileNumber = Truncate(fileNumber, 32);
+        entity.FilerCik ??= CrowdfundingOfferingRepository.PaddedCik(
+            header.Filers.Count == 1 ? header.Filers[0].Cik : null
+        );
     }
 
     private static FormDRelatedPerson ParseRelatedPerson(XElement element)

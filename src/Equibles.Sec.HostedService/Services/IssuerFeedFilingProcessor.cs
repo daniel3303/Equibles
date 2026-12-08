@@ -56,6 +56,26 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
 
     protected abstract TEntity ParseFiling(XElement root, Guid companyId, FilingData filing);
 
+    // A form whose header states facts its XML omits (a file number) reads the full submission.
+    protected virtual TEntity ParseSubmission(
+        XElement root,
+        Guid companyId,
+        FilingData filing,
+        string content
+    ) => ParseFiling(root, companyId, filing);
+
+    // A form another lane can store without an issuer attributes that row to the issuer whose
+    // feed lists it; the default stores issuer-owned rows only, so there is nothing to claim.
+    protected virtual Task ClaimUnattributed(
+        TRepository repository,
+        string accessionNumber,
+        Guid companyId
+    ) => Task.CompletedTask;
+
+    // A form whose notices chain into one offering moves the chain's latest flag before the save.
+    protected virtual Task BeforeStore(TRepository repository, TEntity entity) =>
+        Task.CompletedTask;
+
     protected abstract void LogImported(TEntity entity, string ticker, string accessionNumber);
 
     public async Task<HashSet<string>> FilterKnownAccessions(
@@ -93,7 +113,10 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
 
         var existing = await GetByAccessionNumber(repository, filing.AccessionNumber).AnyAsync();
         if (existing)
+        {
+            await ClaimUnattributed(repository, filing.AccessionNumber, companyId);
             return false;
+        }
 
         var content = await secEdgarClient.GetDocumentContent(filing);
         if (string.IsNullOrWhiteSpace(content))
@@ -119,7 +142,7 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
         if (root == null)
             return false;
 
-        var entity = ParseFiling(root, companyId, filing);
+        var entity = ParseSubmission(root, companyId, filing, content);
         if (entity == null)
         {
             Logger.LogWarning(
@@ -132,6 +155,7 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
             return false;
         }
 
+        await BeforeStore(repository, entity);
         repository.Add(entity);
         await repository.SaveChanges();
 
