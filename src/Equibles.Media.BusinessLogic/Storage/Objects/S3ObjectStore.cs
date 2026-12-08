@@ -215,21 +215,28 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
     public async Task Put(string key, byte[] content, CancellationToken cancellationToken = default)
     {
         using var body = new MemoryStream(content, writable: false);
-        await _client.Value.PutObjectAsync(
-            new PutObjectRequest
-            {
-                BucketName = Bucket(),
-                Key = FullKey(key),
-                InputStream = body,
-                AutoCloseStream = false,
-                // One signed request whose SHA-256 the service checks against the bytes it
-                // received: an upload damaged on the way is refused, and every S3-compatible
-                // service accepts it (chunked and trailing-checksum uploads are not universal).
-                UseChunkEncoding = false,
-                DisablePayloadSigning = false,
-            },
-            cancellationToken
-        );
+        try
+        {
+            await _client.Value.PutObjectAsync(
+                new PutObjectRequest
+                {
+                    BucketName = Bucket(),
+                    Key = FullKey(key),
+                    InputStream = body,
+                    AutoCloseStream = false,
+                    // One signed request whose SHA-256 the service checks against the bytes it
+                    // received: an upload damaged on the way is refused, and every S3-compatible
+                    // service accepts it (chunked and trailing-checksum uploads are not universal).
+                    UseChunkEncoding = false,
+                    DisablePayloadSigning = false,
+                },
+                cancellationToken
+            );
+        }
+        catch (Exception ex) when (IsStoreFailure(ex))
+        {
+            throw StoreFailure(ex);
+        }
     }
 
     public async Task<bool> KeepsVersions(CancellationToken cancellationToken = default)
@@ -431,12 +438,11 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
                 cancellationToken
             );
         }
-        catch (AmazonS3Exception ex)
-            when (ex.StatusCode == HttpStatusCode.NotFound && ex.ErrorCode != "NoSuchBucket")
+        catch (AmazonS3Exception ex) when (ex.StatusCode == HttpStatusCode.NotFound)
         {
             // What a read of a missing file throws, so callers treat both stores alike. A
-            // missing bucket is a broken setting, not a missing file, and stays an error: a
-            // caller that re-fetches a lost file must not do so for every file at once.
+            // missing bucket never reaches here (it is a store failure): a caller that
+            // re-fetches a lost file must not do so for every file at once.
             throw new FileNotFoundException($"The bucket holds no object under {key}.", key, ex);
         }
     }
@@ -456,11 +462,33 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            throw new TimeoutException(
+            throw new IOException(
                 $"Bucket {Bucket()} did not answer within {_options.LookupTimeout.TotalSeconds:0} seconds."
             );
         }
+        catch (Exception ex) when (IsStoreFailure(ex))
+        {
+            throw StoreFailure(ex);
+        }
     }
+
+    // A bucket that refuses, fails or cannot be reached is the store being away, which on disk
+    // is an IOException: code written for one store then handles the other, an outage check
+    // that asks "was this the store?" included. A missing object and an unsatisfiable range are
+    // answers, not failures, and stay for the callers that read them; a missing bucket is a
+    // broken setting and never a missing file.
+    private static bool IsStoreFailure(Exception exception) =>
+        exception switch
+        {
+            AmazonS3Exception refused => refused.ErrorCode == "NoSuchBucket"
+                || refused.StatusCode
+                    is not (HttpStatusCode.NotFound or HttpStatusCode.RequestedRangeNotSatisfiable),
+            AmazonServiceException or AmazonClientException or HttpRequestException => true,
+            _ => false,
+        };
+
+    private IOException StoreFailure(Exception cause) =>
+        new($"Bucket {Bucket()} failed the request: {cause.Message}", cause);
 
     // A listing entry with no time is treated as just written, so the grace window protects it.
     private static DateTime Modified(DateTime? listed) =>

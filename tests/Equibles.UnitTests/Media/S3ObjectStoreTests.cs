@@ -208,7 +208,46 @@ public class S3ObjectStoreTests
 
         var get = () => _store.Get(Key);
 
-        await get.Should().ThrowAsync<AmazonS3Exception>();
+        (await get.Should().ThrowAsync<IOException>())
+            .Which.Should()
+            .NotBeOfType<FileNotFoundException>();
+    }
+
+    // On disk a store that is away throws an IOException, and callers ask "was this the store?"
+    // of exactly that: a bucket that refuses, fails or cannot be reached must read the same,
+    // on a lookup, a download, an upload and a removal alike.
+    [Fact]
+    public async Task ABucketThatRefusesFailsOrCannotBeReached_ThrowsWhatADiskThatIsAwayThrows()
+    {
+        BucketVersioning(VersionStatus.Enabled);
+        _s3.GetObjectMetadataAsync(
+                Arg.Any<GetObjectMetadataRequest>(),
+                Arg.Any<CancellationToken>()
+            )
+            .ThrowsAsync(Status(HttpStatusCode.ServiceUnavailable));
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new HttpRequestException("No route to host"));
+        _s3.PutObjectAsync(Arg.Any<PutObjectRequest>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(Status(HttpStatusCode.Forbidden));
+        _s3.DeleteObjectAsync(Arg.Any<DeleteObjectRequest>(), Arg.Any<CancellationToken>())
+            .ThrowsAsync(new Amazon.Runtime.AmazonClientException("The connection was reset."));
+
+        var calls = new Func<Task>[]
+        {
+            () => _store.Length(Key),
+            () => _store.Holds(Key, [1]),
+            () => _store.Get(Key),
+            () => _store.OpenRead(Key),
+            () => _store.Put(Key, [1]),
+            () => _store.Trash(Key),
+        };
+
+        foreach (var call in calls)
+        {
+            (await call.Should().ThrowAsync<IOException>())
+                .Which.Should()
+                .NotBeOfType<FileNotFoundException>();
+        }
     }
 
     [Fact(Timeout = 30_000)]
@@ -230,7 +269,7 @@ public class S3ObjectStoreTests
         var lookup = () => store.Length(Key);
         var cancelled = () => store.Length(Key, stopped.Token);
 
-        await lookup.Should().ThrowAsync<TimeoutException>();
+        (await lookup.Should().ThrowAsync<IOException>()).WithMessage("*did not answer within*");
         // The caller's own stop is still a cancellation, not a timeout.
         await cancelled.Should().ThrowAsync<OperationCanceledException>();
     }
@@ -320,7 +359,9 @@ public class S3ObjectStoreTests
         var failed = () => _store.OpenRead(Key);
         var missing = () => _store.OpenRead(Key);
 
-        await failed.Should().ThrowAsync<AmazonS3Exception>();
+        (await failed.Should().ThrowAsync<IOException>())
+            .Which.Should()
+            .NotBeOfType<FileNotFoundException>();
         await missing.Should().ThrowAsync<FileNotFoundException>();
         bodies.Should().HaveCount(2).And.OnlyContain(body => body.Released);
     }
