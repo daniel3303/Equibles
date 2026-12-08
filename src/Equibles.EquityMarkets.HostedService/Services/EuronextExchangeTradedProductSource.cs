@@ -30,7 +30,8 @@ public class EuronextExchangeTradedProductSource(EuronextDirectoryClient directo
             );
         var list = await directoryClient.GetExchangeTradedProducts(euronext, cancellationToken);
         var rows = new List<EquityMarketDirectoryRow>();
-        var excluded = 0;
+        // A row on a venue no read list claims is a line nobody carries, counted so the change shows in every pass.
+        var excluded = list.UnclaimedRows;
         foreach (var listing in list.Listings)
         {
             // A venue the market's list covers but the catalog stores no line on (Amsterdam's ALXA) cannot be carried.
@@ -70,12 +71,17 @@ public class EuronextExchangeTradedProductSource(EuronextDirectoryClient directo
                     list.GatewayUrl,
                     list.TotalRecords,
                     list.SiblingMarketRows,
+                    list.UnclaimedRows,
                     Excluded = excluded,
                     list.Listings,
                 }
             ),
             Excluded = excluded,
             Rows = rows,
+            // A complete list whose every row another read market's own list states proves this market lists no product
+            // line, so its last lines may be withdrawn; one unclaimed row leaves the empty capture refused.
+            ProvesNoListing =
+                list.Listings.Count == 0 && list.UnclaimedRows == 0 && list.SiblingMarketRows > 0,
         };
     }
 

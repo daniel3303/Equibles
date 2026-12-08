@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Models;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.Esma;
 using Equibles.Integrations.Euronext;
@@ -384,6 +385,32 @@ public class EquityMarketCatalogTests
             .CloseOn(new DateOnly(2027, 7, 1))
             .Should()
             .Be((market.SessionClose, market.ClosingAuctionEnd));
+    }
+
+    // Euronext's delayed-trades file prints shares only; a market whose file declares no such gap prints every kind, and
+    // a market reading no file prints none.
+    [Theory]
+    [InlineData("euronext-paris", EquitySecurityKind.OrdinaryShare, true)]
+    [InlineData("euronext-paris", null, true)]
+    [InlineData("euronext-paris", EquitySecurityKind.ExchangeTradedFund, false)]
+    [InlineData("euronext-oslo", EquitySecurityKind.ExchangeTradedNote, false)]
+    [InlineData("xetra", EquitySecurityKind.OrdinaryShare, false)]
+    public void DelayedTrades_PrintOnlyTheKindsTheMarketsFileCarries(
+        string code,
+        EquitySecurityKind? kind,
+        bool prints
+    ) => EquityMarketCatalog.TryGet(code).PrintsDelayedTrades(kind).Should().Be(prints);
+
+    [Fact]
+    public void ADelayedTradeFileThatDeclaresNoGap_PrintsFundsAndNotes()
+    {
+        var market = EquityMarketCatalog.TryGet("euronext-paris") with
+        {
+            DelayedTradeUnprintedKinds = [],
+        };
+
+        market.PrintsDelayedTrades(EquitySecurityKind.ExchangeTradedFund).Should().BeTrue();
+        market.PrintsDelayedTrades(EquitySecurityKind.ExchangeTradedNote).Should().BeTrue();
     }
 
     [Fact]

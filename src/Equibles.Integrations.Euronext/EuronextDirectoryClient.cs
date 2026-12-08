@@ -48,7 +48,9 @@ public class EuronextDirectoryClient(HttpClient httpClient)
     }
 
     // The market's exchange-traded product list. Pagination is checked over every row the list states; a row linked to a
-    // sibling market's venue is then left out, since that market's own list states it.
+    // venue another read market's own list covers is then left out, since that list states it, and a row on any other
+    // venue (one of this market's share-only venues, or a market whose list is not read) is no list's line, so it is
+    // counted apart rather than passed off as a sibling's.
     public async Task<EuronextProductSnapshot> GetExchangeTradedProducts(
         EuronextMarket market,
         CancellationToken cancellationToken = default
@@ -84,6 +86,14 @@ public class EuronextDirectoryClient(HttpClient httpClient)
                 market.ProductMarketIdentifierCodes.Contains(row.MarketIdentifierCode)
             )
             .ToList();
+        var sibling = list.Rows.Count(row =>
+            !market.ProductMarketIdentifierCodes.Contains(row.MarketIdentifierCode)
+            && EuronextMarket.All.Any(other =>
+                other != market
+                && other.ListsProducts
+                && other.ProductMarketIdentifierCodes.Contains(row.MarketIdentifierCode)
+            )
+        );
         return new EuronextProductSnapshot
         {
             MarketSlug = market.Slug,
@@ -92,7 +102,8 @@ public class EuronextDirectoryClient(HttpClient httpClient)
             CapturedAt = list.CapturedAt,
             TotalRecords = list.Rows.Count,
             Listings = own,
-            SiblingMarketRows = list.Rows.Count - own.Count,
+            SiblingMarketRows = sibling,
+            UnclaimedRows = list.Rows.Count - own.Count - sibling,
         };
     }
 

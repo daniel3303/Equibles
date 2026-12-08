@@ -64,11 +64,12 @@ public class EuronextProductDirectoryTests
     {
         var page = EuronextDirectoryParser.ReadProductPage(await Fixture("Paris", "etfs.json"));
 
-        page.TotalRecords.Should().Be(10);
+        page.TotalRecords.Should().Be(11);
         page.Listings.Select(row => (row.Symbol, row.MarketIdentifierCode, row.ReportedCurrency))
             .Should()
             .Equal(
                 ("AFRHG", "XPMC", "GBP"),
+                ("USASH", "XPAR", null),
                 ("CW8", "XPAR", "EUR"),
                 ("PAEEM", "XPAR", "EUR"),
                 ("DCAM", "XPAR", "EUR"),
@@ -79,7 +80,7 @@ public class EuronextProductDirectoryTests
                 ("V3PA", "XAMS", "EUR"),
                 ("WTPM", "XPAR", null)
             );
-        var cw8 = page.Listings[1];
+        var cw8 = page.Listings[2];
         cw8.Isin.Should().Be("LU1681043599");
         cw8.Name.Should().Be("Amundi MSCI World Swap UCITS ETF EUR Acc");
         cw8.SourceUrl.AbsoluteUri.Should()
@@ -98,7 +99,7 @@ public class EuronextProductDirectoryTests
     )
     {
         var root = JsonNode.Parse(await Fixture("Paris", "etfs.json"));
-        var row = root["aaData"][1];
+        var row = root["aaData"][2];
         row[0] = scenario switch
         {
             "another-isin" => "<a href=\"/en/product/etfs/FR0011871128-XPAR\">CW8</a>",
@@ -141,6 +142,7 @@ public class EuronextProductDirectoryTests
 
         snapshot.TotalRecords.Should().Be(14);
         snapshot.SiblingMarketRows.Should().Be(12);
+        snapshot.UnclaimedRows.Should().Be(0);
         snapshot
             .Listings.Should()
             .HaveCount(2)
@@ -159,6 +161,37 @@ public class EuronextProductDirectoryTests
             .Contain(
                 "args[display_datapoints]=fullInstrumentName,isin,symbol,ask,lastPrice,precentDayChange,lastTradeTime"
             );
+    }
+
+    // Only a venue another read market's list covers makes a row that market's line; a row on one of this market's
+    // share-only venues (MLXB) or on a venue whose market's list is not read (Milan's ETFP) is no list's line.
+    [Fact]
+    public async Task Capture_CountsARowOnAVenueNoReadListCoversApartFromSiblingRows()
+    {
+        var root = JsonNode.Parse(await Fixture("Brussels", "etfs.json"));
+        Relink(root["aaData"][3], "NL0009272749-XAMS", "NL0009272749-MLXB");
+        Relink(root["aaData"][4], "NL0010731816-XAMS", "NL0010731816-ETFP");
+        var handler = new EuronextDirectoryTestHandler([
+            await Fixture("Brussels", "directory.html"),
+            root.ToJsonString(),
+        ]);
+        using var http = new HttpClient(handler);
+
+        var snapshot = await new EuronextDirectoryClient(http).GetExchangeTradedProducts(
+            EuronextMarket.Brussels
+        );
+
+        (snapshot.TotalRecords, snapshot.SiblingMarketRows, snapshot.UnclaimedRows)
+            .Should()
+            .Be((14, 10, 2));
+        snapshot.Listings.Select(row => row.Symbol).Should().Equal("BEL", "LVX");
+    }
+
+    private static void Relink(JsonNode row, string from, string to)
+    {
+        var cell = row[0].GetValue<string>();
+        cell.Should().Contain(from);
+        row[0] = cell.Replace(from, to);
     }
 
     [Fact]

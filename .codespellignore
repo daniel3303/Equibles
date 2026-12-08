@@ -44,3 +44,10 @@ inh
 # "Comercial" — Portuguese, in company names such as Banco Comercial Português (CHANGELOG); codespell
 # suggests "commercial".
 comercial
+
+# "SME" — small and medium-sized enterprises, as in the First North SME growth-market segment (catalog comments and
+# tests); codespell suggests "same".
+sme
+
+# "BeBefore" — the AwesomeAssertions time assertion (`.Should().BeBefore(...)`); codespell suggests "before".
+bebefore

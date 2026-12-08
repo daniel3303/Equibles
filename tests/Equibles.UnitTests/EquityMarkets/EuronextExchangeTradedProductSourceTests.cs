@@ -20,20 +20,22 @@ public class EuronextExchangeTradedProductSourceTests
         );
 
     private static EquityMarket Amsterdam => EquityMarketCatalog.TryGet("euronext-amsterdam");
+    private static EquityMarket Brussels => EquityMarketCatalog.TryGet("euronext-brussels");
 
     private static async Task<(
         EquityMarketDirectorySnapshot Snapshot,
         EuronextDirectoryTestHandler Handler
-    )> Capture(string body)
+    )> Capture(string body, string folder = "Amsterdam")
     {
         var handler = new EuronextDirectoryTestHandler([
-            await Fixture("Amsterdam", "directory.html"),
+            await Fixture(folder, "directory.html"),
             body,
         ]);
         var source = new EuronextExchangeTradedProductSource(
             new EuronextDirectoryClient(new HttpClient(handler))
         );
-        return (await source.CaptureProducts(Amsterdam, CancellationToken.None), handler);
+        var market = folder == "Brussels" ? Brussels : Amsterdam;
+        return (await source.CaptureProducts(market, CancellationToken.None), handler);
     }
 
     [Theory]
@@ -92,6 +94,57 @@ public class EuronextExchangeTradedProductSourceTests
 
         snapshot.Excluded.Should().Be(1);
         snapshot.Rows.Should().HaveCount(5).And.NotContain(row => row.Symbol == "EPRU");
+    }
+
+    // A row no read list claims (here a line linked to one of Amsterdam's share-only venues) is a line no pass carries,
+    // so it is excluded and counted rather than dropped as another market's.
+    [Fact]
+    public async Task CaptureProducts_ExcludesAndCountsARowNoReadListClaims()
+    {
+        var root = JsonNode.Parse(await Fixture("Amsterdam", "etfs.json"));
+        root["aaData"][2][0] = root["aaData"]
+            [2][0]
+            .GetValue<string>()
+            .Replace("LU0192223062-XPAR", "LU0192223062-TNLA");
+
+        var (snapshot, _) = await Capture(root.ToJsonString());
+
+        (snapshot.Excluded, snapshot.Rows.Count, snapshot.ProvesNoListing)
+            .Should()
+            .Be((1, 6, false));
+        using var payload = JsonDocument.Parse(snapshot.PayloadJson);
+        (
+            payload.RootElement.GetProperty("SiblingMarketRows").GetInt32(),
+            payload.RootElement.GetProperty("UnclaimedRows").GetInt32()
+        )
+            .Should()
+            .Be((0, 1));
+    }
+
+    // Brussels's list with its two own lines gone states only lines Amsterdam's and Paris's own lists state, which proves
+    // Brussels lists none; one row no read list claims leaves that unproven.
+    [Theory]
+    [InlineData(false, true, 0)]
+    [InlineData(true, false, 1)]
+    public async Task CaptureProducts_ProvesNoListingOnlyWhenEveryRowIsAReadMarketsLine(
+        bool unclaimedRow,
+        bool proves,
+        int excluded
+    )
+    {
+        var root = JsonNode.Parse(await Fixture("Brussels", "etfs.json"));
+        var rows = root["aaData"].AsArray();
+        foreach (var own in rows.Where(row => row[0].GetValue<string>().Contains("-XBRU")).ToList())
+            rows.Remove(own);
+        root["iTotalRecords"] = rows.Count;
+        root["iTotalDisplayRecords"] = rows.Count;
+        if (unclaimedRow)
+            rows[0][0] = rows[0][0].GetValue<string>().Replace("-XPAR\"", "-ETFP\"");
+
+        var (snapshot, _) = await Capture(root.ToJsonString(), "Brussels");
+
+        snapshot.Rows.Should().BeEmpty();
+        (snapshot.ProvesNoListing, snapshot.Excluded).Should().Be((proves, excluded));
     }
 
     [Fact]

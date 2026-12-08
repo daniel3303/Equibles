@@ -37,8 +37,8 @@ public sealed record EuronextMarket(
     );
 
     // Dublin's and Lisbon's product lists name their venues but held no line when this was written (2026-12-08: total
-    // 0 on both gateways), and a capture refuses an empty list, so they are not read; the sets still let a sibling
-    // market's row linked to one of their venues be recognised as theirs.
+    // 0 on both gateways), and a capture refuses an empty list, so they are not read; the sets still let another
+    // market's row linked to one of their venues be read as a Euronext line, which no read list claims.
     public static readonly EuronextMarket Dublin = new(
         "dublin",
         Set("XACD", "XATL", "XESM", "XMSM"),
@@ -55,7 +55,7 @@ public sealed record EuronextMarket(
     );
 
     // Milan's funds trade on ETFplus (ETFP), a venue the catalog's Milan market does not store, so its list is not
-    // read; the set still lets a sibling market's row linked to ETFP be recognised as Milan's.
+    // read; the set still lets another market's row linked to ETFP be read as a Euronext line, which no read list claims.
     public static readonly EuronextMarket Milan = new(
         "milan",
         Set("BGEM", "ETLX", "EXGM", "MIVX", "MTAA", "MTAH"),

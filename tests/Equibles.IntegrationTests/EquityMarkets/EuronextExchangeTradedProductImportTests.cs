@@ -17,10 +17,10 @@ using Microsoft.Extensions.DependencyInjection;
 
 namespace Equibles.IntegrationTests.EquityMarkets;
 
-// Contract: Euronext's fund lines become verified listings through the product pass, FIRDS admitting each line and
-// GLEIF confirming its issuer (by the ISIN, or by the LEI FIRDS states when GLEIF maps no ISIN), quoted in the list's
-// currency; a fund Xetra already lists gains a second line on the same security, and each venue's reconcile withdraws
-// only its own absent lines.
+// Contract: Euronext's fund and note lines become verified listings through the product pass, FIRDS admitting each line
+// and GLEIF confirming its issuer (by the ISIN, or by the LEI FIRDS states when GLEIF maps no ISIN), quoted in the list's
+// currency, and a line whose list states no currency waits unverified; a fund Xetra already lists gains a second line on
+// the same security, and each venue's reconcile withdraws only its own absent lines.
 [Collection(ParadeDbCollection.Name)]
 public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
     : ParadeDbMcpTestBase(fixture)
@@ -29,8 +29,8 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
     private const string XetraList =
         "https://www.cashmarket.deutsche-boerse.com/cash-en/trading/Tradable-Instruments-Xetra";
 
-    // The ESMA FIRDS lines of 2026-12-05's full files for the recorded funds: ISIN, venue, CFI, LEI, notional currency,
-    // relevant competent authority and relevant trading venue.
+    // The ESMA FIRDS lines of 2026-12-05's full files for the recorded funds and note: ISIN, venue, CFI, LEI, notional
+    // currency, relevant competent authority and relevant trading venue.
     private static readonly (
         string Isin,
         string Mic,
@@ -47,6 +47,8 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
         ("FR001400U5Q4", "XPAR", "CEOGEU", "969500102WKXMCKVTY25", "EUR", "FR", "XPAR"),
         ("FR0011871128", "XPAR", "CEOJEU", "969500YN7BOW09R4DK71", "EUR", "FR", "XPAR"),
         ("IE0002XZSHO1", "XPAR", "CEOGES", "52990042DJPUKWIHHB92", "EUR", "FR", "XPAR"),
+        ("IE000VI9JH36", "XPAR", "CEOJXU", "213800IKJZBBSINJA871", "EUR", "FR", "XPAR"),
+        ("DE000A3G9SE0", "XPAR", "EYAYFM", "529900RM243OV5SVNL95", "USD", "DE", "XETA"),
         ("IE000XZSV718", "XAMS", "CEOGES", "549300F1TODGOV4WQV40", "USD", "DE", "XETA"),
         ("IE000XZSV718", "XETA", "CEOGES", "549300F1TODGOV4WQV40", "USD", "DE", "XETA"),
         ("LU1437018838", "XAMC", "CECGMS", "222100QO3TG8Z3F0JO91", "EUR", "FR", "XPAR"),
@@ -81,10 +83,10 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
         );
 
         (xetraPass.Imported, xetraPass.Failed).Should().Be((2, 0));
-        // Paris's list holds nine own lines (its tenth links to Amsterdam); four have no FIRDS line seeded here.
+        // Paris's list holds ten own lines (its eleventh links to Amsterdam); three have no FIRDS line seeded here.
         (paris.Error, paris.Listings, paris.Imported, paris.Skipped, paris.Failed)
             .Should()
-            .Be((null, 9, 5, 4, 0));
+            .Be((null, 10, 7, 3, 0));
         (
             amsterdam.Error,
             amsterdam.Listings,
@@ -124,20 +126,22 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
                     ("XPAR", "DCAM", "FR001400U5Q4", EquityIdentityState.Verified, "EUR", 1m),
                     ("XPAR", "PSP5", "FR0011871128", EquityIdentityState.Verified, "EUR", 1m),
                     ("XPAR", "WPEA", "IE0002XZSHO1", EquityIdentityState.Verified, "EUR", 1m),
+                    // A note FIRDS states in dollars, quoted in euros on the list.
+                    ("XPAR", "BMAC", "DE000A3G9SE0", EquityIdentityState.Verified, "EUR", 1m),
+                    // Not traded yet, so the list states no currency and the line waits unverified.
+                    ("XPAR", "USASH", "IE000VI9JH36", EquityIdentityState.Legacy, null, null),
                     ("XAMS", "SPYL", "IE000XZSV718", EquityIdentityState.Verified, "EUR", 1m),
                     // The list quotes it in dollars while FIRDS states a euro notional currency.
                     ("XAMC", "EPRU", "LU1437018838", EquityIdentityState.Verified, "USD", 1m),
-                    // No quotation unit is known for koruna, so the line waits unverified.
-                    ("XAMC", "BEEC", "IE000K5XQD29", EquityIdentityState.Legacy, null, null),
+                    ("XAMC", "BEEC", "IE000K5XQD29", EquityIdentityState.Verified, "CZK", 1m),
                 }
             );
+        lines.Should().OnlyContain(line => line.Active && line.IsDirectoryListed);
         lines
+            .Where(line => line.Security.SecurityType != EquitySecurityKind.ExchangeTradedFund)
+            .Select(line => (line.Ticker, line.Security.SecurityType))
             .Should()
-            .OnlyContain(line =>
-                line.Active
-                && line.IsDirectoryListed
-                && line.Security.SecurityType == EquitySecurityKind.ExchangeTradedFund
-            );
+            .Equal(("BMAC", EquitySecurityKind.ExchangeTradedNote));
         Line(lines, "XPAR", "CW8")
             .EquitySecurityId.Should()
             .Be(Line(lines, "XETR", "AMEW").EquitySecurityId);
@@ -154,11 +158,17 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
         Line(lines, "XPAR", "PSP5")
             .Security.Issuer.LegalEntityIdentifier.Should()
             .Be("969500YN7BOW09R4DK71");
+        Line(lines, "XPAR", "BMAC")
+            .Security.Issuer.LegalEntityIdentifier.Should()
+            .Be("529900RM243OV5SVNL95");
 
         var parisAgain = await importer.ImportExchangeTradedProducts(Paris, CancellationToken.None);
         var xetraAgain = await importer.ImportExchangeTradedProducts(Xetra, CancellationToken.None);
 
-        (parisAgain.Current, parisAgain.Imported, parisAgain.Failed).Should().Be((5, 0, 0));
+        // The unverified line is read again on every pass until its list states a currency.
+        (parisAgain.Current, parisAgain.Imported, parisAgain.Failed)
+            .Should()
+            .Be((6, 1, 0));
         // An unchanged list is the same evidence, stored once however often it is read.
         (
             await DbContext
@@ -168,7 +178,7 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
             .Should()
             .Be(1);
         (xetraAgain.Current, xetraAgain.Imported).Should().Be((2, 0));
-        (await Lines()).Should().HaveCount(10).And.OnlyContain(line => line.Active);
+        (await Lines()).Should().HaveCount(12).And.OnlyContain(line => line.Active);
     }
 
     [Fact]
@@ -180,7 +190,7 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
         await importer.ImportExchangeTradedProducts(Paris, CancellationToken.None);
         await importer.ImportExchangeTradedProducts(Amsterdam, CancellationToken.None);
 
-        http.Bodies[Gateway(EuronextMarket.Paris)] = await ParisListWithout("PSP5");
+        http.Bodies[Gateway(EuronextMarket.Paris)] = await ParisList(symbol => symbol != "PSP5");
         await importer.ImportExchangeTradedProducts(Paris, CancellationToken.None);
         xetra.Lines.RemoveAll(line => line.Symbol == "AMEW");
         await importer.ImportExchangeTradedProducts(Xetra, CancellationToken.None);
@@ -196,6 +206,58 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
             .Should()
             .Be((true, true, EquityIdentityState.Verified));
         Line(lines, "XAMS", "SPYL").Active.Should().BeTrue();
+    }
+
+    // A complete Paris list whose one line is Amsterdam's proves Paris lists none, so its last lines are withdrawn while
+    // Amsterdam's and Xetra's stay; an empty capture no source vouches for is still refused.
+    [Fact]
+    public async Task AParisListOfOnlyAnotherMarketsLine_WithdrawsTheLastParisLines()
+    {
+        await using var services = Services();
+        var (importer, http, _) = await Arrange(services);
+        await importer.ImportExchangeTradedProducts(Xetra, CancellationToken.None);
+        await importer.ImportExchangeTradedProducts(Paris, CancellationToken.None);
+        await importer.ImportExchangeTradedProducts(Amsterdam, CancellationToken.None);
+
+        http.Bodies[Gateway(EuronextMarket.Paris)] = await ParisList(symbol => symbol == "V3PA");
+        var paris = await importer.ImportExchangeTradedProducts(Paris, CancellationToken.None);
+
+        (paris.Error, paris.Listings, paris.Excluded).Should().Be((null, 0, 0));
+        var lines = await Lines();
+        lines
+            .Where(line => line.MarketIdentifierCode == "XPAR")
+            .Should()
+            .HaveCount(7)
+            .And.OnlyContain(line => !line.Active && !line.IsDirectoryListed);
+        lines
+            .Where(line => line.MarketIdentifierCode != "XPAR")
+            .Should()
+            .HaveCount(5)
+            .And.OnlyContain(line => line.Active && line.IsDirectoryListed);
+        var unvouched = () =>
+            new EquityDirectorySnapshotManager(
+                services.GetRequiredService<IServiceScopeFactory>()
+            ).Reconcile(
+                new EquityDirectorySnapshotInput
+                {
+                    Source = EuronextExchangeTradedProductSource.Key,
+                    EvidenceSource = "euronext-amsterdam-etf-list-v1",
+                    SourceRecordKey = EuronextMarket.Amsterdam.ProductDirectoryUrl.AbsoluteUri,
+                    PayloadJson = "{}",
+                    ObservedAt = DateTime.UtcNow,
+                    MarketCountryCode = Amsterdam.CountryCode,
+                    MarketIdentifierCodes = Amsterdam.MarketIdentifierCodes,
+                    ExchangeTradedProducts = true,
+                }
+            );
+        await unvouched
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage("A complete, unambiguous directory snapshot is required.");
+        (await Lines())
+            .Where(line => line.MarketIdentifierCode != "XPAR")
+            .Should()
+            .OnlyContain(line => line.Active);
     }
 
     private async Task<(EquityMarketDirectoryImporter, RecordedHttp, XetraProducts)> Arrange(
@@ -317,14 +379,15 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
         return bodies;
     }
 
-    // A later Paris list from which one recorded line is gone, the rest kept as served.
-    private static async Task<string> ParisListWithout(string symbol)
+    // A later Paris list holding only the recorded lines whose symbols pass, each kept as served.
+    private static async Task<string> ParisList(Func<string, bool> keep)
     {
         var root = JsonNode.Parse(
             await File.ReadAllTextAsync(Asset("Euronext", "Etfs", "Paris", "etfs.json"))
         );
         var rows = root["aaData"].AsArray();
-        rows.Remove(rows.Single(row => row[2].GetValue<string>() == symbol));
+        foreach (var gone in rows.Where(row => !keep(row[2].GetValue<string>())).ToList())
+            rows.Remove(gone);
         root["iTotalRecords"] = rows.Count;
         root["iTotalDisplayRecords"] = rows.Count;
         return root.ToJsonString();
