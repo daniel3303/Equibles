@@ -121,6 +121,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/latest.json;../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/instrument-list.etfs.trimmed.xlsx"
+      Link="TestAssets/EquityMarkets/Lse/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/NCen/**/*.tsv"
       Link="TestAssets/NCen/%(RecursiveDir)%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"

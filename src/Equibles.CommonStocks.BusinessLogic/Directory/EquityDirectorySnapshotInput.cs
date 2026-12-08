@@ -26,6 +26,8 @@ public class EquityDirectorySnapshotInput
         new Dictionary<string, string>();
 
     // An empty capture is refused as a failed read unless its source proved the market lists nothing here; only then
-    // may a capture without rows withdraw the market's last listings.
+    // may a capture without rows withdraw the market's last listings. It withdraws every active listed line of its half
+    // on the market's venues, whichever source claimed it, so it is safe only for a source without its own listing
+    // identifiers (the manager refuses one that has bound any) whose market has no other source for that half.
     public bool ProvesNoListing { get; set; }
 }

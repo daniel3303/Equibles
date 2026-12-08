@@ -38,6 +38,17 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             throw new InvalidOperationException(
                 "Directory reconciliation requires an independent relational transaction."
             );
+        // An empty capture withdraws every listed line of its half on the market's venues, whichever source claimed it,
+        // while a source keyed on its own listing identifiers withdraws only its own claims; its empty capture is refused.
+        if (
+            input.Listings.Count == 0
+            && await issuers
+                .GetListingIdentifiers()
+                .AnyAsync(row => row.Source == input.Source, token)
+        )
+            throw new InvalidDataException(
+                "A source keyed on its own listing identifiers cannot prove its market lists none."
+            );
         var state = await evidence
             .GetSnapshotStates()
             .SingleOrDefaultAsync(

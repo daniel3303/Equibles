@@ -615,4 +615,37 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         await empty.Should().ThrowAsync<InvalidDataException>();
         (await DbContext.Set<EquityDirectorySnapshotState>().CountAsync()).Should().Be(0);
     }
+
+    // An empty capture withdraws every listed line of its half on the venue, while a source keyed on its own listing
+    // identifiers withdraws only its own claims, so it cannot prove its market lists none.
+    [Fact]
+    public async Task AnEmptyCaptureFromASourceKeyedOnItsOwnListings_CannotProveTheMarketListsNone()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var fund = SourceLine("fund", "BOVA11", EquitySecurityKind.ExchangeTradedFund);
+        fund.DirectorySnapshotId = await snapshots.Reconcile(SourceSnapshot(0, true, fund));
+        var fundId = await new EquityDirectoryIdentityImporter(factory).ImportListing(fund);
+        var proven = SourceSnapshot(1, true);
+        proven.ProvesNoListing = true;
+
+        var reconcile = () => snapshots.Reconcile(proven);
+
+        await reconcile
+            .Should()
+            .ThrowAsync<InvalidDataException>()
+            .WithMessage(
+                "A source keyed on its own listing identifiers cannot prove its market lists none."
+            );
+        (await Active(fundId)).Should().BeTrue();
+        (
+            await DbContext
+                .Set<EquityDirectorySnapshotState>()
+                .AsNoTracking()
+                .SingleAsync(row => row.Source == "official-directory")
+        )
+            .ObservedAt.Should()
+            .Be(new DateTime(2026, 9, 1, 0, 0, 0, DateTimeKind.Utc));
+    }
 }
