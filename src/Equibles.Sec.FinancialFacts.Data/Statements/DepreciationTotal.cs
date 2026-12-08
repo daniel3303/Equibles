@@ -16,7 +16,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// tags no total gets the sum of its reported depreciation and amortization of intangible assets
 /// (Microsoft FY2026: 34,300M plus 4,700M). An IFRS filer that tags neither a total nor both parts
 /// gets its depreciation, amortisation and impairment line, labelled as including impairment
-/// (Wolters Kluwer FY2025: 477M, its only such charge).
+/// (Wolters Kluwer FY2025: 477M, its only such charge). An IFRS filer that states the charge only in
+/// its own lines gets their sum (<see cref="ReportedDepreciationParts"/>; Schneider FY2025: 871M plus
+/// 781M), labelled as including impairment when it may (Legrand FY2025: 409.1M).
 /// </summary>
 public static class DepreciationTotal
 {
@@ -24,8 +26,8 @@ public static class DepreciationTotal
 
     /// <summary>What a reader says beside a figure that <see cref="IsSum"/>.</summary>
     public const string SumNote =
-        "Depreciation & amortization is the sum of the reported depreciation and the reported "
-        + "amortization of intangible assets where the filer tags no total.";
+        "Depreciation & amortization is the sum of the depreciation and amortization the filer "
+        + "reports in parts where it tags no total.";
 
     /// <summary>The mark a table puts on a row that <see cref="IsSum"/>, explained by the note.</summary>
     public const string SumMarker = "(sum)";
@@ -38,6 +40,9 @@ public static class DepreciationTotal
     /// <summary>The mark a table puts on a row that <see cref="IsImpairmentInclusive"/>.</summary>
     public const string ImpairmentMarker = "(incl. impairment)";
 
+    /// <summary>The mark a table puts on a row that is both a sum and includes impairment.</summary>
+    public const string ImpairmentSumMarker = "(sum, incl. impairment)";
+
     /// <summary>
     /// The concept id every summed fact carries. No stored concept has it, so a sum never collides
     /// with a part's own facts and its derived quarters subtract like any one concept.
@@ -49,9 +54,18 @@ public static class DepreciationTotal
         "3f6b1d84-9a2c-4e57-8d10-b4c7e9a5f263"
     );
 
-    /// <summary>Both stand-in concept ids, the sum's first, as a line looks them up.</summary>
+    /// <summary>
+    /// The concept id of a sum of reported parts that includes impairment
+    /// (<see cref="ReportedDepreciationParts"/>): both <see cref="IsSum"/> and
+    /// <see cref="IsImpairmentInclusive"/>, so it stays out of every measure that excludes impairment.
+    /// </summary>
+    public static readonly Guid ImpairmentInclusiveSumConceptId = new(
+        "c51e7a39-6d24-4b8f-9e03-2a7f4b1d8c56"
+    );
+
+    /// <summary>Every stand-in concept id, the plain sum's first, as a line looks them up.</summary>
     public static IReadOnlyList<Guid> StandInConceptIds { get; } =
-    [ConceptId, ImpairmentInclusiveConceptId];
+    [ConceptId, ImpairmentInclusiveConceptId, ImpairmentInclusiveSumConceptId];
 
     private enum Kind
     {
@@ -167,25 +181,30 @@ public static class DepreciationTotal
         FinancialConceptAliases.TryResolve(Alias, out var family)
         && ReferenceEquals(family, concepts);
 
-    /// <summary>True for a figure this class summed from the two parts.</summary>
-    public static bool IsSum(FinancialFact fact) => fact.FinancialConceptId == ConceptId;
+    /// <summary>True for a figure this class summed from reported parts.</summary>
+    public static bool IsSum(FinancialFact fact) =>
+        fact.FinancialConceptId == ConceptId
+        || fact.FinancialConceptId == ImpairmentInclusiveSumConceptId;
 
-    /// <summary>True for a figure this class took from a line that includes impairment.</summary>
+    /// <summary>True for a figure that includes impairment: a line that does, or a sum that may.</summary>
     public static bool IsImpairmentInclusive(FinancialFact fact) =>
-        fact.FinancialConceptId == ImpairmentInclusiveConceptId;
+        fact.FinancialConceptId == ImpairmentInclusiveConceptId
+        || fact.FinancialConceptId == ImpairmentInclusiveSumConceptId;
 
-    /// <summary>True for either stand-in: a figure no concept of the alias states.</summary>
+    /// <summary>True for any stand-in: a figure no concept of the alias states.</summary>
     public static bool IsStandIn(FinancialFact fact) => IsSum(fact) || IsImpairmentInclusive(fact);
 
     /// <summary>The note a reader says beside a stand-in, or null for a stated figure.</summary>
     public static string NoteFor(FinancialFact fact) =>
-        IsSum(fact) ? SumNote
+        IsSum(fact) && IsImpairmentInclusive(fact) ? SumNote + " " + ImpairmentNote
+        : IsSum(fact) ? SumNote
         : IsImpairmentInclusive(fact) ? ImpairmentNote
         : null;
 
     /// <summary>The mark a table puts on a stand-in's row, or null for a stated figure.</summary>
     public static string MarkerFor(FinancialFact fact) =>
-        IsSum(fact) ? SumMarker
+        IsSum(fact) && IsImpairmentInclusive(fact) ? ImpairmentSumMarker
+        : IsSum(fact) ? SumMarker
         : IsImpairmentInclusive(fact) ? ImpairmentMarker
         : null;
 
@@ -195,13 +214,16 @@ public static class DepreciationTotal
     /// filing states for one exact period and ranks after every concept of the alias. A fiscal year
     /// with neither a stated figure nor a sum reads the line that includes impairment. Each fiscal
     /// year keeps one measure, and a stand-in period never gives way to a total filed later.
-    /// <paramref name="parts"/> holds the facts of <see cref="PartRefs"/>.
+    /// <paramref name="parts"/> holds the facts of <see cref="PartRefs"/>. A fiscal year with none of
+    /// those reads the sum of the filer's own lines, <paramref name="reportedSums"/>
+    /// (<see cref="ReportedDepreciationParts.Sums"/>).
     /// </summary>
     public static (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
         IReadOnlyCollection<FinancialFact> family,
         IReadOnlyCollection<FinancialFact> parts,
         Concepts concepts,
-        IReadOnlyDictionary<Guid, int> familyPriority
+        IReadOnlyDictionary<Guid, int> familyPriority,
+        IReadOnlyCollection<FinancialFact> reportedSums = null
     )
     {
         var priority = new Dictionary<Guid, int>(familyPriority);
@@ -209,8 +231,12 @@ public static class DepreciationTotal
         var statedYears = kept.Where(IsConsolidatedDuration).Select(f => f.FiscalYear).ToHashSet();
         var allSums = Sums(parts, concepts);
         var summedYears = allSums.Select(f => f.FiscalYear).ToHashSet();
-        var allStandIns = allSums
+        var tagged = allSums
             .Concat(WithImpairment(parts, concepts).Where(f => !summedYears.Contains(f.FiscalYear)))
+            .ToList();
+        var taggedYears = tagged.Select(f => f.FiscalYear).ToHashSet();
+        var allStandIns = tagged
+            .Concat((reportedSums ?? []).Where(f => !taggedYears.Contains(f.FiscalYear)))
             .ToList();
         // After a year the alias states, the next year's quarters wait for its annual report: a
         // filer that tags its total only there would show stand-in quarters that vanish when the

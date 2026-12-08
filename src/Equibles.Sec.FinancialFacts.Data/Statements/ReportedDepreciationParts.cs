@@ -1,0 +1,223 @@
+using System.Text.RegularExpressions;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+
+namespace Equibles.Sec.FinancialFacts.Data.Statements;
+
+/// <summary>
+/// The depreciation and amortization an IFRS company states only in parts: its own cash-flow add-back lines, each
+/// anchored under the IFRS depreciation and amortisation add-back (Schneider FY2025: 871M of property, plant and
+/// equipment plus 781M of intangible assets) or under the one that includes impairment (Legrand FY2025: four lines,
+/// 409.1M). A report proves only that each line is part of the IFRS concept, never that the lines are all of it, so a
+/// sum stands only where nothing in the report says otherwise, and a doubtful period stays empty: see
+/// <see cref="Sums"/>. <see cref="DepreciationTotal"/> reads the sums in the fiscal years nothing else states.
+/// </summary>
+public static class ReportedDepreciationParts
+{
+    public const string WithImpairmentTag =
+        "AdjustmentsForDepreciationAndAmortisationExpenseAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss";
+
+    public const string PlainTag = "AdjustmentsForDepreciationAndAmortisationExpense";
+
+    /// <summary>The IFRS add-backs a part is anchored under, and a line that bundles them is anchored over.</summary>
+    public static IReadOnlyList<string> TreeTags { get; } =
+    [
+        WithImpairmentTag,
+        PlainTag,
+        "AdjustmentsForDepreciationExpense",
+        "AdjustmentsForAmortisationExpense",
+        "AdjustmentsForAmortizationExpense",
+    ];
+
+    private static readonly Dictionary<string, string> ParentOf = new(StringComparer.Ordinal)
+    {
+        [PlainTag] = WithImpairmentTag,
+        ["AdjustmentsForDepreciationExpense"] = PlainTag,
+        ["AdjustmentsForAmortisationExpense"] = PlainTag,
+        ["AdjustmentsForAmortizationExpense"] = PlainTag,
+    };
+
+    private static readonly HashSet<string> PlainTree = [.. TreeTags.Skip(1)];
+
+    /// <summary>The IFRS impairment add-backs, the branch beside depreciation and amortisation, share this prefix.</summary>
+    public const string ImpairmentTagPrefix = "AdjustmentsForImpairmentLoss";
+
+    public static bool IsImpairmentTag(string tag) =>
+        tag?.StartsWith(ImpairmentTagPrefix, StringComparison.Ordinal) == true;
+
+    // A line named for provisions, financing costs, a discontinued operation or an "of which" share is not asset
+    // depreciation, or repeats another line: BICO FY2025 tags its total "including discontinued operations" beside the
+    // discontinued part, Vetoquinol "depreciation and provisions", Barratt "amortisation of facility fees". Names come
+    // in the filer's language, so the common ones are listed.
+    private static readonly Regex NotDepreciation = new(
+        "provision|accantonament|avs[aä]ttning|avsetning|r[uü]ckstellung|voorziening|borrowing|facility ?fee"
+            + "|subordinated|issue ?cost|disc(ontinued)? ?op|avvecklad|varav|of ?which",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
+    // A line named for impairment includes it whatever its anchor says (Kesko: "depreciation and impairment for
+    // right-of-use assets" anchored under the plain add-back).
+    private static readonly Regex NamesImpairment = new(
+        "impair|svalutazion|nedskriv|wertminderung|write-?down|deterioro|waardevermindering",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
+    /// <summary>
+    /// One company line as one report anchors it: the IFRS concepts it is <paramref name="Under"/> (a part of) and
+    /// <paramref name="Over"/> (wider than). <paramref name="Name"/> is its tag and label.
+    /// </summary>
+    public sealed record Line(
+        Guid DocumentId,
+        Guid ConceptId,
+        string Name,
+        IReadOnlySet<string> Under,
+        IReadOnlySet<string> Over
+    );
+
+    /// <summary>
+    /// One sum per exact period and unit, from the newest report that gives one. A report's lines anchored under the
+    /// add-backs are the parts, and the sum stands only when:
+    /// <list type="bullet">
+    /// <item>no line of the report is anchored over an add-back without being a part (Safran FY2025 bundles
+    /// provisions with depreciation in one line), and no part is anchored over a concept another part sits under;</item>
+    /// <item>at least two parts state a charge, none is negative, and no two state the same amount;</item>
+    /// <item>the report states no figure of the alias or of the IFRS lines that include impairment
+    /// (<paramref name="statingFacts"/>), and no part is named for something other than depreciation.</item>
+    /// </list>
+    /// A sum is plain depreciation and amortization only when every part is anchored under the plain add-back, none is
+    /// named for impairment, and the report states impairment on a line of its own (<paramref name="impairmentFacts"/>,
+    /// or a line under the impairment branch): otherwise impairment may sit inside a part (Worldline FY2025 anchors its
+    /// 4,937M "impairment of long-term assets / amortisation of customer relationships" under the plain add-back), so
+    /// the sum includes impairment, and then stands only when no impairment is stated beside it.
+    /// </summary>
+    public static List<FinancialFact> Sums(
+        IReadOnlyCollection<Line> lines,
+        IReadOnlyCollection<FinancialFact> lineFacts,
+        IReadOnlyCollection<FinancialFact> statingFacts,
+        IReadOnlyCollection<FinancialFact> impairmentFacts
+    )
+    {
+        var linesByDocument = lines.ToLookup(line => line.DocumentId);
+        var stating = statingFacts.Where(IsConsolidatedDuration).Select(Key).ToHashSet();
+        var impairments = impairmentFacts.Where(IsConsolidatedDuration).ToLookup(Key, f => f.Value);
+        return lineFacts
+            .Where(f => f.DocumentId != null && IsConsolidatedDuration(f))
+            .GroupBy(Key)
+            .Select(period =>
+                Sum(
+                    linesByDocument[period.Key.DocumentId].ToDictionary(line => line.ConceptId),
+                    period.GroupBy(f => f.FinancialConceptId).ToDictionary(g => g.Key, Latest),
+                    stating.Contains(period.Key),
+                    impairments[period.Key].ToList()
+                )
+            )
+            .OfType<FinancialFact>()
+            .GroupBy(f => (f.EquityIssuerId, f.PeriodStart, f.PeriodEnd, f.Unit))
+            .Select(g =>
+                g.OrderByDescending(f => f.FiledDate)
+                    .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
+                    .First()
+            )
+            .ToList();
+    }
+
+    private static FinancialFact Latest(IEnumerable<FinancialFact> facts) =>
+        facts.OrderByDescending(f => f.FiledDate).First();
+
+    private static FinancialFact Sum(
+        Dictionary<Guid, Line> reportLines,
+        Dictionary<Guid, FinancialFact> facts,
+        bool reportStatesTheCharge,
+        List<decimal> impairmentValues
+    )
+    {
+        Line LineOf(Guid conceptId) => reportLines.GetValueOrDefault(conceptId);
+        bool IsUnder(Guid conceptId, Func<string, bool> tag) =>
+            LineOf(conceptId)?.Under.Any(tag) == true;
+
+        var plain = facts.Keys.Where(id => IsUnder(id, PlainTree.Contains)).ToList();
+        var mixed = facts
+            .Keys.Where(id => IsUnder(id, WithImpairmentTag.Equals))
+            .Where(id => !IsUnder(id, PlainTree.Contains))
+            .ToList();
+        if (plain.Count == 0 && mixed.Count == 0)
+            return null;
+        var parts = plain.Concat(mixed).ToHashSet();
+        if (reportStatesTheCharge || Overlaps(reportLines.Values, parts, LineOf))
+            return null;
+
+        var values = parts.Select(id => facts[id].Value).ToList();
+        var charges = values.Where(v => v != 0m).ToList();
+        if (charges.Count < 2 || values.Any(v => v < 0m))
+            return null;
+        if (charges.Distinct().Count() < charges.Count)
+            return null;
+        if (parts.Any(id => NotDepreciation.IsMatch(LineOf(id).Name ?? "")))
+            return null;
+
+        var separateImpairment = facts
+            .Keys.Where(id => !parts.Contains(id) && IsUnder(id, IsImpairmentTag))
+            .Select(id => facts[id].Value)
+            .Concat(impairmentValues)
+            .ToList();
+        var withImpairment =
+            mixed.Count > 0
+            || parts.Any(id => NamesImpairment.IsMatch(LineOf(id).Name ?? ""))
+            || separateImpairment.Count == 0;
+        if (withImpairment && separateImpairment.Any(v => v != 0m))
+            return null;
+
+        var stating = Latest(parts.Select(id => facts[id]));
+        var sum = stating.Restamped(stating.FiscalYear, stating.FiscalPeriod);
+        sum.FinancialConceptId = withImpairment
+            ? DepreciationTotal.ImpairmentInclusiveSumConceptId
+            : DepreciationTotal.ConceptId;
+        sum.Value = values.Sum();
+        return sum;
+    }
+
+    // True when a line of the report bundles the charge without being a part, or a part is wider than a concept
+    // another part sits under: either way the parts miss or repeat some of the charge.
+    private static bool Overlaps(
+        IEnumerable<Line> reportLines,
+        IReadOnlySet<Guid> parts,
+        Func<Guid, Line> lineOf
+    )
+    {
+        foreach (var line in reportLines)
+        {
+            var wider = line.Over.Where(TreeTags.Contains).ToList();
+            if (wider.Count == 0)
+                continue;
+            if (!parts.Contains(line.ConceptId))
+                return true;
+            var others = parts.Where(other => other != line.ConceptId).Select(lineOf);
+            if (others.Any(other => other.Under.Any(tag => wider.Any(w => IsWithin(tag, w)))))
+                return true;
+        }
+        return false;
+    }
+
+    // True when tag is ancestor or sits below it in the add-back tree.
+    private static bool IsWithin(string tag, string ancestor)
+    {
+        for (var current = tag; current != null; current = ParentOf.GetValueOrDefault(current))
+        {
+            if (current == ancestor)
+                return true;
+        }
+        return false;
+    }
+
+    private static (Guid DocumentId, DateOnly Start, DateOnly End, string Unit) Key(
+        FinancialFact fact
+    ) => (fact.DocumentId ?? Guid.Empty, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
+
+    private static bool IsConsolidatedDuration(FinancialFact fact) =>
+        fact.PeriodType == FactPeriodType.Duration
+        && fact.DimensionsKey == ""
+        && Span(fact) is > 0 and <= FiscalPeriodSpanDays.MaxAnnual;
+
+    private static int Span(FinancialFact fact) =>
+        fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber;
+}

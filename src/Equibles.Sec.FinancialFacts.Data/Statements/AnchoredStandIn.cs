@@ -8,9 +8,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// anchors under <see cref="WiderIfrsTag"/> and over <see cref="NarrowerIfrsTag"/> (ESMA wider-narrower anchors,
 /// <see cref="FinancialConceptAnchor"/>), and, when <see cref="CombinedIfrsTag"/> is set, the alias's IFRS line that
 /// states the wider measure. Stored facts stay as filed: a stand-in is a copy carrying <see cref="ConceptId"/>, and
-/// every surface marks it and says <see cref="Note"/>. A definition without anchor tags reads none: its figures come
-/// only from what a host's own source states (<see cref="FromStated"/>). <see cref="AnchoredStandIns"/> lists the
-/// definitions.
+/// every surface marks it and says <see cref="Note"/>. A definition with <see cref="Parts"/> sums the standard lines
+/// a company states the balance in by type. A definition with neither anchor tags nor parts reads only what a host's
+/// own source states (<see cref="FromStated"/>). <see cref="AnchoredStandIns"/> lists the definitions.
 /// </summary>
 /// <param name="Alias">The alias the stand-in fills.</param>
 /// <param name="ConceptId">The id every stand-in carries; no stored concept has it.</param>
@@ -49,6 +49,17 @@ public sealed record AnchoredStandIn(
 
     /// <summary>True when the company's anchored lines give stand-ins; false when a host's source alone does.</summary>
     public bool ReadsAnchors => WiderIfrsTag != null && NarrowerIfrsTag != null;
+
+    /// <summary>
+    /// The standard lines whose sum stands in where the company states the balance only by type, or null for a
+    /// definition that sums nothing (<see cref="ReportedParts"/>).
+    /// </summary>
+    public ReportedParts Parts { get; init; }
+
+    /// <summary>
+    /// True when the definition sums <see cref="Parts"/>, which needs the anchor tables to rule out a company line.
+    /// </summary>
+    public bool ReadsParts => Parts != null;
 
     /// <summary>
     /// The stand-ins a company's anchored lines give: <paramref name="anchored"/> holds each line's consolidated facts

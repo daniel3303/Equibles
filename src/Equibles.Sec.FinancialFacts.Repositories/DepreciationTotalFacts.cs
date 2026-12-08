@@ -1,3 +1,4 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Microsoft.EntityFrameworkCore;
@@ -21,13 +22,29 @@ public static class DepreciationTotalFacts
         DepreciationTotal.Concepts Concepts
     );
 
+    /// <summary>
+    /// The folded history. With <paramref name="financialConceptAnchorRepository"/> a fiscal year with
+    /// no other figure reads the sum of the filer's own anchored lines (<see cref="LoadReportedSums"/>);
+    /// a host without the anchor tables passes none and reads without them.
+    /// </summary>
     public static async Task<History> Load(
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
     )
     {
+        var reportedSums =
+            financialConceptAnchorRepository == null
+                ? []
+                : await LoadReportedSums(
+                    financialFactRepository,
+                    financialConceptRepository,
+                    financialConceptAnchorRepository,
+                    issuerIds,
+                    cancellationToken
+                );
         FinancialConceptAliases.TryResolve(DepreciationTotal.Alias, out var family);
         var familyIndex = family
             .Select((reference, index) => (reference, index))
@@ -69,19 +86,142 @@ public static class DepreciationTotalFacts
 
         var priority = new Dictionary<Guid, int>(familyPriority);
         var folded = new List<FinancialFact>();
-        foreach (var issuer in facts.GroupBy(f => f.EquityIssuerId))
+        var factsByIssuer = facts.ToLookup(f => f.EquityIssuerId);
+        var sumsByIssuer = reportedSums.ToLookup(f => f.EquityIssuerId);
+        foreach (
+            var issuerId in factsByIssuer
+                .Select(g => g.Key)
+                .Concat(sumsByIssuer.Select(g => g.Key))
+                .Distinct()
+        )
         {
+            var issuer = factsByIssuer[issuerId];
             var (issuerFacts, issuerPriority) = DepreciationTotal.Fold(
                 issuer.Where(f => familyPriority.ContainsKey(f.FinancialConceptId)).ToList(),
                 issuer.Where(f => roles.IsPart(f.FinancialConceptId)).ToList(),
                 roles,
-                familyPriority
+                familyPriority,
+                [.. sumsByIssuer[issuerId]]
             );
             folded.AddRange(issuerFacts);
             foreach (var (conceptId, rank) in issuerPriority)
                 priority.TryAdd(conceptId, rank);
         }
         return new History(folded, priority, roles);
+    }
+
+    /// <summary>
+    /// The sums of the depreciation and amortization the issuers state only in their own anchored
+    /// lines (<see cref="ReportedDepreciationParts.Sums"/>), for a reader that folds the alias itself
+    /// to pass to <see cref="DepreciationTotal.Fold"/>.
+    /// </summary>
+    public static async Task<List<FinancialFact>> LoadReportedSums(
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (issuerIds.Count == 0)
+            return [];
+        var treeTags = ReportedDepreciationParts.TreeTags.ToList();
+        var ifrsConcepts = await financialConceptRepository
+            .GetAll()
+            .Where(c =>
+                c.Taxonomy == FactTaxonomy.IfrsFull
+                && (
+                    treeTags.Contains(c.Tag)
+                    || c.Tag.StartsWith(ReportedDepreciationParts.ImpairmentTagPrefix)
+                )
+            )
+            .Select(c => new { c.Id, c.Tag })
+            .ToListAsync(cancellationToken);
+        var tagById = ifrsConcepts.ToDictionary(c => c.Id, c => c.Tag);
+        var ifrsIds = tagById.Keys.ToList();
+        // A line counts in the report that anchors it: a company may anchor a line differently from
+        // one year to the next.
+        var anchors = await financialConceptAnchorRepository
+            .GetAll()
+            .Where(a =>
+                issuerIds.Contains(a.Document.EquityIssuerId) && ifrsIds.Contains(a.IfrsConceptId)
+            )
+            .Select(a => new
+            {
+                a.DocumentId,
+                a.FinancialConceptId,
+                a.IfrsConceptId,
+                a.IfrsIsWider,
+            })
+            .ToListAsync(cancellationToken);
+        if (!anchors.Any(a => a.IfrsIsWider && treeTags.Contains(tagById[a.IfrsConceptId])))
+            return [];
+
+        var lineConceptIds = anchors.Select(a => a.FinancialConceptId).Distinct().ToList();
+        var names = await financialConceptRepository
+            .GetAll()
+            .Where(c => lineConceptIds.Contains(c.Id))
+            .Select(c => new
+            {
+                c.Id,
+                c.Tag,
+                c.Label,
+            })
+            .ToDictionaryAsync(c => c.Id, c => c.Tag + " " + c.Label, cancellationToken);
+        var lines = anchors
+            .GroupBy(a => (a.DocumentId, a.FinancialConceptId))
+            .Select(g => new ReportedDepreciationParts.Line(
+                g.Key.DocumentId,
+                g.Key.FinancialConceptId,
+                names.GetValueOrDefault(g.Key.FinancialConceptId),
+                g.Where(a => a.IfrsIsWider).Select(a => tagById[a.IfrsConceptId]).ToHashSet(),
+                g.Where(a => !a.IfrsIsWider).Select(a => tagById[a.IfrsConceptId]).ToHashSet()
+            ))
+            .ToList();
+        var lineKeys = lines.Select(line => (line.DocumentId, line.ConceptId)).ToHashSet();
+        var documentIds = lines.Select(line => (Guid?)line.DocumentId).Distinct().ToList();
+
+        FinancialConceptAliases.TryResolve(DepreciationTotal.Alias, out var family);
+        var statingRefs = family.Concat(DepreciationTotal.ImpairmentPartRefs).ToList();
+        var statingPairs = statingRefs.Select(r => (r.Taxonomy, r.Tag)).ToHashSet();
+        var statingIds = (
+            await financialConceptRepository
+                .GetMatching(
+                    statingRefs.Select(r => r.Taxonomy).Distinct().ToList(),
+                    statingRefs.Select(r => r.Tag).Distinct().ToList()
+                )
+                .Select(c => new
+                {
+                    c.Id,
+                    c.Taxonomy,
+                    c.Tag,
+                })
+                .ToListAsync(cancellationToken)
+        )
+            .Where(c => statingPairs.Contains((c.Taxonomy, c.Tag)))
+            .Select(c => c.Id)
+            .ToHashSet();
+        var impairmentIds = ifrsConcepts
+            .Where(c => ReportedDepreciationParts.IsImpairmentTag(c.Tag))
+            .Select(c => c.Id)
+            .ToHashSet();
+        var readIds = lineConceptIds.Concat(statingIds).Concat(impairmentIds).Distinct().ToList();
+        var reportFacts = await financialFactRepository
+            .GetConsolidatedByIssuerIds(issuerIds)
+            .Where(f =>
+                documentIds.Contains(f.DocumentId) && readIds.Contains(f.FinancialConceptId)
+            )
+            // Read only: a sum is a copy, and a reader of many issuers would hold every fact.
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        return ReportedDepreciationParts.Sums(
+            lines,
+            reportFacts
+                .Where(f => lineKeys.Contains((f.DocumentId ?? Guid.Empty, f.FinancialConceptId)))
+                .ToList(),
+            reportFacts.Where(f => statingIds.Contains(f.FinancialConceptId)).ToList(),
+            reportFacts.Where(f => impairmentIds.Contains(f.FinancialConceptId)).ToList()
+        );
     }
 
     /// <summary>
@@ -94,14 +234,16 @@ public static class DepreciationTotalFacts
         Guid issuerId,
         IReadOnlyCollection<FinancialFact> statementFacts,
         int fiscalYear,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository = null
     )
     {
         var history = await Load(
             financialFactRepository,
             financialConceptRepository,
             [issuerId],
-            cancellationToken
+            cancellationToken,
+            financialConceptAnchorRepository
         );
         return DepreciationTotal.ForStatement(
             statementFacts,

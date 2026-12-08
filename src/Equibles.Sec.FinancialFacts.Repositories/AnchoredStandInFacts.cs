@@ -79,6 +79,16 @@ public static class AnchoredStandInFacts
                 cancellationToken
             )
             : [];
+        var summed = standIn.ReadsParts
+            ? await LoadPartSums(
+                standIn,
+                financialFactRepository,
+                financialConceptRepository,
+                financialConceptAnchorRepository,
+                issuerIds,
+                cancellationToken
+            )
+            : [];
         var combinedConceptIds =
             standIn.CombinedIfrsTag == null
                 ? []
@@ -93,9 +103,66 @@ public static class AnchoredStandInFacts
                 ).ToHashSet();
         return new History(
             standIn,
-            [.. standIn.FromAnchored(anchored), .. standIn.FromStated(stated)],
+            [.. standIn.FromAnchored(anchored), .. standIn.FromStated(stated), .. summed],
             combinedConceptIds
         );
+    }
+
+    // The sums of the standard lines each report states the balance in by type (ReportedParts.Sums). A report that
+    // anchors a company line to a part or to the alias's IFRS lines states a part the sum would miss.
+    private static async Task<List<FinancialFact>> LoadPartSums(
+        AnchoredStandIn standIn,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (issuerIds.Count == 0)
+            return [];
+        FinancialConceptAliases.TryResolve(standIn.Alias, out var family);
+        var partTags = standIn.Parts.IfrsTags.ToList();
+        var anchorTags = partTags
+            .Concat(family.Where(r => r.Taxonomy == FactTaxonomy.IfrsFull).Select(r => r.Tag))
+            .Distinct()
+            .ToList();
+        var ifrsConcepts = await financialConceptRepository
+            .GetAll()
+            .Where(c =>
+                c.Taxonomy == FactTaxonomy.IfrsFull
+                && (anchorTags.Contains(c.Tag) || c.Tag == standIn.Parts.CeilingIfrsTag)
+            )
+            .Select(c => new { c.Id, c.Tag })
+            .ToListAsync(cancellationToken);
+        var tagById = ifrsConcepts
+            .Where(c => partTags.Contains(c.Tag) || c.Tag == standIn.Parts.CeilingIfrsTag)
+            .ToDictionary(c => c.Id, c => c.Tag);
+        if (!tagById.Values.Any(partTags.Contains))
+            return [];
+        var anchorIds = ifrsConcepts
+            .Where(c => anchorTags.Contains(c.Tag))
+            .Select(c => c.Id)
+            .ToList();
+        var anchoredDocuments = (
+            await financialConceptAnchorRepository
+                .GetAll()
+                .Where(a =>
+                    issuerIds.Contains(a.Document.EquityIssuerId)
+                    && anchorIds.Contains(a.IfrsConceptId)
+                )
+                .Select(a => a.DocumentId)
+                .Distinct()
+                .ToListAsync(cancellationToken)
+        ).ToHashSet();
+        var readIds = tagById.Keys.ToList();
+        var facts = await financialFactRepository
+            .GetConsolidatedByIssuerIds(issuerIds)
+            .Where(f => f.DocumentId != null && readIds.Contains(f.FinancialConceptId))
+            // Read only: a stand-in is a copy, and a reader of many issuers in one scope would hold every fact.
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        return standIn.Parts.Sums(facts, tagById, anchoredDocuments, standIn.ConceptId);
     }
 
     // The consolidated facts of the company lines each report anchors under the definition's wider IFRS tag and over
@@ -169,14 +236,17 @@ public static class AnchoredStandInFacts
     }
 
     /// <summary>
-    /// True when <see cref="Load"/> can give <paramref name="standIn"/> any figure: an anchored definition needs the
-    /// anchor repository, one that reads no anchors needs a host source.
+    /// True when <see cref="Load"/> can give <paramref name="standIn"/> any figure: an anchored or summing definition
+    /// needs the anchor repository, one that reads neither needs a host source.
     /// </summary>
     public static bool CanLoad(
         AnchoredStandIn standIn,
         FinancialConceptAnchorRepository financialConceptAnchorRepository,
         IEnumerable<IStandInFactSource> sources
-    ) => standIn.ReadsAnchors ? financialConceptAnchorRepository != null : sources?.Any() == true;
+    ) =>
+        standIn.ReadsAnchors || standIn.ReadsParts
+            ? financialConceptAnchorRepository != null
+            : sources?.Any() == true;
 
     /// <summary>
     /// A statement's facts as the issuer's history folds them (<see cref="AnchoredStandIn.ForStatement"/>).

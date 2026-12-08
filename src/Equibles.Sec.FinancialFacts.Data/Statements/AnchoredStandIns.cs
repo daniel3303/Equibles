@@ -51,10 +51,76 @@ public static class AnchoredStandIns
         Symbol: "c"
     );
 
+    /// <summary>
+    /// Short-term debt summed from the current borrowings a company states by type, such as bonds and bank loans, for a
+    /// company that states no total. Leases stay out, as the alias's own lines leave them out.
+    /// </summary>
+    public static readonly AnchoredStandIn ShortTermDebt = new(
+        Alias: "short-term-debt",
+        ConceptId: new Guid("e2a9c4d7-58b1-4f3e-9c06-7d1b3a8e5f42"),
+        PeriodType: FactPeriodType.Instant,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: "Short-term debt is the sum of the current borrowings the company reports by type, such as bonds and "
+            + "bank loans, where it states no total; lease liabilities are not included.",
+        Marker: "(sum)",
+        Basis: "Sum of reported borrowings",
+        Describes: "short-term debt summed from the current borrowings the company reports by type",
+        Symbol: "b"
+    )
+    {
+        Parts = new ReportedParts(
+            [
+                Bonds,
+                CommercialPapers,
+                Notes,
+                Loans,
+                BankLoans,
+                SecuredBankLoans,
+                UnsecuredBankLoans,
+                Other,
+            ],
+            // Bank loans are loans received, and secured or unsecured bank loans are bank loans.
+            [
+                (Loans, BankLoans),
+                (Loans, SecuredBankLoans),
+                (Loans, UnsecuredBankLoans),
+                (BankLoans, SecuredBankLoans),
+                (BankLoans, UnsecuredBankLoans),
+            ],
+            CeilingIfrsTag: "CurrentLiabilities"
+        ),
+    };
+
+    private const string Bonds = "CurrentBondsIssuedAndCurrentPortionOfNoncurrentBondsIssued";
+
+    private const string CommercialPapers =
+        "CurrentCommercialPapersIssuedAndCurrentPortionOfNoncurrentCommercialPapersIssued";
+
+    private const string Notes =
+        "CurrentNotesAndDebenturesIssuedAndCurrentPortionOfNoncurrentNotesAndDebenturesIssued";
+
+    private const string Loans = "CurrentLoansReceivedAndCurrentPortionOfNoncurrentLoansReceived";
+
+    private const string BankLoans =
+        "CurrentBankLoansReceivedAndCurrentPortionOfNoncurrentBankLoansReceived";
+
+    private const string SecuredBankLoans =
+        "CurrentSecuredBankLoansReceivedAndCurrentPortionOfNoncurrentSecuredBankLoansReceived";
+
+    private const string UnsecuredBankLoans =
+        "CurrentUnsecuredBankLoansReceivedAndCurrentPortionOfNoncurrentUnsecuredBankLoansReceived";
+
+    private const string Other =
+        "OtherCurrentBorrowingsAndCurrentPortionOfOtherNoncurrentBorrowings";
+
     public static readonly IReadOnlyList<AnchoredStandIn> All =
     [
         CapitalExpenditures,
         SharesOutstanding,
+        ShortTermDebt,
     ];
 
     /// <summary>The definition whose alias chain is <paramref name="concepts"/>, or null.</summary>

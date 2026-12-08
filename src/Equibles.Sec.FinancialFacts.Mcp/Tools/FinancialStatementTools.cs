@@ -391,7 +391,8 @@ public class FinancialStatementTools
                 _financialConceptRepository,
                 stock.Id,
                 facts,
-                selectedYear
+                selectedYear,
+                financialConceptAnchorRepository: _financialConceptAnchorRepository
             );
         // A line with an anchored stand-in reads as the issuer's whole history folds it, the figure the fact series
         // shows for the period (AnchoredStandIn).
