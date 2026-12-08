@@ -1,3 +1,5 @@
+using Equibles.CommonStocks.Data.Models;
+
 namespace Equibles.EquityMarkets.Data.Catalog;
 
 // One venue family the directory and price lanes know how to serve; the code is the join key on every stored row.
@@ -43,6 +45,15 @@ public sealed record EquityMarket(
     // register lists no share of its issuer under another ISIN: the receipt or certificate of a company whose shares
     // trade is a second line of it, and stays refused as the same class anywhere else does.
     public IReadOnlyList<string> OtherEquityClasses { get; init; } = [];
+
+    // The security kinds the delayed-trades file DelayedTradeSource reads never prints, so a line of one has no delayed
+    // print; empty where the file prints every kind the market lists.
+    public IReadOnlyList<EquitySecurityKind> DelayedTradeUnprintedKinds { get; init; } = [];
+
+    // Whether the market's delayed-trades file can print a line of this kind; an unknown kind reads as printed.
+    public bool PrintsDelayedTrades(EquitySecurityKind? kind) =>
+        DelayedTradeSource != null
+        && !(kind is { } known && DelayedTradeUnprintedKinds.Contains(known));
 
     // The operating code people write for a market whose lines are stored under segment codes only (Milan's XMIL);
     // it names the market for a reader and is never stored on a listing.
