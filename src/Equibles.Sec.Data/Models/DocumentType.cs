@@ -78,6 +78,13 @@ public sealed class DocumentType
     public static readonly DocumentType FFour = new("FFour", "F-4");
     public static readonly DocumentType FFourA = new("FFourA", "F-4/A");
     public static readonly DocumentType FinalProspectus = new("FinalProspectus", "424B4");
+
+    // A prospectus or communication about a business combination, filed under Securities Act Rule 425: the
+    // announcement press release, investor slides or holder letters of a merger or exchange offer.
+    public static readonly DocumentType BusinessCombinationCommunication = new(
+        "BusinessCombinationCommunication",
+        "425"
+    );
     public static readonly DocumentType TenderOfferThirdParty = new(
         "TenderOfferThirdParty",
         "SC TO-T"
@@ -174,6 +181,7 @@ public sealed class DocumentType
         FFour,
         FFourA,
         FinalProspectus,
+        BusinessCombinationCommunication,
         TenderOfferThirdParty,
         TenderOfferThirdPartyA,
         TenderOfferIssuer,

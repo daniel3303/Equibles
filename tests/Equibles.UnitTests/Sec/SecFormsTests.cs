@@ -90,6 +90,7 @@ public class SecFormsTests
     [InlineData("NT 10-Q")]
     [InlineData("ARS")]
     [InlineData("424B4")]
+    [InlineData("425")]
     public void ForEdgarForm_ResolvesRealEdgarSpellings(string edgarForm)
     {
         SecForms.ForEdgarForm(edgarForm)!.EdgarForm.Should().Be(edgarForm);

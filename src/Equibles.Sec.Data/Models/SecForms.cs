@@ -87,6 +87,8 @@ public static class SecForms
         new(DocumentType.FFourA, SecFormFamily.Registration, DocumentType.FFour),
         // The final prospectus of a priced offering (Rule 424(b)(4)): an IPO's price, share count and underwriters.
         new(DocumentType.FinalProspectus, SecFormFamily.Registration),
+        // A Rule 425 communication is a prospectus in law, so it sits with the registration statements.
+        new(DocumentType.BusinessCombinationCommunication, SecFormFamily.Registration),
         new(DocumentType.TenderOfferThirdParty, SecFormFamily.TenderOffer),
         new(
             DocumentType.TenderOfferThirdPartyA,
