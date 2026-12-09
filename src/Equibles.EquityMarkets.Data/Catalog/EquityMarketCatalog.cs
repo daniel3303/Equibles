@@ -94,6 +94,8 @@ public static class EquityMarketCatalog
         ),
         // Xetra's file and FIRDS place a German share's home on any German exchange (Volkswagen's is Hannover), so home is
         // each exchange's operating MIC plus its regulated and MTF segments, never SI, DLT or non-financial codes.
+        // Trading runs 09:00 to the closing auction's end at 17:35, trade-at-close to 17:40:
+        // https://www.cashmarket.deutsche-boerse.com/cash-en/trading/Xetra/continuous-trading-with-auctions
         new(
             "xetra",
             "Xetra",
@@ -216,7 +218,9 @@ public static class EquityMarketCatalog
             new(16, 55),
             new(17, 0)
         ),
-        // FIRDS also files a Madrid share on DMAD, the continuous market's dark midpoint book.
+        // FIRDS also files a Madrid share on DMAD, the continuous market's dark midpoint book. The continuous market runs
+        // 09:00 to 17:30, the closing auction to 17:35 and trading at last to 17:45:
+        // https://www.bolsasymercados.es/es/bme-exchange/horario-del-mercado.html
         new(
             "bme",
             "Bolsas y Mercados Españoles",
@@ -234,6 +238,7 @@ public static class EquityMarketCatalog
             FirdsVenueCodes: ["XMAD", "DMAD"],
             HomeVenueCodes: ["XMAD", "DMAD"]
         ),
+        // Session schedule per segment: https://www.gpw.pl/szczegoly-sesji
         new(
             "gpw",
             "Warsaw Stock Exchange",
@@ -363,7 +368,9 @@ public static class EquityMarketCatalog
             MiddayBreakEnd = new(12, 30),
         },
         // Canada has no FIRDS register, so a host-owned venue directory states every listing. Continuous trading
-        // prints from 09:30 to 15:59 on each venue; only TSX runs a closing call, which prints at 16:00.
+        // prints from 09:30 to 15:59 on each venue; only TSX runs a closing call, which prints at 16:00. Hours:
+        // https://www.tsx.com/en/trading/calendars-and-trading-hours/trading-hours (TSX and TSX Venture),
+        // https://www.thecse.com/trading/trading-resources/ and https://www.cboe.com/about/hours/canadian-equities
         Canadian("tsx", "Toronto Stock Exchange", "XTSE", ".TO"),
         Canadian("tsx-venture", "TSX Venture Exchange", "XTSX", ".V"),
         Canadian("cse", "Canadian Securities Exchange", "XCNQ", ".CN"),
@@ -377,7 +384,8 @@ public static class EquityMarketCatalog
         // Brazil has no FIRDS register either; a host-owned directory states B3's listings. Continuous trading
         // opens at 10:00 in São Paulo and ends at 15:55 in New York, with the closing call uncrossing five
         // minutes later, so the São Paulo close moves an hour with US daylight saving. ".SA" is the suffix
-        // people write after a B3 ticker.
+        // people write after a B3 ticker. Hours of the cash market:
+        // https://www.b3.com.br/en_us/solutions/platforms/puma-trading-system/for-members-and-traders/trading-hours/equities/
         new(
             "sao-paulo",
             "B3",
@@ -399,7 +407,9 @@ public static class EquityMarketCatalog
         },
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
-        // venue code, so the growth market is a market identifier here rather than a segment of XLON.
+        // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
+        // 08:00 to 16:30 (https://www.londonstockexchange.com/en/resources/faqs/personal-investing); half days and
+        // closures: https://www.londonstockexchange.com/equities-trading/business-days
         new(
             "lse",
             "London Stock Exchange",
@@ -463,6 +473,7 @@ public static class EquityMarketCatalog
 
     // Session times are the venue's own prints: continuous trading opens at SessionOpen, the last continuous print
     // lands before SessionClose and the closing auction uncrosses at ClosingAuctionEnd (trade-at-last follows it).
+    // Euronext's hours and holidays: https://www.euronext.com/en/trading/trading-hours-holidays
     private static EquityMarket Euronext(
         string code,
         string name,
