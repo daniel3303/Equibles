@@ -314,6 +314,9 @@ public class McpModuleToolDiscoveryTests
         toolNames.Should().Contain("ReadDocumentLines");
         toolNames.Should().Contain("GetFailsToDeliver");
         toolNames.Should().Contain("GetFormDOfferings");
+        toolNames.Should().Contain("SearchFormDOfferings");
+        toolNames.Should().Contain("GetCrowdfundingOfferings");
+        toolNames.Should().Contain("SearchCrowdfundingOfferings");
         toolNames.Should().Contain("GetFundNcenReports");
         toolNames.Should().Contain("GetFundProfile");
         toolNames.Should().Contain("SearchInvestmentAdvisers");
@@ -422,6 +425,9 @@ public class McpModuleToolDiscoveryTests
                     "ReadDocumentLines",
                     "GetFailsToDeliver",
                     "GetFormDOfferings",
+                    "SearchFormDOfferings",
+                    "GetCrowdfundingOfferings",
+                    "SearchCrowdfundingOfferings",
                     "GetFundNcenReports",
                     "GetFundProfile",
                     "GetFundsHoldingStock",
