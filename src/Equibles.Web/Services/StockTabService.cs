@@ -849,7 +849,8 @@ public class StockTabService
                 _financialConceptRepository,
                 stock.Id,
                 facts,
-                fiscalYear
+                fiscalYear,
+                financialConceptAnchorRepository: _financialConceptAnchorRepository
             );
         // A line with an anchored stand-in reads it, labelled, where its own concepts state nothing, the figure
         // the MCP statement tool shows (AnchoredStandIn).

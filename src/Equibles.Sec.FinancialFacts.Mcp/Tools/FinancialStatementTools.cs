@@ -391,7 +391,8 @@ public class FinancialStatementTools
                 _financialConceptRepository,
                 stock.Id,
                 facts,
-                selectedYear
+                selectedYear,
+                financialConceptAnchorRepository: _financialConceptAnchorRepository
             );
         // A line with an anchored stand-in reads as the issuer's whole history folds it, the figure the fact series
         // shows for the period (AnchoredStandIn).
@@ -778,6 +779,7 @@ public class FinancialStatementTools
                 );
             var basis =
                 replaced ? "Derived"
+                : summed && withImpairment ? "Sum of reported parts, incl. impairment"
                 : summed ? "Sum of reported parts"
                 : withImpairment ? "Includes impairment"
                 : anchoredStandIn != null ? anchoredStandIn.Basis

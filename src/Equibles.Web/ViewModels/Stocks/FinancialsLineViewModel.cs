@@ -18,7 +18,7 @@ public class FinancialsLineViewModel
     public bool Derived { get; set; }
 
     /// <summary>
-    /// True for a depreciation and amortization summed from its two reported parts
+    /// True for a depreciation and amortization summed from its reported parts
     /// (<c>DepreciationTotal</c>), which is no derived quarter.
     /// </summary>
     public bool Summed { get; set; }
