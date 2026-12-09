@@ -30,14 +30,10 @@ internal static class StoredRowSet
             return false;
 
         var remaining = new Dictionary<object[], int>(RowComparer.Instance);
-        foreach (var row in stored)
-        {
-            var values = ValuesOf(row);
+        foreach (var values in stored.Select(ValuesOf))
             remaining[values] = remaining.GetValueOrDefault(values) + 1;
-        }
-        foreach (var row in computed)
+        foreach (var values in computed.Select(ValuesOf))
         {
-            var values = ValuesOf(row);
             if (!remaining.TryGetValue(values, out var count) || count == 0)
                 return false;
             remaining[values] = count - 1;

@@ -374,14 +374,16 @@ public class StockOwnershipReader
             if (prefetched.Rows.TryGetValue(contributor, out var read))
             {
                 rows.AddRange(read);
-                continue;
             }
-            var laneRows = await timings.Time(
-                contributor.GetType().Name,
-                () => contributor.Read(scope, cancellationToken)
-            );
-            rows.AddRange(laneRows);
-            unread.AddRange(laneRows);
+            else
+            {
+                var laneRows = await timings.Time(
+                    contributor.GetType().Name,
+                    () => contributor.Read(scope, cancellationToken)
+                );
+                rows.AddRange(laneRows);
+                unread.AddRange(laneRows);
+            }
         }
         // Prefetched rows already carry the purposes their version hashed.
         await ReadPurposes(

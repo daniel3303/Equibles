@@ -179,21 +179,25 @@ public class HolderListIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifetime
         DateOnly[] quarters = [Q1, Q2, Q3];
         for (var q = 0; q < quarters.Length; q++)
         {
-            foreach (var (holder, h) in holders.Select((holder, h) => (holder, h)))
+            var quarter = quarters[q];
+            var filers = holders
+                .Select((holder, h) => (holder, h))
+                .Where(filer => filer.h > 0 || quarter != Q3);
+            foreach (var (holder, h) in filers)
             {
-                if (h == 0 && quarters[q] == Q3)
-                    continue;
-                var accession = $"13f-{holder.Cik}-{quarters[q]:yyyyMMdd}";
-                context.Add(Holding(stock, holder, quarters[q], 1_100 + 100 * q + h, accession));
-                for (var other = 0; other < OtherIssuers; other++)
-                    context.Add(Holding(others[other], holder, quarters[q], 500, accession));
+                var accession = $"13f-{holder.Cik}-{quarter:yyyyMMdd}";
+                context.Add(Holding(stock, holder, quarter, 1_100 + 100 * q + h, accession));
+                foreach (var other in others)
+                {
+                    context.Add(Holding(other, holder, quarter, 500, accession));
+                }
                 context.Add(
                     new InstitutionalFiling
                     {
                         AccessionNumber = accession,
                         InstitutionalHolderId = holder.Id,
-                        ReportDate = quarters[q],
-                        FilingDate = quarters[q].AddDays(40),
+                        ReportDate = quarter,
+                        FilingDate = quarter.AddDays(40),
                         FilingType = FilingType.Form13F,
                         PositionCount = 1 + OtherIssuers,
                         TotalValue = 1_000_000,
@@ -217,6 +221,7 @@ public class HolderListIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifetime
         await connection.OpenAsync();
         // Testcontainers runs Postgres with synchronous_commit off; the checkpoint flushes the
         // seed's commit record so VACUUM can mark the pages all-visible for an index-only scan.
+        await using var command = connection.CreateCommand();
         foreach (
             var statement in new[]
             {
@@ -227,7 +232,7 @@ public class HolderListIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifetime
             }
         )
         {
-            await using var command = new NpgsqlCommand(statement, connection);
+            command.CommandText = statement;
             await command.ExecuteNonQueryAsync();
         }
         return stock.Id;
