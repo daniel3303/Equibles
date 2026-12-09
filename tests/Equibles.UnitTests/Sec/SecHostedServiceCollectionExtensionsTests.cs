@@ -57,8 +57,14 @@ public class SecHostedServiceCollectionExtensionsTests
         descriptors
             .Should()
             .HaveCount(
-                5,
+                6,
                 "AddSecWorker registers one IFilingProcessor per supported structured form family"
+            );
+        descriptors
+            .Should()
+            .Contain(d =>
+                d.ImplementationType == typeof(CrowdfundingFilingProcessor)
+                && d.Lifetime == ServiceLifetime.Scoped
             );
         descriptors
             .Should()
