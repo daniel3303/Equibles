@@ -402,56 +402,6 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
         return rows.Where(row => DbContext.Entry(row).State != EntityState.Deleted).ToList();
     }
 
-    /// <summary>
-    /// The issuer and lead owner of every trade that two of the owner's filings still both count
-    /// (same security kind, day, code, shares, as-filed price, balance after and ownership): the
-    /// candidates for marking repeats. The marking rule decides; a pair it declines stays here.
-    /// </summary>
-    public IQueryable<InsiderRepeatCandidate> GetRepeatCandidates()
-    {
-        return GetAll()
-            .IgnoreQueryFilters()
-            .Where(t =>
-                t.TransactionCode != TransactionCode.Holding
-                && t.TransactionCode != TransactionCode.IngestMarker
-                && t.AccessionNumber != null
-                && t.RepeatOfAccessionNumber == null
-            )
-            .GroupBy(t => new
-            {
-                t.EquityIssuerId,
-                t.InsiderOwnerId,
-                t.TransactionDate,
-                t.TransactionCode,
-                t.Shares,
-                t.ReportedPricePerShare,
-                t.SharesOwnedAfter,
-                t.SecurityKind,
-                t.OwnershipNature,
-            })
-            .Where(g => g.Select(t => t.AccessionNumber).Distinct().Count() > 1)
-            .Select(g => new InsiderRepeatCandidate
-            {
-                EquityIssuerId = g.Key.EquityIssuerId,
-                InsiderOwnerId = g.Key.InsiderOwnerId,
-            })
-            .Distinct();
-    }
-
-    /// <summary>Every trade row (no holdings or ingest markers) of one owner at one issuer.</summary>
-    public IQueryable<InsiderTransaction> GetOwnerTradesAtIssuer(Guid ownerId, Guid issuerId)
-    {
-        return GetAll()
-            .IgnoreQueryFilters()
-            .Where(t =>
-                t.InsiderOwnerId == ownerId
-                && t.EquityIssuerId == issuerId
-                && t.TransactionCode != TransactionCode.Holding
-                && t.TransactionCode != TransactionCode.IngestMarker
-                && t.AccessionNumber != null
-            );
-    }
-
     public IQueryable<InsiderTransaction> GetByAccessionNumber(string accessionNumber)
     {
         return GetAll().Where(t => t.AccessionNumber == accessionNumber);
