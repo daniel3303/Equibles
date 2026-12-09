@@ -47,7 +47,11 @@ namespace Equibles.Migrations.Migrations
                 defaultValue: false);
 
             // Stored notices have no file number yet, so each stands alone and is its own latest
-            // notice until the market-wide reader reads its header and joins it to a chain.
+            // notice until the market-wide reader reads its header and joins it to a chain; the
+            // default covers rows the previous binary still writes during the rollout.
+            migrationBuilder.Sql(
+                "ALTER TABLE \"FormDFiling\" ALTER COLUMN \"IsLatestNotice\" SET DEFAULT TRUE;"
+            );
             migrationBuilder.Sql("UPDATE \"FormDFiling\" SET \"IsLatestNotice\" = TRUE;");
 
             migrationBuilder.CreateTable(
