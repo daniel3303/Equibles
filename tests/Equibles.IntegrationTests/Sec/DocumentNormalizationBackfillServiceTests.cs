@@ -1,3 +1,4 @@
+using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using System.Text;
 using Equibles.CommonStocks.Data;
@@ -613,6 +614,43 @@ public class DocumentNormalizationBackfillServiceTests : IDisposable
         var result = await BuildSut().Backfill(16);
 
         result.Processed.Should().Be(DocumentNormalizationBackfillService.MaxVisualReportsPerBatch);
+    }
+
+    // A host refusing requests says nothing about a document: the European reports a batch takes first are not
+    // charged a try, and the SEC filing behind them is rebuilt without waiting the host's closure out.
+    [Fact]
+    public async Task Backfill_EsefHostRefusing_DefersItsReportsUnchargedAndRebuildsTheSecFilingBehindThem()
+    {
+        var reports = Enumerable
+            .Range(0, DocumentNormalizationBackfillService.MaxVisualReportsPerBatch)
+            .Select(_ => SeedJsonWithoutNotes("2549001EPXH6NK7I2R78"))
+            .ToList();
+        // The European seed clears the issuer's CIK; the SEC filing is fetched under it.
+        _company.Cik = "0001045810";
+        var filing = SeedDocument(normalizedContentVersion: 0);
+        _secEdgarClient
+            .GetDocumentContent(filing.AccessionNumber, _company.Cik, Arg.Any<CancellationToken>())
+            .Returns(NvidiaSubmission);
+        _visualReports.Refusal = new RetryConditionHeaderValue(TimeSpan.FromMinutes(10));
+
+        // In the order a batch takes them: its European reports first, then the SEC filings.
+        var result = await BuildSut().Backfill([.. reports.Select(report => report.Id), filing.Id]);
+
+        result.Processed.Should().Be(reports.Count + 1);
+        result.Replaced.Should().Be(1);
+        result.Failed.Should().Be(reports.Count);
+        _visualReports
+            .Requests.Should()
+            .HaveCount(1, "the first refusal closed the host for longer than any lookup waits");
+        reports.Should().OnlyContain(report => report.NormalizedContentAttempts == 0);
+        _dbContext.ChangeTracker.Clear();
+        (
+            await new DocumentRepository(_dbContext)
+                .GetPendingNormalizedContent()
+                .CountAsync(document => reports.Select(report => report.Id).Contains(document.Id))
+        )
+            .Should()
+            .Be(reports.Count, "each report is rebuilt on a later cycle");
     }
 
     private Document SeedJsonWithoutNotes(string lei)
