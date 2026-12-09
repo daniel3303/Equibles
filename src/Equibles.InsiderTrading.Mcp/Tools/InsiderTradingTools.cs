@@ -275,9 +275,17 @@ public class InsiderTradingTools
                 if (transactions.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {total} insider transactions match; lower offset.";
                 if (transactions.Count == 0)
-                    return filtered
+                {
+                    var none = filtered
                         ? $"No insider transactions found for {stock.Presentation.Listing.Ticker} matching the given filters."
                         : $"No insider transactions found for {stock.Presentation.Listing.Ticker}.";
+                    // A company listed outside the US too may report its insiders only there: point to those listings.
+                    var elsewhere =
+                        _listingSource == null
+                            ? null
+                            : await _listingSource.ListingsElsewhere(stock);
+                    return string.IsNullOrWhiteSpace(elsewhere) ? none : $"{none} {elsewhere}";
+                }
 
                 // Each row is an as-filed record: the per-row Shares, Price, and Value stay
                 // exactly as reported so Shares × Price = Value holds within the row (the total
