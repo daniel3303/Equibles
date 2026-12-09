@@ -50,7 +50,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `InsiderTradingTools`:
 
-- `GetInsiderTransactions` — recent transactions for a ticker, filterable by transaction code. A `MIC:TICKER` listing outside the US reads its own country's insider regime through an `IListingInsiderSource` the host registers, and is answered as uncovered where none is registered.
+- `GetInsiderTransactions` — recent transactions for a ticker, filterable by transaction code. A `MIC:TICKER` listing outside the US reads the insider regimes the host's `IListingInsiderSource` covers for it (`monthlyTotals` reads a regime's monthly totals instead), and is answered as uncovered where the host registers no source.
 - `GetInsiderOwnership` — current insider ownership summary for a ticker.
 - `SearchInsiders` — punctuation-independent all-whole-word search of SEC-filed owner names with a sparse any-word fallback, plus verified public-name aliases such as Jensen Huang → filed `HUANG JEN HSUN`.
 - `GetForm144ProposedSales` — recent proposed insider sales for a ticker from SEC Form 144 notices: seller, relationship to the company, shares and aggregate market value to be sold, percent of shares outstanding, approximate sale date, broker, and filer remarks such as a stated 10b5-1 plan.

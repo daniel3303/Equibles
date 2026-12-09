@@ -3,27 +3,21 @@ using Equibles.CommonStocks.Data.Models;
 namespace Equibles.InsiderTrading.Mcp.Contracts;
 
 /// <summary>
-/// Optional reader of the insider dealings one country's own regime discloses, for <c>GetInsiderTransactions</c> on a
-/// listing outside the US. SEC Forms 4 and 5 cover US listings only; a deployment that holds another country's insider
-/// register registers one source for it. The listing's country picks the source, never its ticker or name.
+/// Optional reader of the insider dealings disclosed outside the US, for <c>GetInsiderTransactions</c> on a listing
+/// outside the US. SEC Forms 4 and 5 cover US listings only; a deployment that holds other regimes' registers
+/// registers one source, which picks the regimes a listing reads (by the listing's country, or by the company's
+/// identity for a register that identifies companies by LEI or ISIN, wherever the listing trades) and answers a
+/// listing no regime covers itself, naming what is covered. The ticker or the company name never picks a regime.
 ///
-/// Nothing is registered by default and none is required: a <c>MIC:TICKER</c> symbol in a country no source covers is
-/// answered that no insider regime is covered there, never with an empty list that would read as no dealings.
+/// Nothing is registered by default and none is required: without a source, a <c>MIC:TICKER</c> symbol is answered
+/// that only US listings are covered, never with an empty list that would read as no dealings.
 /// </summary>
 public interface IListingInsiderSource
 {
-    /// <summary>The country whose listings this regime covers, as a listing stores it (ISO 3166 alpha-2, such as <c>CA</c>).</summary>
-    string CountryCode { get; }
-
     /// <summary>
-    /// The regime in a few words, such as <c>Canada (SEDI)</c>, which an answer for an uncovered country lists among
-    /// what is covered.
-    /// </summary>
-    string RegimeName { get; }
-
-    /// <summary>
-    /// The answer for one listing in <see cref="CountryCode"/>: its transactions as the regime states them, newest
-    /// first, in Markdown, naming the regime. A filter the regime cannot apply is refused in the answer, never ignored.
+    /// The answer for one listing outside the US, in Markdown: its transactions as each regime that covers it states
+    /// them, newest first and naming the regime, or the monthly totals when <see cref="ListingInsiderQuery.MonthlyTotals"/>
+    /// asks for them. A filter or a request a regime cannot answer is refused in the answer, never ignored.
     /// </summary>
     Task<string> Read(ListingInsiderQuery query, CancellationToken cancellationToken = default);
 }
@@ -38,6 +32,10 @@ public interface IListingInsiderSource
 /// <param name="ToDate">Last transaction day, or <c>null</c>.</param>
 /// <param name="TransactionType">The caller's type filter as sent, or <c>null</c>; its words are the SEC codes.</param>
 /// <param name="InsiderName">Words the insider's name must contain, or <c>null</c>.</param>
+/// <param name="MonthlyTotals">
+/// <c>true</c> to read the monthly totals per reporting body a regime states, paged by <paramref name="MaxResults"/> and
+/// <paramref name="Offset"/>, instead of the transactions.
+/// </param>
 public sealed record ListingInsiderQuery(
     EquityIssuer Issuer,
     EquityListing Listing,
@@ -47,5 +45,6 @@ public sealed record ListingInsiderQuery(
     DateOnly? FromDate,
     DateOnly? ToDate,
     string TransactionType,
-    string InsiderName
+    string InsiderName,
+    bool MonthlyTotals = false
 );
