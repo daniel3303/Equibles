@@ -113,12 +113,7 @@ public static class ReportedDepreciationParts
     /// (<see cref="Statement"/>).
     /// </summary>
     public static IReadOnlyList<string> StatementTags { get; } =
-    [
-        .. ExpenseTags,
-        .. StatedImpairmentTags,
-        ExpenseWithImpairmentTag,
-        .. OtherAddBackTags,
-    ];
+        [.. ExpenseTags, .. StatedImpairmentTags, ExpenseWithImpairmentTag, .. OtherAddBackTags];
 
     // A name for depreciation or amortisation, in the filer's language.
     private static readonly Regex NamesCharge = new(

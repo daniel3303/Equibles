@@ -181,8 +181,7 @@ public static class DepreciationTotalFacts
             ))
             .ToList();
         bool IsAddBackTag(string tag) =>
-            treeTags.Contains(tag)
-            || tag.StartsWith(ReportedDepreciationParts.ImpairmentTagPrefix);
+            treeTags.Contains(tag) || tag.StartsWith(ReportedDepreciationParts.ImpairmentTagPrefix);
         var lines = anchoredLines
             .Where(line => line.Under.Concat(line.Over).Any(IsAddBackTag))
             .ToList();
