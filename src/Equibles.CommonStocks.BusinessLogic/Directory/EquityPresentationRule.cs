@@ -18,7 +18,7 @@ public static class EquityPresentationRule
     public const int VolumeDays = 30;
 
     // Every move needs the other line ten times busier, so a move back needs a hundredfold swing and two thin lines that
-    // trade in turn never swap the company's page back and forth; a line with no volume at all gives way to any traded line.
+    // each trade within the window never swap the company's page; a line with no volume in it gives way to any traded line.
     public const int BusierMargin = 10;
 
     /// <summary>
