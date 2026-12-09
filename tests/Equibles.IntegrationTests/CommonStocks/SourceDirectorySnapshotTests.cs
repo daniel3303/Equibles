@@ -542,6 +542,56 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         return issuer;
     }
 
+    // London moved a share from pence to euros under the same symbol. The pence line ends and a euro line opens,
+    // so no price in one unit is ever read in the other; the next capture finds the euro line again.
+    [Fact]
+    public async Task ALineTheVenueRequotesInAnotherUnit_EndsAndItsSuccessorOpens()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var pence = CompanyLine("DE000CBK1001", "CBK");
+        pence.TradingCurrency = "GBP";
+        pence.QuoteUnitMultiplier = 0.01m;
+        pence.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(0, false, pence));
+        var penceId = await importer.ImportListing(pence);
+        var euros = CompanyLine("DE000CBK1001", "CBK");
+        euros.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(1, false, euros));
+
+        var euroId = await importer.ImportListing(euros);
+
+        euroId.Should().NotBe(penceId);
+        (await Active(penceId)).Should().BeFalse();
+        (await Active(euroId)).Should().BeTrue();
+        (await CurrentPresentation(euroId)).Should().Be(euroId);
+        euros.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(2, false, euros));
+        (await importer.ImportListing(euros)).Should().Be(euroId);
+        (await Active(penceId)).Should().BeFalse();
+    }
+
+    // A second source's empty proven capture speaks only for itself: a line the first source's own identifier still
+    // lists stays, or one source listing nothing would unlist another's whole market.
+    [Fact]
+    public async Task AnEmptyProvenCapture_KeepsTheLinesAnotherSourceStillLists()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var fund = SourceLine("fund", "BOVA11", EquitySecurityKind.ExchangeTradedFund);
+        fund.DirectorySnapshotId = await snapshots.Reconcile(SourceSnapshot(0, true, fund));
+        var fundId = await new EquityDirectoryIdentityImporter(factory).ImportListing(fund);
+        var other = SourceSnapshot(1, true);
+        other.Source = "second-directory";
+        other.EvidenceSource = "second-directory-snapshot";
+        other.SourceRecordKey = "https://example.org/second/products";
+        other.ProvesNoListing = true;
+
+        await snapshots.Reconcile(other);
+
+        (await Active(fundId)).Should().BeTrue();
+    }
+
     [Fact]
     public async Task EmptySnapshotCannotWithdrawEveryListing()
     {
