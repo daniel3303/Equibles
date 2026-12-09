@@ -49,6 +49,12 @@ public class CrowdfundingNoticeLane : IOfferingNoticeLane
         return stored.ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
+    // Only this reader stores crowdfunding notices, always in full.
+    public Task<IReadOnlyList<EdgarDailyIndexEntry>> UnreadStored(
+        int max,
+        CancellationToken cancellationToken
+    ) => Task.FromResult<IReadOnlyList<EdgarDailyIndexEntry>>([]);
+
     public Task<OfferingNoticeOutcome> Stage(
         EdgarDailyIndexEntry entry,
         HeldIssuerCiks heldIssuers,

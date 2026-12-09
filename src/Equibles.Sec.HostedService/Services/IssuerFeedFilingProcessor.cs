@@ -65,6 +65,16 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
     // Runs after the entity is saved, for state that spans rows (e.g. a notice chain's latest flag).
     protected virtual Task OnSaved(TRepository repository, TEntity entity) => Task.CompletedTask;
 
+    // The stored rows this feed counts as already imported.
+    protected virtual IQueryable<TEntity> Imported(TRepository repository) => repository.GetAll();
+
+    // True when the accession is already stored, so the feed fetches nothing.
+    protected virtual Task<bool> IsStored(
+        TRepository repository,
+        string accessionNumber,
+        Guid companyId
+    ) => GetByAccessionNumber(repository, accessionNumber).AnyAsync();
+
     public async Task<HashSet<string>> FilterKnownAccessions(
         IReadOnlyCollection<string> accessionNumbers
     )
@@ -79,8 +89,7 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
         // unique index; EF.Property keeps the lookup generic without forcing a
         // per-form abstract member alongside GetByAccessionNumber.
         var candidates = accessionNumbers.ToList();
-        var known = await repository
-            .GetAll()
+        var known = await Imported(repository)
             .Where(e => candidates.Contains(EF.Property<string>(e, "AccessionNumber")))
             .Select(e => EF.Property<string>(e, "AccessionNumber"))
             .ToListAsync();
@@ -98,8 +107,7 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
         var secEdgarClient = scope.ServiceProvider.GetRequiredService<ISecEdgarClient>();
         var repository = scope.ServiceProvider.GetRequiredService<TRepository>();
 
-        var existing = await GetByAccessionNumber(repository, filing.AccessionNumber).AnyAsync();
-        if (existing)
+        if (await IsStored(repository, filing.AccessionNumber, companyId))
             return false;
 
         var content = await secEdgarClient.GetDocumentContent(filing);

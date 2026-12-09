@@ -26,6 +26,16 @@ public interface IOfferingNoticeLane
         CancellationToken cancellationToken
     );
 
+    /// <summary>
+    /// Up to <paramref name="max"/> notices another writer stored before the lane read them in full,
+    /// newest first, listed as their index rows; <see cref="Stage"/> reads each again and completes
+    /// it in place. Until then such a notice stands alone as its own latest notice.
+    /// </summary>
+    Task<IReadOnlyList<EdgarDailyIndexEntry>> UnreadStored(
+        int max,
+        CancellationToken cancellationToken
+    );
+
     /// <summary>Reads one notice and stages it; nothing is saved until <see cref="Commit"/>.</summary>
     Task<OfferingNoticeOutcome> Stage(
         EdgarDailyIndexEntry entry,

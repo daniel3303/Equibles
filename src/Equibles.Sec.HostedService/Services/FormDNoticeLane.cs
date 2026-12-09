@@ -1,4 +1,5 @@
 using System.Net;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
@@ -67,6 +68,44 @@ public class FormDNoticeLane : IOfferingNoticeLane
         return stored.ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
+    public async Task<IReadOnlyList<EdgarDailyIndexEntry>> UnreadStored(
+        int max,
+        CancellationToken cancellationToken
+    )
+    {
+        if (max <= 0)
+            return [];
+
+        // The issuer feed fetched these under its issuer's CIK, so EDGAR serves them there too.
+        var rows = await _repository
+            .GetUnread()
+            .Where(f => f.Issuer.Cik != null)
+            .OrderByDescending(f => f.FilingDate)
+            .ThenByDescending(f => f.AccessionNumber)
+            .Take(max)
+            .Select(f => new
+            {
+                f.AccessionNumber,
+                f.FilingDate,
+                f.IsAmendment,
+                f.Issuer.Cik,
+            })
+            .ToListAsync(cancellationToken);
+        return rows.Select(row => new EdgarDailyIndexEntry
+            {
+                AccessionNumber = row.AccessionNumber,
+                Cik = row.Cik,
+                FormType = (
+                    row.IsAmendment
+                        ? Data.Models.DocumentType.FormDa
+                        : Data.Models.DocumentType.FormD
+                ).DisplayName,
+                DateFiled = row.FilingDate,
+                StatedFilingDate = row.FilingDate,
+            })
+            .ToList();
+    }
+
     public async Task<OfferingNoticeOutcome> Stage(
         EdgarDailyIndexEntry entry,
         HeldIssuerCiks heldIssuers,
@@ -96,7 +135,7 @@ public class FormDNoticeLane : IOfferingNoticeLane
                 entry.AccessionNumber,
                 entry.Cik
             );
-            return OfferingNoticeOutcome.Skipped;
+            return await SetAsideUnreadable(entry, cancellationToken);
         }
         catch (Exception ex)
         {
@@ -122,11 +161,11 @@ public class FormDNoticeLane : IOfferingNoticeLane
             _errorReporter
         );
         if (root == null)
-            return OfferingNoticeOutcome.Skipped;
+            return await SetAsideUnreadable(entry, cancellationToken);
 
         var parsed = FormDFilingProcessor.ParseEntity(root, companyId: null, filing);
         if (parsed == null)
-            return OfferingNoticeOutcome.Skipped;
+            return await SetAsideUnreadable(entry, cancellationToken);
 
         FormDFilingProcessor.SetFileNumber(parsed, SecSubmissionHeader.FileNumber(submission));
 
@@ -144,6 +183,24 @@ public class FormDNoticeLane : IOfferingNoticeLane
 
         parsed.EquityIssuerId = heldIssuers.Find(parsed.FilerCik);
         _repository.Add(parsed);
+        return OfferingNoticeOutcome.Stored;
+    }
+
+    // A stored notice EDGAR no longer serves readably keeps the CIK it was listed under as its filer,
+    // so it is not asked for again; it joins no chain and stays its own latest notice.
+    private async Task<OfferingNoticeOutcome> SetAsideUnreadable(
+        EdgarDailyIndexEntry entry,
+        CancellationToken cancellationToken
+    )
+    {
+        var stored = await _repository
+            .GetUnread()
+            .Where(f => f.AccessionNumber == entry.AccessionNumber)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (stored == null || CikNormalizer.Canonicalize(entry.Cik) is not { } cik)
+            return OfferingNoticeOutcome.Skipped;
+
+        stored.FilerCik = cik;
         return OfferingNoticeOutcome.Stored;
     }
 

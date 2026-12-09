@@ -256,7 +256,7 @@ public class CrowdfundingTools
         result.AppendRows(
             offerings,
             o =>
-                $"| {o.FilingDate:yyyy-MM-dd} | {o.FormType.DisplayName} | {MarkdownTable.EscapeCell(o.IssuerName, "-")} | {o.FilerCik ?? "-"} | {MarkdownTable.EscapeCell(o.StateOrCountry, "-")} | {MarkdownTable.EscapeCell(o.IntermediaryName, "-")} | {MarkdownTable.EscapeCell(SecurityLabel(o), "-")} | {Usd(o.Price)} | {Usd(o.TargetAmount)} | {Usd(o.MaximumAmount)} | {Day(o.Deadline)} | {Usd(o.MostRecentFiscalYear.Revenue)} | {Usd(o.MostRecentFiscalYear.NetIncome)} | {o.FileNumber ?? "-"} | {o.AccessionNumber} |"
+                $"| {o.FilingDate:yyyy-MM-dd} | {FormLabel(o)} | {MarkdownTable.EscapeCell(o.IssuerName, "-")} | {o.FilerCik ?? "-"} | {MarkdownTable.EscapeCell(o.StateOrCountry, "-")} | {MarkdownTable.EscapeCell(o.IntermediaryName, "-")} | {MarkdownTable.EscapeCell(SecurityLabel(o), "-")} | {Usd(o.Price)} | {Usd(o.TargetAmount)} | {Usd(o.MaximumAmount)} | {Day(o.Deadline)} | {Usd(o.MostRecentFiscalYear.Revenue)} | {Usd(o.MostRecentFiscalYear.NetIncome)} | {o.FileNumber ?? "-"} | {o.AccessionNumber} |"
         );
 
         result.AppendLine();
@@ -271,6 +271,12 @@ public class CrowdfundingTools
 
         return result.ToString();
     }
+
+    // A withdrawn offering's latest notice still states its terms, so the withdrawal rides on its form.
+    private static string FormLabel(CrowdfundingOffering offering) =>
+        offering.WithdrawnOn is { } withdrawnOn
+            ? $"{offering.FormType.DisplayName} (withdrawn {withdrawnOn:yyyy-MM-dd})"
+            : offering.FormType.DisplayName;
 
     private static string SecurityLabel(CrowdfundingOffering offering) =>
         string.IsNullOrWhiteSpace(offering.SecurityDescription)

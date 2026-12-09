@@ -34,6 +34,9 @@ public class FormDFilingRepository : BaseRepository<FormDFiling>
     /// <summary>The newest notice of every offering, so amendments are never counted twice.</summary>
     public IQueryable<FormDFiling> GetLatestNotices() => GetAll().Where(f => f.IsLatestNotice);
 
+    /// <summary>Notices stored before their filer CIK and file number were read.</summary>
+    public IQueryable<FormDFiling> GetUnread() => GetAll().Where(f => f.FilerCik == null);
+
     public IQueryable<FormDFiling> GetUnlinkedByFilerCiks(IReadOnlyCollection<string> filerCiks) =>
         GetAll()
             .Where(f =>

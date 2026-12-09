@@ -50,9 +50,10 @@ public class OfferingNoticeSweep
         $"OfferingNotices.{lane.Name}.Backfill";
 
     /// <summary>
-    /// Runs every lane's forward pass, then (when <paramref name="backfill"/>) every lane's
-    /// backfill, within <paramref name="maxRequests"/> EDGAR requests. Lanes run in registration
-    /// order, so the first lane's history fills before the next one's. With
+    /// Runs every lane's forward pass, then every lane's read of notices another writer stored
+    /// unread, then (when <paramref name="backfill"/>) every lane's backfill, within
+    /// <paramref name="maxRequests"/> EDGAR requests. Lanes run in registration order, so the first
+    /// lane's history fills before the next one's. With
     /// <paramref name="linkHeldIssuers"/>, stored notices of filers the platform has since come to
     /// hold are linked first.
     /// </summary>
@@ -88,6 +89,9 @@ public class OfferingNoticeSweep
                 cancellationToken
             );
         }
+
+        foreach (var lane in _lanes)
+            moreWork |= await SweepUnread(lane, heldIssuers, budget, tally, cancellationToken);
 
         if (backfill)
         {
@@ -127,6 +131,47 @@ public class OfferingNoticeSweep
         }
 
         return false;
+    }
+
+    // An unread notice stands alone as its own latest notice, so an amended offering counts twice
+    // until it is read; these go ahead of history, newest first. Returns true when more may remain.
+    private async Task<bool> SweepUnread(
+        IOfferingNoticeLane lane,
+        HeldIssuerCiks heldIssuers,
+        EdgarRequestBudget budget,
+        Tally tally,
+        CancellationToken cancellationToken
+    )
+    {
+        var capacity = budget.Remaining / lane.RequestsPerNotice;
+        if (capacity == 0)
+            return false;
+
+        var unread = await lane.UnreadStored(capacity, cancellationToken);
+        var batch = new List<string>();
+        foreach (var entry in unread)
+        {
+            budget.TrySpend(lane.RequestsPerNotice);
+            if (
+                await lane.Stage(entry, heldIssuers, cancellationToken)
+                != OfferingNoticeOutcome.Stored
+            )
+                continue;
+
+            tally.Stored++;
+            batch.Add(entry.AccessionNumber);
+            if (batch.Count < CommitBatchSize)
+                continue;
+
+            if (!await lane.Commit(batch, cancellationToken))
+                return true;
+            batch.Clear();
+        }
+
+        if (batch.Count > 0 && !await lane.Commit(batch, cancellationToken))
+            return true;
+
+        return unread.Count == capacity;
     }
 
     // Returns true when the budget ran out with history still to read.

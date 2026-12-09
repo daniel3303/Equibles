@@ -8,6 +8,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Extensions;
 using Equibles.Sec.HostedService.Helpers;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 using static Equibles.Sec.HostedService.Helpers.EdgarXmlSubmissionParser;
 
 namespace Equibles.Sec.HostedService.Services;
@@ -69,6 +70,29 @@ public class FormDFilingProcessor : IssuerFeedFilingProcessor<FormDFiling, FormD
     // The issuer feed fetches the full submission, whose SEC header carries the offering's file number.
     protected override void ReadSubmissionHeader(FormDFiling entity, string submission) =>
         SetFileNumber(entity, SecSubmissionHeader.FileNumber(submission));
+
+    // The market-wide reader links a notice only through its primary issuer's CIK; a held co-issuer's
+    // feed still lists the notice, and claims it when no issuer holds it, as before that reader.
+    protected override IQueryable<FormDFiling> Imported(FormDFilingRepository repository) =>
+        repository.GetAll().Where(f => f.EquityIssuerId != null);
+
+    protected override async Task<bool> IsStored(
+        FormDFilingRepository repository,
+        string accessionNumber,
+        Guid companyId
+    )
+    {
+        var stored = await repository.GetByAccessionNumber(accessionNumber).FirstOrDefaultAsync();
+        if (stored == null)
+            return false;
+
+        if (stored.EquityIssuerId == null)
+        {
+            stored.EquityIssuerId = companyId;
+            await repository.SaveChanges();
+        }
+        return true;
+    }
 
     protected override Task OnSaved(FormDFilingRepository repository, FormDFiling entity) =>
         entity.FileNumber == null

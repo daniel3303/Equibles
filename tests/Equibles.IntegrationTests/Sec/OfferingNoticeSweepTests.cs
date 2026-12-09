@@ -22,7 +22,8 @@ namespace Equibles.IntegrationTests.Sec;
 // Record-replay: every notice is a real EDGAR capture under TestAssets/Sec/OfferingNotices, listed
 // on the day EDGAR's daily index listed it. LiquidPiston (CIK 1446275) filed offering 020-36993 as
 // C 2026-04-14, C/A 06-04, C/A 08-12, C-U 10-19 and C-U 11-30, and Form D offering 021-335529 as
-// D 2019-03-22 and D/A 2019-06-07.
+// D 2019-03-22 and D/A 2019-06-07. Stoke Factory (CIK 2134309) amended offering 020-37105 on
+// 2026-08-19 and withdrew it on 11-30.
 public class OfferingNoticeSweepTests
 {
     private const string Assets = "TestAssets/Sec/OfferingNotices";
@@ -37,6 +38,7 @@ public class OfferingNoticeSweepTests
         new("2026-11-30", "C-U", LiquidPistonCik, "0001446275-26-000014"),
         new("2026-11-30", "C-TR", "1769595", "0001769595-26-000003"),
         new("2026-11-30", "C-W", "2134309", "0002134309-26-000007"),
+        new("2026-08-19", "C/A", "2134309", "0002134309-26-000006"),
         // The index filter matches prefixes, so "C" also lists correspondence.
         new("2026-11-30", "CORRESP", LiquidPistonCik, "0001446275-26-000099"),
         new("2026-01-28", "C-AR", LiquidPistonCik, "0001683168-26-000581"),
@@ -209,6 +211,28 @@ public class OfferingNoticeSweepTests
         latest.Should().Equal("0001446275-26-000014");
     }
 
+    [Fact]
+    public async Task Run_WithdrawnOffering_KeepsItsTermsLatestAndCarriesTheWithdrawal()
+    {
+        // The first cycle reads the withdrawal forward, then backfills the amendment behind it.
+        var harness = new Harness(latestFinalDay: new DateOnly(2026, 11, 30));
+
+        await harness.Run(maxRequests: 400, backfill: true);
+
+        var chain = await harness
+            .Db.Set<CrowdfundingOffering>()
+            .Where(o => o.FileNumber == "020-37105")
+            .OrderBy(o => o.FilingDate)
+            .ToListAsync();
+        chain
+            .Select(o => o.AccessionNumber)
+            .Should()
+            .Equal("0002134309-26-000006", "0002134309-26-000007");
+        chain.Select(o => o.IsLatestNotice).Should().Equal(true, false);
+        chain.Select(o => o.WithdrawnOn).Should().Equal(new DateOnly(2026, 11, 30), null);
+        chain[0].TargetAmount.Should().NotBeNull();
+    }
+
     // ── Form D ──
 
     [Fact]
@@ -283,6 +307,91 @@ public class OfferingNoticeSweepTests
         chain.Should().OnlyContain(f => f.FilerCik == LiquidPistonCik);
         chain.Should().OnlyContain(f => f.FileNumber == "021-335529");
         chain.Select(f => f.IsLatestNotice).Should().Equal(false, true);
+    }
+
+    // The sweep reads these again ahead of history, newest first, within the cycle's budget.
+    [Fact]
+    public async Task Run_FormDStoredUnreadOutsideTheSweptDays_IsReadNewestFirst()
+    {
+        var harness = new Harness(latestFinalDay: new DateOnly(2026, 11, 30));
+        await harness.SeedCursors("Crowdfunding", forward: new DateOnly(2026, 11, 30));
+        await harness.SeedCursors("FormD", forward: new DateOnly(2026, 11, 30));
+        var issuer = await harness.SeedHeldIssuer("0001446275");
+        harness
+            .Db.Set<FormDFiling>()
+            .AddRange(
+                new FormDFiling
+                {
+                    EquityIssuerId = issuer.Id,
+                    AccessionNumber = "0001446275-19-000002",
+                    FilingDate = new DateOnly(2019, 3, 22),
+                    IsLatestNotice = true,
+                },
+                new FormDFiling
+                {
+                    EquityIssuerId = issuer.Id,
+                    AccessionNumber = "0001446275-19-000003",
+                    FilingDate = new DateOnly(2019, 6, 7),
+                    IsAmendment = true,
+                    IsLatestNotice = true,
+                }
+            );
+        await harness.Db.SaveChangesAsync();
+        harness.Db.ChangeTracker.Clear();
+
+        var first = await harness.Run(maxRequests: 1, backfill: false);
+
+        first.MoreWorkQueued.Should().BeTrue();
+        var amendment = await harness
+            .Db.Set<FormDFiling>()
+            .AsNoTracking()
+            .SingleAsync(f => f.AccessionNumber == "0001446275-19-000003");
+        amendment.FileNumber.Should().Be("021-335529");
+
+        var second = await harness.Run(maxRequests: 10, backfill: false);
+
+        second.MoreWorkQueued.Should().BeFalse();
+        var chain = await harness
+            .Db.Set<FormDFiling>()
+            .AsNoTracking()
+            .OrderBy(f => f.FilingDate)
+            .ToListAsync();
+        chain.Should().OnlyContain(f => f.FilerCik == LiquidPistonCik);
+        chain.Should().OnlyContain(f => f.FileNumber == "021-335529");
+        chain.Should().OnlyContain(f => f.EquityIssuerId == issuer.Id);
+        chain.Select(f => f.IsLatestNotice).Should().Equal(false, true);
+    }
+
+    // A held co-issuer's feed lists a notice the sweep stored under an unheld primary issuer.
+    [Fact]
+    public async Task IssuerFeed_FormDTheSweepStoredWithoutAnIssuer_IsClaimedNotStoredAgain()
+    {
+        var harness = new Harness(latestFinalDay: new DateOnly(2019, 3, 22));
+        await harness.SeedCursors("FormD", forward: new DateOnly(2019, 3, 21));
+        await harness.Run(maxRequests: 100, backfill: false);
+        var coIssuer = await harness.SeedHeldIssuer("0002000001");
+        var processor = harness.FormDIssuerFeed();
+
+        var known = await processor.FilterKnownAccessions(["0001446275-19-000002"]);
+        var stored = await processor.Process(
+            new FilingData
+            {
+                Cik = "0002000001",
+                AccessionNumber = "0001446275-19-000002",
+                Form = "D",
+                FilingDate = new DateOnly(2019, 3, 22),
+            },
+            coIssuer
+        );
+
+        known.Should().BeEmpty();
+        stored.Should().BeFalse();
+        var filing = await harness.Db.Set<FormDFiling>().AsNoTracking().SingleAsync();
+        filing.EquityIssuerId.Should().Be(coIssuer.Id);
+        filing.FilerCik.Should().Be(LiquidPistonCik);
+        (await processor.FilterKnownAccessions(["0001446275-19-000002"]))
+            .Should()
+            .Equal("0001446275-19-000002");
     }
 
     [Fact]

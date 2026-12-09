@@ -49,6 +49,12 @@ public class CrowdfundingOffering
     /// </summary>
     public bool IsLatestNotice { get; set; }
 
+    /// <summary>
+    /// The filing date of the issuer's withdrawal (Form C-W), set on the latest notice of a
+    /// withdrawn offering so a list of latest notices shows it; null while the offering stands.
+    /// </summary>
+    public DateOnly? WithdrawnOn { get; set; }
+
     [MaxLength(512)]
     public string IssuerName { get; set; }
 

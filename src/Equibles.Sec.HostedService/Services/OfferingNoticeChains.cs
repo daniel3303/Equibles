@@ -9,7 +9,8 @@ namespace Equibles.Sec.HostedService.Services;
 /// Keeps <c>IsLatestNotice</c> true on exactly one notice per SEC file number: the newest one that
 /// states the offering's terms. Amendments and updates restate an offering, so readers that count
 /// only flagged notices never count an amount twice. Every writer recomputes the chains it touched
-/// after saving, so a notice backfilled behind a newer one never takes the flag.
+/// after saving, so a notice backfilled behind a newer one never takes the flag. A withdrawal never
+/// takes the flag either; its date is carried onto the latest notice instead.
 /// </summary>
 internal static class OfferingNoticeChains
 {
@@ -30,8 +31,17 @@ internal static class OfferingNoticeChains
                 n => n.FilingDate,
                 n => n.AccessionNumber
             );
+            // A withdrawal ends the offering it follows; terms restated after it start again.
+            var withdrawnOn = chain
+                .Where(n => n.FormType == DocumentType.FormCw)
+                .Where(n => latest == null || n.FilingDate >= latest.FilingDate)
+                .Select(n => (DateOnly?)n.FilingDate)
+                .Max();
             foreach (var notice in chain)
+            {
                 notice.IsLatestNotice = ReferenceEquals(notice, latest);
+                notice.WithdrawnOn = notice.IsLatestNotice ? withdrawnOn : null;
+            }
         }
 
         await repository.SaveChanges();
