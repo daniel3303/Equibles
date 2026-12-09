@@ -30,6 +30,13 @@ public sealed class DelayedTradeSettledSession(
     public DelayedTradeSettleOutcome Outcome { get; } = outcome;
 
     /// <summary>
+    /// False when a file of the session could not be read: the prints are every read file's, and a listing absent
+    /// from them may still have traded, so a sink must neither delete nor mark complete what that file printed. The
+    /// session is offered again, whole and re-derived, once the file reads.
+    /// </summary>
+    public bool IsWhole { get; init; } = true;
+
+    /// <summary>
     /// The session's prints by the rules the daily bars count them with: effective after
     /// cancellations and amendments, real trades in money terms, matched to one verified listing
     /// in its own quotation unit, traded on <see cref="SessionDate"/>. A listing whose prints

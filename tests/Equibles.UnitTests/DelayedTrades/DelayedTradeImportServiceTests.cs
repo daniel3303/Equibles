@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Models;
 using Equibles.DelayedTrades.BusinessLogic;
 using Equibles.DelayedTrades.BusinessLogic.Bars;
 using Equibles.DelayedTrades.BusinessLogic.Configuration;
@@ -23,6 +24,9 @@ namespace Equibles.UnitTests.DelayedTrades;
 public class DelayedTradeImportServiceTests
 {
     private static readonly EquityMarket Lisbon = EquityMarketCatalog.TryGet("euronext-lisbon");
+    private static readonly EquityMarket Amsterdam = EquityMarketCatalog.TryGet(
+        "euronext-amsterdam"
+    );
     private static readonly DateTime SettleNow = new(2026, 9, 16, 3, 54, 32, DateTimeKind.Utc);
 
     private sealed class FixtureSource(DelayedTradeFile file) : IDelayedTradeSource
@@ -584,6 +588,251 @@ public class DelayedTradeImportServiceTests
 
         (await service.PruneCaptures(SettleNow.AddDays(89), CancellationToken.None)).Should().Be(0);
         (await service.PruneCaptures(SettleNow.AddDays(91), CancellationToken.None)).Should().Be(1);
+    }
+
+    // The Amsterdam excerpts' lines: a share in the equities file; in the funds file a note Amsterdam quotes in dollars,
+    // one fund quoted in euros on XAMS and in dollars on XAMC, and a fund whose line is not verified.
+    private sealed record AmsterdamLines(
+        EquityIssuer Share,
+        EquityIssuer Note,
+        EquityIssuer EuroFund,
+        EquityIssuer DollarFund,
+        EquityIssuer Unverified
+    );
+
+    private static AmsterdamLines SeedAmsterdam(DelayedTradeDbFixture db) =>
+        new(
+            db.SeedListing("HYDRA", "NL0009391242", mic: "XAMS", country: "NL"),
+            db.SeedListing("VBTC", "DE000A28M8D0", mic: "XAMC", country: "NL", currency: "USD"),
+            db.SeedListing("NAQS", "IE0001ZFMLN7", mic: "XAMS", country: "NL"),
+            db.SeedListing("NASQ", "IE0001ZFMLN7", mic: "XAMC", country: "NL", currency: "USD"),
+            db.SeedListing(
+                "ESCE",
+                "IE0000N55FP4",
+                mic: "XAMS",
+                country: "NL",
+                state: EquityIdentityState.Legacy
+            )
+        );
+
+    [Fact]
+    public async Task Settle_TheFundsFileBesideTheEquitiesFile_BarsAFundAndANoteOnTheirOwnLines()
+    {
+        var db = new DelayedTradeDbFixture();
+        var lines = SeedAmsterdam(db);
+        var file = TradesFixture.Amsterdam();
+        var source = new FixtureSource(file);
+        var service = Service(db);
+
+        var result = await service.SettleSession(
+            Amsterdam,
+            source,
+            rederive: false,
+            TradesFixture.AmsterdamFetchedAt,
+            CancellationToken.None
+        );
+
+        var session = new DateOnly(2026, 12, 8);
+        result.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
+        result.SessionDate.Should().Be(session);
+        var share = db.Prices(db.ListingOf(lines.Share).Id).Single();
+        share.Close.Should().Be(191m);
+        share.Volume.Should().Be(93L);
+        share.SourceTicker.Should().Be("XAMS:NL0009391242");
+        // The note keeps the dollar unit its line is quoted in.
+        var note = db.Prices(db.ListingOf(lines.Note).Id).Single();
+        note.Date.Should().Be(session);
+        (note.Open, note.High, note.Low, note.Close)
+            .Should()
+            .Be((24.952m, 25.09m, 24.848m, 24.928m));
+        note.Volume.Should().Be(9_409L);
+        note.SourceTicker.Should().Be("XAMC:DE000A28M8D0");
+        // One fund, two venues: each line takes only the prints of its own venue and currency.
+        var euroFund = db.Prices(db.ListingOf(lines.EuroFund).Id).Single();
+        euroFund.Close.Should().Be(6.14m);
+        euroFund.Volume.Should().Be(2_351L);
+        euroFund.SourceTicker.Should().Be("XAMS:IE0001ZFMLN7");
+        var dollarFund = db.Prices(db.ListingOf(lines.DollarFund).Id).Single();
+        dollarFund.Close.Should().Be(6.735m);
+        dollarFund.Volume.Should().Be(3_206L);
+        dollarFund.SourceTicker.Should().Be("XAMC:IE0001ZFMLN7");
+        db.Prices(db.ListingOf(lines.Unverified).Id).Should().BeEmpty();
+
+        var partition = result.Partition;
+        partition.MatchedCount.Should().Be(4);
+        partition.BarsInserted.Should().Be(4);
+        partition
+            .UnmatchedCount.Should()
+            .Be(2, "the unverified fund and the line no directory lists");
+        partition.CurrencyMismatchCount.Should().Be(0);
+        partition.SourceUrl.Should().Be(file.SourceUrl);
+        partition.FileSha256.Should().Be(file.SessionSha256);
+        partition.FileBytes.Should().Be(file.SessionBytes);
+        using (var context = db.NewContext())
+        {
+            var captures = context
+                .Set<DelayedTradeFileCapture>()
+                .OrderBy(capture => capture.SourceUrl)
+                .ToList();
+            captures
+                .Select(capture => (capture.SourceUrl, capture.Rows, capture.SessionDate))
+                .Should()
+                .Equal(
+                    (file.SourceUrl, 8, (DateOnly?)session),
+                    (file.Companions[0].SourceUrl, 56, (DateOnly?)session)
+                );
+            captures.Select(capture => capture.Sha256).Should().OnlyHaveUniqueItems();
+        }
+
+        // The same files again: nothing new to parse, and the session stays marked once.
+        var parses = source.Parses;
+        var again = await service.SettleSession(
+            Amsterdam,
+            source,
+            rederive: false,
+            TradesFixture.AmsterdamFetchedAt.AddHours(1),
+            CancellationToken.None
+        );
+        again.Outcome.Should().Be(DelayedTradeSettleOutcome.AlreadyImported);
+        source.Parses.Should().Be(parses);
+        using (var context = db.NewContext())
+        {
+            context.Set<DelayedTradeImportPartition>().Should().ContainSingle();
+            context
+                .Set<DelayedTradeFileCapture>()
+                .Where(capture => capture.SourceUrl == file.Companions[0].SourceUrl)
+                .Should()
+                .HaveCount(2)
+                .And.OnlyContain(capture => capture.Rows == 56);
+        }
+    }
+
+    [Fact]
+    public async Task Settle_AFundsFileThatChanged_IsReadAgain()
+    {
+        var db = new DelayedTradeDbFixture();
+        SeedAmsterdam(db);
+        var service = Service(db);
+        await service.SettleSession(
+            Amsterdam,
+            new FixtureSource(TradesFixture.Amsterdam(fundsServed: false)),
+            rederive: false,
+            TradesFixture.AmsterdamFetchedAt,
+            CancellationToken.None
+        );
+        var source = new FixtureSource(TradesFixture.Amsterdam());
+
+        await service.SettleSession(
+            Amsterdam,
+            source,
+            rederive: false,
+            TradesFixture.AmsterdamFetchedAt.AddHours(1),
+            CancellationToken.None
+        );
+
+        source.Parses.Should().BeGreaterThan(0, "the equities file alone is unchanged");
+    }
+
+    [Fact]
+    public async Task Settle_AFundsFileNotServed_SettlesTheShares()
+    {
+        var db = new DelayedTradeDbFixture();
+        var lines = SeedAmsterdam(db);
+        var file = TradesFixture.Amsterdam(fundsServed: false);
+
+        var result = await Service(db)
+            .SettleSession(
+                Amsterdam,
+                new FixtureSource(file),
+                rederive: false,
+                TradesFixture.AmsterdamFetchedAt,
+                CancellationToken.None
+            );
+
+        result.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
+        result.Partition.MatchedCount.Should().Be(1);
+        db.Prices(db.ListingOf(lines.Share).Id).Should().ContainSingle();
+        db.Prices(db.ListingOf(lines.Note).Id).Should().BeEmpty();
+        using var context = db.NewContext();
+        var funds = context
+            .Set<DelayedTradeFileCapture>()
+            .Single(capture => capture.SourceUrl == file.Companions[0].SourceUrl);
+        funds.Outcome.Should().Be(DelayedTradeFetchOutcome.NoSession);
+        funds.SessionDate.Should().BeNull();
+        funds.Rows.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Settle_OffersASinkTheFundsFilesPrintsWithTheShares()
+    {
+        var sink = new RecordingSink();
+        var db = new DelayedTradeDbFixture(services =>
+            services.AddSingleton<IDelayedTradeSessionSink>(sink)
+        );
+        SeedAmsterdam(db);
+
+        await Service(db)
+            .SettleSession(
+                Amsterdam,
+                new FixtureSource(TradesFixture.Amsterdam()),
+                rederive: false,
+                TradesFixture.AmsterdamFetchedAt,
+                CancellationToken.None
+            );
+
+        sink.Prints.GroupBy(row => row.Listing.Ticker)
+            .ToDictionary(group => group.Key, group => group.Count())
+            .Should()
+            .BeEquivalentTo(
+                new Dictionary<string, int>
+                {
+                    ["HYDRA"] = 8,
+                    ["VBTC"] = 20,
+                    ["NAQS"] = 10,
+                    ["NASQ"] = 12,
+                }
+            );
+    }
+
+    [Fact]
+    public async Task Intraday_AFundAndANoteTakeDelayedReadingsFromTheFundsFile()
+    {
+        var db = new DelayedTradeDbFixture();
+        var lines = SeedAmsterdam(db);
+        var afterClose = new DateTime(2026, 12, 8, 17, 30, 0, DateTimeKind.Utc);
+        var file = TradesFixture.Amsterdam(DelayedTradeWindow.CurrentSession, afterClose);
+
+        var result = await Service(db)
+            .PollIntraday(Amsterdam, new FixtureSource(file), afterClose, CancellationToken.None);
+
+        result.Outcome.Should().Be(DelayedTradeIntradayOutcome.Updated);
+        using var context = db.NewContext();
+        var readings = context.Set<LatestDelayedTrade>().ToDictionary(row => row.EquityListingId);
+        readings.Should().HaveCount(4, "the unverified fund and the unlisted line take none");
+        var note = readings[db.ListingOf(lines.Note).Id];
+        note.Currency.Should().Be("USD");
+        note.LastPrice.Should().Be(24.928m);
+        note.SessionHigh.Should().Be(25.09m);
+        note.Volume.Should().Be(9_409L);
+        note.SessionDate.Should().Be(new DateOnly(2026, 12, 8));
+        note.IsSessionComplete.Should().BeTrue();
+        note.SourceUrl.Should().Be(file.Companions[0].SourceUrl, "the funds file printed it");
+        note.FileSha256.Should().Be(file.Companions[0].Sha256);
+        readings[db.ListingOf(lines.EuroFund).Id].Currency.Should().Be("EUR");
+        readings[db.ListingOf(lines.EuroFund).Id].LastPrice.Should().Be(6.14m);
+        readings[db.ListingOf(lines.DollarFund).Id].Currency.Should().Be("USD");
+        readings[db.ListingOf(lines.DollarFund).Id].LastPrice.Should().Be(6.735m);
+        var share = readings[db.ListingOf(lines.Share).Id];
+        share.LastPrice.Should().Be(191m);
+        share.SourceUrl.Should().Be(file.SourceUrl);
+        context
+            .Set<DelayedTradeFileCapture>()
+            .Should()
+            .HaveCount(2)
+            .And.OnlyContain(capture =>
+                capture.Window == DelayedTradeWindow.CurrentSession
+                && capture.SessionDate == new DateOnly(2026, 12, 8)
+            );
     }
 
     [Fact]

@@ -243,6 +243,41 @@ public class InsiderTradingToolsListingSourceTests
             .Read(Arg.Any<ListingInsiderQuery>(), Arg.Any<CancellationToken>());
     }
 
+    // A foreign private issuer files no Form 4: a US ticker with no rows ends with the host's pointer to the company's
+    // covered listings outside the US, resolved from the issuer, never from the ticker text.
+    [Fact]
+    public async Task UsTicker_WithNoRows_EndsWithTheListingsTheHostCoversElsewhere()
+    {
+        await using var db = NewDb();
+        await SeedApple(db);
+        var source = Source();
+        source
+            .ListingsElsewhere(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(call => $"Ask about {call.Arg<EquityIssuer>().Name} with XTSE:AAPL.");
+
+        var result = await Sut(db, source).GetInsiderTransactions("AAPL");
+
+        result
+            .Should()
+            .Be("No insider transactions found for AAPL. Ask about Apple Inc. with XTSE:AAPL.");
+    }
+
+    // A host with nothing to point to leaves the US answer as it was.
+    [Fact]
+    public async Task UsTicker_WithNoRows_AndNoListingsElsewhere_KeepsItsAnswer()
+    {
+        await using var db = NewDb();
+        await SeedApple(db);
+        var source = Source();
+        source
+            .ListingsElsewhere(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns((string)null);
+
+        var result = await Sut(db, source).GetInsiderTransactions("AAPL", insiderName: "Cook");
+
+        result.Should().Be("No insider transactions found for AAPL matching the given filters.");
+    }
+
     // SEC Forms 4 and 5 report transactions, not monthly totals: a US ticker asking for totals is told so rather than
     // handed a transaction list it did not ask for.
     [Fact]
