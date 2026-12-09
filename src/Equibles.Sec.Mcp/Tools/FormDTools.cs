@@ -208,7 +208,7 @@ public class FormDTools
                     return McpOutput.PagedTruncationNote(0, total, offset);
 
                 var result = MarkdownTable.Start(
-                    $"Exempt offerings (Form D), latest notice of each offering, newest first ({total} match):",
+                    $"Exempt offerings (Form D), latest notice of each offering, newest first ({total} {(total == 1 ? "match" : "matches")}):",
                     "| Filed | Form | Issuer | CIK | File No. | Industry | First Sale | Offering Amount | Sold | Remaining | Investors | Exemptions | Accession |",
                     "|-------|------|--------|-----|----------|----------|------------|-----------------|------|-----------|-----------|------------|-----------|"
                 );

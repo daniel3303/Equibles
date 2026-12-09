@@ -83,6 +83,11 @@ public class FormDFilingProcessor : IssuerFeedFilingProcessor<FormDFiling, FormD
     protected override Task BeforeStore(FormDFilingRepository repository, FormDFiling entity) =>
         OfferingNoticeChain.Stage(repository, entity, CancellationToken.None);
 
+    // The daily link matches only the primary filer's CIK, so a notice stored before a co-issuer
+    // was held stays unknown to that co-issuer's feed until the feed claims it.
+    protected override IQueryable<FormDFiling> AttributedRows(IQueryable<FormDFiling> rows) =>
+        rows.Where(row => row.EquityIssuerId != null);
+
     // A notice the market-wide reader stored before its issuer was held is claimed by the issuer
     // whose feed lists it, so a co-issuer that joins later still sees its notices.
     protected override async Task ClaimUnattributed(

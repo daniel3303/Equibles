@@ -72,6 +72,10 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
         Guid companyId
     ) => Task.CompletedTask;
 
+    // Rows the issuer feed treats as already stored. A form another lane can store without an issuer
+    // leaves those rows out, so the feed that lists one reaches Process and claims it.
+    protected virtual IQueryable<TEntity> AttributedRows(IQueryable<TEntity> rows) => rows;
+
     // A form whose notices chain into one offering moves the chain's latest flag before the save.
     protected virtual Task BeforeStore(TRepository repository, TEntity entity) =>
         Task.CompletedTask;
@@ -92,8 +96,7 @@ public abstract class IssuerFeedFilingProcessor<TEntity, TRepository> : IFilingP
         // unique index; EF.Property keeps the lookup generic without forcing a
         // per-form abstract member alongside GetByAccessionNumber.
         var candidates = accessionNumbers.ToList();
-        var known = await repository
-            .GetAll()
+        var known = await AttributedRows(repository.GetAll())
             .Where(e => candidates.Contains(EF.Property<string>(e, "AccessionNumber")))
             .Select(e => EF.Property<string>(e, "AccessionNumber"))
             .ToListAsync();

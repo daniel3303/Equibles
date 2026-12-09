@@ -89,7 +89,7 @@ public class ExemptOfferingSearchToolsTests : ParadeDbMcpTestBase
         var all = await Crowdfunding().SearchCrowdfundingOfferings();
         var eliaz = await Crowdfunding().SearchCrowdfundingOfferings(query: "eliaz therapeutics");
 
-        all.Should().Contain("(3 match)");
+        all.Should().Contain("(3 matches)");
         // The C/A of 4 December supersedes the June C; the C-U carries no terms of its own.
         eliaz
             .Should()
@@ -181,7 +181,7 @@ public class ExemptOfferingSearchToolsTests : ParadeDbMcpTestBase
         var byCik = await tools.SearchFormDOfferings(query: "0001161148");
         var byIndustry = await tools.SearchFormDOfferings(industryGroup: "pooled investment fund");
 
-        all.Should().Contain("(2 match)").And.NotContain("0001161148-25-000001");
+        all.Should().Contain("(2 matches)").And.NotContain("0001161148-25-000001");
         byName
             .Should()
             .Contain(
@@ -189,7 +189,7 @@ public class ExemptOfferingSearchToolsTests : ParadeDbMcpTestBase
             )
             .And.Contain("| Indefinite | $0 | Indefinite |");
         byCik.Should().Contain("ECP Liquid Fund 1 LLC").And.Contain("(1 match)");
-        byIndustry.Should().Contain("(2 match)");
+        byIndustry.Should().Contain("(2 matches)");
     }
 
     private static CrowdfundingOffering ParseNotice(string fixture, string form)

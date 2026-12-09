@@ -246,22 +246,29 @@ public class MarketWideOfferingWalkerTests : IDisposable
         await Walker().Walk(FormDLane(), DayAfterRecordedDay, 1, CancellationToken.None);
         // The co-issuer is held later; its submissions feed lists the same accession.
         var coIssuer = SeedIssuer("BLFA", "0002166714");
+        var feed = FeedProcessor();
 
-        var imported = await FeedProcessor()
-            .Process(
-                new FilingData
-                {
-                    Cik = "2166714",
-                    AccessionNumber = "0002166715-26-000001",
-                    FilingDate = RecordedDay,
-                    Form = "D",
-                },
-                coIssuer
-            );
+        // The scraper hands Process only accessions the feed does not know yet.
+        (await feed.FilterKnownAccessions(["0002166715-26-000001"]))
+            .Should()
+            .BeEmpty();
+        var imported = await feed.Process(
+            new FilingData
+            {
+                Cik = "2166714",
+                AccessionNumber = "0002166715-26-000001",
+                FilingDate = RecordedDay,
+                Form = "D",
+            },
+            coIssuer
+        );
 
         imported.Should().BeFalse();
         var filing = await _dbContext.Set<FormDFiling>().AsNoTracking().SingleAsync();
         filing.EquityIssuerId.Should().Be(coIssuer.Id);
+        (await feed.FilterKnownAccessions(["0002166715-26-000001"]))
+            .Should()
+            .Equal("0002166715-26-000001");
     }
 
     [Fact]

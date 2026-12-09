@@ -64,9 +64,8 @@ public sealed class SecSubmissionFilers
             fileNumber = null;
         }
 
-        foreach (var rawLine in header.Split('\n'))
+        foreach (var line in header.Split('\n').Select(rawLine => rawLine.Trim()))
         {
-            var line = rawLine.Trim();
             if (line.Length == 0)
                 continue;
 

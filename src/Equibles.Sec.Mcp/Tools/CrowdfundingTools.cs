@@ -111,7 +111,7 @@ public class CrowdfundingTools
                     return McpOutput.PagedTruncationNote(0, total, offset);
 
                 var result = MarkdownTable.Start(
-                    $"Crowdfunding offerings (Regulation CF), latest terms of each offering, newest first ({total} match):",
+                    $"Crowdfunding offerings (Regulation CF), latest terms of each offering, newest first ({total} {(total == 1 ? "match" : "matches")}):",
                     "| Filed | Form | Issuer | CIK | File No. | Funding Portal | Security | Price | Target | Maximum | Deadline | State |",
                     "|-------|------|--------|-----|----------|----------------|----------|-------|--------|---------|----------|-------|"
                 );

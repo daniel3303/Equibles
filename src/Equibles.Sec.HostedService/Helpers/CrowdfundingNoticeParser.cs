@@ -70,7 +70,7 @@ internal static class CrowdfundingNoticeParser
             FileNumber = Truncate(
                 header?.FileNumberOf(filerCik)
                     ?? Clean(Val(El(filerInfo, "filer"), "fileNumber"))
-                    ?? (header?.Filers.Count == 1 ? header.Filers[0].FileNumber : null),
+                    ?? (header is { Filers.Count: 1 } single ? single.Filers[0].FileNumber : null),
                 32
             ),
             IssuerName = Truncate(Clean(Val(issuerInfo, "nameOfIssuer")), 512),

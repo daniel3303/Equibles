@@ -58,9 +58,10 @@ public class FormDFilingRepository : BaseRepository<FormDFiling>
             }
             else
             {
-                foreach (var token in SearchTerms.Tokenize(filter.Search))
+                foreach (
+                    var pattern in SearchTerms.Tokenize(filter.Search).Select(LikePattern.Contains)
+                )
                 {
-                    var pattern = LikePattern.Contains(token);
                     query = query.Where(f =>
                         EF.Functions.ILike(f.EntityName, pattern, LikePattern.EscapeChar)
                     );

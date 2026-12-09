@@ -73,9 +73,10 @@ public class CrowdfundingOfferingRepository : BaseRepository<CrowdfundingOfferin
             }
             else
             {
-                foreach (var token in SearchTerms.Tokenize(filter.Search))
+                foreach (
+                    var pattern in SearchTerms.Tokenize(filter.Search).Select(LikePattern.Contains)
+                )
                 {
-                    var pattern = LikePattern.Contains(token);
                     query = query.Where(o =>
                         EF.Functions.ILike(o.IssuerName, pattern, LikePattern.EscapeChar)
                     );
@@ -92,9 +93,12 @@ public class CrowdfundingOfferingRepository : BaseRepository<CrowdfundingOfferin
             }
             else
             {
-                foreach (var token in SearchTerms.Tokenize(filter.FundingPortal))
+                foreach (
+                    var pattern in SearchTerms
+                        .Tokenize(filter.FundingPortal)
+                        .Select(LikePattern.Contains)
+                )
                 {
-                    var pattern = LikePattern.Contains(token);
                     query = query.Where(o =>
                         EF.Functions.ILike(o.IntermediaryName, pattern, LikePattern.EscapeChar)
                     );
