@@ -232,6 +232,55 @@ public class HolderProfileRefreshServiceTests : ParadeDbMcpTestBase
             (await verify.Set<HolderClassificationEvidence>().CountAsync()).Should().Be(0);
     }
 
+    // A run computing the stored set again writes nothing: any statement on a table the holder
+    // list's change log watches, an empty delete included, would drop every cached holder list.
+    // The adviser's client-base share is a decimal, read back from the database at its own scale.
+    [Fact]
+    public async Task Run_Again_WithNothingChanged_WritesNothing()
+    {
+        Holder("102909", crd: "000105958");
+        Holder("19617");
+        var filerProfile = new SecFilerProfile
+        {
+            Cik = "19617",
+            Found = true,
+            Sic = "6021",
+        };
+        DbContext.AddRange(
+            new FormAdvRosterImport
+            {
+                Registration = FormAdvRegistration.Registered,
+                ReportDate = Roster,
+                ParserVersion = 1,
+                AdviserCount = 1,
+            },
+            Adviser(105958, Roster, aum: 1_000),
+            ClientType(105958, FormAdvClientType.InvestmentCompanies, 800),
+            ClientType(105958, FormAdvClientType.Individuals, 200),
+            filerProfile
+        );
+        await DbContext.SaveChangesAsync();
+        await Sut().Run(Today, CancellationToken.None);
+        var digest = await HolderListChangeLog.DigestOf(Fixture, HolderListChangeKeys.Profiles);
+        var profiles = (await Profiles()).Values.Select(profile => profile.Id).ToList();
+        profiles.Should().HaveCount(2);
+
+        await Sut().Run(Today, CancellationToken.None);
+
+        (await HolderListChangeLog.DigestOf(Fixture, HolderListChangeKeys.Profiles))
+            .Should()
+            .Be(digest);
+        (await Profiles()).Values.Select(profile => profile.Id).Should().BeEquivalentTo(profiles);
+
+        filerProfile.Sic = "6311";
+        await DbContext.SaveChangesAsync();
+        await Sut().Run(Today, CancellationToken.None);
+
+        (await HolderListChangeLog.DigestOf(Fixture, HolderListChangeKeys.Profiles))
+            .Should()
+            .Be(digest + 1);
+    }
+
     [Fact]
     public async Task RunIfStale_RederivesOnlyAProfileSetDerivedByAnOlderRule()
     {

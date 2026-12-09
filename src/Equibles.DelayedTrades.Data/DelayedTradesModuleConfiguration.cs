@@ -13,6 +13,12 @@ public class DelayedTradesModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(row => row.EquityListingId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<DelayedTradePendingVolume>()
+            .HasOne(row => row.Listing)
+            .WithMany()
+            .HasForeignKey(row => row.EquityListingId)
+            .OnDelete(DeleteBehavior.Cascade);
         builder.Entity<DelayedTradeImportPartition>();
         builder.Entity<DelayedTradeFileCapture>();
     }

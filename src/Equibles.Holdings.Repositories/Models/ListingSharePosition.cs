@@ -3,7 +3,6 @@ namespace Equibles.Holdings.Repositories.Models;
 /// <summary>One 13F common-share row of one listed security, with the filer it belongs to.</summary>
 public sealed class ListingSharePosition
 {
-    public Guid HoldingId { get; init; }
     public Guid InstitutionalHolderId { get; init; }
     public DateOnly ReportDate { get; init; }
 

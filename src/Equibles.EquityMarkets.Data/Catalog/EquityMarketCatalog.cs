@@ -94,6 +94,7 @@ public static class EquityMarketCatalog
         ),
         // Xetra's file and FIRDS place a German share's home on any German exchange (Volkswagen's is Hannover), so home is
         // each exchange's operating MIC plus its regulated and MTF segments, never SI, DLT or non-financial codes.
+        // Deutsche Börse's delayed post-trade parts (location DETR) print shares, funds and exchange-traded notes alike.
         new(
             "xetra",
             "Xetra",
@@ -106,8 +107,8 @@ public static class EquityMarketCatalog
             new(17, 30),
             new(17, 35),
             DirectorySource: "xetra",
-            DelayedTradeSource: null,
-            DelayedTradeLocationCode: null,
+            DelayedTradeSource: "xetra",
+            DelayedTradeLocationCode: "DETR",
             FirdsVenueCodes: ["XETA", "XETB", "XETS"],
             HomeVenueCodes:
             [

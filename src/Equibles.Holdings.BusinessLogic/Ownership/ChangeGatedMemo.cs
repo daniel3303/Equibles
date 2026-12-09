@@ -1,0 +1,53 @@
+using System.Globalization;
+using Microsoft.Extensions.Caching.Memory;
+
+namespace Equibles.Holdings.BusinessLogic.Ownership;
+
+/// <summary>
+/// A stock-independent version part reused across reads while the change log digests of its tables
+/// stand still. The digests only gate the reuse; the value itself enters the version.
+/// </summary>
+internal static class ChangeGatedMemo
+{
+    private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// The given keys' digests as one gate, or null when the reader handed none, or lacks a key.
+    /// </summary>
+    public static string Digest(IReadOnlyDictionary<string, long> digests, params string[] keys)
+    {
+        if (digests == null)
+            return null;
+        var parts = new List<string>();
+        foreach (var key in keys)
+        {
+            if (!digests.TryGetValue(key, out var digest))
+                return null;
+            parts.Add(key + "=" + digest.ToString(CultureInfo.InvariantCulture));
+        }
+        return string.Join("/", parts);
+    }
+
+    /// <summary>
+    /// The value stored under <paramref name="digest"/>, or a fresh one stored under it. The caller
+    /// reads the digests before this runs, so a write committing meanwhile leaves a newer value under
+    /// older digests, which no later read matches; without digests nothing is reused.
+    /// </summary>
+    public static async Task<T> Get<T>(
+        IMemoryCache cache,
+        string key,
+        string digest,
+        Func<Task<T>> compute
+    )
+    {
+        if (cache == null || digest == null)
+            return await compute();
+        if (cache.TryGetValue(key, out Entry<T> entry) && entry.Digest == digest)
+            return entry.Value;
+        var value = await compute();
+        cache.Set(key, new Entry<T>(digest, value), Lifetime);
+        return value;
+    }
+
+    private sealed record Entry<T>(string Digest, T Value);
+}

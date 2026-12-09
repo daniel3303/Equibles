@@ -48,6 +48,7 @@ public class Schedule13DGContributor : IHolderSourceContributor
                     .AsNoTracking()
                     .Select(person => new { person.Filing.AccessionNumber, person.Cik })
                     .ToListAsync(cancellationToken);
+        // Ordered, since the rows' hash versions the holder list and SQL returns them in any order.
         var personsByAccession = persons
             .GroupBy(person => person.AccessionNumber)
             .ToDictionary(
@@ -57,6 +58,7 @@ public class Schedule13DGContributor : IHolderSourceContributor
                         .Select(person => CikNormalizer.Canonicalize(person.Cik))
                         .OfType<string>()
                         .Distinct()
+                        .Order(StringComparer.Ordinal)
                         .ToList()
             );
 

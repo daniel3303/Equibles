@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
 using Equibles.Integrations.Sec.Contracts;
@@ -290,6 +291,19 @@ public class DocumentNormalizationBackfillService
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
+            }
+            // A host refusing requests says nothing about the document, so the try is not charged to it and the
+            // document is rebuilt on a later cycle however long the refusals last. It still counts as failed, so
+            // a batch the host refused does not run again at once.
+            catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                result.Failed++;
+                document.NormalizedContentAttempts = currentAttempt - 1;
+                _documentRepository.ClearChangeTracker();
+                _logger.LogInformation(
+                    "Document normalization backfill deferred document {DocumentId}: its source host is refusing requests.",
+                    document.Id
+                );
             }
             catch (Exception ex)
             {
