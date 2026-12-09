@@ -11,6 +11,7 @@ using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Mcp.Contracts;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Microsoft.Extensions.Logging;
@@ -41,14 +42,19 @@ public class StockOwnershipTools
     private readonly StockBeneficialOwnershipReader _beneficialOwnershipReader;
     private readonly McpToolRunner _runner;
 
+    // Optional: a deployment holding major-holding notifications outside the US reads a MIC:TICKER listing through it.
+    private readonly IListingMajorHoldingSource _listingSource;
+
     public StockOwnershipTools(
         EquityIssuerRepository commonStockRepository,
         StockOwnershipReader ownershipReader,
         StockBeneficialOwnershipReader beneficialOwnershipReader,
         ErrorManager errorManager,
-        ILogger<StockOwnershipTools> logger
+        ILogger<StockOwnershipTools> logger,
+        IListingMajorHoldingSource listingSource = null
     )
     {
+        _listingSource = listingSource;
         _commonStockRepository = commonStockRepository;
         _ownershipReader = ownershipReader;
         _beneficialOwnershipReader = beneficialOwnershipReader;
@@ -173,32 +179,66 @@ public class StockOwnershipTools
         ReadOnly = true
     )]
     [Description(
-        "Get the Schedule 13D and 13G beneficial-ownership record of a stock or ETF listing: each filer's latest 13D or 13G, its event date, the block's shares (restated onto today's split basis) and percent of class, the change since the filer's previous 13D or 13G, and every reporting person on the cover pages with their own amount, percent and sole or shared voting and dispositive power. Reporting persons on one filing each claim the same block, so never add them together. Largest block first."
+        "Get the large holders of a stock or ETF listing. A US ticker reads the Schedule 13D and 13G beneficial-ownership record: each filer's latest 13D or 13G, its event date, the block's shares (restated onto today's split basis) and percent of class, the change since the filer's previous 13D or 13G, and every reporting person on the cover pages with their own amount, percent and sole or shared voting and dispositive power. Reporting persons on one filing each claim the same block, so never add them together. Largest block first. MIC:TICKER outside the US reads the major-holding notifications the server covers for that listing (who crossed a threshold of the voting rights or capital, when, and the resulting holding), each regime in its own section, newest first, never added together or merged with 13D or 13G data, and says so where none is."
     )]
     public Task<string> GetBeneficialOwnership(
-        [Description("Listed security ticker (e.g., NVDA, BRK-B)")] string ticker,
-        [Description("Maximum number of filers to return (default: 20, clamped to 1-500)")]
+        [Description(
+            "Listed security ticker (e.g., NVDA, BRK-B), or MIC:TICKER (e.g., XLON:BARC) for a listing outside the US"
+        )]
+            string ticker,
+        [Description(
+            "Maximum number of filers or notifications to return (default: 20, clamped to 1-500; a server may hold a listing outside the US to fewer and says so)"
+        )]
             int maxResults = 20,
-        [Description("Number of filers to skip before returning results (default: 0)")]
+        [Description(
+            "Number of filers or notifications to skip before returning results (default: 0)"
+        )]
             int offset = 0
     )
     {
         return _runner.Execute(
             async () =>
             {
+                maxResults = McpLimit.Clamp(maxResults);
+                offset = McpLimit.ClampOffset(offset);
+                // Schedules 13D and 13G are US filings: MIC:TICKER, or a provider suffix after a plain US miss, reads the
+                // notifications the host covers for that listing.
+                if (EquityListingSymbol.TryParse(ticker, out _, out _))
+                {
+                    var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
+                        ticker
+                    );
+                    return venue == null
+                        ? venueError
+                        : await ReadListing(issuer, venue, maxResults, offset);
+                }
                 var (stock, readTicker, stockError) =
                     await _commonStockRepository.ResolveByTickerForHistory(ticker);
                 if (stockError != null)
-                    return stockError;
+                {
+                    var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
+                        ticker,
+                        stockError
+                    );
+                    return suffixed.Venue == null
+                        ? stockError
+                        : await ReadListing(suffixed.Stock, suffixed.Venue, maxResults, offset);
+                }
                 var listedTicker =
                     SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker)
                     ?? stock.Presentation.Listing.Ticker;
                 var label = ListingLabel(stock, listedTicker);
                 var blocks = await _beneficialOwnershipReader.Read(stock, readTicker);
                 if (blocks.Count == 0)
-                    return $"No Schedule 13D or 13G filings found for {label}.";
-                maxResults = McpLimit.Clamp(maxResults);
-                offset = McpLimit.ClampOffset(offset);
+                {
+                    var none = $"No Schedule 13D or 13G filings found for {label}.";
+                    if (_listingSource == null)
+                        return none;
+                    // A company listed outside the US too may have its large holders notify only regulators there: point to
+                    // those listings, from the listing registry.
+                    var elsewhere = await _listingSource.ListingsElsewhere(stock);
+                    return string.IsNullOrWhiteSpace(elsewhere) ? none : $"{none} {elsewhere}";
+                }
                 var page = blocks.Skip(offset).Take(maxResults).ToList();
                 if (page.Count == 0)
                     return McpOutput.PagedTruncationNote(0, blocks.Count, offset);
@@ -206,6 +246,23 @@ public class StockOwnershipTools
             },
             "GetBeneficialOwnership",
             $"ticker: {ticker}, maxResults: {maxResults}, offset: {offset}"
+        );
+    }
+
+    // A listing outside the US reaches the host's source with the clamped arguments; without one, only US listings are
+    // covered, which is said plainly rather than answered with an empty list that would read as no large holders.
+    private async Task<string> ReadListing(
+        EquityIssuer issuer,
+        EquityListing listing,
+        int maxResults,
+        int offset
+    )
+    {
+        var symbol = EquityListingSymbol.Display(listing);
+        if (_listingSource == null)
+            return $"Schedules 13D and 13G cover US listings, and this server holds no major-holding notifications for listings outside the US, so nothing here says who the large holders of {symbol} are.";
+        return await _listingSource.Read(
+            new ListingMajorHoldingQuery(issuer, listing, symbol, maxResults, offset)
         );
     }
 
