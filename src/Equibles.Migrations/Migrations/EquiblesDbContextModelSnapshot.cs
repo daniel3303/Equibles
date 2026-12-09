@@ -3861,6 +3861,29 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("HolderLinkEvidence");
                 });
 
+            modelBuilder.Entity("Equibles.Holdings.Data.Models.HolderListChange", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Key")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<long>("Weight")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Key", "Weight");
+
+                    b.ToTable("HolderListChange");
+                });
+
             modelBuilder.Entity("Equibles.Holdings.Data.Models.HolderPositionCostBasis", b =>
                 {
                     b.Property<Guid>("Id")
@@ -4552,6 +4575,13 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("FilingDate", "AccessionNumber");
 
+                    b.HasIndex(new[] { "ReportDate" }, "IX_InstitutionalFiling_Quarter13F")
+                        .HasDatabaseName("IX_InstitutionalFiling_Quarter13F")
+                        .HasFilter("\"FilingType\" = 0")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "ReportDate" }, "IX_InstitutionalFiling_Quarter13F"), new[] { "AccessionNumber", "InstitutionalHolderId", "IsAmendment", "PositionCount", "DeclaredTotalValue" });
+
                     b.ToTable("InstitutionalFiling");
                 });
 
@@ -4893,6 +4923,13 @@ namespace Equibles.Migrations.Migrations
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "EquityIssuerId", "ListedTicker" }, "IX_InstitutionalHolding_Schedule13DGByIssuer"), new[] { "InstitutionalHolderId", "FilingType", "ReportDate", "FilingDate", "AccessionNumber", "IsAmendment", "Shares", "PercentOfClass", "Id" });
+
+                    b.HasIndex(new[] { "EquityIssuerId", "ReportDate", "ListedTicker", "InstitutionalHolderId" }, "IX_InstitutionalHolding_StockQuarterPositions")
+                        .HasDatabaseName("IX_InstitutionalHolding_StockQuarterPositions")
+                        .HasFilter("\"FilingType\" = 0 AND \"OptionType\" IS NULL")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "EquityIssuerId", "ReportDate", "ListedTicker", "InstitutionalHolderId" }, "IX_InstitutionalHolding_StockQuarterPositions"), new[] { "ShareType", "Shares", "Value", "ValuePending", "ValueUnavailable", "FilingDate", "AccessionNumber" });
 
                     b.HasIndex(new[] { "Id" }, "IX_InstitutionalHolding_UnmarkedZeroRepair")
                         .HasDatabaseName("IX_InstitutionalHolding_UnmarkedZeroRepair")

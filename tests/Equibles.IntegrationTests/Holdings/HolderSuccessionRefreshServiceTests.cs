@@ -90,6 +90,37 @@ public class HolderSuccessionRefreshServiceTests : ParadeDbMcpTestBase
         (await Successions()).Should().BeEmpty();
     }
 
+    // A run computing the stored set again writes nothing: any statement on a table the holder
+    // list's change log watches, an empty delete included, would drop every cached holder list.
+    [Fact]
+    public async Task Run_Again_WithNothingChanged_WritesNothing()
+    {
+        var stopped = Holder("31", crd: "777");
+        Rollup(stopped, "s-2025q4", "2025-12-31");
+        var started = Holder("32", crd: "777");
+        Rollup(started, "n-2026q1", "2026-03-31");
+        await DbContext.SaveChangesAsync();
+        await Sut().Run(Today, CancellationToken.None);
+        var digest = await HolderListChangeLog.DigestOf(Fixture, HolderListChangeKeys.Successions);
+        var stored = (await Successions()).Single();
+
+        (await Sut().Run(Today, CancellationToken.None)).Should().Be(1);
+
+        (await HolderListChangeLog.DigestOf(Fixture, HolderListChangeKeys.Successions))
+            .Should()
+            .Be(digest);
+        (await Successions()).Single().Id.Should().Be(stored.Id);
+
+        Rollup(stopped, "s-2026q1", "2026-03-31");
+        await DbContext.SaveChangesAsync();
+        await Sut().Run(Today, CancellationToken.None);
+
+        (await HolderListChangeLog.DigestOf(Fixture, HolderListChangeKeys.Successions))
+            .Should()
+            .Be(digest + 1);
+        (await Successions()).Should().BeEmpty();
+    }
+
     [Fact]
     public async Task Run_StampsTheIntelligenceQuarterWhoseSuccessionsChanged()
     {

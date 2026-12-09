@@ -3,6 +3,7 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.Holdings.BusinessLogic.Links;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -14,7 +15,7 @@ namespace Equibles.Holdings.BusinessLogic.Ownership;
 /// series nests under the 13F filer its sole adviser reports through (<c>FundSeriesHolderLink</c>);
 /// its shares sit inside that filer's 13F report, so funds are never summed.
 /// </summary>
-public class FundContributor : IHolderSourceContributor
+public class FundContributor : IVersionedHolderSourceContributor
 {
     /// <summary>The N-PORT unit code for a balance stated in shares.</summary>
     public const string SharesUnit = "NS";
@@ -29,16 +30,50 @@ public class FundContributor : IHolderSourceContributor
     private readonly NportFilingRepository _nportRepository;
     private readonly FundSeriesRepository _fundSeriesRepository;
     private readonly IHolderRollupReader _rollupReader;
+    private readonly HolderListChangeRepository _changeRepository;
 
     public FundContributor(
         NportFilingRepository nportRepository,
         FundSeriesRepository fundSeriesRepository,
-        IHolderRollupReader rollupReader
+        IHolderRollupReader rollupReader,
+        HolderListChangeRepository changeRepository = null
     )
     {
+        _changeRepository = changeRepository;
         _nportRepository = nportRepository;
         _fundSeriesRepository = fundSeriesRepository;
         _rollupReader = rollupReader;
+    }
+
+    /// <summary>
+    /// The N-PORT tables' change digest with the listing's CUSIP identity: reading the lane costs
+    /// a join over every report that ever held the security, and its inputs are written in batches,
+    /// so one database-moved digest for the three tables stands in for them. Links, splits and
+    /// today are versioned by the reader.
+    /// </summary>
+    public async Task<string> ReadVersion(
+        StockOwnershipScope scope,
+        CancellationToken cancellationToken = default
+    )
+    {
+        // The reader reads the digest with the others before any lane; a direct call reads its own.
+        var digests =
+            scope.ChangeDigests
+            ?? (
+                _changeRepository == null
+                    ? null
+                    : await _changeRepository.GetDigests(
+                        [HolderListChangeKeys.Nport],
+                        cancellationToken
+                    )
+            );
+        if (digests == null || !digests.TryGetValue(HolderListChangeKeys.Nport, out var nport))
+            return null;
+        var cusips = await _nportRepository
+            .GetCusipIdentity(scope.Stock, scope.ListedTicker)
+            .OrderBy(cusip => cusip)
+            .ToListAsync(cancellationToken);
+        return $"{nport}|{string.Join(",", cusips)}";
     }
 
     public async Task<IReadOnlyList<StockHolderRow>> Read(
