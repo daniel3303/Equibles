@@ -90,9 +90,10 @@ public sealed record ReportedParts(
     /// (<paramref name="totalTags"/>), and none named for debt sits under a wider liability
     /// (<see cref="WiderLiabilityTags"/>);</item>
     /// <item>it states no line of <see cref="RefusingIfrsTags"/> at that date;</item>
-    /// <item>it states at least two types (a zero line shows the company weighed that type), at least one states a
-    /// balance, none is negative, no type is a kind of another it also states, and the sum fits within every
-    /// ceiling the report states.</item>
+    /// <item>at least one type it states holds a balance (one is enough: with the anchors, nothing else in the report
+    /// holds the balance, as H&amp;M's 30 November 2025 loans of 2,345M current and 18,330M non-current show), none is
+    /// negative, no type is a kind of another it also states, and the sum fits within every ceiling the report
+    /// states.</item>
     /// </list>
     /// <paramref name="tagById"/> names the IFRS line of each fact in <paramref name="facts"/>; a fact of no type, no
     /// ceiling and no refusing line is ignored, and each sum carries <paramref name="conceptId"/>.
@@ -158,8 +159,7 @@ public sealed record ReportedParts(
             return null;
         var values = byTag.ToDictionary(g => g.Key, g => g.First().Value, StringComparer.Ordinal);
         if (
-            values.Count < 2
-            || values.Values.All(v => v == 0m)
+            values.Values.All(v => v == 0m)
             || values.Values.Any(v => v < 0m)
             || Nested.Any(pair => values.ContainsKey(pair.Whole) && values.ContainsKey(pair.Part))
         )

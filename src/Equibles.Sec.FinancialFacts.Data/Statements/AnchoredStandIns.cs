@@ -103,9 +103,10 @@ public static class AnchoredStandIns
 
     /// <summary>
     /// Long-term debt totalled from the non-current borrowings a company states by type, such as bonds and bank loans,
-    /// for a company that states no total, under the same rule as <see cref="ShortTermDebt"/>. The loans line alone is
-    /// never the alias's figure: a company may state its bonds beside it (Merlin Properties, 31 December 2025: 2,532.3M
-    /// of bonds and 1,573.4M of loans, 4,105.8M), so the loans count only as one type among the others.
+    /// for a company that states no total, under the same rule as <see cref="ShortTermDebt"/>. The loans line is not
+    /// one of the alias's own lines: a company may state its bonds beside it (Merlin Properties, 31 December 2025:
+    /// 2,532.3M of bonds and 1,573.4M of loans, 4,105.8M), so the loans count as one type, alone only where a report
+    /// with anchors states no other (H&amp;M, 30 November 2025: 18,330M).
     /// </summary>
     public static readonly AnchoredStandIn LongTermDebt = new(
         Alias: "long-term-debt",

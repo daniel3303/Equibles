@@ -158,6 +158,22 @@ public class ReportedPartsTests
         "2026-04-07"
     );
 
+    // H&M's FY2025 report, the copy filed last, which stores anchors; its year ends on 30 November.
+    private static readonly Report HM = new(
+        Guid.NewGuid(),
+        new Guid("cdfbd629-0599-4e8b-98b2-852dbd1dc223"),
+        "529900O5RR7R39FRDM42-20251130-SE",
+        "2026-10-26"
+    );
+
+    // Copel's FY2025 annual report on Form 20-F, filed without anchors as every SEC filing is.
+    private static readonly Report Copel = new(
+        Guid.NewGuid(),
+        new Guid("d0d744a9-1324-4561-99f2-ed170d6bba07"),
+        "0002070979-26-000155",
+        "2026-04-16"
+    );
+
     private static readonly Report Schneider = new(
         Guid.NewGuid(),
         new Guid("af6fa700-bcc2-4248-94f8-4b481a1e26b3"),
@@ -178,6 +194,7 @@ public class ReportedPartsTests
         Schneider.DocumentId,
         Merlin.DocumentId,
         BalfourBeatty.DocumentId,
+        HM.DocumentId,
     ];
 
     private static FinancialFact Balance(
@@ -186,7 +203,9 @@ public class ReportedPartsTests
         int year,
         decimal millions,
         string accession = null,
-        string unit = "EUR"
+        string unit = "EUR",
+        int month = 12,
+        int day = 31
     ) =>
         new()
         {
@@ -196,8 +215,8 @@ public class ReportedPartsTests
             FinancialConceptId = ConceptIds[tag],
             Unit = unit,
             PeriodType = FactPeriodType.Instant,
-            PeriodStart = new DateOnly(year, 12, 31),
-            PeriodEnd = new DateOnly(year, 12, 31),
+            PeriodStart = new DateOnly(year, month, day),
+            PeriodEnd = new DateOnly(year, month, day),
             Value = millions * 1_000_000m,
             FiscalYear = year,
             FiscalPeriod = SecFiscalPeriod.FullYear,
@@ -282,7 +301,7 @@ public class ReportedPartsTests
         var sum = sums.Should().ContainSingle().Subject;
         sum.Value.Should().Be(359_000_000m);
         sum.AccessionNumber.Should().Be(WoltersKluwer2025.Accession);
-        AnchoredStandIns.MarkerFor(sum).Should().Be("(by type)");
+        AnchoredStandIns.MarkerFor(sum).Should().Be(AnchoredStandIns.ShortTermDebt.Marker);
         AnchoredStandIns.NoteFor(sum).Should().Be(Debt.Note);
     }
 
@@ -493,12 +512,45 @@ public class ReportedPartsTests
         sums.Should().BeEmpty();
     }
 
+    // H&M, 30 November 2025: 2,345M of current loans received under 61,603M of current liabilities, and no other
+    // current borrowing type; a year earlier it states the loans at zero, which holds no balance.
     [Fact]
-    public void Sums_OneTypeStated_GivesNone()
+    public void Sums_HmCurrentLoansAlone_ReadThemAsShortTermDebt()
     {
-        var sums = Sums([Balance(WoltersKluwer2025, OtherBorrowings, 2025, 221m)]);
+        var sums = Sums([
+            Balance(HM, Loans, 2025, 2_345m, unit: "SEK", month: 11, day: 30),
+            Balance(HM, CurrentLiabilities, 2025, 61_603m, unit: "SEK", month: 11, day: 30),
+            Balance(HM, Loans, 2024, 0m, unit: "SEK", month: 11, day: 30),
+            Balance(HM, CurrentLiabilities, 2024, 66_650m, unit: "SEK", month: 11, day: 30),
+        ]);
 
-        sums.Should().BeEmpty();
+        var sum = sums.Should().ContainSingle().Subject;
+        sum.Value.Should().Be(2_345_000_000m);
+        sum.PeriodEnd.Should().Be(new DateOnly(2025, 11, 30));
+        sum.AccessionNumber.Should().Be(HM.Accession);
+        AnchoredStandIns.MarkerFor(sum).Should().Be(Debt.Marker);
+    }
+
+    // Copel, 31 December 2024: loans received on Form 20-F, beside debentures it states only on lines of its own. A
+    // filing without anchors cannot show the loans are all of its borrowings.
+    [Fact]
+    public void Sums_CopelLoansOnForm20F_GiveNone()
+    {
+        FinancialFact TwentyF(string tag, decimal millions)
+        {
+            var fact = Balance(Copel, tag, 2024, millions, unit: "BRL");
+            fact.Form = DocumentType.TwentyF;
+            return fact;
+        }
+
+        var shortTerm = Sums([TwentyF(Loans, 1_231.205m), TwentyF(CurrentLiabilities, 10_342.38m)]);
+        var longTerm = LongTermSums([
+            TwentyF(NoncurrentLoans, 3_387.589m),
+            TwentyF(NoncurrentLiabilities, 21_404.841m),
+        ]);
+
+        shortTerm.Should().BeEmpty();
+        longTerm.Should().BeEmpty();
     }
 
     [Fact]
@@ -647,16 +699,20 @@ public class ReportedPartsTests
         sums.Should().ContainSingle().Which.Value.Should().Be(720_000_000m);
     }
 
-    // Made up: Merlin's loans with no other type beside them prove nothing about the bonds.
+    // H&M, 30 November 2025: 18,330M of non-current loans received under 65,723M of non-current liabilities, and no
+    // other non-current borrowing type (14,117M under 67,353M a year earlier).
     [Fact]
-    public void Sums_NoncurrentLoansAlone_GiveNoLongTermDebt()
+    public void Sums_HmNoncurrentLoansAlone_ReadThemAsLongTermDebt()
     {
         var sums = LongTermSums([
-            Balance(Merlin, NoncurrentLoans, 2025, 1_573.449m),
-            Balance(Merlin, NoncurrentLiabilities, 2025, 5_018.414m),
+            Balance(HM, NoncurrentLoans, 2025, 18_330m, unit: "SEK", month: 11, day: 30),
+            Balance(HM, NoncurrentLiabilities, 2025, 65_723m, unit: "SEK", month: 11, day: 30),
+            Balance(HM, NoncurrentLoans, 2024, 14_117m, unit: "SEK", month: 11, day: 30),
+            Balance(HM, NoncurrentLiabilities, 2024, 67_353m, unit: "SEK", month: 11, day: 30),
         ]);
 
-        sums.Should().BeEmpty();
+        var values = sums.OrderBy(sum => sum.PeriodEnd).Select(sum => sum.Value);
+        values.Should().Equal(14_117_000_000m, 18_330_000_000m);
     }
 
     // Made up: a non-current line of Merlin's own named for debt holds borrowings the types miss.
