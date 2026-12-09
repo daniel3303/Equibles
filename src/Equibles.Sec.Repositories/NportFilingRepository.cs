@@ -171,7 +171,11 @@ public class NportFilingRepository : BaseRepository<NportFiling>
             .Where(h => h.Cusip != null && cusips.Contains(h.Cusip));
     }
 
-    private IQueryable<string> GetCusipIdentity(EquityIssuer stock, string listedTicker)
+    /// <summary>
+    /// The CUSIPs that identify one listed security: a primary listing's current and retired ones,
+    /// a secondary listing's own evidence.
+    /// </summary>
+    public IQueryable<string> GetCusipIdentity(EquityIssuer stock, string listedTicker)
     {
         var isPrimary =
             stock.Presentation?.Listing is { MarketCountryCode: "US" } primary
