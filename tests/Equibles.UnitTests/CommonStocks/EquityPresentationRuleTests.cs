@@ -193,7 +193,7 @@ public class EquityPresentationRuleTests
     }
 
     [Fact]
-    public void Busier_QuietLine_GivesWayToALineOfItsMarketThatTrades()
+    public void Busier_LineWithNoVolume_GivesWayToALineOfItsMarketThatTrades()
     {
         // Antofagasta: presented by XLON:70GD, a preference share with no session with volume, beside XLON:ANTO.
         var issuer = Issuer();
@@ -240,6 +240,53 @@ public class EquityPresentationRuleTests
             .Busier(issuer, activity, MilanAfterHours, Today)
             .Should()
             .BeSameAs(classB);
+    }
+
+    [Fact]
+    public void Busier_TwoThinLinesTradingInTurn_MoveTheCompanyOnce()
+    {
+        // Josapar's shape: two thin lines of one company that trade in turn. The company leaves the line with no volume
+        // once, and never moves back, since every move needs the other line ten times busier over 30 days.
+        var issuer = Issuer();
+        var preferred = Line(issuer, "BRJOPAACNPR2", "BR", "BVMF", "JOPA4");
+        var ordinary = Line(issuer, "BRJOPAACNOR5", "BR", "BVMF", "JOPA3");
+        Present(issuer, preferred);
+        (EquityListing Line, int Day, long Volume)[] trades =
+        [
+            (ordinary, -1, 100),
+            (preferred, 14, 10),
+            (ordinary, 29, 100),
+            (preferred, 44, 10),
+            (ordinary, 59, 100),
+            (preferred, 74, 10),
+            (ordinary, 89, 100),
+        ];
+
+        var moves = 0;
+        for (var day = 0; day <= 90; day++)
+        {
+            var activity = trades
+                .Where(trade =>
+                    trade.Day <= day && trade.Day > day - EquityPresentationRule.VolumeDays
+                )
+                .GroupBy(trade => trade.Line.Id)
+                .ToDictionary(
+                    group => group.Key,
+                    group => new EquityLineActivity(
+                        Today.AddDays(group.Max(trade => trade.Day)),
+                        group.Sum(trade => trade.Volume)
+                    )
+                );
+            moves += EquityPresentationRule.ApplyBusier(
+                [issuer],
+                activity,
+                MilanAfterHours,
+                Today.AddDays(day)
+            );
+        }
+
+        moves.Should().Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(ordinary);
     }
 
     [Fact]

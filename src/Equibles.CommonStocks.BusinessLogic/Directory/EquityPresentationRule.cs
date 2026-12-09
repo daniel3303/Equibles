@@ -11,14 +11,14 @@ namespace Equibles.CommonStocks.BusinessLogic.Directory;
 /// </summary>
 public static class EquityPresentationRule
 {
-    /// <summary>A line with no session with volume in this many days is quiet.</summary>
+    /// <summary>Only a line with a session with volume in this many days takes a company's presentation.</summary>
     public const int QuietDays = 14;
 
     /// <summary>The days over which two lines' volumes are compared.</summary>
     public const int VolumeDays = 30;
 
-    // The presented line gives way only below a tenth of the other line's volume, so two lines of similar volume never
-    // swap the company's page back and forth as each month's trading shifts.
+    // Every move needs the other line ten times busier, so a move back needs a hundredfold swing and two thin lines that
+    // trade in turn never swap the company's page back and forth; a line with no volume at all gives way to any traded line.
     public const int BusierMargin = 10;
 
     /// <summary>
@@ -86,9 +86,9 @@ public static class EquityPresentationRule
 
     /// <summary>
     /// The line of the presented line's own market that takes a company with no CIK from its healthy, regular-session
-    /// presented line, or null to keep it: when the presented line had no session with volume in
-    /// <see cref="QuietDays"/> days, or traded under a tenth of the other line's volume over <see cref="VolumeDays"/>
-    /// days. Only a line that itself traded within <see cref="QuietDays"/> days takes over, and the busiest wins.
+    /// presented line, or null to keep it: when the presented line traded under a tenth of the other line's volume over
+    /// <see cref="VolumeDays"/> days, so a line with no volume in that window gives way to any traded line. Only a line
+    /// that itself traded within <see cref="QuietDays"/> days takes over, and the busiest wins.
     /// </summary>
     public static EquityListing Busier(
         EquityIssuer issuer,
@@ -107,7 +107,6 @@ public static class EquityPresentationRule
             return null;
         var since = today.AddDays(-QuietDays);
         var own = activity.GetValueOrDefault(presented.Id);
-        var quiet = own.LastTradedOn is not { } last || last < since;
         return Lines(issuer)
             .Where(line =>
                 line.Listing.Id != presented.Id
@@ -115,7 +114,7 @@ public static class EquityPresentationRule
                 && IsEligible(line.Security, line.Listing, extendedSessionCodes)
                 && activity.TryGetValue(line.Listing.Id, out var other)
                 && other.LastTradedOn >= since
-                && (quiet || own.Volume * BusierMargin < other.Volume)
+                && own.Volume * BusierMargin < other.Volume
             )
             .OrderByDescending(line => activity[line.Listing.Id].Volume)
             .ThenBy(line => line.Listing.ListedOn ?? DateOnly.MaxValue)
