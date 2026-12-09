@@ -108,6 +108,13 @@ public sealed class DocumentType
         "TenderOfferResponseA",
         "SC 14D9/A"
     );
+
+    // A Rule 425 communication about a business combination: a merger party's announcement, presentation, call
+    // transcript or letter filed while the deal is pending.
+    public static readonly DocumentType BusinessCombinationCommunication = new(
+        "BusinessCombinationCommunication",
+        "425"
+    );
     public static readonly DocumentType LateTenK = new("LateTenK", "NT 10-K");
     public static readonly DocumentType LateTenQ = new("LateTenQ", "NT 10-Q");
     public static readonly DocumentType LateTwentyF = new("LateTwentyF", "NT 20-F");
@@ -200,6 +207,7 @@ public sealed class DocumentType
         TenderOfferCommunication,
         TenderOfferResponse,
         TenderOfferResponseA,
+        BusinessCombinationCommunication,
         LateTenK,
         LateTenQ,
         LateTwentyF,
