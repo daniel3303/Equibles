@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 
 namespace Equibles.CommonStocks.Data.Models;
 
@@ -9,10 +10,17 @@ public class EquityIssuerPresentation
     public Guid EquityIssuerId { get; set; }
     public virtual EquityIssuer Issuer { get; set; }
     public Guid EquityListingId { get; set; }
+
+    // Two navigations reach EquityListing, so a context that discovers this type without the CommonStocks module (any
+    // module whose entity points at an issuer) needs the pairing stated here.
+    [ForeignKey(nameof(EquityListingId))]
+    [InverseProperty(nameof(EquityListing.Presentation))]
     public virtual EquityListing Listing { get; set; }
 
     // The line a busier line of its market took the presentation from: its page names the presented line as
     // canonical, so the company's old address hands its standing to the new one.
     public Guid? PreviousEquityListingId { get; set; }
+
+    [ForeignKey(nameof(PreviousEquityListingId))]
     public virtual EquityListing PreviousListing { get; set; }
 }
