@@ -64,11 +64,13 @@ public sealed class SecSubmissionFilers
             fileNumber = null;
         }
 
-        foreach (var line in header.Split('\n').Select(rawLine => rawLine.Trim()))
+        foreach (
+            var line in header
+                .Split('\n')
+                .Select(rawLine => rawLine.Trim())
+                .Where(line => line.Length > 0)
+        )
         {
-            if (line.Length == 0)
-                continue;
-
             var block =
                 TaggedBlocks.FirstOrDefault(tag =>
                     line.Equals(tag, StringComparison.OrdinalIgnoreCase)
