@@ -87,9 +87,8 @@ public partial class XetraDelayedTradeSource : IIncrementalDelayedTradeSource
         )
             throw new InvalidDataException("The post-trade listing changed shape.");
         var parts = new List<DelayedTradePart>();
-        foreach (var file in files.EnumerateArray())
+        foreach (var name in files.EnumerateArray().Select(file => file.GetString()))
         {
-            var name = file.GetString();
             var match = name == null ? null : PartName().Match(name);
             if (match is not { Success: true } || match.Groups["prefix"].Value != prefix)
                 continue;

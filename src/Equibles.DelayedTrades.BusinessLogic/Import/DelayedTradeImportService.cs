@@ -801,7 +801,7 @@ public partial class DelayedTradeImportService(
         }
         // A pending volume the whole-session aggregation no longer holds was taken by a reading or corrected away.
         var released = pending.Values.Where(row => !held.Contains(row.EquityListingId)).ToList();
-        if (released.Count > 0)
+        if (pendingRepository != null && released.Count > 0)
             pendingRepository.Delete(released);
         if (captures != null)
             captureRepository.AddRange(captures);

@@ -53,9 +53,12 @@ public sealed class DelayedTradePartCache(string root)
         if (!Directory.Exists(market))
             return;
         var kept = keep.Select(day => day.ToString("yyyyMMdd")).ToHashSet(StringComparer.Ordinal);
-        foreach (var directory in Directory.EnumerateDirectories(market))
-            if (!kept.Contains(Path.GetFileName(directory)))
-                Directory.Delete(directory, recursive: true);
+        foreach (
+            var directory in Directory
+                .EnumerateDirectories(market)
+                .Where(directory => !kept.Contains(Path.GetFileName(directory)))
+        )
+            Directory.Delete(directory, recursive: true);
     }
 
     public static string Sha256(byte[] content) =>
