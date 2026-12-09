@@ -74,6 +74,12 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 `FormDTools`:
 
 - `GetFormDOfferings` — recent exempt offerings (Regulation D private placements) for a company from SEC Form D notices: offering amount, amount sold (dollar figure or `Indefinite`), minimum investment, investor count, claimed exemptions, and amendment flag.
+- `SearchFormDOfferings` — Form D offerings market-wide, including private companies and funds with no listing: the latest notice of each offering (by SEC file number), filtered by issuer name words or CIK, industry group and filing dates.
+
+`CrowdfundingTools`:
+
+- `SearchCrowdfundingOfferings` — Regulation Crowdfunding offerings market-wide, the latest C or C/A of each, filtered by issuer name or CIK, funding portal name or CIK, security type, state, target amount range and filing dates.
+- `GetCrowdfundingOfferings` — every crowdfunding notice (C, C/A, C-U, C-AR, C-TR, C-W and amendments) of one filer by CIK or ticker, or of one offering by SEC file number, newest first, with the reported financials.
 
 `NportTools`:
 

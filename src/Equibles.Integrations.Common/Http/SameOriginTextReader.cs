@@ -12,7 +12,8 @@ public static class SameOriginTextReader
         Uri uri,
         int maxBytes,
         CancellationToken cancellationToken,
-        string accept = null
+        string accept = null,
+        Action<HttpResponseMessage> onResponse = null
     )
     {
         var payload = await SameOriginBinaryReader.Read(
@@ -21,7 +22,8 @@ public static class SameOriginTextReader
             uri,
             maxBytes,
             cancellationToken,
-            accept
+            accept,
+            onResponse
         );
         return Decode(payload.CharSet, payload.Bytes);
     }

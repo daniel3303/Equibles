@@ -229,15 +229,35 @@ public class HolderLinkRefreshService
             await using var transaction = await _dbContext.Database.BeginTransactionAsync(
                 cancellationToken
             );
-            await _dbContext.Set<HolderLinkEvidence>().ExecuteDeleteAsync(cancellationToken);
-            await _dbContext.Set<HolderRollup>().ExecuteDeleteAsync(cancellationToken);
-            await _dbContext.Set<FundSeriesHolderLink>().ExecuteDeleteAsync(cancellationToken);
-            await Insert(links.Evidence, cancellationToken);
-            await Insert(links.Rollups, cancellationToken);
-            await Insert(links.FundSeriesLinks, cancellationToken);
+            // A table whose rows came out the same is left alone, so its change log key holds.
+            await ReplaceIfChanged(
+                links.Evidence,
+                [nameof(HolderLinkEvidence.Id)],
+                cancellationToken
+            );
+            await ReplaceIfChanged(
+                links.Rollups,
+                [nameof(HolderRollup.ComputedAt)],
+                cancellationToken
+            );
+            await ReplaceIfChanged(links.FundSeriesLinks, [], cancellationToken);
             await transaction.CommitAsync(cancellationToken);
         });
         _dbContext.ChangeTracker.Clear();
+    }
+
+    private async Task ReplaceIfChanged<T>(
+        IReadOnlyCollection<T> rows,
+        string[] regenerated,
+        CancellationToken cancellationToken
+    )
+        where T : class
+    {
+        var stored = await _dbContext.Set<T>().AsNoTracking().ToListAsync(cancellationToken);
+        if (StoredRowSet.Matches(_dbContext, stored, rows, regenerated))
+            return;
+        await _dbContext.Set<T>().ExecuteDeleteAsync(cancellationToken);
+        await Insert(rows, cancellationToken);
     }
 
     private async Task Insert<T>(IEnumerable<T> rows, CancellationToken cancellationToken)

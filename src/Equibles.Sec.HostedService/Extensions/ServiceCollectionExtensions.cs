@@ -67,6 +67,8 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<NportFilingReprocessWorker>();
         services.AddHostedService<NCenFilingReprocessWorker>();
         services.AddHostedService<NportRealtimeWorker>();
+        services.AddHostedService<CrowdfundingOfferingWorker>();
+        services.AddHostedService<FormDMarketWideWorker>();
         services.AddHostedService<NCenDataSetWorker>();
         services.AddHostedService<FundSeriesRefreshWorker>();
         services.AddHostedService<IssuerRegistrantProfileRefreshWorker>();

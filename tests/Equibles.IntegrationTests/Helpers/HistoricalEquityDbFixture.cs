@@ -15,7 +15,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // dividend inserts write them), by AddGovernmentContractCountry (every contract insert writes it) and by
     // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
     // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
-    // every insider trade insert, and RecordPresentationMoves' table by every save that moves a presentation.
+    // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
+    // Form D insert, and RecordPresentationMoves' table by every save that moves a presentation.
     protected override string PostMigrationSql =>
         "ALTER TABLE \"CashDividend\" ADD COLUMN \"PriceAdjustmentUnservedTime\" timestamp with time zone NULL;"
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"SupersededPriceExDate\" date NULL;"
@@ -32,6 +33,9 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "\"Ticker\" character varying(32) NOT NULL, \"HandoverOn\" date NOT NULL, \"ReleasedCusip\" character varying(9) NULL, "
         + "\"ReleasedIsin\" character varying(12) NULL, \"CreationTime\" timestamp with time zone NOT NULL);"
         + "ALTER TABLE \"InsiderTransaction\" ADD COLUMN \"RepeatOfAccessionNumber\" character varying(32) NULL;"
+        + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"FileNumber\" character varying(32) NULL;"
+        + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"FilerCik\" character varying(16) NULL;"
+        + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"IsLatestNotice\" boolean NOT NULL DEFAULT true;"
         + "CREATE TABLE \"EquityPresentationMove\" (\"Id\" uuid PRIMARY KEY, \"EquityIssuerId\" uuid NOT NULL REFERENCES \"EquityIssuer\" (\"Id\"), "
         + "\"FromListingId\" uuid NOT NULL, \"ToListingId\" uuid NOT NULL, \"MovedAt\" timestamp with time zone NOT NULL, "
         + "\"WithheldSharesOutstanding\" bigint NULL, \"WithheldMarketCapitalization\" double precision NULL, "
