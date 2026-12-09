@@ -14,25 +14,36 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// <param name="CeilingIfrsTags">The IFRS totals the sum can never exceed.</param>
 /// <param name="RefusingIfrsTags">IFRS lines of the same balance outside the types: one stated beside them means the
 /// types are not all of it.</param>
+/// <param name="WiderLiabilityTags">The wider IFRS liabilities a company line can sit under without being one of the
+/// types: a line among them named for debt holds a balance the sum would miss (Elecnor, 31 December 2025: 81.8M of
+/// issued securities under current liabilities beside 30.8M of loans).</param>
 public sealed record ReportedParts(
     IReadOnlyList<string> IfrsTags,
     IReadOnlyList<(string Whole, string Part)> Nested,
     IReadOnlyList<string> CeilingIfrsTags,
-    IReadOnlyList<string> RefusingIfrsTags
+    IReadOnlyList<string> RefusingIfrsTags,
+    IReadOnlyList<string> WiderLiabilityTags
 )
 {
-    /// <summary>
-    /// The wider IFRS liabilities a company line can sit under without being one of the types: a line among them
-    /// named for debt holds a balance the sum would miss (Elecnor, 31 December 2025: 81.8M of issued securities under
-    /// current liabilities beside 30.8M of loans).
-    /// </summary>
-    public static IReadOnlyList<string> WiderLiabilityTags { get; } =
+    /// <summary>The wider IFRS liabilities of a current balance (<see cref="WiderLiabilityTags"/>).</summary>
+    public static IReadOnlyList<string> CurrentWiderLiabilityTags { get; } =
     [
         "CurrentLiabilities",
         "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale",
         "CurrentFinancialLiabilities",
         "OtherCurrentFinancialLiabilities",
         "OtherCurrentLiabilities",
+        "FinancialLiabilities",
+        "Liabilities",
+    ];
+
+    /// <summary>The wider IFRS liabilities of a non-current balance (<see cref="WiderLiabilityTags"/>).</summary>
+    public static IReadOnlyList<string> NoncurrentWiderLiabilityTags { get; } =
+    [
+        "NoncurrentLiabilities",
+        "NoncurrentFinancialLiabilities",
+        "OtherNoncurrentFinancialLiabilities",
+        "OtherNoncurrentLiabilities",
         "FinancialLiabilities",
         "Liabilities",
     ];

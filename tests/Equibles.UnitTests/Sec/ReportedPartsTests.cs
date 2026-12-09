@@ -6,7 +6,7 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>
-/// Short-term debt totalled from the current borrowings a company states by type, in millions. Wolters Kluwer states no
+/// Debt totalled from the borrowings a company states by type, in millions. Wolters Kluwer states no short-term debt
 /// total: 500 of current bonds and 221 of other current borrowings on 31 December 2025 (0 and 359 a year earlier),
 /// beside 57 of current lease liabilities; its reports are stored twice, and only the copies filed later store
 /// anchors. Elecnor states 19.32 of loans and 11.5 of other borrowings beside 81.811 of issued securities on a line of
@@ -32,6 +32,10 @@ public class ReportedPartsTests
     private const string DebtInstruments = "CurrentDebtInstrumentsIssued";
     private const string CurrentLiabilitiesOtherThanHeldForSale =
         "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale";
+    private const string NoncurrentBonds = "NoncurrentPortionOfNoncurrentBondsIssued";
+    private const string NoncurrentLoans = "NoncurrentPortionOfNoncurrentLoansReceived";
+    private const string NoncurrentOtherBorrowings = "NoncurrentPortionOfOtherNoncurrentBorrowings";
+    private const string NoncurrentLiabilities = "NoncurrentLiabilities";
 
     private static readonly AnchoredStandIn Debt = AnchoredStandIns.ShortTermDebt;
 
@@ -46,6 +50,10 @@ public class ReportedPartsTests
         CurrentFinancialLiabilities,
         OtherFinancialLiabilities,
         DebtInstruments,
+        NoncurrentBonds,
+        NoncurrentLoans,
+        NoncurrentOtherBorrowings,
+        NoncurrentLiabilities,
     ];
 
     private static readonly Dictionary<string, Guid> ConceptIds = Tags.ToDictionary(
@@ -135,6 +143,21 @@ public class ReportedPartsTests
         "2026-04-07"
     );
 
+    // The copy of Merlin Properties' FY2025 report filed last, which stores anchors.
+    private static readonly Report Merlin = new(
+        Guid.NewGuid(),
+        new Guid("9cd2970d-a48a-4e4e-bfbe-138ee4b61e53"),
+        "959800L8KD863DP30X04-20251231-PT",
+        "2026-10-22"
+    );
+
+    private static readonly Report BalfourBeatty = new(
+        Guid.NewGuid(),
+        new Guid("bd799fdf-1a75-45fa-b712-e4cd9a95d248"),
+        "CT4UIJ3TUKGYYHMENQ17-20251231-GB",
+        "2026-04-07"
+    );
+
     private static readonly Report Schneider = new(
         Guid.NewGuid(),
         new Guid("af6fa700-bcc2-4248-94f8-4b481a1e26b3"),
@@ -153,6 +176,8 @@ public class ReportedPartsTests
         Ascopiave.DocumentId,
         Safran.DocumentId,
         Schneider.DocumentId,
+        Merlin.DocumentId,
+        BalfourBeatty.DocumentId,
     ];
 
     private static FinancialFact Balance(
@@ -565,5 +590,96 @@ public class ReportedPartsTests
         var (facts, _) = Debt.Fold([stated], [sum], priority, new HashSet<Guid>());
 
         facts.Should().ContainSingle().Which.Should().BeSameAs(stated);
+    }
+
+    private static readonly AnchoredStandIn LongTermDebt = AnchoredStandIns.LongTermDebt;
+
+    private static readonly string[] LongTermTotals = FinancialConceptAliases.TryResolve(
+        LongTermDebt.Alias,
+        out var longTermFamily
+    )
+        ? [.. longTermFamily.Where(r => r.Taxonomy == FactTaxonomy.IfrsFull).Select(r => r.Tag)]
+        : [];
+
+    private static List<FinancialFact> LongTermSums(
+        IEnumerable<FinancialFact> facts,
+        params ReportedParts.AnchoredLine[] lines
+    ) =>
+        LongTermDebt.Parts.Sums(
+            [.. facts],
+            TagById,
+            AnchoredReports,
+            lines,
+            LongTermTotals,
+            LongTermDebt.ConceptId
+        );
+
+    // Merlin Properties, 31 December 2025: 2,532.309 of non-current bonds and 1,573.449 of non-current loans under
+    // 5,018.414 of non-current liabilities. The alias read the loans alone, so total debt showed 2,440 against 4,972.
+    private static FinancialFact[] MerlinBalances() =>
+        [
+            Balance(Merlin, NoncurrentBonds, 2025, 2_532.309m),
+            Balance(Merlin, NoncurrentLoans, 2025, 1_573.449m),
+            Balance(Merlin, NoncurrentLiabilities, 2025, 5_018.414m),
+        ];
+
+    [Fact]
+    public void Sums_MerlinNoncurrentBondsBesideItsLoans_ReadsBothAsLongTermDebt()
+    {
+        var sum = LongTermSums(MerlinBalances()).Should().ContainSingle().Subject;
+
+        sum.Value.Should().Be(4_105_758_000m);
+        sum.FinancialConceptId.Should().Be(LongTermDebt.ConceptId);
+        sum.DocumentId.Should().Be(Merlin.DocumentId);
+    }
+
+    // Balfour Beatty, 31 December 2025: 567 of non-current loans and 153 of other non-current borrowings, which the
+    // alias left out.
+    [Fact]
+    public void Sums_BalfourBeattyOtherNoncurrentBorrowingsBesideItsLoans_ReadsBothAsLongTermDebt()
+    {
+        var sums = LongTermSums([
+            Balance(BalfourBeatty, NoncurrentLoans, 2025, 567m, unit: "GBP"),
+            Balance(BalfourBeatty, NoncurrentOtherBorrowings, 2025, 153m, unit: "GBP"),
+            Balance(BalfourBeatty, NoncurrentLiabilities, 2025, 1_473m, unit: "GBP"),
+        ]);
+
+        sums.Should().ContainSingle().Which.Value.Should().Be(720_000_000m);
+    }
+
+    // Made up: Merlin's loans with no other type beside them prove nothing about the bonds.
+    [Fact]
+    public void Sums_NoncurrentLoansAlone_GiveNoLongTermDebt()
+    {
+        var sums = LongTermSums([
+            Balance(Merlin, NoncurrentLoans, 2025, 1_573.449m),
+            Balance(Merlin, NoncurrentLiabilities, 2025, 5_018.414m),
+        ]);
+
+        sums.Should().BeEmpty();
+    }
+
+    // Made up: a non-current line of Merlin's own named for debt holds borrowings the types miss.
+    [Fact]
+    public void Sums_NoncurrentDebtLineOfTheCompanysOwn_GivesNoLongTermDebt()
+    {
+        var sums = LongTermSums(
+            MerlinBalances(),
+            Under(Merlin, "mer:NoncurrentGreenBonds Non-current green bonds", NoncurrentLiabilities)
+        );
+
+        sums.Should().BeEmpty();
+    }
+
+    // Made up: a current line named for debt says nothing about the non-current balance.
+    [Fact]
+    public void Sums_CurrentDebtLineOfTheCompanysOwn_KeepsLongTermDebt()
+    {
+        var sums = LongTermSums(
+            MerlinBalances(),
+            Under(Merlin, "mer:CurrentGreenBonds Current green bonds", CurrentLiabilities)
+        );
+
+        sums.Should().ContainSingle().Which.Value.Should().Be(4_105_758_000m);
     }
 }

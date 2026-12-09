@@ -282,13 +282,13 @@ public static class FinancialConceptAliases
         ],
         ["current-liabilities"] = [G("LiabilitiesCurrent"), I("CurrentLiabilities")],
         // LongTermDebt (the total including the current portion) last: it only
-        // fills filers that never split out the noncurrent portion.
+        // fills filers that never split out the noncurrent portion. The IFRS non-current loans line is one type
+        // of borrowing, read only beside the others (AnchoredStandIns.LongTermDebt).
         ["long-term-debt"] =
         [
             G("LongTermDebtNoncurrent"),
             G("LongTermDebt"),
             I("LongtermBorrowings"),
-            I("NoncurrentPortionOfNoncurrentLoansReceived"),
         ],
         ["operating-lease-liabilities"] =
         [

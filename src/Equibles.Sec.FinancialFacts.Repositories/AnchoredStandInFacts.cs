@@ -135,7 +135,7 @@ public static class AnchoredStandInFacts
             .ToList();
         var anchorTags = parts
             .IfrsTags.Concat(totalTags)
-            .Concat(ReportedParts.WiderLiabilityTags)
+            .Concat(parts.WiderLiabilityTags)
             .Distinct()
             .ToList();
         var ifrsConcepts = await financialConceptRepository

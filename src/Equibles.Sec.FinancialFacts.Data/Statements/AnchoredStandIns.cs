@@ -96,9 +96,60 @@ public static class AnchoredStandIns
             CeilingIfrsTags: ["CurrentLiabilities", "CurrentFinancialLiabilities"],
             // Debt securities stated beside the types are a borrowing outside them (Solaria, 2025: 252.1M beside a
             // 234.4M sum of loans).
-            RefusingIfrsTags: ["CurrentDebtInstrumentsIssued"]
+            RefusingIfrsTags: ["CurrentDebtInstrumentsIssued"],
+            WiderLiabilityTags: ReportedParts.CurrentWiderLiabilityTags
         ),
     };
+
+    /// <summary>
+    /// Long-term debt totalled from the non-current borrowings a company states by type, such as bonds and bank loans,
+    /// for a company that states no total, under the same rule as <see cref="ShortTermDebt"/>. The loans line alone is
+    /// never the alias's figure: a company may state its bonds beside it (Merlin Properties, 31 December 2025: 2,532.3M
+    /// of bonds and 1,573.4M of loans, 4,105.8M), so the loans count only as one type among the others.
+    /// </summary>
+    public static readonly AnchoredStandIn LongTermDebt = new(
+        Alias: "long-term-debt",
+        ConceptId: new Guid("5c3e8a1f-7b2d-4e96-a4c0-2f8d6b1e9a37"),
+        PeriodType: FactPeriodType.Instant,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: "Long-term debt is the total of the non-current borrowings the company reports by type, such as bonds "
+            + "and bank loans, where it states no total; lease liabilities are not included.",
+        Marker: "(by type)",
+        Basis: "Borrowings reported by type",
+        Describes: "long-term debt totalled from the non-current borrowings the company reports by type",
+        Symbol: "b"
+    )
+    {
+        Parts = new ReportedParts(
+            [
+                NoncurrentBonds,
+                NoncurrentCommercialPapers,
+                NoncurrentNotes,
+                NoncurrentLoans,
+                NoncurrentBankLoans,
+                NoncurrentSecuredBankLoans,
+                NoncurrentUnsecuredBankLoans,
+                OtherNoncurrent,
+            ],
+            [
+                (NoncurrentLoans, NoncurrentBankLoans),
+                (NoncurrentLoans, NoncurrentSecuredBankLoans),
+                (NoncurrentLoans, NoncurrentUnsecuredBankLoans),
+                (NoncurrentBankLoans, NoncurrentSecuredBankLoans),
+                (NoncurrentBankLoans, NoncurrentUnsecuredBankLoans),
+            ],
+            CeilingIfrsTags: ["NoncurrentLiabilities", "NoncurrentFinancialLiabilities"],
+            RefusingIfrsTags: ["NoncurrentDebtInstrumentsIssued"],
+            WiderLiabilityTags: ReportedParts.NoncurrentWiderLiabilityTags
+        ),
+    };
+
+    /// <summary>True for a definition that totals borrowings a company states by type.</summary>
+    public static bool IsBorrowingsByType(AnchoredStandIn standIn) =>
+        standIn == ShortTermDebt || standIn == LongTermDebt;
 
     private const string Bonds = "CurrentBondsIssuedAndCurrentPortionOfNoncurrentBondsIssued";
 
@@ -122,11 +173,31 @@ public static class AnchoredStandIns
     private const string Other =
         "OtherCurrentBorrowingsAndCurrentPortionOfOtherNoncurrentBorrowings";
 
+    private const string NoncurrentBonds = "NoncurrentPortionOfNoncurrentBondsIssued";
+
+    private const string NoncurrentCommercialPapers =
+        "NoncurrentPortionOfNoncurrentCommercialPapersIssued";
+
+    private const string NoncurrentNotes = "NoncurrentPortionOfNoncurrentNotesAndDebenturesIssued";
+
+    private const string NoncurrentLoans = "NoncurrentPortionOfNoncurrentLoansReceived";
+
+    private const string NoncurrentBankLoans = "NoncurrentPortionOfNoncurrentBankLoansReceived";
+
+    private const string NoncurrentSecuredBankLoans =
+        "NoncurrentPortionOfNoncurrentSecuredBankLoansReceived";
+
+    private const string NoncurrentUnsecuredBankLoans =
+        "NoncurrentPortionOfNoncurrentUnsecuredBankLoansReceived";
+
+    private const string OtherNoncurrent = "NoncurrentPortionOfOtherNoncurrentBorrowings";
+
     public static readonly IReadOnlyList<AnchoredStandIn> All =
     [
         CapitalExpenditures,
         SharesOutstanding,
         ShortTermDebt,
+        LongTermDebt,
     ];
 
     /// <summary>The definition whose alias chain is <paramref name="concepts"/>, or null.</summary>
