@@ -59,6 +59,21 @@ public class EquityPresentationRuleTests
     }
 
     [Fact]
+    public void Replacement_EeaShareWithNoLineInItsOwnCountry_PrefersAnotherEeaMarketOverAnEarlierForeignOne()
+    {
+        // A Dutch share on Brussels is home under the EEA passport; its Zurich line, admitted earlier, trades abroad.
+        var issuer = Issuer();
+        var old = Line(issuer, "NL0010832176", "BE", "XBRU", "ARGX", active: false);
+        var zurich = Line(issuer, "NL0010832999", "CH", "XSWX", "ARGX");
+        zurich.ListedOn = new DateOnly(2014, 7, 9);
+        var brussels = Line(zurich.Security, "BE", "XBRU", "ARGX");
+        brussels.ListedOn = new DateOnly(2016, 1, 4);
+        Present(issuer, old);
+
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeSameAs(brussels);
+    }
+
+    [Fact]
     public void Replacement_HealthyPresentedLine_StaysWhenAnotherLineArrives()
     {
         var issuer = Issuer();

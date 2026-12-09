@@ -60,7 +60,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// Companies that show the public a venue listing instead of their US presentation line: within
     /// <see cref="ExchangeListingGraceDays"/> of its newest capture, SEC's ticker directory has listed neither the filer nor
     /// that line's ticker on an exchange (it is quoted over the counter, or no longer listed), and the company holds a verified listing on its home
-    /// market (the venue security's ISIN country, or Canadian incorporation where Canadian venues state no ISIN). The window
+    /// market (<see cref="EquityHomeMarket.HomeListing"/>). The window
     /// is anchored on the directory's newest capture, so a stalled capture freezes the answer, and an empty directory proves
     /// nothing, so every company then keeps its US page. Computed, never stored: lanes keep reading the US presentation line.
     /// </summary>
@@ -75,7 +75,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         );
         if (newest == null)
             return new Dictionary<Guid, EquityVenuePresentation>();
-        var canadaCodes = EdgarStateCodes.CanadaCodes.ToArray();
+        var home = EquityHomeMarket.HomeListing();
         var candidates = await GetAll()
             .AsNoTracking()
             .Where(issuer =>
@@ -91,17 +91,13 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .SelectMany(issuer =>
                 issuer
                     .Securities.SelectMany(security => security.Listings)
+                    .AsQueryable()
+                    .Where(home)
                     .Where(listing =>
                         listing.MarketCountryCode != "US"
                         && listing.Active
                         && listing.IsDirectoryListed
                         && listing.IdentityState == EquityIdentityState.Verified
-                        && (
-                            listing.Security.Isin != null
-                                ? listing.Security.Isin.Substring(0, 2) == listing.MarketCountryCode
-                                : listing.MarketCountryCode == "CA"
-                                    && canadaCodes.Contains(issuer.StateOfIncorporation)
-                        )
                     )
                     .Select(listing => new
                     {
@@ -110,6 +106,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                         UsTicker = issuer.Presentation.Listing.Ticker,
                         SameSecurity = listing.EquitySecurityId
                             == issuer.Presentation.Listing.EquitySecurityId,
+                        IssuingCountry = listing.Security.Isin != null
+                            && listing.Security.Isin.Substring(0, 2) == listing.MarketCountryCode,
                         ListingId = listing.Id,
                         listing.MarketIdentifierCode,
                         listing.MarketCountryCode,
@@ -140,8 +138,8 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         var listedTickers = exchangeRows
             .Select(row => row.Ticker)
             .ToHashSet(StringComparer.Ordinal);
-        // The listing of the US line's own share class comes first; MIC and ticker only break ties, so the answer never
-        // moves with a day's trading.
+        // The listing of the US line's own share class comes first, then one in its ISIN's own country; MIC and ticker only
+        // break ties, so the answer never moves with a day's trading.
         return candidates
             .Where(candidate =>
                 !listedCiks.Contains(candidate.Cik)
@@ -153,6 +151,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .Select(group =>
                 group
                     .OrderByDescending(candidate => candidate.SameSecurity)
+                    .ThenByDescending(candidate => candidate.IssuingCountry)
                     .ThenBy(candidate => candidate.MarketIdentifierCode, StringComparer.Ordinal)
                     .ThenBy(candidate => candidate.Ticker, StringComparer.Ordinal)
                     .First()

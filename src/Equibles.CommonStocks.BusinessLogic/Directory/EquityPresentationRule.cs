@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 
 namespace Equibles.CommonStocks.BusinessLogic.Directory;
@@ -50,8 +51,9 @@ public static class EquityPresentationRule
 
     /// <summary>
     /// The listing that replaces the issuer's presented one, or null to keep it. Among several, the presented line's
-    /// own share wins, then a line on its ISIN's home market, then the earliest admitted, then MIC and ticker: the
-    /// answer never moves with a day's trading.
+    /// own share wins, then a line on its ISIN's own country's market, then one on another market that is home to the share
+    /// (<see cref="EquityHomeMarket"/>), then the earliest admitted, then MIC and ticker: the answer never moves with a
+    /// day's trading.
     /// </summary>
     public static EquityListing Replacement(
         EquityIssuer issuer,
@@ -100,6 +102,9 @@ public static class EquityPresentationRule
                     line.Listing.MarketCountryCode,
                     StringComparison.Ordinal
                 )
+            )
+            .ThenByDescending(line =>
+                EquityHomeMarket.IsHome(line.Security.Isin, line.Listing.MarketCountryCode)
             )
             .ThenBy(line => line.Listing.ListedOn ?? DateOnly.MaxValue)
             .ThenBy(line => line.Listing.MarketIdentifierCode, StringComparer.Ordinal)

@@ -121,6 +121,57 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
         (await Presentations()).Should().BeEmpty();
     }
 
+    // CVC (a Jersey share in Amsterdam) and argenx (a Dutch share in Brussels), recorded production rows of 2026-12-09: an
+    // offshore company lists wherever it trades, and an EEA company may list on another EEA market.
+    [Fact]
+    public async Task AnOffshoreOrEeaShareYieldsToItsListingOnAnotherMarket()
+    {
+        var cvc = Abroad("CVCCF", "2120046", "JE00BRX98089", ("XAMS", "NL", "CVC"));
+        var argenx = Abroad("ARGNF", "1697862", "NL0010832176", ("XBRU", "BE", "ARGX"));
+        await Seed(cvc, argenx);
+        Observe("2120046", "CVCCF", "OTC", Newest, Newest);
+        Observe("1697862", "ARGNF", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        var presented = await Presentations();
+
+        presented[cvc.Id].MarketIdentifierCode.Should().Be("XAMS");
+        presented[argenx.Id].MarketIdentifierCode.Should().Be("XBRU");
+    }
+
+    // A US share quoted in London and a Swiss share quoted in Stockholm trade abroad: neither market is their home.
+    [Fact]
+    public async Task AShareListedOutsideItsHomeKeepsItsUsPage()
+    {
+        var american = Abroad("USLNF", "1011", "US0000000001", ("XLON", "GB", "0USL"));
+        var swiss = Abroad("CHSTF", "1012", "CH0000000001", ("XSTO", "SE", "CHST"));
+        await Seed(american, swiss);
+        Observe("1011", "USLNF", "OTC", Newest, Newest);
+        Observe("1012", "CHSTF", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations()).Should().BeEmpty();
+    }
+
+    // A Finnish share in Helsinki and on Borsa Italiana's global segment: both are home, and its own country's market wins
+    // over the earlier MIC.
+    [Fact]
+    public async Task TheIsinsOwnCountryWinsOverAnotherHomeMarket()
+    {
+        var issuer = Abroad(
+            "UPMKF",
+            "1013",
+            "FI4000603337",
+            ("BGEM", "IT", "1UPM"),
+            ("XHEL", "FI", "UPM")
+        );
+        await Seed(issuer);
+        Observe("1013", "UPMKF", "OTC", Newest, Newest);
+        await DbContext.SaveChangesAsync();
+
+        (await Presentations())[issuer.Id].MarketIdentifierCode.Should().Be("XHEL");
+    }
+
     private Task<
         IReadOnlyDictionary<Guid, Equibles.CommonStocks.Repositories.Models.EquityVenuePresentation>
     > Presentations() => new EquityIssuerRepository(DbContext).GetVenuePresentations();
@@ -133,24 +184,47 @@ public class EquityIssuerVenuePresentationTests : ParadeDbMcpTestBase
             Cik: cik
         );
         issuer.StateOfIncorporation = "A1";
+        AddLine(issuer, "XTSX", "CA", venueTicker);
+        return issuer;
+    }
+
+    private static EquityIssuer Abroad(
+        string usTicker,
+        string cik,
+        string isin,
+        params (string Mic, string Country, string Ticker)[] lines
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: usTicker,
+            Name: $"{usTicker} plc",
+            Cik: cik,
+            Isin: isin
+        );
+        foreach (var (mic, country, ticker) in lines)
+            AddLine(issuer, mic, country, ticker);
+        return issuer;
+    }
+
+    private static void AddLine(EquityIssuer issuer, string mic, string country, string ticker)
+    {
         var security = issuer.Presentation.Listing.Security;
         security.Listings.Add(
             new EquityListing
             {
                 Security = security,
                 EquitySecurityId = security.Id,
-                Ticker = venueTicker,
-                MarketCountryCode = "CA",
-                MarketIdentifierCode = "XTSX",
+                Ticker = ticker,
+                MarketCountryCode = country,
+                MarketIdentifierCode = mic,
                 IdentityState = EquityIdentityState.Verified,
-                IdentitySourceUrl = "https://example.test/tmx",
-                TradingCurrency = "CAD",
+                IdentitySourceUrl = "https://example.test/venue",
+                TradingCurrency = "EUR",
                 QuoteUnitMultiplier = 1m,
                 Active = true,
                 IsDirectoryListed = true,
             }
         );
-        return issuer;
     }
 
     private async Task Seed(params EquityIssuer[] issuers)
