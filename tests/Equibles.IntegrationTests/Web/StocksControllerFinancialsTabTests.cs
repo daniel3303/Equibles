@@ -20,6 +20,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.Web.Controllers;
@@ -629,5 +630,221 @@ public class StocksControllerFinancialsTabTests : IDisposable
         );
 
         tab.Lines.Single(l => l.Label == "Net Income").Value.Should().Be(1_091_487_000m);
+    }
+
+    private StockTabService StockTabWithAnchors() =>
+        new(
+            new InstitutionalHoldingRepository(_dbContext),
+            new InstitutionalHolderRepository(_dbContext),
+            new DailyShortVolumeRepository(_dbContext),
+            new ShortInterestRepository(_dbContext),
+            new FailToDeliverRepository(_dbContext),
+            new DocumentRepository(_dbContext),
+            new InsiderTransactionRepository(_dbContext),
+            new Form144FilingRepository(_dbContext),
+            new FormDFilingRepository(_dbContext),
+            new NCenFilingRepository(_dbContext),
+            new NportFilingRepository(_dbContext),
+            new CongressionalTradeRepository(_dbContext),
+            new EquityDailyStockPriceRepository(_dbContext),
+            new FinancialFactRepository(_dbContext),
+            new FinancialConceptRepository(_dbContext),
+            new EquityIssuerRepository(_dbContext),
+            financialConceptAnchorRepository: new FinancialConceptAnchorRepository(_dbContext)
+        );
+
+    private FinancialConcept IfrsConcept(string tag, FactTaxonomy taxonomy = FactTaxonomy.IfrsFull)
+    {
+        var concept = new FinancialConcept
+        {
+            Id = Guid.NewGuid(),
+            Taxonomy = taxonomy,
+            Tag = tag,
+            Label = tag,
+        };
+        _dbContext.Set<FinancialConcept>().Add(concept);
+        return concept;
+    }
+
+    private Document AnnualReport(EquityIssuer issuer, string accession, DateOnly filed)
+    {
+        var report = new Document
+        {
+            Issuer = issuer,
+            Content = new Equibles.Media.Data.Models.File
+            {
+                Name = "primary-doc",
+                Extension = "txt",
+                ContentType = "text/plain",
+                Size = 1,
+                FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = [0x20] },
+            },
+            DocumentType = DocumentType.EsefAnnualReport,
+            ReportingDate = filed,
+            ReportingForDate = new DateOnly(2025, 12, 31),
+            AccessionNumber = accession,
+        };
+        _dbContext.Add(report);
+        return report;
+    }
+
+    private void AddFact(
+        Document report,
+        FinancialConcept concept,
+        decimal millions,
+        bool balance = false
+    ) =>
+        _dbContext
+            .Set<FinancialFact>()
+            .Add(
+                new FinancialFact
+                {
+                    EquityIssuerId = report.Issuer.Id,
+                    FinancialConceptId = concept.Id,
+                    Document = report,
+                    Unit = "EUR",
+                    PeriodType = balance ? FactPeriodType.Instant : FactPeriodType.Duration,
+                    PeriodStart = balance ? new DateOnly(2025, 12, 31) : new DateOnly(2025, 1, 1),
+                    PeriodEnd = new DateOnly(2025, 12, 31),
+                    Value = millions * 1_000_000m,
+                    FiscalYear = 2025,
+                    FiscalPeriod = SecFiscalPeriod.FullYear,
+                    Form = DocumentType.EsefAnnualReport,
+                    FiledDate = report.ReportingDate,
+                    AccessionNumber = report.AccessionNumber,
+                    DimensionsKey = "",
+                }
+            );
+
+    // Legrand's FY2025 report states depreciation and amortization only in four lines of its own under the IFRS
+    // add-back that includes impairment (146.6, 145.3, 23.7 and 93.5 million euros): the cash flow line is their sum,
+    // marked as a sum that includes impairment.
+    [Fact]
+    public async Task Financials_DepreciationOnlyInTheFilersOwnLines_LineIsASumWithImpairment()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "LR",
+            Name: "Legrand",
+            LegalEntityIdentifier: "969500XXRPGD7HCAFA90"
+        );
+        _dbContext.Set<EquityIssuer>().Add(stock);
+        IfrsConcept("DepreciationAndAmortisationExpense");
+        var withImpairment = IfrsConcept(ReportedDepreciationParts.WithImpairmentTag);
+        var report = AnnualReport(
+            stock,
+            "969500XXRPGD7HCAFA90-20251231-FR",
+            new DateOnly(2026, 4, 9)
+        );
+        foreach (
+            var (tag, millions) in new[]
+            {
+                ("legrand:AdjustmentsForDepreciationAndAmortisationOfTangibleAssets", 146.6m),
+                ("legrand:AdjustmentsForDepreciationAndAmortisationOfIntangibleAssets", 145.3m),
+                (
+                    "legrand:AdjustmentsForDepreciationAndAmortisationOfCapitalizedDevelopmentCosts",
+                    23.7m
+                ),
+                ("legrand:AdjustmentsForDepreciationAndAmortisationOfRightOfUseAssets", 93.5m),
+            }
+        )
+        {
+            var own = IfrsConcept(tag, FactTaxonomy.Custom);
+            AddFact(report, own, millions);
+            _dbContext.Add(
+                new FinancialConceptAnchor
+                {
+                    Document = report,
+                    FinancialConceptId = own.Id,
+                    IfrsConceptId = withImpairment.Id,
+                    IfrsIsWider = true,
+                }
+            );
+        }
+        AddFact(report, IfrsConcept("CashFlowsFromUsedInOperatingActivities"), 1_900m);
+        await _dbContext.SaveChangesAsync();
+
+        var tab = await StockTabWithAnchors()
+            .LoadFinancialsTab(
+                stock,
+                FinancialStatementType.CashFlow,
+                year: 2025,
+                period: SecFiscalPeriod.FullYear
+            );
+
+        var line = tab.Lines.Single(l => l.HasValue && l.Value == 409_100_000m);
+        line.Summed.Should().BeTrue();
+        line.WithImpairment.Should().BeTrue();
+        line.Derived.Should().BeFalse();
+    }
+
+    // Wolters Kluwer's 31 December 2025 balance sheet states short-term debt only as current bonds (500 million euros)
+    // and other current borrowings (221), beside current lease liabilities (57), in a report stored twice: the line
+    // reads one 721 marked as a sum of borrowings. Only the copy filed last stores anchors, none of them a borrowing.
+    [Fact]
+    public async Task Financials_ShortTermDebtOnlyByType_LineIsTheSumOfBorrowings()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "WKL",
+            Name: "Wolters Kluwer",
+            LegalEntityIdentifier: "724500TEM53I0U077B74"
+        );
+        _dbContext.Set<EquityIssuer>().Add(stock);
+        IfrsConcept("CurrentBorrowings");
+        var bonds = IfrsConcept("CurrentBondsIssuedAndCurrentPortionOfNoncurrentBondsIssued");
+        var otherBorrowings = IfrsConcept(
+            "OtherCurrentBorrowingsAndCurrentPortionOfOtherNoncurrentBorrowings"
+        );
+        var leases = IfrsConcept("CurrentLeaseLiabilities");
+        var currentLiabilities = IfrsConcept("CurrentLiabilities");
+        var deferredIncome = IfrsConcept(
+            "CurrentDeferredIncomeIncludingCurrentContractLiabilities"
+        );
+        var anchored = AnnualReport(
+            stock,
+            "724500TEM53I0U077B74-20251231-NL",
+            new DateOnly(2026, 3, 18)
+        );
+        foreach (
+            var report in new[]
+            {
+                anchored,
+                AnnualReport(stock, "3c945d776ac6491287379edb8f3c7c6d", new DateOnly(2026, 3, 11)),
+            }
+        )
+        {
+            AddFact(report, bonds, 500m, balance: true);
+            AddFact(report, otherBorrowings, 221m, balance: true);
+            AddFact(report, leases, 57m, balance: true);
+            AddFact(report, currentLiabilities, 4_058m, balance: true);
+        }
+        var ownDeferredIncome = IfrsConcept(
+            "wolt:wklDeferredIncomeClassifiedAsCurrent",
+            FactTaxonomy.Custom
+        );
+        AddFact(anchored, ownDeferredIncome, 1_911m, balance: true);
+        _dbContext.Add(
+            new FinancialConceptAnchor
+            {
+                Document = anchored,
+                FinancialConceptId = ownDeferredIncome.Id,
+                IfrsConceptId = deferredIncome.Id,
+                IfrsIsWider = true,
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+
+        var tab = await StockTabWithAnchors()
+            .LoadFinancialsTab(
+                stock,
+                FinancialStatementType.BalanceSheet,
+                year: 2025,
+                period: SecFiscalPeriod.FullYear
+            );
+
+        var line = tab.Lines.Single(l => l.Label == "Short-Term Debt");
+        line.Value.Should().Be(721_000_000m);
+        line.StandIn.Should().BeSameAs(AnchoredStandIns.ShortTermDebt);
     }
 }

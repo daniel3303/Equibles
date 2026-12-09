@@ -196,7 +196,8 @@ public class FinancialFactsTools
                     var depreciation = await DepreciationTotalFacts.Load(
                         _financialFactRepository,
                         _financialConceptRepository,
-                        [stock.Id]
+                        [stock.Id],
+                        financialConceptAnchorRepository: _financialConceptAnchorRepository
                     );
                     (facts, conceptPriority) = (depreciation.Facts, depreciation.Priority);
                 }
@@ -416,16 +417,7 @@ public class FinancialFactsTools
                     derived
                 );
                 var notes = capture.Notes.ToList();
-                if (shown.Any(DepreciationTotal.IsSum))
-                {
-                    table += SumFootnote;
-                    notes.Add(SumFootnoteCardText);
-                }
-                if (shown.Any(DepreciationTotal.IsImpairmentInclusive))
-                {
-                    table += ImpairmentFootnote;
-                    notes.Add(ImpairmentFootnoteCardText);
-                }
+                table += DepreciationFootnotes(shown, notes);
                 var shownStandIns = AnchoredStandIns
                     .All.Where(s => shown.Any(s.IsStandIn))
                     .ToList();
@@ -705,16 +697,7 @@ public class FinancialFactsTools
                     .Select(row => row.Ticker)
                     .ToList();
                 var notes = capture.Notes.ToList();
-                if (rows.Any(row => DepreciationTotal.IsSum(row.Fact)))
-                {
-                    table += SumFootnote;
-                    notes.Add(SumFootnoteCardText);
-                }
-                if (rows.Any(row => DepreciationTotal.IsImpairmentInclusive(row.Fact)))
-                {
-                    table += ImpairmentFootnote;
-                    notes.Add(ImpairmentFootnoteCardText);
-                }
+                table += DepreciationFootnotes(rows.Select(row => row.Fact), notes);
                 var rowStandIns = AnchoredStandIns
                     .All.Where(s => rows.Any(row => s.IsStandIn(row.Fact)))
                     .ToList();
@@ -809,6 +792,48 @@ public class FinancialFactsTools
     private const string ImpairmentFootnoteCardText =
         DepreciationTotal.ImpairmentMarker
         + " marks depreciation & amortization that includes impairment.";
+
+    private const string ImpairmentSumFootnote =
+        "\n_"
+        + DepreciationTotal.ImpairmentSumMarker
+        + ": "
+        + DepreciationTotal.SumNote
+        + " "
+        + DepreciationTotal.ImpairmentNote
+        + "_\n";
+
+    private const string ImpairmentSumFootnoteCardText =
+        DepreciationTotal.ImpairmentSumMarker
+        + " marks depreciation & amortization summed from parts that may include impairment.";
+
+    // One footnote per mark the rows carry: a sum, a figure with impairment, or a sum that may include impairment.
+    private static string DepreciationFootnotes(
+        IEnumerable<FinancialFact> facts,
+        List<string> notes
+    )
+    {
+        var marks = facts
+            .Where(DepreciationTotal.IsStandIn)
+            .Select(f => (DepreciationTotal.IsSum(f), DepreciationTotal.IsImpairmentInclusive(f)))
+            .ToHashSet();
+        var table = "";
+        if (marks.Contains((true, false)))
+        {
+            table += SumFootnote;
+            notes.Add(SumFootnoteCardText);
+        }
+        if (marks.Contains((false, true)))
+        {
+            table += ImpairmentFootnote;
+            notes.Add(ImpairmentFootnoteCardText);
+        }
+        if (marks.Contains((true, true)))
+        {
+            table += ImpairmentSumFootnote;
+            notes.Add(ImpairmentSumFootnoteCardText);
+        }
+        return table;
+    }
 
     private static string StandInFootnote(AnchoredStandIn standIn) =>
         "\n_" + standIn.Marker + ": " + standIn.Note + "_\n";

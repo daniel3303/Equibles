@@ -136,7 +136,8 @@ public class FinancialFactComparisonReader
                 var depreciation = await DepreciationTotalFacts.Load(
                     _financialFactRepository,
                     _financialConceptRepository,
-                    stockIds
+                    stockIds,
+                    financialConceptAnchorRepository: _financialConceptAnchorRepository
                 );
                 conceptPriority = depreciation.Priority;
                 facts = depreciation
