@@ -46,6 +46,9 @@ public class ShortDataTools
     // cannot estimate the pending settlement registers nothing and resolves an empty one.
     private readonly IShortInterestEstimateSource _estimateSource;
 
+    // Optional: a deployment holding short-interest regimes outside the US reads a MIC:TICKER listing through it.
+    private readonly IListingShortSource _listingSource;
+
     public ShortDataTools(
         DailyShortVolumeRepository shortVolumeRepository,
         ShortInterestRepository shortInterestRepository,
@@ -55,9 +58,11 @@ public class ShortDataTools
         IMemoryCache memoryCache,
         IEnumerable<IShortInterestEstimateSource> estimateSources,
         ErrorManager errorManager,
-        ILogger<ShortDataTools> logger
+        ILogger<ShortDataTools> logger,
+        IListingShortSource listingSource = null
     )
     {
+        _listingSource = listingSource;
         _shortVolumeRepository = shortVolumeRepository;
         _shortInterestRepository = shortInterestRepository;
         _commonStockRepository = commonStockRepository;
@@ -89,7 +94,7 @@ public class ShortDataTools
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return WithListingPointer(ticker, stockError);
                 var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
@@ -175,10 +180,13 @@ public class ShortDataTools
 
     [McpServerTool(Name = "GetShortInterest", Title = "Short Interest History", ReadOnly = true)]
     [Description(
-        "Get bi-monthly short interest history for an exact stock or ETF listing from FINRA. Shows the reported short position, change from the previous settlement, average daily volume, and days to cover per settlement date. Share counts are restated onto today's split basis so the series stays continuous across stock splits; days to cover is as reported (FINRA caps it at 999.99). High days-to-cover (>5) suggests a potential short squeeze — for short interest as a % of shares outstanding and an actual squeeze-candidate ranking use GetShortSqueezeScores; for the market-wide latest settlement use GetShortInterestSnapshot. For primary operating-company stocks only, the answer may also carry a model estimate of the settlement FINRA has not published yet; it appears BELOW the table and must never be presented as a FINRA figure."
+        "Get bi-monthly short interest history for an exact stock or ETF listing. A US ticker reads FINRA: the reported short position, change from the previous settlement, average daily volume and days to cover per settlement date, share counts restated onto today's split basis, days to cover as reported (capped at 999.99). MIC:TICKER outside the US reads the regimes the server covers for that listing, each in its own section, never added together, and says so where none is. High days-to-cover (>5) suggests a potential short squeeze; for short interest as a % of shares outstanding and a squeeze ranking use GetShortSqueezeScores, for the market-wide latest settlement GetShortInterestSnapshot. For US primary operating-company stocks only, the answer may carry a model estimate of the settlement FINRA has not published yet, BELOW the table; never present it as a FINRA figure."
     )]
     public Task<string> GetShortInterest(
-        [Description("Listed security ticker (e.g., AAPL, VOO, GME)")] string ticker,
+        [Description(
+            "Listed security ticker (e.g., AAPL, VOO, GME), or MIC:TICKER (e.g., XTSE:RY) for a listing outside the US"
+        )]
+            string ticker,
         [Description("Start date in YYYY-MM-DD format (defaults to 1 year ago)")]
             string startDate = null,
         [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
@@ -186,17 +194,49 @@ public class ShortDataTools
         [Description(
             "Maximum number of records to return — keeps the most recent N settlements in the range, displayed oldest to newest (default: 24, max: 500)"
         )]
-            int maxResults = 24
+            int maxResults = 24,
+        [Description(
+            "Settlements to skip, newest first (default: 0). Pass the offset the previous answer states to read older ones"
+        )]
+            int offset = 0
     )
     {
         return _runner.Execute(
             async () =>
             {
                 maxResults = McpLimit.Clamp(maxResults);
+                offset = McpLimit.ClampOffset(offset);
+
+                // A listing outside the US has no FINRA short interest: MIC:TICKER, or a provider suffix after a plain
+                // US miss, reads the regimes the host covers for that listing.
+                if (EquityListingSymbol.TryParse(ticker, out _, out _))
+                {
+                    var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
+                        ticker
+                    );
+                    return venue == null
+                        ? venueError
+                        : await ReadListing(issuer, venue, maxResults, offset, startDate, endDate);
+                }
 
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                 if (stockError != null)
-                    return stockError;
+                {
+                    var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
+                        ticker,
+                        stockError
+                    );
+                    return suffixed.Venue == null
+                        ? stockError
+                        : await ReadListing(
+                            suffixed.Stock,
+                            suffixed.Venue,
+                            maxResults,
+                            offset,
+                            startDate,
+                            endDate
+                        );
+                }
                 var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
@@ -216,8 +256,11 @@ public class ShortDataTools
 
                 var display = await query
                     .OrderByDescending(s => s.SettlementDate)
+                    .Skip(offset)
                     .Take(maxResults)
                     .ToListAsync();
+                if (display.Count == 0 && offset > 0)
+                    return $"No results at offset {offset} - only {total} settlements in the range for {listedTicker}; lower offset.";
                 var calculationRows = display.ToList();
                 if (display.Count > 0)
                 {
@@ -294,8 +337,22 @@ public class ShortDataTools
                         )
                 );
 
-                var answer = AppendNote(table, NewestKeptNote(display.Count, total, "settlements"));
-                if (!WindowReachesPresent(end))
+                var answer = AppendNote(
+                    table,
+                    offset == 0
+                        ? NewestKeptNote(display.Count, total, "settlements")
+                        : McpOutput.PagedTruncationNote(display.Count, total, offset)
+                );
+                if (total == 0 && _listingSource != null)
+                {
+                    // A company listed outside the US too may have its short interest reported only there: point to those
+                    // listings, from the listing registry.
+                    var elsewhere = await _listingSource.ListingsElsewhere(stock);
+                    if (!string.IsNullOrWhiteSpace(elsewhere))
+                        answer = $"{answer.TrimEnd('\n')} {elsewhere}";
+                }
+                // The estimate answers where short interest stands now: only the first page of a window reaching today.
+                if (offset > 0 || !WindowReachesPresent(end))
                     return answer;
                 if (SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker))
                     return answer;
@@ -306,6 +363,39 @@ public class ShortDataTools
             },
             "GetShortInterest",
             $"ticker: {ticker}"
+        );
+    }
+
+    // A US-only read asked for a listing outside the US names the read that covers it, where the host covers any.
+    private string WithListingPointer(string ticker, string error) =>
+        _listingSource != null && EquityListingSymbol.TryParse(ticker, out _, out _)
+            ? $"{error} For a listing outside the US, GetShortInterest reads the short interest its regulators publish."
+            : error;
+
+    // A listing outside the US reaches the host's source with the checked arguments; without one, only US listings are
+    // covered, which is said plainly rather than answered with an empty table that would read as no short interest.
+    private async Task<string> ReadListing(
+        EquityIssuer issuer,
+        EquityListing listing,
+        int maxResults,
+        int offset,
+        string startDate,
+        string endDate
+    )
+    {
+        var symbol = EquityListingSymbol.Display(listing);
+        if (_listingSource == null)
+            return $"No short-interest regime is covered for {symbol} ({issuer.Name}), so nothing here says how much of it is "
+                + "sold short. Short interest covers US listings (FINRA).";
+        var (start, end, rangeError) = ParseStrictDateRange(
+            startDate,
+            endDate,
+            McpToolExecutor.UtcYearsAgo(1)
+        );
+        if (rangeError != null)
+            return rangeError;
+        return await _listingSource.Read(
+            new ListingShortQuery(issuer, listing, symbol, maxResults, offset, start, end)
         );
     }
 
@@ -870,7 +960,7 @@ public class ShortDataTools
                 {
                     var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                     if (stockError != null)
-                        return stockError;
+                        return WithListingPointer(ticker, stockError);
                     var listingError = FinraTickerScope.IssuerDerivedModelUnavailable(
                         stock,
                         ticker,
