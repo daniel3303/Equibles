@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
@@ -184,10 +185,49 @@ public class ShortDataToolsListingSourceTests
     public async Task UnknownVenueSymbol_AnswersTheListingMiss()
     {
         await using var db = NewDb();
+        var outcome = AnswerOutcome.Begin();
 
         var result = await Sut(db, Source()).GetShortInterest("XTSE:NOPE");
 
         result.Should().StartWith("Listing 'XTSE:NOPE' not found.");
+        outcome.Read().Should().Be((AnswerOutcome.UnknownIdentifier, "XTSE:NOPE"));
+    }
+
+    // A date range that holds no settlement of a listing FINRA does report is a narrow range, not short interest
+    // reported only abroad: the answer keeps to the range and names no listing elsewhere.
+    [Fact]
+    public async Task UsTicker_WithSettlementsOutsideTheDateRange_NamesNoListingElsewhere()
+    {
+        await using var db = NewDb();
+        var apple = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "AAPL",
+            Name: "Apple Inc.",
+            Cik: "0000320193"
+        );
+        db.AddRange(
+            apple,
+            new Equibles.Finra.Data.Models.ShortInterest
+            {
+                Listing = apple.Presentation.Listing,
+                ListedTicker = "AAPL",
+                SettlementDate = new DateOnly(2020, 1, 15),
+                CurrentShortPosition = 1_000_000,
+                PreviousShortPosition = 900_000,
+                ChangeInShortPosition = 100_000,
+                AverageDailyVolume = 5_000_000,
+                DaysToCover = 1.2m,
+            }
+        );
+        await db.SaveChangesAsync();
+        var source = Source();
+
+        var result = await Sut(db, source)
+            .GetShortInterest("AAPL", startDate: "2026-01-01", endDate: "2026-01-31");
+
+        result.Should().Be("No short interest data found for AAPL in the specified date range.");
+        await source
+            .DidNotReceive()
+            .ListingsElsewhere(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>());
     }
 
     private static async Task SeedApple(EquiblesFinancialDbContext db)
