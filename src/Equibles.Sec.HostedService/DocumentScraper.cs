@@ -97,7 +97,7 @@ public class DocumentScraper : IDocumentScraper
             _logger.LogInformation("Starting document scraping process...");
 
             if (ShouldSyncCompanies())
-                await SyncCompanies(result);
+                await SyncCompanies(result, cancellationToken);
 
             var companiesUntracked = await GetAllCompaniesWithNoTracking();
 
@@ -169,14 +169,16 @@ public class DocumentScraper : IDocumentScraper
     // Event-driven cycles run every few seconds and ingest filings against the directory already
     // stored, so a failed sync is reported and retried after a short wait: rethrowing it dropped
     // every cycle's filings, and left the throttle unset so each cycle fetched the directory again.
-    private async Task SyncCompanies(ScrapingResult result)
+    // A cancelled scrape is not a failed sync: it propagates to the scrape's own stop handling.
+    private async Task SyncCompanies(ScrapingResult result, CancellationToken cancellationToken)
     {
         try
         {
-            await _companySyncService.SyncCompaniesFromSecApi();
+            await _companySyncService.SyncCompaniesFromSecApi(cancellationToken);
             _lastCompanySyncAtUtc = DateTime.UtcNow;
         }
-        catch (Exception ex) when (_options.UseEventDrivenDiscovery)
+        catch (Exception ex)
+            when (_options.UseEventDrivenDiscovery && !cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "Company directory sync failed; filings use the stored directory");
             RecordError(result, "Company directory sync", ex);

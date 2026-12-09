@@ -20,6 +20,7 @@ using Equibles.Sec.Repositories;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using NSubstitute;
@@ -84,6 +85,59 @@ public class DocumentScraperTests
                 default,
                 default
             );
+    }
+
+    // The directory sync reads the ended fund series under the scrape's token, so a host stop
+    // cancels those reads instead of running them to completion.
+    [Fact]
+    public async Task ScrapeDocuments_CallerToken_ReachesTheDirectorySync()
+    {
+        var harness = new Harness();
+        await using var dbContext = harness.CreateDbContext();
+        using var source = new CancellationTokenSource();
+
+        await harness.BuildScraper(dbContext).ScrapeDocuments(source.Token);
+
+        await harness.CompanySync.Received(1).SyncCompaniesFromSecApi(source.Token);
+    }
+
+    // An event-driven cycle reports a failed directory sync and carries on; a host stop during the
+    // sync is not a failure, so the scrape stops instead of reporting it and walking filings.
+    [Fact]
+    public async Task ScrapeDocuments_HostStopsDuringEventDrivenDirectorySync_StopsWithoutReportingIt()
+    {
+        DocumentScraper.ResetCompanySyncThrottleForTests();
+        var harness = new Harness();
+        await using var dbContext = harness.CreateDbContext();
+        using var stopping = new CancellationTokenSource();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(stopping.Token);
+        harness
+            .CompanySync.SyncCompaniesFromSecApi(stopping.Token)
+            .Returns<Task>(_ =>
+            {
+                stopping.Cancel();
+                throw new OperationCanceledException(stopping.Token);
+            });
+        var scraper = harness.BuildScraper(
+            dbContext,
+            new DocumentScraperOptions { UseEventDrivenDiscovery = true, DocumentTypesToSync = [] },
+            hostLifetime: lifetime
+        );
+
+        try
+        {
+            var scrape = () => scraper.ScrapeDocuments(stopping.Token);
+
+            await scrape.Should().ThrowAsync<OperationCanceledException>();
+            await harness
+                .Discovery.DidNotReceiveWithAnyArgs()
+                .DiscoverCompaniesWithNewFilings(default, default);
+        }
+        finally
+        {
+            DocumentScraper.ResetCompanySyncThrottleForTests();
+        }
     }
 
     // SEC's directory file answering 503 once stopped every event-driven cycle before it looked
@@ -1297,7 +1351,8 @@ public class DocumentScraperTests
         public DocumentScraper BuildScraper(
             EquiblesFinancialDbContext dbContext,
             DocumentScraperOptions options = null,
-            WorkerOptions workerOptions = null
+            WorkerOptions workerOptions = null,
+            IHostApplicationLifetime hostLifetime = null
         )
         {
             // Wire a real ServiceCollection so DocumentScraper's per-call CreateAsyncScope
@@ -1363,7 +1418,8 @@ public class DocumentScraperTests
                 ),
                 Options.Create(workerOptions ?? new WorkerOptions()),
                 Substitute.For<ILogger<DocumentScraper>>(),
-                errorReporter
+                errorReporter,
+                hostLifetime
             );
         }
     }
