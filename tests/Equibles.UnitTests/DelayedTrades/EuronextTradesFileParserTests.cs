@@ -67,6 +67,33 @@ public class EuronextTradesFileParserTests
     }
 
     [Fact]
+    public void AmsterdamFundsExcerpt_ReadsLikeAnEquitiesFile()
+    {
+        var counters = new DelayedTradeParseCounters();
+        var prints = EuronextTradesFileParser
+            .Read(
+                TradesFixture.Zip(
+                    TradesFixture.Csv(TradesFixture.AmsterdamFundsExcerpt),
+                    EuronextTradesFileParser.FundsEntryName
+                ),
+                counters
+            )
+            .ToList();
+
+        counters.Rows.Should().Be(56);
+        counters.MalformedRows.Should().Be(0);
+        var note = prints.Where(print => print.Isin == "DE000A28M8D0").ToList();
+        note.Should().HaveCount(20).And.OnlyContain(print => print.Venue == "XAMC");
+        note.Should().OnlyContain(print => print.Currency == "USD");
+        prints
+            .Where(print => print.Isin == "IE0001ZFMLN7")
+            .Select(print => (print.Venue, print.Currency))
+            .Distinct()
+            .Should()
+            .BeEquivalentTo([("XAMS", "EUR"), ("XAMC", "USD")]);
+    }
+
+    [Fact]
     public void Parse_IsReEnumerable_SoTwoPassesReadTheSameRows()
     {
         var source = new EuronextDelayedTradeSource(new HttpClient());
