@@ -73,4 +73,13 @@ public class AnchoredStandInFactsTests
             .Should()
             .BeFalse();
     }
+
+    [Fact]
+    public void CanLoad_SumOfReportedParts_NeedsTheAnchorTables()
+    {
+        AnchoredStandInFacts
+            .CanLoad(AnchoredStandIns.ShortTermDebt, null, [new NoticeSource()])
+            .Should()
+            .BeFalse();
+    }
 }

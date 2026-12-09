@@ -2020,6 +2020,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("UnmatchedCount")
                         .HasColumnType("integer");
 
+                    b.Property<int>("UnreadFileCount")
+                        .HasColumnType("integer");
+
                     b.HasKey("Dataset", "PartitionDate", "ScopeKey");
 
                     b.HasIndex("Dataset", "ScopeKey", "PartitionDate");
