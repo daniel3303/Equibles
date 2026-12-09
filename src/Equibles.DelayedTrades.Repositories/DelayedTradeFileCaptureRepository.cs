@@ -27,6 +27,47 @@ public class DelayedTradeFileCaptureRepository(EquiblesFinancialDbContext dbCont
                 cancellationToken
             );
 
+    // The parts of one session a venue publishing many parts has already read intraday, by source URL with the
+    // hash each was read with (null for a part the venue no longer served): the persisted cursor of the
+    // incremental read. A session's parts are fetched from a day before it at the earliest, which keeps the read
+    // on the market's fetch-time index.
+    public async Task<IReadOnlyDictionary<string, string>> GetReadParts(
+        string marketCode,
+        DateOnly sessionDate,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var from = sessionDate.AddDays(-1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        var rows = await GetByMarket(marketCode)
+            .Where(row =>
+                row.FetchedAtUtc >= from
+                && row.Window == DelayedTradeWindow.CurrentSession
+                && row.SessionDate == sessionDate
+            )
+            .Select(row => new { row.SourceUrl, row.Sha256 })
+            .ToListAsync(cancellationToken);
+        var read = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var row in rows)
+            read[row.SourceUrl] = row.Sha256;
+        return read;
+    }
+
+    // Whether a settle already read the session whole and found not one row: a day the venue filed without a trade.
+    public Task<bool> HasEmptySessionRead(
+        string marketCode,
+        DateOnly sessionDate,
+        CancellationToken cancellationToken = default
+    ) =>
+        GetByMarket(marketCode)
+            .AnyAsync(
+                row =>
+                    row.Window == DelayedTradeWindow.PreviousSession
+                    && row.Outcome == DelayedTradeFetchOutcome.Served
+                    && row.SessionDate == sessionDate
+                    && row.Rows == 0,
+                cancellationToken
+            );
+
     public Task<int?> GetRowsOfFile(
         string marketCode,
         string sha256,

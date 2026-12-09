@@ -12,7 +12,8 @@ using Equibles.Integrations.DelayedTrades;
 namespace Equibles.DelayedTrades.HostedService;
 
 // A quiet control loop: every catalog market with a delayed-trades source is polled inside its own session,
-// settled after midnight local and re-checked once a day; every outcome lands on the market's registration row.
+// settled after midnight local and re-checked once a day (a venue publishing parts is polled more often from
+// earlier and never re-checked); every outcome lands on the market's registration row.
 public class DelayedTradeScraperWorker(
     IServiceScopeFactory scopeFactory,
     IOptions<DelayedTradeScraperOptions> options,
@@ -73,6 +74,15 @@ public class DelayedTradeScraperWorker(
                 .EnsureSeeded(EquityMarketCatalog.All, stoppingToken);
             _seededOn = today;
         }
+        Dictionary<string, bool> readsParts;
+        await using (var scope = scopeFactory.CreateAsyncScope())
+            readsParts = scope
+                .ServiceProvider.GetServices<IDelayedTradeSource>()
+                .ToDictionary(
+                    source => source.SourceKey,
+                    source => source is IIncrementalDelayedTradeSource,
+                    StringComparer.Ordinal
+                );
         foreach (var market in EquityMarketCatalog.All)
         {
             stoppingToken.ThrowIfCancellationRequested();
@@ -84,7 +94,8 @@ public class DelayedTradeScraperWorker(
                 DelayedTradeClock.Zone(market),
                 utcNow,
                 options.Value,
-                state
+                state,
+                readsParts.GetValueOrDefault(market.DelayedTradeSource)
             );
             if (plan.IsEmpty)
                 continue;

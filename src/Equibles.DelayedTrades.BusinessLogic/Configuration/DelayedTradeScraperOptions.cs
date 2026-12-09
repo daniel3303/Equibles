@@ -32,4 +32,19 @@ public class DelayedTradeScraperOptions
 
     /// <summary>Count a repeated trade identifier once; off by default because it holds every identifier of a session in memory.</summary>
     public bool DetectDuplicateTradeIds { get; set; }
+
+    /// <summary>Cadence of the intraday poll for a venue that publishes each session as many parts, one a minute.</summary>
+    public int PartPollMinutes { get; set; } = 2;
+
+    /// <summary>A venue publishing parts is polled from this long before the open, so the night's parts are read before the first trade.</summary>
+    public int PartLeadMinutes { get; set; } = 120;
+
+    /// <summary>The most parts one intraday poll reads; a longer backlog is read over the next polls.</summary>
+    public int MaxPartsPerPoll { get; set; } = 60;
+
+    /// <summary>Parts read this far past the closing auction's end complete the session; Xetra's trade-at-close prints at the closing price for ten minutes after its auction.</summary>
+    public int PartCompletionMinutes { get; set; } = 10;
+
+    /// <summary>Where the parts read intraday are kept until their session settles; the system temp directory when unset.</summary>
+    public string PartCacheDirectory { get; set; }
 }
