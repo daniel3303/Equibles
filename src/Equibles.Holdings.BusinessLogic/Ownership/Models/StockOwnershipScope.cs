@@ -30,6 +30,12 @@ public sealed class StockOwnershipScope
 
     public DateOnly Today { get; init; }
 
+    /// <summary>
+    /// The change log digests the reader read before any lane's version, by
+    /// <see cref="Equibles.Holdings.Data.Models.HolderListChangeKeys"/> key; null when it read none.
+    /// </summary>
+    public IReadOnlyDictionary<string, long> ChangeDigests { get; internal set; }
+
     public string PrimaryTicker => Stock.Presentation.Listing.Ticker;
 
     public bool IsPrimaryListing =>
