@@ -30,6 +30,15 @@ public class EquityMarketCatalogTests
             TimeZoneInfo.FindSystemTimeZoneById(market.TimeZoneId).Should().NotBeNull();
             market.SessionOpen.Should().BeBefore(market.SessionClose);
             market.SessionClose.Should().BeOnOrBefore(market.ClosingAuctionEnd);
+            (market.MiddayBreakStart == null)
+                .Should()
+                .Be(market.MiddayBreakEnd == null, "a break states both of its ends");
+            if (market.MiddayBreakStart is { } breakStart && market.MiddayBreakEnd is { } breakEnd)
+            {
+                breakStart.Should().BeAfter(market.SessionOpen);
+                breakEnd.Should().BeAfter(breakStart);
+                breakEnd.Should().BeBefore(market.SessionClose);
+            }
             EquityQuotationUnits.TryResolve(market.Currency, out _, out _).Should().BeTrue();
         }
     }

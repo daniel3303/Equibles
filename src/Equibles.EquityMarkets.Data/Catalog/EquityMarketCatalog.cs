@@ -249,7 +249,10 @@ public static class EquityMarketCatalog
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null
         ),
-        // These markets use official instrument identifiers, independently of the European FIRDS universe.
+        // These markets use official instrument identifiers, independently of the European FIRDS universe. The three
+        // Chinese exchanges trade 09:30 to 11:30 and 13:00 to 14:57, then run a closing call to 15:00:
+        // https://english.sse.com.cn/start/trading/schedule/ states Shanghai's hours, and HKEX's Stock Connect page
+        // (below) states Shanghai's and Shenzhen's alike.
         new(
             "shanghai",
             "Shanghai Stock Exchange",
@@ -265,7 +268,11 @@ public static class EquityMarketCatalog
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null,
             FirdsAuthority: null
-        ),
+        )
+        {
+            MiddayBreakStart = new(11, 30),
+            MiddayBreakEnd = new(13, 0),
+        },
         new(
             "shenzhen",
             "Shenzhen Stock Exchange",
@@ -281,7 +288,11 @@ public static class EquityMarketCatalog
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null,
             FirdsAuthority: null
-        ),
+        )
+        {
+            MiddayBreakStart = new(11, 30),
+            MiddayBreakEnd = new(13, 0),
+        },
         new(
             "beijing",
             "Beijing Stock Exchange",
@@ -297,7 +308,14 @@ public static class EquityMarketCatalog
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null,
             FirdsAuthority: null
-        ),
+        )
+        {
+            MiddayBreakStart = new(11, 30),
+            MiddayBreakEnd = new(13, 0),
+        },
+        // A morning session 09:30 to 12:00 and an afternoon session 13:00 to 16:00, then the closing auction session
+        // to a random close between 16:08 and 16:10; a half day trades only the morning session:
+        // https://www.hkex.com.hk/Services/Trading-hours-and-Severe-Weather-Arrangements/Trading-Hours/Securities-Market
         new(
             "hong-kong",
             "Hong Kong Stock Exchange",
@@ -314,10 +332,16 @@ public static class EquityMarketCatalog
             DelayedTradeLocationCode: null,
             FirdsAuthority: null,
             NumericTickerWidth: 5
-        ),
+        )
+        {
+            MiddayBreakStart = new(12, 0),
+            MiddayBreakEnd = new(13, 0),
+        },
         // Japan has no FIRDS register either; the JPX list of TSE-listed issues states every listing. The regular
-        // period runs 09:00 to 15:30 Tokyo time, continuous trading prints until 15:24 and the closing auction
-        // uncrosses at 15:30. Ahead of London, so a Tokyo line holds the presentation over a London line of its share.
+        // period runs 09:00 to 15:30 Tokyo time with a lunch break from 11:30 to 12:30, continuous trading prints
+        // until 15:24 and the closing auction uncrosses at 15:30, as JPX publishes at
+        // https://www.jpx.co.jp/english/equities/trading/domestic/01.html (typed here: JPX pages are never fetched).
+        // Ahead of London, so a Tokyo line holds the presentation over a London line of its share.
         new(
             "tokyo",
             "Tokyo Stock Exchange",
@@ -333,7 +357,11 @@ public static class EquityMarketCatalog
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null,
             FirdsAuthority: null
-        ),
+        )
+        {
+            MiddayBreakStart = new(11, 30),
+            MiddayBreakEnd = new(12, 30),
+        },
         // Canada has no FIRDS register, so a host-owned venue directory states every listing. Continuous trading
         // prints from 09:30 to 15:59 on each venue; only TSX runs a closing call, which prints at 16:00.
         Canadian("tsx", "Toronto Stock Exchange", "XTSE", ".TO"),
