@@ -18,6 +18,7 @@ public class EquityHomeMarketTests
     [InlineData("CH0012032048", "SE", false)] // a Swiss share in Stockholm: Switzerland is outside the EEA
     [InlineData("GB00B10RZP78", "SE", false)] // a UK share in Stockholm
     [InlineData("NL0010832176", "CH", false)] // an EEA share on a market outside it
+    [InlineData("JE00BRX98089", null, false)] // a line whose market states no country is never home
     public void HomeListing_AgreesWithIsHome(string isin, string market, bool home)
     {
         EquityHomeMarket.IsHome(isin, market).Should().Be(home);

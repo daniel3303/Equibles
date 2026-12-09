@@ -87,12 +87,15 @@ public static class EquityHomeMarket
         var canada = EdgarStateCodes.CanadaCodes.ToArray();
         return listing =>
             listing.Security.Isin != null
-                ? listing.Security.Isin.Substring(0, 2) == listing.MarketCountryCode
-                    || (
-                        eea.Contains(listing.Security.Isin.Substring(0, 2))
-                        && eea.Contains(listing.MarketCountryCode)
+                ? listing.MarketCountryCode != null
+                    && (
+                        listing.Security.Isin.Substring(0, 2) == listing.MarketCountryCode
+                        || (
+                            eea.Contains(listing.Security.Isin.Substring(0, 2))
+                            && eea.Contains(listing.MarketCountryCode)
+                        )
+                        || offshore.Contains(listing.Security.Isin.Substring(0, 2))
                     )
-                    || offshore.Contains(listing.Security.Isin.Substring(0, 2))
                 : listing.MarketCountryCode == "CA"
                     && canada.Contains(listing.Security.Issuer.StateOfIncorporation);
     }
