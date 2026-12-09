@@ -69,6 +69,7 @@ public class SecDocumentEnvelopeParserAsFiledHtmlTests
     [InlineData("DEFA14A", true)]
     [InlineData("S-3ASR", true)]
     [InlineData("NT 10-K", true)]
+    [InlineData("425", true)]
     [InlineData("8-K", false)]
     [InlineData("DEF 14A", false)]
     public void TryBuildAsFiledHtml_PrimaryWithoutExhibits_BuildsOnlyForStandaloneForms(

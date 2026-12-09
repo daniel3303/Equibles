@@ -10,6 +10,7 @@ public enum SecFormFamily
     Proxy,
     Registration,
     TenderOffer,
+    BusinessCombination,
     LateFilingNotice,
     AnnualReportToHolders,
     Ownership,
@@ -106,6 +107,7 @@ public static class SecForms
             SecFormFamily.TenderOffer,
             DocumentType.TenderOfferResponse
         ),
+        new(DocumentType.BusinessCombinationCommunication, SecFormFamily.BusinessCombination),
         new(DocumentType.LateTenK, SecFormFamily.LateFilingNotice),
         new(DocumentType.LateTenQ, SecFormFamily.LateFilingNotice),
         new(DocumentType.LateTwentyF, SecFormFamily.LateFilingNotice),
