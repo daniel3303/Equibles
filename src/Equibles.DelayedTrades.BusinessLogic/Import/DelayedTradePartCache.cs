@@ -3,10 +3,10 @@ using Equibles.Integrations.DelayedTrades;
 
 namespace Equibles.DelayedTrades.BusinessLogic.Import;
 
-// The parts the intraday poll read, kept on local disk until their session is settled, so the settle and a
-// correction's re-read fetch only the parts the poll never read. A minute's part never changes once published;
-// a kept part is still used only when its bytes hash to what the capture ledger recorded for it, and a lost or
-// damaged one is simply fetched again. Nothing here is the record of a read: the capture ledger is.
+// The parts the lane fetched, kept on local disk until the venue stops listing their session, so a retried poll,
+// a correction's re-read and the settle fetch each part once. A part is kept under its name and the SHA-256 of its
+// bytes, and read back only when the bytes still hash to that name: a lost or damaged part is simply fetched again.
+// Nothing here is the record of a read: the capture ledger is.
 public sealed class DelayedTradePartCache(string root)
 {
     public static string DefaultRoot =>
@@ -14,23 +14,36 @@ public sealed class DelayedTradePartCache(string root)
 
     public void Keep(string marketCode, DelayedTradePart part, byte[] content)
     {
-        var path = PathOf(marketCode, part.Day, part.Name);
+        ArgumentNullException.ThrowIfNull(content);
+        var path = PathOf(marketCode, part, Sha256(content));
+        if (File.Exists(path))
+            return;
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
         var temporary = $"{path}.{Guid.NewGuid():N}.tmp";
         File.WriteAllBytes(temporary, content);
         File.Move(temporary, path, overwrite: true);
     }
 
-    // The kept bytes of a part, or null when none are kept or they do not hash to the recorded read.
-    public byte[] Read(string marketCode, DelayedTradePart part, string sha256)
+    // The kept bytes of a part: those with the given hash, or with sha256 null any kept copy, or null when none
+    // hashes to its name.
+    public byte[] Read(string marketCode, DelayedTradePart part, string sha256 = null)
     {
-        if (string.IsNullOrEmpty(sha256))
+        if (sha256 != null)
+            return Verified(PathOf(marketCode, part, sha256), sha256);
+        var directory = Path.GetDirectoryName(PathOf(marketCode, part, "0"))!;
+        if (!Directory.Exists(directory))
             return null;
-        var path = PathOf(marketCode, part.Day, part.Name);
-        if (!File.Exists(path))
-            return null;
-        var content = File.ReadAllBytes(path);
-        return Convert.ToHexStringLower(SHA256.HashData(content)) == sha256 ? content : null;
+        foreach (var path in Directory.EnumerateFiles(directory, Safe(part.Name) + ".*"))
+        {
+            var kept = Path.GetFileName(path)[(part.Name.Length + 1)..];
+            if (kept.Length == 64 && kept.All(char.IsAsciiHexDigitLower))
+            {
+                var content = Verified(path, kept);
+                if (content != null)
+                    return content;
+            }
+        }
+        return null;
     }
 
     // Drops every kept session of the market but the ones named; the venue no longer serves the others anyway.
@@ -45,11 +58,27 @@ public sealed class DelayedTradePartCache(string root)
                 Directory.Delete(directory, recursive: true);
     }
 
-    private string PathOf(string marketCode, DateOnly day, string partName) =>
-        Path.Combine(root, Safe(marketCode), day.ToString("yyyyMMdd"), Safe(partName));
+    public static string Sha256(byte[] content) =>
+        Convert.ToHexStringLower(SHA256.HashData(content));
 
-    // Market codes and part names are the catalog's and the venue's own tokens; anything that could leave the
-    // cache directory is refused rather than cleaned.
+    private static byte[] Verified(string path, string sha256)
+    {
+        if (!File.Exists(path))
+            return null;
+        var content = File.ReadAllBytes(path);
+        return Sha256(content) == sha256 ? content : null;
+    }
+
+    private string PathOf(string marketCode, DelayedTradePart part, string sha256) =>
+        Path.Combine(
+            root,
+            Safe(marketCode),
+            part.Day.ToString("yyyyMMdd"),
+            $"{Safe(part.Name)}.{Safe(sha256)}"
+        );
+
+    // Market codes, part names and hashes are the catalog's, the venue's and our own tokens; anything that could
+    // leave the cache directory is refused rather than cleaned.
     private static string Safe(string token)
     {
         if (

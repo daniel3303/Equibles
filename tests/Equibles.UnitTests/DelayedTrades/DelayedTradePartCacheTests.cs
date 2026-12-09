@@ -5,8 +5,9 @@ using Equibles.Integrations.DelayedTrades;
 namespace Equibles.UnitTests.DelayedTrades;
 
 /// <summary>
-/// Contract: a kept part is answered only when its bytes hash to the read the ledger recorded; pruning keeps only
-/// the sessions named; no market code or part name can place a file outside the cache.
+/// Contract: a kept part is answered only when its bytes hash to the name it was kept under, and for a hash asked
+/// for only when it is that hash; pruning keeps only the sessions named; no market code or part name can place a
+/// file outside the cache.
 /// </summary>
 public class DelayedTradePartCacheTests : IDisposable
 {
@@ -30,7 +31,7 @@ public class DelayedTradePartCacheTests : IDisposable
         );
 
     [Fact]
-    public void AKeptPart_IsAnsweredOnlyForTheHashItWasReadWith()
+    public void AKeptPart_IsAnsweredForItsOwnHashOrForAnyHash()
     {
         var cache = new DelayedTradePartCache(_root);
         var part = Part(new DateOnly(2026, 12, 7), "DETR-posttrade-2026-12-07T10_00.json.gz");
@@ -40,12 +41,30 @@ public class DelayedTradePartCacheTests : IDisposable
         cache.Keep("xetra", part, content);
 
         cache.Read("xetra", part, sha).Should().Equal(content);
+        cache.Read("xetra", part).Should().Equal(content);
         cache.Read("xetra", part, new string('0', 64)).Should().BeNull();
-        cache
-            .Read("xetra", part, null)
-            .Should()
-            .BeNull("a part the venue no longer served has no hash");
         cache.Read("euronext-paris", part, sha).Should().BeNull();
+        cache
+            .Read("xetra", Part(part.Day, "DETR-posttrade-2026-12-07T10_01.json.gz"))
+            .Should()
+            .BeNull();
+    }
+
+    [Fact]
+    public void AKeptPartWhoseBytesChangedOnDisk_IsNotAnswered()
+    {
+        var cache = new DelayedTradePartCache(_root);
+        var part = Part(new DateOnly(2026, 12, 7), "DETR-posttrade-2026-12-07T10_00.json.gz");
+        byte[] content = [0x1f, 0x8b, 1, 2, 3];
+        var sha = Convert.ToHexStringLower(SHA256.HashData(content));
+        cache.Keep("xetra", part, content);
+        var path = Directory.GetFiles(_root, "*", SearchOption.AllDirectories).Single();
+        Path.GetFileName(path).Should().Be($"{part.Name}.{sha}");
+
+        File.WriteAllBytes(path, [0x1f, 0x8b, 9]);
+
+        cache.Read("xetra", part, sha).Should().BeNull();
+        cache.Read("xetra", part).Should().BeNull();
     }
 
     [Fact]

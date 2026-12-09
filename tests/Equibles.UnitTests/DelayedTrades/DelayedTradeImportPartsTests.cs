@@ -502,14 +502,19 @@ public class DelayedTradeImportPartsTests : IDisposable
             .Single()
             .Volume.Should()
             .Be(18_895, "the evening retail fill counts in the day");
+        Readings(db)[listings["4GLD"]]
+            .Volume.Should()
+            .Be(18_895, "the whole session restates the reading the poll stopped reading at 17:10");
+        Readings(db)[listings["SAP"]].Volume.Should().Be(555_050);
+        Readings(db)[listings["SAP"]].IsSessionComplete.Should().BeTrue();
         first.Partition.MatchedCount.Should().Be(7);
         first
             .Partition.CurrencyMismatchCount.Should()
             .BeGreaterThan(0, "the USD prints of the EUR line");
         sink.Prints.Should().HaveCount(first.Partition.PrintCount);
 
-        // Marked: the next settle offers the sink the same prints from the kept parts, fetching only the part
-        // the poll never read.
+        // Marked: the next settle offers the sink the same prints from the kept parts, the one the poll never read
+        // kept by the first settle.
         var requests = handler.Requests.Count;
         var again = await service.SettleSession(
             Xetra,
@@ -521,9 +526,7 @@ public class DelayedTradeImportPartsTests : IDisposable
 
         again.Outcome.Should().Be(DelayedTradeSettleOutcome.AlreadyImported);
         sink.Prints.Should().HaveCount(first.Partition.PrintCount);
-        handler
-            .Requests.Should()
-            .HaveCount(requests + 3, "the listing and the 19:05 part's redirect and download");
+        handler.Requests.Should().HaveCount(requests + 1, "the listing alone");
     }
 
     [Fact]
@@ -584,5 +587,376 @@ public class DelayedTradeImportPartsTests : IDisposable
         handler.DownloadsOf(name).Should().Be(1);
         using var context = db.NewContext();
         context.Set<DelayedTradeImportPartition>().Should().BeEmpty();
+    }
+
+    private static byte[] ListingNaming(params string[] names) =>
+        System.Text.Encoding.UTF8.GetBytes(
+            new System.Text.Json.Nodes.JsonObject
+            {
+                ["SourcePrefix"] = "DETR-posttrade",
+                ["CurrentFiles"] = new System.Text.Json.Nodes.JsonArray(
+                    names.Select(name => (System.Text.Json.Nodes.JsonNode)name).ToArray()
+                ),
+            }.ToJsonString()
+        );
+
+    [Fact]
+    public async Task Intraday_APartThatCannotBeRead_IsGivenUpAfterItsAttempts_AndTheSessionReadsOn()
+    {
+        var (db, listings) = Seed();
+        var broken = "DETR-posttrade-2026-12-07T07_00.json.gz";
+        var next = "DETR-posttrade-2026-12-07T07_01.json.gz";
+        var handler = new XetraServiceHandler(
+            XetraFixture.ExcerptListing(),
+            name =>
+                name == broken
+                    ? System.Text.Encoding.UTF8.GetBytes("not gzip")
+                    : XetraFixture.Excerpt(name)
+        );
+        var service = Service(db);
+        var at = Utc(8, 21);
+
+        for (var poll = 1; poll <= 3; poll++)
+        {
+            var result = await service.PollIntraday(
+                Xetra,
+                Source(handler, at),
+                at,
+                CancellationToken.None
+            );
+
+            result.Outcome.Should().Be(DelayedTradeIntradayOutcome.NothingMatched);
+        }
+
+        Captures(db)
+            .Where(row => row.SourceUrl.EndsWith(broken))
+            .Should()
+            .HaveCount(3)
+            .And.OnlyContain(row =>
+                row.Outcome == DelayedTradeFetchOutcome.Unreadable && row.Sha256 == null
+            );
+        Readings(db).Should().BeEmpty("nothing after the broken part is folded before it");
+        handler.DownloadsOf(next).Should().Be(1, "the part that told the fault apart is kept");
+
+        await service.PollIntraday(Xetra, Source(handler, at), at, CancellationToken.None);
+
+        Readings(db)[listings["SAP"]].LastPrice.Should().Be(189.5m);
+        Captures(db)
+            .Should()
+            .Contain(row =>
+                row.SourceUrl.EndsWith(next) && row.Outcome == DelayedTradeFetchOutcome.Served
+            );
+        handler.DownloadsOf(next).Should().Be(1);
+        handler.DownloadsOf(broken).Should().Be(3, "a part given up on is not fetched again");
+    }
+
+    [Fact]
+    public async Task Intraday_WhenThePartAfterAFailingOneFailsToo_ThePollThrowsAndCountsNoAttempt()
+    {
+        var (db, _) = Seed();
+        var handler = Recorded();
+        foreach (var name in XetraFixture.ExcerptNames())
+            handler.StorageFailures[name] = new Queue<HttpStatusCode>(
+                Enumerable.Repeat(HttpStatusCode.Forbidden, 4)
+            );
+
+        var act = () =>
+            Service(db)
+                .PollIntraday(
+                    Xetra,
+                    Source(handler, Utc(8, 21)),
+                    Utc(8, 21),
+                    CancellationToken.None
+                );
+
+        await act.Should().ThrowAsync<HttpRequestException>();
+        Captures(db)
+            .Should()
+            .BeEmpty("a venue failing as a whole holds no part against the session");
+    }
+
+    [Fact]
+    public async Task Intraday_AReReadOverAPartTheVenueNoLongerServed_ReadsOnInsteadOfLooping()
+    {
+        var (db, listings) = Seed();
+        var at = Utc(10, 0);
+        var expired = XetraFixture.PartName(XetraFixture.Session, 10, 1);
+        var parts = new Dictionary<string, byte[]>
+        {
+            [XetraFixture.PartName(XetraFixture.Session, 10, 0)] = XetraFixture.Gzip(
+                string.Join(
+                    '\n',
+                    XetraFixture.Row("SYNTH-1", at.AddSeconds(10), price: 190m, quantity: 10m),
+                    XetraFixture.Row("SYNTH-2", at.AddSeconds(20), price: 191m, quantity: 5m)
+                ) + "\n"
+            ),
+            [expired] = XetraFixture.Gzip(
+                XetraFixture.Row("SYNTH-3", at.AddSeconds(70), price: 192m) + "\n"
+            ),
+            [XetraFixture.PartName(XetraFixture.Session, 10, 2)] = XetraFixture.Gzip(
+                XetraFixture.Row(
+                    "SYNTH-2",
+                    at.AddSeconds(20),
+                    price: 191m,
+                    quantity: 5m,
+                    flags: "CANC",
+                    publishedAt: at.AddSeconds(125)
+                ) + "\n"
+            ),
+        };
+        var handler = new XetraServiceHandler(
+            XetraFixture.ListingOf(parts.ContainsKey),
+            name => parts[name]
+        );
+        handler.Missing.Add(expired);
+        var service = Service(db);
+        await service.PollIntraday(
+            Xetra,
+            Source(handler, Utc(10, 17)),
+            Utc(10, 17),
+            CancellationToken.None
+        );
+        System.IO.Directory.Delete(_cache, recursive: true);
+
+        await service.PollIntraday(
+            Xetra,
+            Source(handler, Utc(10, 18)),
+            Utc(10, 18),
+            CancellationToken.None
+        );
+
+        var sap = Readings(db)[listings["SAP"]];
+        sap.LastPrice.Should().Be(190m, "the cancelled 191 never stands");
+        sap.Volume.Should().Be(10);
+        Captures(db).Should().HaveCount(3, "the re-read landed with the cancelling part");
+        handler
+            .DownloadsOf(XetraFixture.PartName(XetraFixture.Session, 10, 0))
+            .Should()
+            .Be(2, "the re-read fetched again the part the restart lost");
+    }
+
+    [Fact]
+    public async Task Intraday_AReReadKeepsTheVolumeOfALineWithoutAPrice()
+    {
+        var (db, listings) = Seed();
+        var at = Utc(10, 0);
+        var parts = new Dictionary<string, byte[]>
+        {
+            [XetraFixture.PartName(XetraFixture.Session, 10, 0)] = XetraFixture.Gzip(
+                string.Join(
+                    '\n',
+                    XetraFixture.Row("SYNTH-1", at.AddSeconds(10), price: 190m, quantity: 10m),
+                    XetraFixture.Row("SYNTH-2", at.AddSeconds(20), price: 191m, quantity: 5m),
+                    XetraFixture.Row(
+                        "SYNTH-3",
+                        at.AddSeconds(30),
+                        price: 128m,
+                        quantity: 7m,
+                        isin: "IE00B4L5Y983",
+                        tradingSystem: "RETL"
+                    )
+                ) + "\n"
+            ),
+            [XetraFixture.PartName(XetraFixture.Session, 10, 2)] = XetraFixture.Gzip(
+                XetraFixture.Row(
+                    "SYNTH-2",
+                    at.AddSeconds(20),
+                    price: 191m,
+                    quantity: 5m,
+                    flags: "CANC",
+                    publishedAt: at.AddSeconds(125)
+                ) + "\n"
+            ),
+        };
+        var handler = new XetraServiceHandler(
+            XetraFixture.ListingOf(parts.ContainsKey),
+            name => parts[name]
+        );
+        var service = Service(db);
+        await service.PollIntraday(
+            Xetra,
+            Source(handler, Utc(10, 17)),
+            Utc(10, 17),
+            CancellationToken.None
+        );
+        Pending(db).Should().ContainSingle().Which.Volume.Should().Be(7);
+
+        await service.PollIntraday(
+            Xetra,
+            Source(handler, Utc(10, 18)),
+            Utc(10, 18),
+            CancellationToken.None
+        );
+
+        Readings(db)[listings["SAP"]].Volume.Should().Be(10);
+        var held = Pending(db).Should().ContainSingle().Subject;
+        held.EquityListingId.Should().Be(listings["EUNL"]);
+        held.Volume.Should().Be(7, "the re-read restates the held volume, never adds it again");
+    }
+
+    [Fact]
+    public async Task Intraday_AnEmptyListing_KeepsThePartsOnDisk()
+    {
+        var (db, _) = Seed();
+        await Service(db)
+            .PollIntraday(
+                Xetra,
+                Source(Recorded(), Utc(8, 21)),
+                Utc(8, 21),
+                CancellationToken.None
+            );
+        var kept = System.IO.Directory.GetFiles(_cache, "*", SearchOption.AllDirectories).Length;
+        kept.Should().BeGreaterThan(0);
+        var empty = new XetraServiceHandler(ListingNaming(), _ => null);
+
+        await Service(db)
+            .PollIntraday(Xetra, Source(empty, Utc(8, 22)), Utc(8, 22), CancellationToken.None);
+
+        System
+            .IO.Directory.GetFiles(_cache, "*", SearchOption.AllDirectories)
+            .Should()
+            .HaveCount(kept);
+    }
+
+    // During a rollout two workers overlap: one saves a part's read while the other is still fetching it.
+    [Fact]
+    public async Task Intraday_ABatchAnotherWorkerReadFirst_IsNotFoldedAgain()
+    {
+        var (db, _) = Seed();
+        var name = "DETR-posttrade-2026-12-07T08_00.json.gz";
+        var handler = new XetraServiceHandler(
+            XetraFixture.ListingOf(listed => listed == name),
+            part =>
+            {
+                using var context = db.NewContext();
+                context
+                    .Set<DelayedTradeFileCapture>()
+                    .Add(
+                        new DelayedTradeFileCapture
+                        {
+                            SourceKey = "xetra",
+                            LocationCode = "DETR",
+                            MarketCode = Xetra.Code,
+                            Window = DelayedTradeWindow.CurrentSession,
+                            Outcome = DelayedTradeFetchOutcome.Served,
+                            SourceUrl = XetraDelayedTradeSource.PartUrl(part).ToString(),
+                            TermsUrl = XetraDelayedTradeTerms.TermsUrl,
+                            Sha256 = "elsewhere",
+                            SessionDate = XetraFixture.Session,
+                            FetchedAtUtc = Utc(8, 20),
+                        }
+                    );
+                context.SaveChanges();
+                return XetraFixture.Excerpt(part);
+            }
+        );
+
+        await Service(db)
+            .PollIntraday(Xetra, Source(handler, Utc(8, 21)), Utc(8, 21), CancellationToken.None);
+
+        Readings(db).Should().BeEmpty();
+        Captures(db).Should().ContainSingle().Which.Sha256.Should().Be("elsewhere");
+    }
+
+    // In summer the closing auction ends at 17:35 CEST, 15:35 UTC: a part read through 15:46 UTC is past it and
+    // the trade-at-close that follows, which a winter clock would place at 16:46 local.
+    [Fact]
+    public async Task Intraday_InSummerTime_CompletesTheSessionByTheLocalClose()
+    {
+        var (db, listings) = Seed();
+        var day = new DateOnly(2026, 6, 15);
+        var at = new DateTime(2026, 6, 15, 15, 0, 0, DateTimeKind.Utc);
+        var early = XetraFixture.PartName(day, 15, 43);
+        var late = XetraFixture.PartName(day, 15, 45);
+        var parts = new Dictionary<string, byte[]>
+        {
+            [early] = XetraFixture.Gzip(
+                XetraFixture.Row("SYNTH-1", at.AddMinutes(35), price: 190m) + "\n"
+            ),
+            [late] = XetraFixture.Gzip(
+                XetraFixture.Row("SYNTH-2", at.AddMinutes(36), price: 190.5m) + "\n"
+            ),
+        };
+        var handler = new XetraServiceHandler(ListingNaming(early, late), name => parts[name]);
+        var service = Service(db);
+        var first = at.AddMinutes(59);
+        await service.PollIntraday(Xetra, Source(handler, first), first, CancellationToken.None);
+
+        Readings(db)[listings["SAP"]].IsSessionComplete.Should().BeFalse("17:44 CEST");
+
+        var second = at.AddMinutes(61);
+        await service.PollIntraday(Xetra, Source(handler, second), second, CancellationToken.None);
+
+        var sap = Readings(db)[listings["SAP"]];
+        sap.SessionDate.Should().Be(day);
+        sap.LastPrice.Should().Be(190.5m);
+        sap.IsSessionComplete.Should().BeTrue("17:46 CEST");
+    }
+
+    [Fact]
+    public async Task Settle_ThatFailsHalfWay_FetchesNoPartTwiceWhenRetried()
+    {
+        var (db, listings) = Seed();
+        var handler = Recorded();
+        var failing = "DETR-posttrade-2026-12-07T12_13.json.gz";
+        handler.StorageFailures[failing] = new Queue<HttpStatusCode>(
+            Enumerable.Repeat(HttpStatusCode.Forbidden, 4)
+        );
+        var settleAt = Utc(0, 40, day: 8);
+
+        var act = () =>
+            Service(db)
+                .SettleSession(
+                    Xetra,
+                    Source(handler, settleAt),
+                    false,
+                    settleAt,
+                    CancellationToken.None
+                );
+        await act.Should().ThrowAsync<HttpRequestException>();
+
+        var result = await Service(db)
+            .SettleSession(
+                Xetra,
+                Source(handler, settleAt.AddHours(1)),
+                false,
+                settleAt.AddHours(1),
+                CancellationToken.None
+            );
+
+        result.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
+        db.Prices(listings["SAP"]).Single().Volume.Should().Be(555_050);
+        foreach (var name in XetraFixture.ExcerptNames().Where(name => name != failing))
+            handler.DownloadsOf(name).Should().Be(1, name);
+    }
+
+    [Fact]
+    public async Task Settle_ReadsTheFridaySession_NotTheWeekendMinutesTheVenueListed()
+    {
+        var (db, listings) = Seed();
+        var friday = new DateOnly(2026, 12, 4);
+        var saturday = XetraFixture.PartName(new DateOnly(2026, 12, 5), 10, 0);
+        var trading = XetraFixture.PartName(friday, 10, 0);
+        var at = new DateTime(2026, 12, 4, 10, 0, 0, DateTimeKind.Utc);
+        var parts = new Dictionary<string, byte[]>
+        {
+            [trading] = XetraFixture.Gzip(
+                XetraFixture.Row("SYNTH-1", at.AddSeconds(10), price: 190m) + "\n"
+            ),
+            [saturday] = XetraFixture.Bytes(XetraFixture.EmptyPart),
+        };
+        var handler = new XetraServiceHandler(
+            ListingNaming(trading, saturday),
+            name => parts[name]
+        );
+        var monday = new DateTime(2026, 12, 6, 23, 40, 0, DateTimeKind.Utc);
+
+        var result = await Service(db)
+            .SettleSession(Xetra, Source(handler, monday), false, monday, CancellationToken.None);
+
+        result.SessionDate.Should().Be(friday);
+        result.Outcome.Should().Be(DelayedTradeSettleOutcome.Imported);
+        db.Prices(listings["SAP"]).Single().Date.Should().Be(friday);
+        handler.DownloadsOf(saturday).Should().Be(0);
     }
 }

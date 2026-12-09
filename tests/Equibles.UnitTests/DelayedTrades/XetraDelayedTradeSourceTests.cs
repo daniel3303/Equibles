@@ -263,10 +263,12 @@ public class XetraDelayedTradeSourceTests
     }
 
     [Fact]
-    public async Task ASession_FetchesOnlyThePartsNotHeld()
+    public async Task ASession_FetchesOnlyThePartsNotHeld_AndHandsEachToTheStore()
     {
         var (source, handler, _) = Build(XetraFixture.ExcerptListing());
         var parts = await source.ListParts("DETR", CancellationToken.None);
+        var fetched = "DETR-posttrade-2026-12-07T08_00.json.gz";
+        var store = new PartStore(name => name != fetched);
         var spool = Path.Combine(Path.GetTempPath(), $"xetra-test-{Guid.NewGuid():N}.spool");
         try
         {
@@ -275,20 +277,50 @@ public class XetraDelayedTradeSourceTests
                 DelayedTradeWindow.PreviousSession,
                 parts,
                 spool,
-                part => part.Name.Contains("T08_00") ? null : XetraFixture.Excerpt(part.Name),
+                store,
                 CancellationToken.None
             );
 
-            handler.DownloadsOf("DETR-posttrade-2026-12-07T08_00.json.gz").Should().Be(1);
+            handler.DownloadsOf(fetched).Should().Be(1);
             handler
                 .Requests.Should()
                 .HaveCount(3, "the listing, then the one part's redirect and download");
+            store.Kept.Keys.Should().Equal(fetched);
+            store.Kept[fetched].Should().Equal(XetraFixture.Excerpt(fetched));
             source.Parse(file, new DelayedTradeParseCounters()).Should().HaveCount(724);
         }
         finally
         {
             System.IO.File.Delete(spool);
         }
+    }
+
+    [Fact]
+    public void ANameListedTwice_IsOnePart()
+    {
+        var name = "DETR-posttrade-2026-12-07T08_00.json.gz";
+        var listing = System.Text.Json.Nodes.JsonNode.Parse(
+            XetraFixture.ListingOf(listed => listed == name)
+        )!;
+        listing["CurrentFiles"]!.AsArray().Add(name);
+
+        var parts = XetraDelayedTradeSource.ReadListing(
+            System.Text.Encoding.UTF8.GetBytes(listing.ToJsonString()),
+            "DETR"
+        );
+
+        parts.Should().ContainSingle().Which.Name.Should().Be(name);
+    }
+
+    // Holds the excerpt's bytes for the parts the filter names and records what it is handed.
+    private sealed class PartStore(Func<string, bool> holds) : IDelayedTradePartStore
+    {
+        public Dictionary<string, byte[]> Kept { get; } = [];
+
+        public byte[] Held(DelayedTradePart part) =>
+            holds(part.Name) ? XetraFixture.Excerpt(part.Name) : null;
+
+        public void Keep(DelayedTradePart part, byte[] content) => Kept[part.Name] = content;
     }
 
     [Fact]

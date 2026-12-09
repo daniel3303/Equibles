@@ -277,6 +277,27 @@ public class XetraPostTradeParserTests
         act.Should().Throw<InvalidDataException>().WithMessage("*changed shape*");
     }
 
+    // A session spooled whole holds every part's stray rows; they stay strays while the good rows outnumber them.
+    [Fact]
+    public void StrayMalformedRows_AmongManyGoodOnes_AreSkipped()
+    {
+        var at = new DateTime(2026, 12, 7, 10, 0, 0, DateTimeKind.Utc);
+        var lines = Enumerable
+            .Range(0, XetraPostTradeParser.MaxMalformedRows + 1)
+            .SelectMany(block =>
+                Enumerable
+                    .Range(0, 10)
+                    .Select(row => XetraFixture.Row($"SYNTH-{block}-{row}", at.AddSeconds(row)))
+                    .Append("{}")
+            );
+        var counters = new DelayedTradeParseCounters();
+
+        var prints = Read(XetraFixture.Gzip(string.Join('\n', lines)), counters);
+
+        prints.Should().HaveCount(10 * (XetraPostTradeParser.MaxMalformedRows + 1));
+        counters.MalformedRows.Should().Be(XetraPostTradeParser.MaxMalformedRows + 1);
+    }
+
     [Fact]
     public void ConcatenatedParts_ReadAsOneSession()
     {

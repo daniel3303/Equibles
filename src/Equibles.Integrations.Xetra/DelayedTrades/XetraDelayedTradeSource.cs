@@ -72,7 +72,8 @@ public partial class XetraDelayedTradeSource : IIncrementalDelayedTradeSource
     }
 
     // The listing is a JSON object naming its prefix and every file it serves; the daily summary files it also
-    // names are not parts, and a name in any other shape is ignored rather than guessed at.
+    // names are not parts, a name in any other shape is ignored rather than guessed at, and a name listed twice is
+    // one part, so a session never spools a part twice.
     public static IReadOnlyList<DelayedTradePart> ReadListing(byte[] json, string locationCode)
     {
         var prefix = Prefix(locationCode);
@@ -107,7 +108,11 @@ public partial class XetraDelayedTradeSource : IIncrementalDelayedTradeSource
                 )
             );
         }
-        return parts.OrderBy(part => part.MinuteUtc).ThenBy(part => part.Name).ToList();
+        return parts
+            .DistinctBy(part => part.Name, StringComparer.Ordinal)
+            .OrderBy(part => part.MinuteUtc)
+            .ThenBy(part => part.Name)
+            .ToList();
     }
 
     public async Task<DelayedTradeFile> FetchPart(
@@ -161,7 +166,7 @@ public partial class XetraDelayedTradeSource : IIncrementalDelayedTradeSource
         DelayedTradeWindow window,
         IReadOnlyList<DelayedTradePart> parts,
         string spoolPath,
-        Func<DelayedTradePart, byte[]> held,
+        IDelayedTradePartStore store,
         CancellationToken cancellationToken
     )
     {
@@ -184,7 +189,7 @@ public partial class XetraDelayedTradeSource : IIncrementalDelayedTradeSource
         {
             foreach (var part in parts.OrderBy(part => part.MinuteUtc).ThenBy(part => part.Name))
             {
-                var content = held?.Invoke(part);
+                var content = store?.Held(part);
                 if (content == null)
                 {
                     var file = await FetchPart(locationCode, part, cancellationToken);
@@ -193,6 +198,7 @@ public partial class XetraDelayedTradeSource : IIncrementalDelayedTradeSource
                             $"The post-trade part {part.Name} expired while its session was read."
                         );
                     content = file.Content;
+                    store?.Keep(part, content);
                 }
                 hash.AppendData(content);
                 await spool.WriteAsync(content, cancellationToken);

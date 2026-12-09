@@ -216,7 +216,8 @@ public partial class DelayedTradeImportService(
 
     // Derives a served session file into the price store and marks it. emptyDay is the session a source that
     // names its sessions says the file holds: a file of that day with no row at all is a session the venue
-    // filed without trading (a holiday), not a broken map.
+    // filed without trading (a holiday), not a broken map. restateReadings also replaces the session's readings
+    // with the whole session's, for a venue whose intraday read never sees all of it.
     private async Task<DelayedTradeSettleResult> SettleFile(
         EquityMarket market,
         IDelayedTradeSource source,
@@ -225,7 +226,8 @@ public partial class DelayedTradeImportService(
         bool rederive,
         DateTime utcNow,
         DateOnly? emptyDay,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        bool restateReadings = false
     )
     {
         var counters = new DelayedTradeParseCounters();
@@ -316,6 +318,17 @@ public partial class DelayedTradeImportService(
             );
         }
         partition.PartitionDate = sessionDate.Value;
+        if (restateReadings)
+            await UpsertLatestTrades(
+                market,
+                source,
+                file,
+                map,
+                aggregation,
+                sessionDate,
+                complete: true,
+                cancellationToken
+            );
 
         DelayedTradeImportPartition existing;
         using (var scope = scopeFactory.CreateScope())
@@ -711,6 +724,23 @@ public partial class DelayedTradeImportService(
         if (sessionDate == null)
             return 0;
         using var scope = scopeFactory.CreateScope();
+        var captureRepository =
+            scope.ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>();
+        await using var transaction =
+            captures == null
+                ? null
+                : await captureRepository.LockPartReads(market.Code, cancellationToken);
+        if (
+            captures != null
+            && await IsReadElsewhere(
+                captureRepository,
+                market,
+                sessionDate.Value,
+                captures,
+                cancellationToken
+            )
+        )
+            return 0;
         var repository = scope.ServiceProvider.GetRequiredService<LatestDelayedTradeRepository>();
         var existing = await repository
             .GetByMarket(market.Code)
@@ -774,10 +804,10 @@ public partial class DelayedTradeImportService(
         if (released.Count > 0)
             pendingRepository.Delete(released);
         if (captures != null)
-            scope
-                .ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>()
-                .AddRange(captures);
+            captureRepository.AddRange(captures);
         await repository.SaveChanges();
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
         return written;
     }
 

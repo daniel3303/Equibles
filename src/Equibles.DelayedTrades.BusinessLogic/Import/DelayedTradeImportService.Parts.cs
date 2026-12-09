@@ -16,9 +16,9 @@ namespace Equibles.DelayedTrades.BusinessLogic.Import;
 // A venue that publishes each session as many parts. The intraday poll reads only the parts of today's session
 // no capture row names yet, oldest first and at most a batch a poll, and folds them into each listing's reading;
 // the parts' captures are saved with the readings, so a restart or an hours-long gap resumes where the last
-// save left off and no part is read twice. The parts read are kept on disk until their session settles, so the
-// settle, which reads the whole previous session into a spool file it deletes afterwards, fetches only the parts
-// the poll never read.
+// save left off and no part is read twice. Every part fetched is kept on disk until the venue stops listing its
+// session, so a retried poll, a correction's re-read and the settle, which reads the whole previous session into
+// a spool file it deletes afterwards and restates the session's readings from it, fetch each part once.
 public partial class DelayedTradeImportService
 {
     private DelayedTradePartCache PartCache =>
@@ -67,7 +67,10 @@ public partial class DelayedTradeImportService
         var batch = await FetchBatch(
             market,
             source,
-            unread.Take(Math.Max(1, options.Value.MaxPartsPerPoll)).ToList(),
+            unread,
+            Math.Max(1, options.Value.MaxPartsPerPoll),
+            day,
+            utcNow,
             cancellationToken
         );
         if (batch.Count == 0)
@@ -81,10 +84,9 @@ public partial class DelayedTradeImportService
                 0
             );
 
-        KeepParts(market, batch);
         var map = await LoadListings(market, cancellationToken);
-        var counters = new DelayedTradeParseCounters();
-        var ledger = DelayedTradeModificationLedger.Build(BatchPrints(source, batch, counters));
+        var rows = batch.Sum(entry => entry.Rows);
+        var ledger = DelayedTradeModificationLedger.Build(BatchPrints(source, batch));
         var originals = new HashSet<string>(StringComparer.Ordinal);
         var corrections = new List<DelayedTradePrint>();
         var unmatched = new HashSet<(string, string)>();
@@ -92,7 +94,7 @@ public partial class DelayedTradeImportService
         var newest = batch.Max(entry => entry.File.FetchedAtUtc);
         IEnumerable<DelayedTradePrint> Matched()
         {
-            foreach (var print in BatchPrints(source, batch, new DelayedTradeParseCounters()))
+            foreach (var print in BatchPrints(source, batch))
             {
                 if (print.Modification != DelayedTradeModification.None)
                     corrections.Add(print);
@@ -155,17 +157,17 @@ public partial class DelayedTradeImportService
             var fetched = batch
                 .Where(entry => entry.File.Content != null)
                 .ToDictionary(entry => entry.Part.SourceUrl, entry => entry.File.Content);
+            // A part read with no bytes (expired, or given up on) held no print, so it is not read again.
             var rederived = await RederiveSessionSoFar(
                 market,
                 source,
                 session
                     .Where(part =>
-                        read.ContainsKey(part.SourceUrl) || fetched.ContainsKey(part.SourceUrl)
+                        read.GetValueOrDefault(part.SourceUrl) != null
+                        || fetched.ContainsKey(part.SourceUrl)
                     )
                     .ToList(),
-                part =>
-                    fetched.GetValueOrDefault(part.SourceUrl)
-                    ?? HeldPart(market, part, read.GetValueOrDefault(part.SourceUrl)),
+                new SessionParts(this, market, read, fetched),
                 map,
                 day,
                 complete,
@@ -175,7 +177,7 @@ public partial class DelayedTradeImportService
             return new DelayedTradeIntradayResult(
                 DelayedTradeIntradayOutcome.Updated,
                 day,
-                counters.Rows,
+                rows,
                 rederived,
                 unmatched.Count,
                 droppedAsFresh,
@@ -202,7 +204,7 @@ public partial class DelayedTradeImportService
             batch.Count,
             through,
             unread.Count - batch.Count,
-            counters.Rows,
+            rows,
             written,
             unmatched.Count
         );
@@ -211,7 +213,7 @@ public partial class DelayedTradeImportService
                 ? DelayedTradeIntradayOutcome.NothingMatched
                 : DelayedTradeIntradayOutcome.Updated,
             day,
-            counters.Rows,
+            rows,
             matchedListings,
             unmatched.Count,
             droppedAsFresh,
@@ -230,7 +232,11 @@ public partial class DelayedTradeImportService
         var zone = DelayedTradeClock.Zone(market);
         var today = DelayedTradeClock.LocalDate(utcNow, zone);
         var listed = await source.ListParts(market.DelayedTradeLocationCode, cancellationToken);
-        var days = listed.Select(part => part.Day).Where(day => day < today).ToList();
+        // The venue may list a weekend's minutes too; no session trades on them.
+        var days = listed
+            .Select(part => part.Day)
+            .Where(day => day < today && DelayedTradeSchedule.IsWeekday(day.DayOfWeek))
+            .ToList();
         if (days.Count == 0)
         {
             await RecordCapture(
@@ -250,16 +256,9 @@ public partial class DelayedTradeImportService
         PruneParts(market, listed);
         var sessionDay = days.Max();
         var parts = listed.Where(part => part.Day == sessionDay).ToList();
-        // The parts the intraday poll read are taken from disk; only the rest are fetched.
+        // The parts kept on disk are taken from it; only the rest are fetched, and kept in turn.
         var read = await ReadParts(market, sessionDay, cancellationToken);
-        var heldCount = 0;
-        byte[] Held(DelayedTradePart part)
-        {
-            var content = HeldPart(market, part, read.GetValueOrDefault(part.SourceUrl));
-            if (content != null)
-                heldCount++;
-            return content;
-        }
+        var store = new SessionParts(this, market, read);
         if (!rederive)
         {
             using var scope = scopeFactory.CreateScope();
@@ -306,7 +305,7 @@ public partial class DelayedTradeImportService
                                 DelayedTradeWindow.PreviousSession,
                                 parts,
                                 spoolPath,
-                                Held,
+                                store,
                                 token
                             )
                     );
@@ -335,18 +334,20 @@ public partial class DelayedTradeImportService
                 DelayedTradeWindow.PreviousSession,
                 parts,
                 path,
-                Held,
+                store,
                 cancellationToken
             );
             logger.LogInformation(
-                "{Market} settle: read {Parts} parts of {Session} ({Bytes} bytes), {Held} kept from the intraday read and {Fetched} fetched",
+                "{Market} settle: read {Parts} parts of {Session} ({Bytes} bytes), {Held} kept on disk and {Fetched} fetched",
                 market.Code,
                 parts.Count,
                 sessionDay,
                 file.Bytes,
-                heldCount,
-                parts.Count - heldCount
+                store.HeldCount,
+                parts.Count - store.HeldCount
             );
+            // The intraday read stops after the close; the whole session also holds the evening's prints and
+            // every late correction, so it restates the session's readings.
             return await SettleFile(
                 market,
                 source,
@@ -355,7 +356,8 @@ public partial class DelayedTradeImportService
                 rederive,
                 utcNow,
                 sessionDay,
-                cancellationToken
+                cancellationToken,
+                restateReadings: true
             );
         }
         finally
@@ -380,6 +382,22 @@ public partial class DelayedTradeImportService
     )
     {
         using var scope = scopeFactory.CreateScope();
+        var captureRepository =
+            scope.ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>();
+        await using var transaction = await captureRepository.LockPartReads(
+            market.Code,
+            cancellationToken
+        );
+        if (
+            await IsReadElsewhere(
+                captureRepository,
+                market,
+                sessionDate,
+                captures,
+                cancellationToken
+            )
+        )
+            return 0;
         var repository = scope.ServiceProvider.GetRequiredService<LatestDelayedTradeRepository>();
         var pendingRepository =
             scope.ServiceProvider.GetRequiredService<DelayedTradePendingVolumeRepository>();
@@ -461,11 +479,38 @@ public partial class DelayedTradeImportService
                 )
             )
                 row.IsSessionComplete = true;
-        scope
-            .ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>()
-            .AddRange(captures);
+        captureRepository.AddRange(captures);
         await repository.SaveChanges();
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
         return written;
+    }
+
+    // Whether a part of the batch already has a read capture: another worker, overlapping this one during a
+    // rollout, folded it first, and folding it again would count its volume twice.
+    private async Task<bool> IsReadElsewhere(
+        DelayedTradeFileCaptureRepository captureRepository,
+        EquityMarket market,
+        DateOnly sessionDate,
+        IReadOnlyCollection<DelayedTradeFileCapture> captures,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !await captureRepository.AnyPartRead(
+                market.Code,
+                sessionDate,
+                captures.Select(capture => capture.SourceUrl).ToList(),
+                cancellationToken
+            )
+        )
+            return false;
+        logger.LogWarning(
+            "{Market} intraday {Session}: parts of this batch were read by another worker first; this read is dropped",
+            market.Code,
+            sessionDate
+        );
+        return true;
     }
 
     // The market's pending volumes of the session; those of an earlier session are dropped, since that session's
@@ -516,7 +561,7 @@ public partial class DelayedTradeImportService
         EquityMarket market,
         IIncrementalDelayedTradeSource source,
         IReadOnlyList<DelayedTradePart> parts,
-        Func<DelayedTradePart, byte[]> held,
+        IDelayedTradePartStore store,
         DelayedTradeListingMap map,
         DateOnly day,
         bool complete,
@@ -532,7 +577,7 @@ public partial class DelayedTradeImportService
                 DelayedTradeWindow.CurrentSession,
                 parts,
                 path,
-                held,
+                store,
                 cancellationToken
             );
             var zone = DelayedTradeClock.Zone(market);
@@ -575,60 +620,134 @@ public partial class DelayedTradeImportService
         }
     }
 
-    // Fetches a batch's parts in order. A part that fails ends the batch at the parts before it, which still
-    // land; the failure is thrown only when nothing was read, so a flaky part never stalls the whole poll.
+    // Reads up to a batch of the unread parts in order, each fetched or taken from disk, read through once and
+    // kept. A part that fails ends the batch at the parts before it, which still land. When the first part fails,
+    // the part after it tells whose fault it is: if that one reads, the failure is the part's own and is recorded as
+    // an attempt, so a part that can never be read is given up on after a few polls instead of holding the session
+    // back all day; if it fails too, the venue is failing as a whole and the poll throws, to try again later from
+    // the same part.
     private async Task<List<PartRead>> FetchBatch(
         EquityMarket market,
         IIncrementalDelayedTradeSource source,
-        IReadOnlyList<DelayedTradePart> parts,
+        IReadOnlyList<DelayedTradePart> unread,
+        int batchSize,
+        DateOnly day,
+        DateTime utcNow,
         CancellationToken cancellationToken
     )
     {
         var batch = new List<PartRead>();
-        foreach (var part in parts)
+        for (var index = 0; index < Math.Min(unread.Count, batchSize); index++)
         {
-            DelayedTradeFile file;
+            var part = unread[index];
             try
             {
-                file = await source.FetchPart(
-                    market.DelayedTradeLocationCode,
-                    part,
-                    cancellationToken
-                );
+                batch.Add(await ReadPart(market, source, part, utcNow, cancellationToken));
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (Exception exception) when (!IsCancellation(exception, cancellationToken))
             {
-                throw;
-            }
-            catch (Exception exception) when (batch.Count > 0)
-            {
+                if (batch.Count > 0)
+                {
+                    logger.LogWarning(
+                        exception,
+                        "{Market} intraday: part {Part} failed; the batch ends before it",
+                        market.Code,
+                        part.Name
+                    );
+                    break;
+                }
+                if (
+                    index + 1 >= unread.Count
+                    || !await Readable(market, source, unread[index + 1], utcNow, cancellationToken)
+                )
+                    throw;
                 logger.LogWarning(
                     exception,
-                    "{Market} intraday: part {Part} failed; the batch ends before it",
+                    "{Market} intraday: part {Part} could not be read while the part after it could; after {Attempts} such attempts it is given up on until the settle",
                     market.Code,
-                    part.Name
+                    part.Name,
+                    Math.Max(1, options.Value.MaxPartAttempts)
+                );
+                await RecordCapture(
+                    market,
+                    UnreadablePart(source, market, part, utcNow),
+                    0,
+                    day,
+                    cancellationToken
                 );
                 break;
             }
-            batch.Add(new PartRead(part, file));
         }
         return batch;
     }
+
+    private async Task<PartRead> ReadPart(
+        EquityMarket market,
+        IIncrementalDelayedTradeSource source,
+        DelayedTradePart part,
+        DateTime utcNow,
+        CancellationToken cancellationToken
+    )
+    {
+        var kept = HeldPart(market, part, null);
+        var file =
+            kept != null
+                ? new DelayedTradeFile(
+                    source.SourceKey,
+                    market.DelayedTradeLocationCode,
+                    DelayedTradeWindow.CurrentSession,
+                    DelayedTradeFetchOutcome.Served,
+                    part.SourceUrl,
+                    source.Attribution.TermsUrl,
+                    DelayedTradePartCache.Sha256(kept),
+                    kept.Length,
+                    utcNow,
+                    kept
+                )
+                : await source.FetchPart(market.DelayedTradeLocationCode, part, cancellationToken);
+        // Read through once here, so a part whose rows cannot be read fails alone, before anything is folded.
+        var counters = new DelayedTradeParseCounters();
+        foreach (var _ in source.Parse(file, counters)) { }
+        if (kept == null && file.Content != null)
+            KeepPart(market, part, file.Content);
+        return new PartRead(part, file) { Rows = counters.Rows };
+    }
+
+    // Whether the part reads; kept on disk when it does, so the poll that reaches it fetches nothing.
+    private async Task<bool> Readable(
+        EquityMarket market,
+        IIncrementalDelayedTradeSource source,
+        DelayedTradePart part,
+        DateTime utcNow,
+        CancellationToken cancellationToken
+    )
+    {
+        try
+        {
+            await ReadPart(market, source, part, utcNow, cancellationToken);
+            return true;
+        }
+        catch (Exception exception) when (!IsCancellation(exception, cancellationToken))
+        {
+            return false;
+        }
+    }
+
+    private static bool IsCancellation(Exception exception, CancellationToken cancellationToken) =>
+        exception is OperationCanceledException && cancellationToken.IsCancellationRequested;
 
     // The batch's prints in part order, line numbers running on across parts so the last amendment row of a
     // trade is the one read last.
     private static IEnumerable<DelayedTradePrint> BatchPrints(
         IDelayedTradeSource source,
-        IReadOnlyList<PartRead> batch,
-        DelayedTradeParseCounters counters
+        IReadOnlyList<PartRead> batch
     )
     {
         var offset = 0;
         foreach (var entry in batch)
         {
-            var partCounters = new DelayedTradeParseCounters();
             var last = 0;
-            foreach (var print in source.Parse(entry.File, partCounters))
+            foreach (var print in source.Parse(entry.File, new DelayedTradeParseCounters()))
             {
                 last = Math.Max(last, print.LineNumber);
                 yield return print with
@@ -636,9 +755,6 @@ public partial class DelayedTradeImportService
                     LineNumber = offset + print.LineNumber,
                 };
             }
-            entry.Rows = partCounters.Rows;
-            counters.Rows += partCounters.Rows;
-            counters.MalformedRows += partCounters.MalformedRows;
             offset += last + 1;
         }
     }
@@ -652,23 +768,28 @@ public partial class DelayedTradeImportService
         using var scope = scopeFactory.CreateScope();
         return await scope
             .ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>()
-            .GetReadParts(market.Code, day, cancellationToken);
+            .GetReadParts(
+                market.Code,
+                day,
+                Math.Max(1, options.Value.MaxPartAttempts),
+                cancellationToken
+            );
     }
 
     // The cache only saves requests; failing to keep, read or prune it costs a fetch, never a read.
-    private void KeepParts(EquityMarket market, IReadOnlyList<PartRead> batch)
+    private void KeepPart(EquityMarket market, DelayedTradePart part, byte[] content)
     {
         try
         {
-            foreach (var entry in batch.Where(entry => entry.File.Content != null))
-                PartCache.Keep(market.Code, entry.Part, entry.File.Content);
+            PartCache.Keep(market.Code, part, content);
         }
         catch (Exception exception) when (exception is IOException or UnauthorizedAccessException)
         {
             logger.LogWarning(
                 exception,
-                "{Market}: the parts read could not be kept on disk",
-                market.Code
+                "{Market}: part {Part} could not be kept on disk",
+                market.Code,
+                part.Name
             );
         }
     }
@@ -693,6 +814,9 @@ public partial class DelayedTradeImportService
 
     private void PruneParts(EquityMarket market, IReadOnlyList<DelayedTradePart> listed)
     {
+        // An empty listing is a venue answering nothing, not one that stopped serving every session.
+        if (listed.Count == 0)
+            return;
         try
         {
             PartCache.Prune(market.Code, listed.Select(part => part.Day).Distinct());
@@ -752,6 +876,25 @@ public partial class DelayedTradeImportService
             FetchedAtUtc = file.FetchedAtUtc,
         };
 
+    private static DelayedTradeFile UnreadablePart(
+        IDelayedTradeSource source,
+        EquityMarket market,
+        DelayedTradePart part,
+        DateTime utcNow
+    ) =>
+        new(
+            source.SourceKey,
+            market.DelayedTradeLocationCode,
+            DelayedTradeWindow.CurrentSession,
+            DelayedTradeFetchOutcome.Unreadable,
+            part.SourceUrl,
+            source.Attribution.TermsUrl,
+            null,
+            0,
+            utcNow,
+            null
+        );
+
     private static DelayedTradeFile ListingFile(
         IDelayedTradeSource source,
         EquityMarket market,
@@ -787,6 +930,31 @@ public partial class DelayedTradeImportService
         {
             logger.LogWarning(exception, "Delayed-trades spool {Path} could not be deleted", path);
         }
+    }
+
+    // A session's parts as the store a whole-session read takes them from: the batch just fetched, then the
+    // copies kept on disk, those of a part read intraday only with the bytes its capture recorded.
+    private sealed class SessionParts(
+        DelayedTradeImportService service,
+        EquityMarket market,
+        IReadOnlyDictionary<string, string> read,
+        IReadOnlyDictionary<string, byte[]> fetched = null
+    ) : IDelayedTradePartStore
+    {
+        public int HeldCount { get; private set; }
+
+        public byte[] Held(DelayedTradePart part)
+        {
+            var content =
+                fetched?.GetValueOrDefault(part.SourceUrl)
+                ?? service.HeldPart(market, part, read.GetValueOrDefault(part.SourceUrl));
+            if (content != null)
+                HeldCount++;
+            return content;
+        }
+
+        public void Keep(DelayedTradePart part, byte[] content) =>
+            service.KeepPart(market, part, content);
     }
 
     private sealed class PartRead(DelayedTradePart part, DelayedTradeFile file)

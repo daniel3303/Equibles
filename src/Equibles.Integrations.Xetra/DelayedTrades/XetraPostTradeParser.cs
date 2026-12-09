@@ -107,9 +107,14 @@ public static class XetraPostTradeParser
             if (print == null)
             {
                 counters.MalformedRows++;
-                if (counters.MalformedRows > MaxMalformedRows)
+                // A changed shape breaks most rows; a few stray ones scattered over a session's many parts do not,
+                // so a part read alone and the whole session spooled agree on what is a changed shape.
+                if (
+                    counters.MalformedRows > MaxMalformedRows
+                    && counters.MalformedRows * 10L > counters.Rows
+                )
                     throw new InvalidDataException(
-                        $"More than {MaxMalformedRows} malformed rows; the post-trade file changed shape."
+                        $"More than {MaxMalformedRows} malformed rows, over a tenth of the rows read; the post-trade file changed shape."
                     );
                 continue;
             }

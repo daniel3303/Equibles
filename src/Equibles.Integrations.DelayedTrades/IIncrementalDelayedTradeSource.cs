@@ -18,15 +18,15 @@ public interface IIncrementalDelayedTradeSource : IDelayedTradeSource
     );
 
     // The parts appended in order to spoolPath, which the caller owns and deletes; Parse then streams the whole
-    // session from disk, so a session is never held in memory. A part held answers the bytes the caller already
-    // holds for it (or null), so only the others are fetched. Throws when a part can no longer be read, because
-    // a session missing a part is not the session.
+    // session from disk, so a session is never held in memory. Parts the store holds are taken from it, and every
+    // part fetched is handed to it before the next. Throws when a part can no longer be read, because a session
+    // missing a part is not the session.
     Task<DelayedTradeFile> FetchSession(
         string locationCode,
         DelayedTradeWindow window,
         IReadOnlyList<DelayedTradePart> parts,
         string spoolPath,
-        Func<DelayedTradePart, byte[]> held,
+        IDelayedTradePartStore store,
         CancellationToken cancellationToken
     );
 }

@@ -45,6 +45,9 @@ public class DelayedTradeScraperOptions
     /// <summary>Parts read this far past the closing auction's end complete the session; Xetra's trade-at-close prints at the closing price for ten minutes after its auction.</summary>
     public int PartCompletionMinutes { get; set; } = 10;
 
+    /// <summary>Polls in which a part fails while the part after it reads, before the intraday read gives the part up; the settle still reads the session whole or not at all.</summary>
+    public int MaxPartAttempts { get; set; } = 3;
+
     /// <summary>Where the parts read intraday are kept until their session settles; the system temp directory when unset.</summary>
     public string PartCacheDirectory { get; set; }
 }
