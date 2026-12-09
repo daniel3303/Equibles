@@ -94,6 +94,18 @@ internal sealed class EquityDirectoryInstrumentIdentity(
         return security;
     }
 
+    // Both state a quotation unit and the two differ.
+    internal static bool QuotedInAnotherUnit(
+        EquityListing listing,
+        EquityDirectoryListingInput input
+    ) =>
+        listing.TradingCurrency != null
+            && input.TradingCurrency != null
+            && listing.TradingCurrency != input.TradingCurrency
+        || listing.QuoteUnitMultiplier != null
+            && input.QuoteUnitMultiplier != null
+            && listing.QuoteUnitMultiplier != input.QuoteUnitMultiplier;
+
     public EquityListing Listing(EquitySecurity security)
     {
         if (listingIdentifier != null)
@@ -115,6 +127,8 @@ internal sealed class EquityDirectoryInstrumentIdentity(
                 row.Active || input.DirectorySnapshotId.HasValue && row.DelistedOn == null
             )
             .Where(row => input.SourceListingIdentifier == null || row.Ticker == input.Ticker)
+            // A line the venue quotes in another unit is another line: prices in two units never share one history.
+            .Where(row => !QuotedInAnotherUnit(row, input))
             .ToList();
         if (candidates.Count > 1)
             throw new InvalidDataException(

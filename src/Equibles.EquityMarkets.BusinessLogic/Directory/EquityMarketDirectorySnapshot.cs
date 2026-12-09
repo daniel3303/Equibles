@@ -9,8 +9,8 @@ public sealed class EquityMarketDirectorySnapshot
     public string PayloadJson { get; set; }
     public List<EquityMarketDirectoryRow> Rows { get; set; } = [];
 
-    // Lines the source read but could not carry as a row: this market's lines it cannot store, and for a product list
-    // also rows on a venue no read market's list claims. A line left out must not go unnoticed, so the number is counted
+    // Lines the source read but could not carry as a row: this market's lines it cannot store, and for Euronext's
+    // product lists also rows on a venue no read market's list claims. A line left out must not go unnoticed, so the number is counted
     // and reported.
     public int Excluded { get; set; }
 

@@ -44,6 +44,13 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             NullLogger<FirdsUniverseImporter>()
         );
 
+    // The runs that name a published file; the coverage marker names none.
+    private IQueryable<FirdsImportRun> FileRuns() =>
+        DbContext
+            .Set<FirdsImportRun>()
+            .AsNoTracking()
+            .Where(run => !run.FileName.StartsWith(FirdsImportRunRepository.CoveragePrefix));
+
     private Task<List<FirdsInstrumentRecord>> Rows() =>
         DbContext
             .Set<FirdsInstrumentRecord>()
@@ -77,11 +84,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         rows.Single(row => row.Isin == "DE0005558696").TerminationDate.Should().NotBeNull();
         rows.Single(row => row.Isin == "PTSLB0AM0010").IssuerRequested.Should().BeTrue();
         rows.Single(row => row.Isin == "FI0009800395").IssuerRequested.Should().BeFalse();
-        var runs = await DbContext
-            .Set<FirdsImportRun>()
-            .AsNoTracking()
-            .OrderBy(run => run.FileName)
-            .ToListAsync();
+        var runs = await FileRuns().OrderBy(run => run.FileName).ToListAsync();
         runs.Select(run => (run.FileName, run.Kind, run.RowsRead, run.RowsStored))
             .Should()
             .Equal(
@@ -555,6 +558,41 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .Replace("<TradgVnRltdAttrbts><Id>XLIS</Id>", "<TradgVnRltdAttrbts><Id>XETA</Id>")
             .Replace("FULINS_E_", "FULINS_C_");
 
+    // Xetra's fund line was not stored when the fund set was read, as when the catalog starts covering a venue after
+    // it. The changed coverage reads the stored sets once more for products of venues holding none: the fund arrives,
+    // the share the delta terminated stays terminated, and nothing is downloaded again afterwards.
+    [Fact]
+    public async Task AVenueCoveredAfterTheStoredSets_GetsItsProductRowsFromThem()
+    {
+        var full = Fixture("FULINS_E_sample.xml");
+        var index = new FakeIndex();
+        index.AddFull(FirstFull, full, EmptyFull(full));
+        index.AddFundFull(FirstFull, Fund(full));
+        index.AddDelta(DeltaDate, 1, 1, Fixture("DLTINS_sample.xml"));
+        await Importer(index).Import(CancellationToken.None);
+        await DbContext
+            .Set<FirdsInstrumentRecord>()
+            .Where(row => row.Isin == FundIsin)
+            .ExecuteDeleteAsync();
+        await DbContext
+            .Set<FirdsImportRun>()
+            .Where(run => run.FileName.StartsWith(FirdsImportRunRepository.CoveragePrefix))
+            .ExecuteDeleteAsync();
+        index.Downloads.Clear();
+
+        await Importer(index).Import(CancellationToken.None);
+
+        var rows = await Rows();
+        rows.Single(row => row.Isin == FundIsin).RemovedAt.Should().BeNull();
+        rows.Single(row => row.Isin == "DE0005558696")
+            .TerminationDate.Should()
+            .NotBeNull("a share is never read again");
+        index.Downloads.Should().Contain(name => name.StartsWith("FULINS_C_"));
+        index.Downloads.Clear();
+        await Importer(index).Import(CancellationToken.None);
+        index.Downloads.Should().BeEmpty();
+    }
+
     [Fact]
     public async Task RecordedFiles_AreNeverDownloadedAgain()
     {
@@ -574,7 +612,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             .ListedSince.Should()
             .Equal(DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-14), FirstFull);
         (await Rows()).Should().HaveCount(11);
-        (await DbContext.Set<FirdsImportRun>().CountAsync()).Should().Be(4);
+        (await FileRuns().CountAsync()).Should().Be(4);
     }
 
     [Fact]
@@ -612,7 +650,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         )
             .Should()
             .Be(SecondFull);
-        (await DbContext.Set<FirdsImportRun>().CountAsync()).Should().Be(4);
+        (await FileRuns().CountAsync()).Should().Be(4);
     }
 
     [Fact]
@@ -656,7 +694,7 @@ public class FirdsUniverseImporterTests(ParadeDbFixture fixture) : ParadeDbMcpTe
                 row.Mic.Should().Be("XLIS");
                 row.RemovedAt.Should().BeNull();
             });
-        var run = await DbContext.Set<FirdsImportRun>().AsNoTracking().SingleAsync();
+        var run = await FileRuns().SingleAsync();
         (run.RowsRead, run.RowsStored).Should().Be((records, records));
     }
 
