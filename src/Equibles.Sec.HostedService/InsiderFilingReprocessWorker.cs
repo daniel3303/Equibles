@@ -63,10 +63,6 @@ public class InsiderFilingReprocessWorker : BaseScraperWorker
     // exactly once and the marker keeps it off every later cycle.
     private const string ShareslessReopenMarker = "InsiderTrading.ShareslessVerdictReopen";
 
-    // One-shot marker for the repeated-report backfill: ingestion marks every new filing, so one
-    // completed pass over the stored corpus finishes it. Retire the sweep once prod holds the marker.
-    internal const string RepeatedReportSweepMarker = "InsiderTrading.RepeatedReportSweep";
-
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
         // Restore rows the old basis-blind validator misrepaired BEFORE the version-driven
@@ -96,33 +92,6 @@ public class InsiderFilingReprocessWorker : BaseScraperWorker
         catch (Exception ex)
         {
             Logger.LogError(ex, "Misrepaired-price sweep failed; continuing with reprocess");
-        }
-
-        // Isolated like the sweep above: a failed pass is not stamped and runs again next cycle.
-        try
-        {
-            await using var repeatScope = ScopeFactory.CreateAsyncScope();
-            var backfillStateRepo =
-                repeatScope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
-            if (await backfillStateRepo.GetByName(RepeatedReportSweepMarker) == null)
-            {
-                await repeatScope
-                    .ServiceProvider.GetRequiredService<InsiderRepeatedReportSweep>()
-                    .Run(stoppingToken);
-                backfillStateRepo.Add(
-                    new BackfillState
-                    {
-                        Name = RepeatedReportSweepMarker,
-                        LastFullRescanAt = DateTime.UtcNow,
-                    }
-                );
-                await backfillStateRepo.SaveChanges();
-            }
-        }
-        catch (Exception ex)
-            when (ex is not OperationCanceledException || !stoppingToken.IsCancellationRequested)
-        {
-            Logger.LogError(ex, "Repeated-report sweep failed; continuing with reprocess");
         }
 
         await using var scope = ScopeFactory.CreateAsyncScope();
