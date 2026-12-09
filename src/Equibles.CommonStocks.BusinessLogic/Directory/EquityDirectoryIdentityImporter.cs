@@ -106,21 +106,34 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
         var existingListingId = listing?.Id ?? Guid.Empty;
-        if (
-            await listings
-                .GetAll()
-                .AnyAsync(
-                    row =>
-                        row.Active
-                        && row.MarketIdentifierCode == input.MarketIdentifierCode
-                        && row.Ticker == input.Ticker
-                        && row.Id != existingListingId,
-                    cancellationToken
-                )
-        )
+        var owners = await listings
+            .GetAll()
+            .Where(row =>
+                row.Active
+                && row.MarketIdentifierCode == input.MarketIdentifierCode
+                && row.Ticker == input.Ticker
+                && row.Id != existingListingId
+            )
+            .ToListAsync(cancellationToken);
+        // The venue's own directory capture requoted this security's line in another unit: that line ends here and
+        // this row is its successor. Any other owner of the symbol, and a unit conflict from any other input, still
+        // refuses the write, or two sources disagreeing on a unit would end each other's line every pass.
+        var requoted = owners
+            .Where(row =>
+                input.DirectorySnapshotId.HasValue
+                && row.EquitySecurityId == security.Id
+                && EquityDirectoryInstrumentIdentity.QuotedInAnotherUnit(row, input)
+            )
+            .ToList();
+        if (owners.Count != requoted.Count)
             throw new InvalidDataException(
                 "Directory symbol is already owned by another listing on this venue."
             );
+        foreach (var ended in requoted)
+        {
+            ended.Active = false;
+            ended.IsDirectoryListed = false;
+        }
         if (listing == null)
         {
             listing = new EquityListing
