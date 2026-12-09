@@ -52,6 +52,7 @@ internal sealed class DelayedTradeDbFixture
         services.AddScoped<LatestDelayedTradeRepository>();
         services.AddScoped<DelayedTradeImportPartitionRepository>();
         services.AddScoped<DelayedTradeFileCaptureRepository>();
+        services.AddScoped<DelayedTradePendingVolumeRepository>();
         services.AddScoped<EquityMarketRegistrationRepository>();
         configure?.Invoke(services);
         Services = services.BuildServiceProvider();
