@@ -49,9 +49,11 @@ public class FormDMarketWideLane : MarketWideOfferingLane
         CancellationToken cancellationToken
     )
     {
+        // A row without a file number is read again when its day comes round: the stored-row pass
+        // leaves it so when EDGAR cannot serve it from the issuer's own folders.
         var complete = await _repository
             .GetByAccessionNumbers(accessionNumbers)
-            .Where(filing => filing.FilerCik != null)
+            .Where(filing => filing.FilerCik != null && filing.FileNumber != null)
             .Select(filing => filing.AccessionNumber)
             .ToListAsync(cancellationToken);
         return complete.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -106,8 +108,8 @@ public class FormDMarketWideLane : MarketWideOfferingLane
     /// <summary>
     /// The issuer feed stored notices before filer CIKs and file numbers were kept, and each such
     /// notice stands alone, so a D and its D/A would both be served. They are read newest first
-    /// ahead of history, which may not reach their day for weeks; one EDGAR cannot read is
-    /// completed with its issuer's CIK so it is never fetched again.
+    /// ahead of history, which may not reach their day for weeks; one EDGAR serves under none of
+    /// its issuer's CIKs is marked read and left without a file number for its day to read again.
     /// </summary>
     public override async Task<StoredNoticeCompletion> CompleteStored(
         int budget,
@@ -138,6 +140,7 @@ public class FormDMarketWideLane : MarketWideOfferingLane
                 filing.FilingDate,
                 filing.IsAmendment,
                 IssuerCik = filing.Issuer.Cik,
+                filing.Issuer.SecondaryCiks,
             })
             .Take(budget + 1)
             .ToListAsync(cancellationToken);
@@ -146,30 +149,48 @@ public class FormDMarketWideLane : MarketWideOfferingLane
         foreach (var row in pending.Take(budget))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            var (notice, header, failure) = await Fetch(
-                row.IssuerCik.TrimStart('0'),
-                row.AccessionNumber,
-                row.IsAmendment ? DocumentType.FormDa.DisplayName : DocumentType.FormD.DisplayName,
-                row.FilingDate,
-                cancellationToken
-            );
-            if (failure == OfferingReadStatus.Outage)
-                return new StoredNoticeCompletion(read, true, true);
+            // The feed reads a notice filed under any of the issuer's CIKs, and EDGAR files it only
+            // in the folders of the CIKs that filed it.
+            string servedCik = null;
+            FormDFiling notice = null;
+            SecSubmissionFilers header = null;
+            foreach (
+                var cik in new[] { row.IssuerCik }
+                    .Concat(row.SecondaryCiks ?? [])
+                    .Select(cik => cik?.TrimStart('0'))
+                    .Where(cik => !string.IsNullOrEmpty(cik))
+                    .Distinct()
+            )
+            {
+                var (served, readHeader, failure) = await Fetch(
+                    cik,
+                    row.AccessionNumber,
+                    row.IsAmendment
+                        ? DocumentType.FormDa.DisplayName
+                        : DocumentType.FormD.DisplayName,
+                    row.FilingDate,
+                    cancellationToken
+                );
+                if (failure == OfferingReadStatus.Outage)
+                    return new StoredNoticeCompletion(read, true, true);
+                if (failure != null)
+                    continue;
+
+                (servedCik, notice, header) = (cik, served, readHeader);
+                break;
+            }
 
             var stored = await _repository
                 .GetAll()
                 .FirstAsync(filing => filing.Id == row.Id, cancellationToken);
-            if (notice != null)
-            {
-                stored.FilerCik = notice.FilerCik;
-                stored.FileNumber = notice.FileNumber;
-            }
-            else
-            {
-                stored.FilerCik = CrowdfundingOfferingRepository.PaddedCik(row.IssuerCik);
-                if (header != null)
-                    FormDFilingProcessor.ApplyHeader(stored, header);
-            }
+            // A served notice keeps the filer it states; one EDGAR never served is marked read with
+            // its issuer's CIK and no file number, so this pass moves on and its day reads it again.
+            stored.FilerCik =
+                notice?.FilerCik
+                ?? CrowdfundingOfferingRepository.PaddedCik(servedCik ?? row.IssuerCik);
+            stored.FileNumber = notice?.FileNumber;
+            if (notice == null && header != null)
+                FormDFilingProcessor.ApplyHeader(stored, header);
 
             await OfferingNoticeChain.Stage(_repository, stored, cancellationToken);
             await SaveStaged(cancellationToken);

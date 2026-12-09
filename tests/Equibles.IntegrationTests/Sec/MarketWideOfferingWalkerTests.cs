@@ -291,6 +291,41 @@ public class MarketWideOfferingWalkerTests : IDisposable
     }
 
     [Fact]
+    public async Task Walk_FormD_StoredNoticeEdgarServesUnderNoIssuerCik_IsLeftForItsDayToRead()
+    {
+        var issuer = SeedIssuer("MRGD", "0000000077");
+        // The feed also reads notices filed under a merged-in predecessor's CIK.
+        issuer.SecondaryCiks = ["0000000078"];
+        _dbContext.Add(
+            new FormDFiling
+            {
+                EquityIssuerId = issuer.Id,
+                AccessionNumber = "0000000078-19-000001",
+                FilingDate = new DateOnly(2019, 1, 2),
+                EntityName = "Predecessor Ltd",
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+        var lane = FormDLane();
+
+        await Walker().Walk(lane, DayAfterRecordedDay, 1, CancellationToken.None);
+
+        foreach (var cik in new[] { "77", "78" })
+            await _edgar
+                .Received(1)
+                .GetDocumentFileBytes(
+                    cik,
+                    "0000000078-19-000001",
+                    "0000000078-19-000001.txt",
+                    Arg.Any<CancellationToken>()
+                );
+        (await FormDChain()).Should().Equal(("0000000078-19-000001", "0000000077", null, true));
+        (await lane.CompleteAccessions(["0000000078-19-000001"], CancellationToken.None))
+            .Should()
+            .BeEmpty();
+    }
+
+    [Fact]
     public async Task IssuerFeed_NoticeTheMarketWideReaderStored_IsClaimedNotDuplicated()
     {
         Serve("FormD", "d-berkshire-lending-0002166715-26-000001", "0002166715-26-000001");
