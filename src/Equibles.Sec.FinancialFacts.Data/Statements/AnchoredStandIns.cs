@@ -31,9 +31,9 @@ public static class AnchoredStandIns
     );
 
     /// <summary>
-    /// Shares outstanding that the company stated on a fiscal period end in its own share capital notice, net of the
-    /// shares that cannot vote such as treasury shares, for a company whose reports tag no outstanding count. It reads
-    /// no anchors: a host supplies the figures through its own source.
+    /// Shares outstanding that the company stated on a fiscal period end outside its tagged figures, in its own share
+    /// capital notice or the text of its report for that period, net of treasury shares, for a company whose reports
+    /// tag no outstanding count. It reads no anchors: a host supplies the figures through its own source.
     /// </summary>
     public static readonly AnchoredStandIn SharesOutstanding = new(
         Alias: "shares-outstanding",
@@ -43,11 +43,11 @@ public static class AnchoredStandIns
         NarrowerIfrsTag: null,
         CombinedIfrsTag: null,
         ReadsSize: false,
-        Note: "Shares outstanding come from the company's own share capital notice dated on the period end: issued "
-            + "shares less the shares that cannot vote, such as treasury shares.",
-        Marker: "(from a share capital notice)",
-        Basis: "From a share capital notice",
-        Describes: "shares outstanding taken from the company's share capital notice",
+        Note: "Shares outstanding come from the company's own share capital notice dated on the period end, or from "
+            + "the text of its report for that period: issued shares less treasury shares.",
+        Marker: "(from the company's notice or report)",
+        Basis: "From the company's notice or report",
+        Describes: "shares outstanding taken from the company's share capital notice or report text",
         Symbol: "c"
     );
 
