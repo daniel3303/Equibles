@@ -63,6 +63,13 @@ public sealed record EquityMarket(
     // SessionClose and ClosingAuctionEnd then state the market's clock while both zones keep standard time.
     public string CloseTimeZoneId { get; init; }
 
+    // The midday break on the market's own clock, when continuous trading stops between a morning and an afternoon
+    // session (Tokyo, Hong Kong, the Chinese exchanges); both null where trading runs through the day. A day that
+    // closes before the break starts, such as a Hong Kong half day, has no break.
+    public TimeOnly? MiddayBreakStart { get; init; }
+
+    public TimeOnly? MiddayBreakEnd { get; init; }
+
     // The last continuous print and the closing-auction end on the market's own clock for one trading day.
     public (TimeOnly SessionClose, TimeOnly ClosingAuctionEnd) CloseOn(DateOnly day)
     {

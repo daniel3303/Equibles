@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Contracts;
+using Equibles.Sec.HostedService.Services;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -65,22 +66,34 @@ public class SecFormsTests
             .OnlyContain(f => synced.Contains(f.Type));
     }
 
-    // A form a filing processor consumes becomes dataset rows, so pickers must not offer it as a document.
+    // A form a filing processor or a market-wide offering lane consumes becomes dataset rows, so
+    // pickers must not offer it as a document.
     [Fact]
-    public void IsDocument_IsExactlyTheFormsNoFilingProcessorConsumes()
+    public void IsDocument_IsExactlyTheFormsNoFilingProcessorOrOfferingLaneConsumes()
     {
-        var processors = typeof(IFilingProcessor)
-            .Assembly.GetTypes()
+        var types = typeof(IFilingProcessor).Assembly.GetTypes();
+        var processors = types
             .Where(t =>
                 typeof(IFilingProcessor).IsAssignableFrom(t) && !t.IsAbstract && !t.IsInterface
             )
             .Select(t => (IFilingProcessor)RuntimeHelpers.GetUninitializedObject(t))
             .ToList();
+        var lanes = types
+            .Where(t => typeof(MarketWideOfferingLane).IsAssignableFrom(t) && !t.IsAbstract)
+            .Select(t => (MarketWideOfferingLane)RuntimeHelpers.GetUninitializedObject(t))
+            .ToList();
 
         processors.Should().NotBeEmpty();
+        lanes.Should().NotBeEmpty();
         SecForms
             .All.Should()
-            .OnlyContain(f => f.IsDocument == !processors.Any(p => p.CanProcess(f.Type)));
+            .OnlyContain(f =>
+                f.IsDocument
+                == !(
+                    processors.Any(p => p.CanProcess(f.Type))
+                    || lanes.Any(lane => lane.Reads(f.Type))
+                )
+            );
     }
 
     [Theory]
