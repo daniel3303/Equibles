@@ -66,7 +66,7 @@
                                     : isMoney
                                         ? "$" + line.Value.ToString("N0")
                                         : line.Value.ToString("N0");
-                                <td class="text-right font-mono">@formatted@if (line.Derived) {<sup title="Derived by subtracting consecutive cumulative year-to-date facts">d</sup>}@if (line.Summed) {<sup title="Sum of the reported depreciation and the reported amortization of intangible assets">s</sup>}@if (line.WithImpairment) {<sup title="Includes impairment">i</sup>}@if (line.StandIn != null) {<sup title="@line.StandIn.Basis">@line.StandIn.Symbol</sup>}</td>
+                                <td class="text-right font-mono">@formatted@if (line.Derived) {<sup title="Derived by subtracting consecutive cumulative year-to-date facts">d</sup>}@if (line.Summed) {<sup title="Sum of the depreciation and amortization the filer reports in parts">s</sup>}@if (line.WithImpairment) {<sup title="Includes impairment">i</sup>}@if (line.StandIn != null) {<sup title="@line.StandIn.Basis">@line.StandIn.Symbol</sup>}</td>
                                 <td class="hidden md:table-cell text-base-content/60">@line.Unit</td>
                                 <td class="hidden md:table-cell text-base-content/60">@line.PeriodEnd.ToString("yyyy-MM-dd")</td>
                                 <td class="hidden lg:table-cell text-base-content/60">@line.Form</td>

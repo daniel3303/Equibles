@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.Esma;
 using Equibles.Integrations.Euronext;
+using Equibles.Integrations.Euronext.DelayedTrades;
 using Equibles.Integrations.NasdaqNordic;
 
 namespace Equibles.UnitTests.EquityMarkets;
@@ -260,6 +261,16 @@ public class EquityMarketCatalogTests
                 .BeSubsetOf(euronext.ProductMarketIdentifierCodes, market.Code);
             market.DelayedTradeSource.Should().Be("euronext");
             market.DelayedTradeLocationCode.Should().Be(euronext.TradesLocationCode);
+            // A market's funds and notes print exactly where the source reads the location's funds file.
+            var readsFunds = EuronextDelayedTradeSource.ReadsFunds(market.DelayedTradeLocationCode);
+            market
+                .PrintsDelayedTrades(EquitySecurityKind.ExchangeTradedFund)
+                .Should()
+                .Be(readsFunds, market.Code);
+            market
+                .PrintsDelayedTrades(EquitySecurityKind.ExchangeTradedNote)
+                .Should()
+                .Be(readsFunds, market.Code);
         }
     }
 
@@ -412,13 +423,17 @@ public class EquityMarketCatalogTests
             .Be((market.SessionClose, market.ClosingAuctionEnd));
     }
 
-    // Euronext's delayed-trades file prints shares only; Deutsche Börse's Xetra parts print shares, funds and notes
-    // alike, and a market reading no file prints none.
+    // Euronext prints funds and notes in a funds file read beside the equities file where the market's product list
+    // is read; Deutsche Börse's Xetra parts print shares, funds and notes alike, and a market reading no file prints none.
     [Theory]
     [InlineData("euronext-paris", EquitySecurityKind.OrdinaryShare, true)]
     [InlineData("euronext-paris", null, true)]
-    [InlineData("euronext-paris", EquitySecurityKind.ExchangeTradedFund, false)]
-    [InlineData("euronext-oslo", EquitySecurityKind.ExchangeTradedNote, false)]
+    [InlineData("euronext-paris", EquitySecurityKind.ExchangeTradedFund, true)]
+    [InlineData("euronext-amsterdam", EquitySecurityKind.ExchangeTradedNote, true)]
+    [InlineData("euronext-oslo", EquitySecurityKind.ExchangeTradedNote, true)]
+    [InlineData("euronext-lisbon", EquitySecurityKind.OrdinaryShare, true)]
+    [InlineData("euronext-lisbon", EquitySecurityKind.ExchangeTradedFund, false)]
+    [InlineData("euronext-milan", EquitySecurityKind.ExchangeTradedNote, true)]
     [InlineData("xetra", EquitySecurityKind.OrdinaryShare, true)]
     [InlineData("xetra", EquitySecurityKind.ExchangeTradedFund, true)]
     [InlineData("xetra", EquitySecurityKind.ExchangeTradedNote, true)]
@@ -428,18 +443,6 @@ public class EquityMarketCatalogTests
         EquitySecurityKind? kind,
         bool prints
     ) => EquityMarketCatalog.TryGet(code).PrintsDelayedTrades(kind).Should().Be(prints);
-
-    [Fact]
-    public void ADelayedTradeFileThatDeclaresNoGap_PrintsFundsAndNotes()
-    {
-        var market = EquityMarketCatalog.TryGet("euronext-paris") with
-        {
-            DelayedTradeUnprintedKinds = [],
-        };
-
-        market.PrintsDelayedTrades(EquitySecurityKind.ExchangeTradedFund).Should().BeTrue();
-        market.PrintsDelayedTrades(EquitySecurityKind.ExchangeTradedNote).Should().BeTrue();
-    }
 
     [Fact]
     public void Nse_PrecedesBseAndLondonSoAnNseLineHoldsThePresentation()

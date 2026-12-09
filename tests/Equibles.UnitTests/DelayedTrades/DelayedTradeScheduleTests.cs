@@ -255,6 +255,63 @@ public class DelayedTradeScheduleTests
             .BeFalse("Saturday");
     }
 
+    // The first tick after a restart past the recheck time finds both due; the settle spends the day's recheck, so it
+    // must re-derive, or a session marked by an older release (before the funds file was read) would keep that read.
+    [Fact]
+    public void ARestartPastTheRecheckTime_SettlesWithARederive()
+    {
+        var restart = new DelayedTradeMarketState();
+        var plan = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 11, 0, 0, DateTimeKind.Utc),
+            restart
+        );
+        plan.Settle.Should().BeTrue();
+        plan.Recheck.Should().BeTrue();
+        plan.Rederive.Should().BeTrue();
+
+        var beforeTheRecheck = Plan(
+            Paris,
+            ParisZone,
+            new DateTime(2026, 9, 15, 2, 0, 0, DateTimeKind.Utc),
+            new DelayedTradeMarketState()
+        );
+        beforeTheRecheck.Settle.Should().BeTrue();
+        beforeTheRecheck.Rederive.Should().BeFalse("a settle alone derives only what is unmarked");
+    }
+
+    // A session settled without one of its files leaves the market where it was, so the hourly settle runs again
+    // until the file reads.
+    [Fact]
+    public void SettledThrough_APartialSession_SettlesNothingYet()
+    {
+        var target = new DateOnly(2026, 9, 14);
+        DelayedTradeSchedule
+            .SettledThrough(new DateOnly(2026, 9, 11), target, target, false, sessionWhole: false)
+            .Should()
+            .Be(new DateOnly(2026, 9, 11));
+        DelayedTradeSchedule
+            .SettledThrough(null, target, target, false, sessionWhole: false)
+            .Should()
+            .BeNull();
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = DelayedTradeSchedule.SettledThrough(
+                null,
+                target,
+                target,
+                false,
+                sessionWhole: false
+            ),
+            LastRecheckDate = new DateOnly(2026, 9, 15),
+            LastSettleAttemptUtc = new DateTime(2026, 9, 15, 1, 0, 0, DateTimeKind.Utc),
+        };
+        Plan(Paris, ParisZone, new DateTime(2026, 9, 15, 2, 0, 0, DateTimeKind.Utc), state)
+            .Settle.Should()
+            .BeTrue();
+    }
+
     [Fact]
     public void Recheck_CanBeDisabled()
     {

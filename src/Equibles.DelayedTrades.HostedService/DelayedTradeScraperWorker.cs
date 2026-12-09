@@ -139,7 +139,6 @@ public class DelayedTradeScraperWorker(
 
         if (plan.Settle || plan.Recheck)
         {
-            var rederive = plan.Recheck && !plan.Settle;
             state.LastSettleAttemptUtc = utcNow;
             if (plan.Recheck)
                 state.LastRecheckDate = DelayedTradeClock.LocalDate(
@@ -151,7 +150,7 @@ public class DelayedTradeScraperWorker(
                 var result = await importer.SettleSession(
                     market,
                     source,
-                    rederive,
+                    plan.Rederive,
                     utcNow,
                     stoppingToken
                 );
@@ -167,6 +166,7 @@ public class DelayedTradeScraperWorker(
                         failure.Exception.ToSummaryMessage(),
                         failure.Exception.ToString()
                     );
+                error = await ReportUnread($"SettleSession({market.Code})", result.UnreadFiles);
                 switch (result.Outcome)
                 {
                     case DelayedTradeSettleOutcome.Imported:
@@ -187,7 +187,8 @@ public class DelayedTradeScraperWorker(
                             state.SettledThroughDate,
                             result.SessionDate,
                             target,
-                            targetSeenIntraday
+                            targetSeenIntraday,
+                            result.IsWhole
                         );
                         settledDate = result.SessionDate;
                         break;
@@ -220,6 +221,8 @@ public class DelayedTradeScraperWorker(
                 var result = await importer.PollIntraday(market, source, utcNow, stoppingToken);
                 if (result.Outcome != DelayedTradeIntradayOutcome.NoSession)
                     capturedAt = utcNow;
+                var unread = await ReportUnread($"PollIntraday({market.Code})", result.UnreadFiles);
+                error ??= unread;
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -249,6 +252,27 @@ public class DelayedTradeScraperWorker(
         row.DelayedTradesLastError = error is { Length: > 1000 } ? error[..1000] : error;
         row.UpdatedAt = DateTime.UtcNow;
         await registrations.SaveChanges();
+    }
+
+    // A companion file that failed is reported, and named on the market's row, while every other line of the session
+    // is read; one still holding another session is waited for and reported nowhere.
+    private async Task<string> ReportUnread(
+        string operation,
+        IReadOnlyList<DelayedTradeUnreadFile> unreadFiles
+    )
+    {
+        string error = null;
+        foreach (var unread in unreadFiles.Where(unread => unread.Failure != null))
+        {
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"{operation} {unread.SourceUrl}",
+                unread.Failure.ToSummaryMessage(),
+                unread.Failure.ToString()
+            );
+            error ??= $"{unread.SourceUrl} not read: {unread.Failure.Message}";
+        }
+        return error;
     }
 
     private DelayedTradeMarketState State(string code)

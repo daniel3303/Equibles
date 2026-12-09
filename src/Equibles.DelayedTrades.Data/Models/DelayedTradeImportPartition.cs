@@ -50,4 +50,8 @@ public class DelayedTradeImportPartition
     public int BarsSkippedInvalid { get; set; }
     public int BarsSkippedIdentity { get; set; }
     public int BarsUnsettled { get; set; }
+
+    // Companion files the session was derived without (a funds file that failed, or still held another session):
+    // the session's other lines are settled, and a settle that finds them readable derives the session again.
+    public int UnreadFileCount { get; set; }
 }

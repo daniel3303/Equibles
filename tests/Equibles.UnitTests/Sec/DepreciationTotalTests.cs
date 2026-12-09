@@ -493,4 +493,65 @@ public class DepreciationTotalTests
 
         statement.Should().ContainSingle().Which.Value.Should().Be(477_000_000m);
     }
+
+    // Legrand's FY2025 report states the charge only in four lines of its own, 409.1M in all
+    // (ReportedDepreciationParts).
+    private static FinancialFact LegrandReportedSum() =>
+        Fact(
+            DepreciationTotal.ImpairmentInclusiveSumConceptId,
+            409.1m,
+            "2025-01-01",
+            "2025-12-31",
+            "969500XXRPGD7HCAFA90-20251231-FR",
+            "2026-04-09"
+        );
+
+    [Fact]
+    public void Fold_ReportedSumInAYearNothingStates_ReadsItAsASumWithImpairment()
+    {
+        var (facts, priority) = DepreciationTotal.Fold(
+            [],
+            [],
+            Concepts,
+            FamilyPriority,
+            [LegrandReportedSum()]
+        );
+
+        var picked = FinancialFactSeriesShaper.PickBestFact(facts, priority);
+        picked.Value.Should().Be(409_100_000m);
+        DepreciationTotal.IsSum(picked).Should().BeTrue();
+        DepreciationTotal.IsImpairmentInclusive(picked).Should().BeTrue();
+        DepreciationTotal.IsStandIn(picked).Should().BeTrue();
+    }
+
+    [Fact]
+    public void Fold_ReportedSumInAYearTheAliasStates_KeepsTheTotal()
+    {
+        // Constructed: a total tagged for the year the lines state.
+        var total = Fact(PlainTotal, 400m, "2025-01-01", "2025-12-31", Constructed, "2026-04-09");
+
+        var (facts, _) = DepreciationTotal.Fold(
+            [total],
+            [],
+            Concepts,
+            FamilyPriority,
+            [LegrandReportedSum()]
+        );
+
+        facts.Should().ContainSingle().Which.Should().BeSameAs(total);
+    }
+
+    [Fact]
+    public void Fold_ReportedSumBesideATaggedLineWithImpairment_ReadsTheTaggedLine()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [WoltersKluwerYear(ImpairmentAddBack, 477m)],
+            Concepts,
+            FamilyPriority,
+            [LegrandReportedSum()]
+        );
+
+        facts.Should().ContainSingle().Which.Value.Should().Be(477_000_000m);
+    }
 }
