@@ -53,10 +53,12 @@ public static class AnchoredStandIns
 
     /// <summary>
     /// Short-term debt totalled from the current borrowings a company states by type, such as bonds and bank loans, for
-    /// a company that states no total. Leases stay out, as the alias's own lines leave them out. The label says "by
-    /// type", never "sum": a company may state a balance on one type beside zero on the others (Wolters Kluwer, 31
-    /// December 2024: 359M of other borrowings and no bonds), and that figure is the one line it states. It also says
-    /// the figure may be incomplete, as the types need not cover every borrowing the company holds.
+    /// a company that states no total. Leases stay out of the types, as the alias's own lines leave them out; the note
+    /// says so of the types alone, since a stated total beside them may hold leases (Wolters Kluwer's long-term
+    /// borrowings, 31 December 2024: 3,663M with 179M of leases). The label says "by type", never "sum": a company may
+    /// state a balance on one type beside zero on the others (Wolters Kluwer, 31 December 2024: 359M of other
+    /// borrowings and no bonds), and that figure is the one line it states. It also says the figure may be incomplete,
+    /// as the types need not cover every borrowing the company holds.
     /// </summary>
     public static readonly AnchoredStandIn ShortTermDebt = new(
         Alias: "short-term-debt",
@@ -67,8 +69,8 @@ public static class AnchoredStandIns
         CombinedIfrsTag: null,
         ReadsSize: false,
         Note: "Short-term debt is the total of the current borrowings the company reports by type, such as bonds and "
-            + "bank loans, where it states no total; lease liabilities are not included. The total may be incomplete: "
-            + "the company may hold borrowings it reports under no type.",
+            + "bank loans, where it states no total; the types leave out lease liabilities. The total may be "
+            + "incomplete: the company may hold borrowings it reports under no type.",
         Marker: "(by type, may be incomplete)",
         Basis: "Borrowings reported by type, may be incomplete",
         Describes: "short-term debt totalled from the current borrowings the company reports by type, which may be "
@@ -100,7 +102,10 @@ public static class AnchoredStandIns
             // Debt securities stated beside the types are a borrowing outside them (Solaria, 2025: 252.1M beside a
             // 234.4M sum of loans).
             RefusingIfrsTags: ["CurrentDebtInstrumentsIssued"],
-            WiderLiabilityTags: ReportedParts.CurrentWiderLiabilityTags
+            WiderLiabilityTags: ReportedParts.CurrentWiderLiabilityTags,
+            // Other current financial liabilities can hold borrowings (Schneider, 31 December 2025: 2,859M of them),
+            // so zero type lines beside a balance there prove no absence of short-term debt.
+            ZeroRefusingIfrsTags: ["OtherCurrentFinancialLiabilities"]
         ),
     };
 
@@ -120,7 +125,7 @@ public static class AnchoredStandIns
         CombinedIfrsTag: null,
         ReadsSize: false,
         Note: "Long-term debt is the total of the non-current borrowings the company reports by type, such as bonds "
-            + "and bank loans, where it states no total; lease liabilities are not included. The total may be "
+            + "and bank loans, where it states no total; the types leave out lease liabilities. The total may be "
             + "incomplete: the company may hold borrowings it reports under no type.",
         Marker: "(by type, may be incomplete)",
         Basis: "Borrowings reported by type, may be incomplete",
@@ -149,7 +154,8 @@ public static class AnchoredStandIns
             ],
             CeilingIfrsTags: ["NoncurrentLiabilities", "NoncurrentFinancialLiabilities"],
             RefusingIfrsTags: ["NoncurrentDebtInstrumentsIssued"],
-            WiderLiabilityTags: ReportedParts.NoncurrentWiderLiabilityTags
+            WiderLiabilityTags: ReportedParts.NoncurrentWiderLiabilityTags,
+            ZeroRefusingIfrsTags: ["OtherNoncurrentFinancialLiabilities"]
         ),
     };
 

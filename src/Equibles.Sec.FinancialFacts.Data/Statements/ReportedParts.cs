@@ -17,12 +17,15 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// <param name="WiderLiabilityTags">The wider IFRS liabilities a company line can sit under without being one of the
 /// types: a line among them named for debt holds a balance the sum would miss (Elecnor, 31 December 2025: 81.8M of
 /// issued securities under current liabilities beside 30.8M of loans).</param>
+/// <param name="ZeroRefusingIfrsTags">IFRS lines that can hold borrowings outside the types: a sum of zero stands only
+/// where the report states none of them with a balance, so zero type lines never read as no debt beside them.</param>
 public sealed record ReportedParts(
     IReadOnlyList<string> IfrsTags,
     IReadOnlyList<(string Whole, string Part)> Nested,
     IReadOnlyList<string> CeilingIfrsTags,
     IReadOnlyList<string> RefusingIfrsTags,
-    IReadOnlyList<string> WiderLiabilityTags
+    IReadOnlyList<string> WiderLiabilityTags,
+    IReadOnlyList<string> ZeroRefusingIfrsTags
 )
 {
     /// <summary>The wider IFRS liabilities of a current balance (<see cref="WiderLiabilityTags"/>).</summary>
@@ -90,10 +93,11 @@ public sealed record ReportedParts(
     /// (<paramref name="totalTags"/>), and none named for debt sits under a wider liability
     /// (<see cref="WiderLiabilityTags"/>);</item>
     /// <item>it states no line of <see cref="RefusingIfrsTags"/> at that date;</item>
-    /// <item>at least one type it states holds a balance (one is enough: with the anchors, nothing else in the report
-    /// holds the balance, as H&amp;M's 30 November 2025 loans of 2,345M current and 18,330M non-current show), none is
-    /// negative, no type is a kind of another it also states, and the sum fits within every ceiling the report
-    /// states.</item>
+    /// <item>no type it states is negative, no type is a kind of another it also states, and the sum fits within every
+    /// ceiling the report states. One type is enough: with the anchors, nothing else in the report holds the balance,
+    /// as H&amp;M's 30 November 2025 loans of 2,345M current and 18,330M non-current show. A sum of zero stands too
+    /// (H&amp;M, 30 November 2024: no current loans beside 14,117M of non-current ones), unless the report states a
+    /// balance on a line of <see cref="ZeroRefusingIfrsTags"/>.</item>
     /// </list>
     /// <paramref name="tagById"/> names the IFRS line of each fact in <paramref name="facts"/>; a fact of no type, no
     /// ceiling and no refusing line is ignored, and each sum carries <paramref name="conceptId"/>.
@@ -121,6 +125,10 @@ public sealed record ReportedParts(
             .Where(f => RefusingIfrsTags.Contains(TagOf(f)) && f.Value != 0m)
             .Select(Key)
             .ToHashSet();
+        var zeroRefusingBalances = consolidated
+            .Where(f => ZeroRefusingIfrsTags.Contains(TagOf(f)) && f.Value != 0m)
+            .Select(Key)
+            .ToHashSet();
         return consolidated
             .Where(f => IfrsTags.Contains(TagOf(f)) || RefusingIfrsTags.Contains(TagOf(f)))
             .GroupBy(f => (f.EquityIssuerId, f.PeriodEnd, f.Unit))
@@ -136,7 +144,8 @@ public sealed record ReportedParts(
                 )
                     return null;
                 var types = date.Where(f => f.DocumentId == report && IfrsTags.Contains(TagOf(f)));
-                return Sum(types.ToList(), tagById, ceilings[key].ToList(), conceptId);
+                var sum = Sum(types.ToList(), tagById, ceilings[key].ToList(), conceptId);
+                return sum is { Value: 0m } && zeroRefusingBalances.Contains(key) ? null : sum;
             })
             .OfType<FinancialFact>()
             .ToList();
@@ -159,7 +168,7 @@ public sealed record ReportedParts(
             return null;
         var values = byTag.ToDictionary(g => g.Key, g => g.First().Value, StringComparer.Ordinal);
         if (
-            values.Values.All(v => v == 0m)
+            values.Count == 0
             || values.Values.Any(v => v < 0m)
             || Nested.Any(pair => values.ContainsKey(pair.Whole) && values.ContainsKey(pair.Part))
         )

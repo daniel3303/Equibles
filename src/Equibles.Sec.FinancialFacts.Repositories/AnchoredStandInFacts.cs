@@ -131,6 +131,7 @@ public static class AnchoredStandInFacts
         var readTags = parts
             .IfrsTags.Concat(parts.CeilingIfrsTags)
             .Concat(parts.RefusingIfrsTags)
+            .Concat(parts.ZeroRefusingIfrsTags)
             .Distinct()
             .ToList();
         var anchorTags = parts

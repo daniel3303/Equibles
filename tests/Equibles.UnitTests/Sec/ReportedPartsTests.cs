@@ -12,9 +12,8 @@ namespace Equibles.UnitTests.Sec;
 /// anchors. Elecnor states 19.32 of loans and 11.5 of other borrowings beside 81.811 of issued securities on a line of
 /// its own under current liabilities, Volvo Car 1,500 of bonds and 922 of loans beside 1,570 of interest-bearing
 /// other current liabilities, and Solaria 149.747 of bonds and 84.643 of loans beside 252.141 of debt instruments.
-/// Safran and Schneider state no type: Safran its borrowings on a line of its own (2,605), Schneider its other
-/// current financial liabilities (2,859). A fact under the <see cref="Constructed"/> accession is made up for its
-/// test.
+/// Safran states no type: its borrowings sit on a line of its own (2,605). A fact under the
+/// <see cref="Constructed"/> accession is made up for its test.
 /// </summary>
 public class ReportedPartsTests
 {
@@ -29,6 +28,8 @@ public class ReportedPartsTests
     private const string CurrentLiabilities = "CurrentLiabilities";
     private const string CurrentFinancialLiabilities = "CurrentFinancialLiabilities";
     private const string OtherFinancialLiabilities = "OtherCurrentFinancialLiabilities";
+    private const string OtherNoncurrentFinancialLiabilities =
+        "OtherNoncurrentFinancialLiabilities";
     private const string DebtInstruments = "CurrentDebtInstrumentsIssued";
     private const string CurrentLiabilitiesOtherThanHeldForSale =
         "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale";
@@ -54,6 +55,7 @@ public class ReportedPartsTests
         NoncurrentLoans,
         NoncurrentOtherBorrowings,
         NoncurrentLiabilities,
+        OtherNoncurrentFinancialLiabilities,
     ];
 
     private static readonly Dictionary<string, Guid> ConceptIds = Tags.ToDictionary(
@@ -174,11 +176,20 @@ public class ReportedPartsTests
         "2026-04-16"
     );
 
-    private static readonly Report Schneider = new(
+    // Protektor's FY2023 report, the newest to state 31 December 2022.
+    private static readonly Report Protektor = new(
         Guid.NewGuid(),
-        new Guid("af6fa700-bcc2-4248-94f8-4b481a1e26b3"),
-        "969500A1YF1XUYYXS284-20251231-FR",
-        "2026-04-07"
+        new Guid("48db818e-9ec4-4cce-971d-10b2bb1402f0"),
+        "259400S4CET5WLMVY919-20231231-PL",
+        "2024-05-08"
+    );
+
+    // Czerwona Torebka's FY2023 report, the newest to state loans at 31 December 2023.
+    private static readonly Report CzerwonaTorebka = new(
+        Guid.NewGuid(),
+        new Guid("cf1279db-9508-4518-a0b7-302fdab74c42"),
+        "259400VXHWE4T5N04P07-20231231-PL",
+        "2024-05-02"
     );
 
     // The reports that store anchors.
@@ -191,7 +202,8 @@ public class ReportedPartsTests
         Solaria.DocumentId,
         Ascopiave.DocumentId,
         Safran.DocumentId,
-        Schneider.DocumentId,
+        Protektor.DocumentId,
+        CzerwonaTorebka.DocumentId,
         Merlin.DocumentId,
         BalfourBeatty.DocumentId,
         HM.DocumentId,
@@ -462,17 +474,51 @@ public class ReportedPartsTests
         sums.Should().BeEmpty();
     }
 
-    // A made-up zero line of bonds beside Schneider's rows: its other current financial liabilities are not a type.
+    // Czerwona Torebka, 31 December 2023: no loans received on either side, beside 13.169M of other current and
+    // 0.943M of other non-current financial liabilities, which can hold borrowings. Zero would read as no debt.
     [Fact]
-    public void Sums_SchneiderOtherCurrentFinancialLiabilities_GiveNone()
+    public void Sums_ZeroLoansBesideOtherFinancialLiabilities_GiveNone()
     {
-        var sums = Sums([
-            Balance(Schneider, OtherFinancialLiabilities, 2025, 2_859m),
-            Balance(Schneider, CurrentLiabilities, 2025, 18_506m),
-            Balance(Schneider, Bonds, 2025, 0m, Constructed),
+        FinancialFact Pln(string tag, decimal millions) =>
+            Balance(CzerwonaTorebka, tag, 2023, millions, unit: "PLN");
+
+        var shortTerm = Sums([
+            Pln(Loans, 0m),
+            Pln(OtherFinancialLiabilities, 13.169m),
+            Pln(CurrentLiabilities, 29.575m),
+        ]);
+        var longTerm = LongTermSums([
+            Pln(NoncurrentLoans, 0m),
+            Pln(OtherNoncurrentFinancialLiabilities, 0.943m),
+            Pln(NoncurrentLiabilities, 55.3m),
         ]);
 
-        sums.Should().BeEmpty();
+        shortTerm.Should().BeEmpty();
+        longTerm.Should().BeEmpty();
+    }
+
+    // Protektor, 31 December 2022: 15.791M of current loans beside 2.891M of other current financial liabilities, and
+    // no non-current loans under 12.317M of non-current liabilities, so its debt is the 15.791M of current loans.
+    [Fact]
+    public void Sums_ProtektorWithoutNoncurrentLoans_ReadsZeroLongTermDebt()
+    {
+        FinancialFact Pln(string tag, decimal millions) =>
+            Balance(Protektor, tag, 2022, millions, unit: "PLN");
+
+        var shortTerm = Sums([
+            Pln(Loans, 15.791m),
+            Pln(OtherFinancialLiabilities, 2.891m),
+            Pln(CurrentLiabilities, 42.528m),
+        ]);
+        var longTerm = LongTermSums([
+            Pln(NoncurrentLoans, 0m),
+            Pln(NoncurrentLiabilities, 12.317m),
+        ]);
+
+        shortTerm.Should().ContainSingle().Which.Value.Should().Be(15_791_000m);
+        var zero = longTerm.Should().ContainSingle().Subject;
+        zero.Value.Should().Be(0m);
+        AnchoredStandIns.MarkerFor(zero).Should().Be(LongTermDebt.Marker);
     }
 
     [Fact]
@@ -513,7 +559,7 @@ public class ReportedPartsTests
     }
 
     // H&M, 30 November 2025: 2,345M of current loans received under 61,603M of current liabilities, and no other
-    // current borrowing type; a year earlier it states the loans at zero, which holds no balance.
+    // current borrowing type. A year earlier it states no current loans, so its 14,117M of debt is all non-current.
     [Fact]
     public void Sums_HmCurrentLoansAlone_ReadThemAsShortTermDebt()
     {
@@ -524,11 +570,12 @@ public class ReportedPartsTests
             Balance(HM, CurrentLiabilities, 2024, 66_650m, unit: "SEK", month: 11, day: 30),
         ]);
 
-        var sum = sums.Should().ContainSingle().Subject;
-        sum.Value.Should().Be(2_345_000_000m);
-        sum.PeriodEnd.Should().Be(new DateOnly(2025, 11, 30));
-        sum.AccessionNumber.Should().Be(HM.Accession);
-        AnchoredStandIns.MarkerFor(sum).Should().Be(Debt.Marker);
+        var values = sums.OrderBy(sum => sum.PeriodEnd).Select(sum => sum.Value);
+        values.Should().Equal(0m, 2_345_000_000m);
+        var latest = sums.MaxBy(sum => sum.PeriodEnd);
+        latest.PeriodEnd.Should().Be(new DateOnly(2025, 11, 30));
+        latest.AccessionNumber.Should().Be(HM.Accession);
+        AnchoredStandIns.MarkerFor(latest).Should().Be(Debt.Marker);
     }
 
     // Copel, 31 December 2024: loans received on Form 20-F, beside debentures it states only on lines of its own. A
