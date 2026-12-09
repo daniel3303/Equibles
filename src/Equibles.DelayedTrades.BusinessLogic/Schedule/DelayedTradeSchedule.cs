@@ -12,7 +12,8 @@ public static class DelayedTradeSchedule
         TimeZoneInfo zone,
         DateTime utcNow,
         DelayedTradeScraperOptions options,
-        DelayedTradeMarketState state
+        DelayedTradeMarketState state,
+        bool readsParts = false
     )
     {
         var local = DelayedTradeClock.Local(utcNow, zone);
@@ -20,7 +21,11 @@ public static class DelayedTradeSchedule
         var date = DateOnly.FromDateTime(local);
         var weekday = IsWeekday(local.DayOfWeek);
 
-        var intradayStart = market.SessionOpen.AddMinutes(-options.PreOpenMinutes);
+        // A venue publishing parts is read from well before the open, a few parts a poll, and is never rechecked:
+        // its previous session's parts never change, and a re-read would cost a whole session of requests.
+        var intradayStart = market.SessionOpen.AddMinutes(
+            -(readsParts ? options.PartLeadMinutes : options.PreOpenMinutes)
+        );
         var intradayEnd = market.ClosingAuctionEnd.AddMinutes(options.PostAuctionMinutes);
         var intraday =
             weekday
@@ -35,7 +40,11 @@ public static class DelayedTradeSchedule
                     options
                 )
             )
-            && IsDue(state.LastIntradayPollUtc, utcNow, options.IntradayPollMinutes);
+            && IsDue(
+                state.LastIntradayPollUtc,
+                utcNow,
+                readsParts ? options.PartPollMinutes : options.IntradayPollMinutes
+            );
 
         var target = SettleTarget(local, options);
         var settle =
@@ -43,7 +52,8 @@ public static class DelayedTradeSchedule
             && IsDue(state.LastSettleAttemptUtc, utcNow, options.SettlePollMinutes);
 
         var recheck =
-            options.RecheckMinutesAfterOpen > 0
+            !readsParts
+            && options.RecheckMinutesAfterOpen > 0
             && weekday
             && time >= market.SessionOpen.AddMinutes(options.RecheckMinutesAfterOpen)
             && state.LastRecheckDate != date;

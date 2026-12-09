@@ -2,6 +2,7 @@ using Equibles.Data;
 using Equibles.DelayedTrades.Data.Models;
 using Equibles.Integrations.DelayedTrades;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Equibles.DelayedTrades.Repositories;
 
@@ -24,6 +25,102 @@ public class DelayedTradeFileCaptureRepository(EquiblesFinancialDbContext dbCont
                     row.Window == DelayedTradeWindow.CurrentSession
                     && row.Outcome == DelayedTradeFetchOutcome.Served
                     && row.SessionDate == sessionDate,
+                cancellationToken
+            );
+
+    // The parts of one session a venue publishing many parts has already read intraday, by source URL with the
+    // hash each was read with (null for a part the venue no longer served, or one given up on after maxAttempts
+    // failed reads): the persisted cursor of the incremental read. A session's parts are fetched from a day before
+    // it at the earliest, which keeps the read on the market's fetch-time index.
+    public async Task<IReadOnlyDictionary<string, string>> GetReadParts(
+        string marketCode,
+        DateOnly sessionDate,
+        int maxAttempts,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var rows = await PartCaptures(marketCode, sessionDate)
+            .Select(row => new
+            {
+                row.SourceUrl,
+                row.Sha256,
+                row.Outcome,
+            })
+            .ToListAsync(cancellationToken);
+        var read = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var part in rows.GroupBy(row => row.SourceUrl, StringComparer.Ordinal))
+        {
+            var done = part.FirstOrDefault(row =>
+                row.Outcome != DelayedTradeFetchOutcome.Unreadable
+            );
+            if (done != null)
+                read[part.Key] = done.Sha256;
+            else if (part.Count() >= maxAttempts)
+                read[part.Key] = null;
+        }
+        return read;
+    }
+
+    // Whether any of these parts already has a read capture of the session; a failed attempt is not a read.
+    public Task<bool> AnyPartRead(
+        string marketCode,
+        DateOnly sessionDate,
+        IReadOnlyCollection<string> sourceUrls,
+        CancellationToken cancellationToken = default
+    ) =>
+        PartCaptures(marketCode, sessionDate)
+            .AnyAsync(
+                row =>
+                    row.Outcome != DelayedTradeFetchOutcome.Unreadable
+                    && sourceUrls.Contains(row.SourceUrl),
+                cancellationToken
+            );
+
+    // Holds the market's part reads for the rest of the caller's transaction, so two workers overlapping during a
+    // rollout take turns; null where the store has no transactions.
+    public async Task<IDbContextTransaction> LockPartReads(
+        string marketCode,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!DbContext.Database.IsRelational())
+            return null;
+        var transaction = await DbContext.Database.BeginTransactionAsync(cancellationToken);
+        var key = $"delayed-trade-parts:{marketCode}";
+        await DbContext.Database.ExecuteSqlAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))",
+            cancellationToken
+        );
+        return transaction;
+    }
+
+    private IQueryable<DelayedTradeFileCapture> PartCaptures(
+        string marketCode,
+        DateOnly sessionDate
+    )
+    {
+        var from = sessionDate.AddDays(-1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        return GetByMarket(marketCode)
+            .Where(row =>
+                row.FetchedAtUtc >= from
+                && row.Window == DelayedTradeWindow.CurrentSession
+                && row.SessionDate == sessionDate
+            );
+    }
+
+    // Whether a settle already read the session whole and found not one row: a day the venue filed without a trade.
+    public Task<bool> HasEmptySessionRead(
+        string marketCode,
+        DateOnly sessionDate,
+        CancellationToken cancellationToken = default
+    ) =>
+        GetByMarket(marketCode)
+            .AnyAsync(
+                row =>
+                    row.Window == DelayedTradeWindow.PreviousSession
+                    && row.Outcome == DelayedTradeFetchOutcome.Served
+                    && row.SessionDate == sessionDate
+                    && row.Rows == 0,
                 cancellationToken
             );
 

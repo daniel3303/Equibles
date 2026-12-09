@@ -17,5 +17,6 @@
     <ProjectReference Include="..\Equibles.Errors.BusinessLogic\Equibles.Errors.BusinessLogic.csproj" />
     <ProjectReference Include="..\Equibles.Integrations.DelayedTrades\Equibles.Integrations.DelayedTrades.csproj" />
     <ProjectReference Include="..\Equibles.Integrations.Euronext\Equibles.Integrations.Euronext.csproj" />
+    <ProjectReference Include="..\Equibles.Integrations.Xetra\Equibles.Integrations.Xetra.csproj" />
   </ItemGroup>
 </Project>
