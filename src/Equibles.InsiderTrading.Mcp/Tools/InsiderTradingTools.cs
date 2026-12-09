@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Text;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
@@ -15,6 +16,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Mcp.Captures;
+using Equibles.InsiderTrading.Mcp.Contracts;
 using Equibles.InsiderTrading.Mcp.Models;
 using Equibles.InsiderTrading.Mcp.Paging;
 using Equibles.InsiderTrading.Repositories;
@@ -35,6 +37,7 @@ public class InsiderTradingTools
     private readonly Form144FilingRepository _form144Repository;
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly StockSplitRepository _stockSplitRepository;
+    private readonly IListingInsiderSource _listingSource;
     private readonly McpToolRunner _runner;
 
     public InsiderTradingTools(
@@ -44,7 +47,8 @@ public class InsiderTradingTools
         EquityIssuerRepository commonStockRepository,
         StockSplitRepository stockSplitRepository,
         ErrorManager errorManager,
-        ILogger<InsiderTradingTools> logger
+        ILogger<InsiderTradingTools> logger,
+        IListingInsiderSource listingSource = null
     )
     {
         _transactionRepository = transactionRepository;
@@ -52,6 +56,7 @@ public class InsiderTradingTools
         _form144Repository = form144Repository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
+        _listingSource = listingSource;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -93,10 +98,13 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get insider transactions for a stock from SEC Forms 4 and 5, newest first; Form 3 supplies initial ownership, not a transaction. Type is the SEC transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M: a derivative exercised or converted into shares, typically an option exercise; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a pre-arranged Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Date is the trade day; Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through, as filed). Pages hold whole trade days; continue at the offset each answer states. Filters reach older history."
+        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes the server covers for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Pages hold whole trade days; continue at the offset each answer states."
     )]
     public Task<string> GetInsiderTransactions(
-        [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
+        [Description(
+            "Company ticker symbol (e.g., AAPL, MSFT), or MIC:TICKER (e.g., XTSE:RY) for a listing outside the US"
+        )]
+            string ticker,
         [Description(
             "Transactions per page (default: 50, max: 500; values outside 1-500 are clamped). A page ends on a whole trade day, so it can run up to 200 rows past this to finish its last day"
         )]
@@ -120,16 +128,62 @@ public class InsiderTradingTools
         [Description(
             "Matching transactions to skip (default: 0). Pass the offset the previous answer states; a page asked inside a trade day an earlier page finished starts after that day"
         )]
-            int offset = 0
+            int offset = 0,
+        [Description(
+            "Outside the US, read the monthly totals per reporting body that the listing's regime states instead of its transactions, paged by maxResults and offset (default: false)"
+        )]
+            bool monthlyTotals = false
     )
     {
         return _runner.Execute(
             async () =>
             {
+                // A listing outside the US files no Form 4: MIC:TICKER, or a provider suffix after a plain US miss,
+                // reads the insider regimes the host covers for that listing.
+                if (EquityListingSymbol.TryParse(ticker, out _, out _))
+                {
+                    var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
+                        ticker
+                    );
+                    return venue == null
+                        ? venueError
+                        : await ReadListing(
+                            issuer,
+                            venue,
+                            maxResults,
+                            fromDate,
+                            toDate,
+                            transactionType,
+                            insiderName,
+                            offset,
+                            monthlyTotals
+                        );
+                }
+
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                {
+                    var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
+                        ticker,
+                        stockError
+                    );
+                    return suffixed.Venue == null
+                        ? stockError
+                        : await ReadListing(
+                            suffixed.Stock,
+                            suffixed.Venue,
+                            maxResults,
+                            fromDate,
+                            toDate,
+                            transactionType,
+                            insiderName,
+                            offset,
+                            monthlyTotals
+                        );
+                }
+                if (monthlyTotals)
+                    return MonthlyTotalsOutsideUsOnly;
 
                 maxResults = McpLimit.Clamp(maxResults);
                 offset = McpLimit.ClampOffset(offset);
@@ -319,8 +373,82 @@ public class InsiderTradingTools
                 return sb.ToString();
             },
             "GetInsiderTransactions",
-            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, transactionType: {transactionType}, insiderName: {insiderName}, offset: {offset}"
+            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, transactionType: {transactionType}, insiderName: {insiderName}, offset: {offset}, monthlyTotals: {monthlyTotals}"
         );
+    }
+
+    // SEC Forms 4 and 5 report transactions; monthly totals per reporting body are a statement only some regimes
+    // outside the US make.
+    private const string MonthlyTotalsOutsideUsOnly =
+        "monthlyTotals reads the monthly totals a regime outside the US states for a listing written MIC:TICKER; SEC "
+        + "Forms 4 and 5 report transactions, which this call reads without it.";
+
+    // The host's source picks the regimes a listing reads and answers a listing none of them covers; without one, only
+    // US listings are covered, which is said plainly rather than answered with an empty list that would read as no
+    // dealings. Arguments are checked as the US read checks them.
+    private async Task<string> ReadListing(
+        EquityIssuer issuer,
+        EquityListing listing,
+        int maxResults,
+        string fromDate,
+        string toDate,
+        string transactionType,
+        string insiderName,
+        int offset,
+        bool monthlyTotals
+    )
+    {
+        var symbol = EquityListingSymbol.Display(listing);
+        if (_listingSource == null)
+            return NotCovered(symbol, issuer.Name, listing.MarketCountryCode);
+
+        DateOnly? fromDay = null;
+        DateOnly? toDay = null;
+        if (!string.IsNullOrWhiteSpace(fromDate))
+        {
+            if (!McpOutput.TryParseDate(fromDate, out var from))
+                return McpOutput.InvalidArgument("fromDate", fromDate, "yyyy-MM-dd");
+            fromDay = DateOnly.FromDateTime(from);
+        }
+        if (!string.IsNullOrWhiteSpace(toDate))
+        {
+            if (!McpOutput.TryParseDate(toDate, out var to))
+                return McpOutput.InvalidArgument("toDate", toDate, "yyyy-MM-dd");
+            toDay = DateOnly.FromDateTime(to);
+        }
+        if (fromDay > toDay)
+            return "fromDate must be on or before toDate.";
+
+        return await _listingSource.Read(
+            new ListingInsiderQuery(
+                issuer,
+                listing,
+                symbol,
+                McpLimit.Clamp(maxResults),
+                McpLimit.ClampOffset(offset),
+                fromDay,
+                toDay,
+                string.IsNullOrWhiteSpace(transactionType) ? null : transactionType.Trim(),
+                string.IsNullOrWhiteSpace(insiderName) ? null : insiderName.Trim(),
+                monthlyTotals
+            )
+        );
+    }
+
+    internal static string NotCovered(string symbol, string companyName, string countryCode) =>
+        $"No insider regime is covered for {symbol} ({companyName}), a listing in {CountryName(countryCode)}, so "
+        + "nothing here says whether its insiders traded. Insider transactions cover US listings (SEC Forms 4 and 5).";
+
+    private static string CountryName(string countryCode)
+    {
+        try
+        {
+            return new RegionInfo(countryCode).EnglishName;
+        }
+        catch (ArgumentException)
+        {
+            return countryCode;
+        }
     }
 
     [McpServerTool(
