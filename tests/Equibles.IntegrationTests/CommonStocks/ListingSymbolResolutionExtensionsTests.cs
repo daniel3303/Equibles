@@ -125,11 +125,17 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         Venue("UCG", "MTAH", "IT", "UniCredit after hours");
         Venue("ALCLS", "ALXP", "FR", "Cellectis Growth");
         Venue("SAP", "XETR", "DE", "SAP");
+        Venue("CW8", "ETFP", "IT", "Amundi MSCI World Swap UCITS ETF");
         await _dbContext.SaveChangesAsync();
 
         var milan = await _repository.ResolveListing("XMIL:UCG");
         milan.Stock.Name.Should().Be("UniCredit");
         EquityListingSymbol.Display(milan.Venue).Should().Be("MTAA:UCG");
+        // Milan's funds trade on its ETFplus segment, which the operating code reaches like any regular line.
+        EquityListingSymbol
+            .Display((await _repository.ResolveListing("XMIL:CW8")).Venue)
+            .Should()
+            .Be("ETFP:CW8");
 
         (await _repository.ResolveListing("XPAR:ALCLS")).Stock.Name.Should().Be("Cellectis Growth");
         (await _repository.ResolveListing("MTAH:UCG"))
