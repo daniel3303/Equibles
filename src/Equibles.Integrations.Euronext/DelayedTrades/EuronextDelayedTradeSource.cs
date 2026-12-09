@@ -6,7 +6,7 @@ using Equibles.Integrations.DelayedTrades;
 
 namespace Equibles.Integrations.Euronext.DelayedTrades;
 
-// The post-trade file Euronext publishes per location under MiFIR article 13; one zip per session and window.
+// The post-trade files Euronext publishes per location under MiFIR article 13; one zip per file, session and window.
 public class EuronextDelayedTradeSource(HttpClient httpClient) : IDelayedTradeSource
 {
     public const string Origin = "https://marketdata.euronext.com";
@@ -17,7 +17,11 @@ public class EuronextDelayedTradeSource(HttpClient httpClient) : IDelayedTradeSo
     public string SourceKey => EuronextDelayedTradeTerms.SourceKey;
     public DelayedTradeAttribution Attribution => EuronextDelayedTradeTerms.Attribution;
 
-    public static Uri FileUrl(string locationCode, DelayedTradeWindow window)
+    public static Uri FileUrl(
+        string locationCode,
+        DelayedTradeWindow window,
+        EuronextTradesFileKind kind = EuronextTradesFileKind.Equities
+    )
     {
         if (
             string.IsNullOrWhiteSpace(locationCode)
@@ -31,10 +35,21 @@ public class EuronextDelayedTradeSource(HttpClient httpClient) : IDelayedTradeSo
             DelayedTradeWindow.PreviousSession => "PREVIOUS_TRADING_DAY",
             _ => throw new ArgumentOutOfRangeException(nameof(window)),
         };
+        var type = kind switch
+        {
+            EuronextTradesFileKind.Equities => "EQUITIES",
+            EuronextTradesFileKind.Funds => "ETFS_FUNDS",
+            _ => throw new ArgumentOutOfRangeException(nameof(kind)),
+        };
         return new Uri(
-            $"{Origin}/data-reporting-service/trades-file/download/EQUITIES/{segment}/{locationCode}"
+            $"{Origin}/data-reporting-service/trades-file/download/{type}/{segment}/{locationCode}"
         );
     }
+
+    // A location's funds file is read only where its product list is: a fund or note becomes a listing through that
+    // list alone, so elsewhere the file could match nothing.
+    public static bool ReadsFunds(string locationCode) =>
+        EuronextMarket.ByTradesLocation(locationCode)?.ListsProducts == true;
 
     public async Task<DelayedTradeFile> Fetch(
         string locationCode,
@@ -42,7 +57,33 @@ public class EuronextDelayedTradeSource(HttpClient httpClient) : IDelayedTradeSo
         CancellationToken cancellationToken
     )
     {
-        var url = FileUrl(locationCode, window);
+        var equities = await FetchFile(
+            locationCode,
+            window,
+            EuronextTradesFileKind.Equities,
+            cancellationToken
+        );
+        // No equities file is no session, so the funds file is asked for only beside a served one; the venue answers
+        // an empty file as missing, so a funds file it does not serve then is a session in which no fund traded.
+        if (equities.Outcome != DelayedTradeFetchOutcome.Served || !ReadsFunds(locationCode))
+            return equities;
+        var funds = await FetchFile(
+            locationCode,
+            window,
+            EuronextTradesFileKind.Funds,
+            cancellationToken
+        );
+        return equities with { Companions = [funds] };
+    }
+
+    private async Task<DelayedTradeFile> FetchFile(
+        string locationCode,
+        DelayedTradeWindow window,
+        EuronextTradesFileKind kind,
+        CancellationToken cancellationToken
+    )
+    {
+        var url = FileUrl(locationCode, window, kind);
         for (var attempt = 0; ; attempt++)
         {
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

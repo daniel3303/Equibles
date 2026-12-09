@@ -5,10 +5,11 @@ using Equibles.Integrations.DelayedTrades;
 namespace Equibles.Integrations.Euronext.DelayedTrades;
 
 // Streams the one CSV entry of a trades zip row by row; a Paris session is close to a million rows and is never
-// held in memory as a whole.
+// held in memory as a whole. The equities and funds files differ only in the entry's name.
 public static class EuronextTradesFileParser
 {
     public const string EntryName = "Trades_Equities.csv";
+    public const string FundsEntryName = "Trades_ETFSFunds.csv";
     public const int MaxInflatedBytes = 256 * 1024 * 1024;
     public const int MaxMalformedRows = 100;
 
@@ -44,9 +45,12 @@ public static class EuronextTradesFileParser
         ArgumentNullException.ThrowIfNull(zipBytes);
         ArgumentNullException.ThrowIfNull(counters);
         using var archive = new ZipArchive(new MemoryStream(zipBytes), ZipArchiveMode.Read);
-        if (archive.Entries.Count != 1 || archive.Entries[0].FullName != EntryName)
+        if (
+            archive.Entries.Count != 1
+            || archive.Entries[0].FullName is not (EntryName or FundsEntryName)
+        )
             throw new InvalidDataException(
-                $"A Euronext trades file holds exactly one {EntryName} entry."
+                $"A Euronext trades file holds exactly one {EntryName} or {FundsEntryName} entry."
             );
         using var reader = new StreamReader(
             new BoundedReadStream(archive.Entries[0].Open(), MaxInflatedBytes),

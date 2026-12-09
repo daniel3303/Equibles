@@ -139,7 +139,9 @@ public class DelayedTradeScraperWorker(
 
         if (plan.Settle || plan.Recheck)
         {
-            var rederive = plan.Recheck && !plan.Settle;
+            // A recheck due beside a settle (after a restart) still re-derives: the day's recheck is spent here, and
+            // a session marked before the restart would otherwise keep what an older release derived from it.
+            var rederive = plan.Recheck;
             state.LastSettleAttemptUtc = utcNow;
             if (plan.Recheck)
                 state.LastRecheckDate = DelayedTradeClock.LocalDate(

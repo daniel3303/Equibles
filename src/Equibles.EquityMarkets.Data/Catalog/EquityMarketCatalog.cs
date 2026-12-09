@@ -23,7 +23,8 @@ public static class EquityMarketCatalog
             ["XPAR", "ALXP", "XMLI", "XPMC"],
             ".PA",
             "Europe/Paris",
-            "PAR"
+            "PAR",
+            printsProducts: true
         ),
         Euronext(
             "euronext-amsterdam",
@@ -32,7 +33,8 @@ public static class EquityMarketCatalog
             ["XAMS", "TNLA", "XAMC"],
             ".AS",
             "Europe/Amsterdam",
-            "AMS"
+            "AMS",
+            printsProducts: true
         ),
         Euronext(
             "euronext-brussels",
@@ -41,7 +43,8 @@ public static class EquityMarketCatalog
             ["XBRU", "ALXB", "ENXB", "MLXB", "TNLB"],
             ".BR",
             "Europe/Brussels",
-            "BRU"
+            "BRU",
+            printsProducts: true
         ),
         Euronext(
             "euronext-dublin",
@@ -65,7 +68,8 @@ public static class EquityMarketCatalog
             "OSL",
             "NOK",
             close: new(16, 20),
-            auction: new(16, 25)
+            auction: new(16, 25),
+            printsProducts: true
         ),
         Euronext(
             "euronext-milan",
@@ -487,7 +491,8 @@ public static class EquityMarketCatalog
         string currency = "EUR",
         TimeOnly? open = null,
         TimeOnly? close = null,
-        TimeOnly? auction = null
+        TimeOnly? auction = null,
+        bool printsProducts = false
     ) =>
         new(
             code,
@@ -506,12 +511,11 @@ public static class EquityMarketCatalog
         )
         {
             OtherEquityClasses = OnlyLineEquityClasses,
-            // Euronext's delayed-trades file is its equities segment, which prints no exchange-traded fund or note.
-            DelayedTradeUnprintedKinds =
-            [
-                EquitySecurityKind.ExchangeTradedFund,
-                EquitySecurityKind.ExchangeTradedNote,
-            ],
+            // Euronext prints funds, commodities and notes in a funds file beside its equities file, read only where
+            // the market's product list is (EuronextDelayedTradeSource.ReadsFunds); elsewhere they have no print.
+            DelayedTradeUnprintedKinds = printsProducts
+                ? []
+                : [EquitySecurityKind.ExchangeTradedFund, EquitySecurityKind.ExchangeTradedNote],
         };
 
     private static EquityMarket Canadian(string code, string name, string mic, string suffix) =>

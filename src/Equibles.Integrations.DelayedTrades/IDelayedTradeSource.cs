@@ -13,5 +13,6 @@ public interface IDelayedTradeSource
     );
 
     // Re-enumerable and streaming: every enumeration re-opens the file, and nothing but the current row is held.
+    // Reads the one file given, never its companions, which the caller parses as files of their own.
     IEnumerable<DelayedTradePrint> Parse(DelayedTradeFile file, DelayedTradeParseCounters counters);
 }
