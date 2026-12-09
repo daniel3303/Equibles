@@ -1991,6 +1991,38 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("DelayedTradeImportPartition");
                 });
 
+            modelBuilder.Entity("Equibles.DelayedTrades.Data.Models.DelayedTradePendingVolume", b =>
+                {
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<long>("LitVolume")
+                        .HasColumnType("bigint");
+
+                    b.Property<string>("MarketCode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("PrintCount")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly>("SessionDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<long>("Volume")
+                        .HasColumnType("bigint");
+
+                    b.HasKey("EquityListingId");
+
+                    b.HasIndex("MarketCode");
+
+                    b.ToTable("DelayedTradePendingVolume");
+                });
+
             modelBuilder.Entity("Equibles.DelayedTrades.Data.Models.LatestDelayedTrade", b =>
                 {
                     b.Property<Guid>("EquityListingId")
@@ -8717,6 +8749,17 @@ namespace Equibles.Migrations.Migrations
                         .OnDelete(DeleteBehavior.Restrict);
 
                     b.Navigation("Issuer");
+
+                    b.Navigation("Listing");
+                });
+
+            modelBuilder.Entity("Equibles.DelayedTrades.Data.Models.DelayedTradePendingVolume", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
 
                     b.Navigation("Listing");
                 });

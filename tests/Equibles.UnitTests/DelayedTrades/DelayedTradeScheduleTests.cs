@@ -271,4 +271,52 @@ public class DelayedTradeScheduleTests
             .Recheck.Should()
             .BeFalse();
     }
+
+    // Deutsche Börse publishes a part a minute: the poll runs from two hours before the 09:00 open, every two
+    // minutes, to thirty minutes after the 17:35 auction, and a session's parts are never re-read by a recheck.
+    [Theory]
+    [InlineData(5, 59, false)]
+    [InlineData(6, 0, true)]
+    [InlineData(12, 0, true)]
+    [InlineData(17, 5, true)]
+    [InlineData(17, 6, false)]
+    public void APartsVenue_IsPolledFromTwoHoursBeforeTheOpen(int hour, int minute, bool expected)
+    {
+        var xetra = EquityMarketCatalog.TryGet("xetra");
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
+        var utc = new DateTime(2026, 12, 7, hour, minute, 0, DateTimeKind.Utc);
+        var state = new DelayedTradeMarketState { SettledThroughDate = new DateOnly(2030, 1, 1) };
+
+        var plan = DelayedTradeSchedule.Plan(xetra, zone, utc, Options, state, readsParts: true);
+
+        plan.Intraday.Should().Be(expected);
+        plan.Recheck.Should().BeFalse();
+    }
+
+    [Fact]
+    public void APartsVenue_IsPolledEveryTwoMinutes()
+    {
+        var xetra = EquityMarketCatalog.TryGet("xetra");
+        var zone = TimeZoneInfo.FindSystemTimeZoneById("Europe/Berlin");
+        var now = new DateTime(2026, 12, 7, 10, 0, 0, DateTimeKind.Utc);
+        var state = new DelayedTradeMarketState
+        {
+            SettledThroughDate = new DateOnly(2030, 1, 1),
+            LastIntradayPollUtc = now.AddMinutes(-1),
+        };
+
+        DelayedTradeSchedule
+            .Plan(xetra, zone, now, Options, state, readsParts: true)
+            .Intraday.Should()
+            .BeFalse();
+        state.LastIntradayPollUtc = now.AddMinutes(-2);
+        DelayedTradeSchedule
+            .Plan(xetra, zone, now, Options, state, readsParts: true)
+            .Intraday.Should()
+            .BeTrue();
+        DelayedTradeSchedule
+            .Plan(xetra, zone, now, Options, state)
+            .Intraday.Should()
+            .BeFalse("a file venue waits 15");
+    }
 }

@@ -55,3 +55,7 @@ bebefore
 # "SIE" — Siemens's Xetra ticker in directory and price test fixtures. codespell
 # suggests "SIZE".
 sie
+
+# "MONE" — the MiFID II price-notation code for a monetary price, as the
+# Deutsche Börse post-trade feed states it.
+mone
