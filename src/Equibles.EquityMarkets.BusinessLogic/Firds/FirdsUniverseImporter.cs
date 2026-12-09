@@ -194,11 +194,14 @@ public class FirdsUniverseImporter(
                 HashSet<string> Added,
                 List<FirdsFile> Parts
             )>();
-        foreach (var category in Categories)
+        // A set read in this pass already carries every covered venue.
+        foreach (
+            var category in Categories.Where(category =>
+                !readNow.Contains(category) && latestFull[category].HasValue
+            )
+        )
         {
-            // A set read in this pass already carries every covered venue.
-            if (readNow.Contains(category) || latestFull[category] is not { } publishedOn)
-                continue;
+            var publishedOn = latestFull[category].Value;
             var held = await records.GetProductVenues(
                 index.Authority,
                 category == 'C' ? "CE" : "EY",
