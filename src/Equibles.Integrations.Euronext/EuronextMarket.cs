@@ -85,6 +85,9 @@ public sealed record EuronextMarket(
     public static EuronextMarket FromSlug(string slug) =>
         All.FirstOrDefault(market => market.Slug == slug);
 
+    public static EuronextMarket ByTradesLocation(string locationCode) =>
+        All.FirstOrDefault(market => market.TradesLocationCode == locationCode);
+
     public static EuronextMarket ByMarketIdentifierCode(string mic) =>
         mic == null
             ? null
