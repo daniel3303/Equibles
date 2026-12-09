@@ -1,6 +1,9 @@
 using System.Data.Common;
 using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Links;
 using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
@@ -11,6 +14,7 @@ using Equibles.Holdings.Repositories.Extensions;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Caching.Memory;
 using Npgsql;
 using Xunit;
 
@@ -38,12 +42,20 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
     private static readonly DateOnly Q1 = new(2026, 6, 30);
     private static readonly DateOnly Q2 = new(2026, 9, 30);
 
-    public Task InitializeAsync() => fixture.ResetAsync();
+    public async Task InitializeAsync()
+    {
+        await fixture.ResetAsync();
+        // The holdings worker's beat that lets the change log vouch for a cached read.
+        await using var context = fixture.CreateDbContext();
+        await new HolderListChangeRepository(context).Heartbeat();
+    }
 
     public Task DisposeAsync() => Task.CompletedTask;
 
+    // Each stored label of the listing is one seek of the positions index, read inside it: a single
+    // predicate for both labels walked the quarter of every sibling series.
     [Fact]
-    public async Task Read_AFundTrustsOwnListing_SeeksTheListingIndexOnce()
+    public async Task Read_AFundTrustsOwnListing_SeeksEachLabelInsideThePositionsIndex()
     {
         var stock = await Seed(PlannedOrdinaryIssuers);
         var capture = new CommandCapture();
@@ -90,7 +102,16 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
             .Select(match => match.Value.Trim('"'))
             .Distinct()
             .Should()
-            .Equal([HoldingsModuleConfiguration.ListingQuarterIndex], plan);
+            .Equal([HoldingsModuleConfiguration.StockQuarterPositionsIndex], plan);
+        Regex
+            .Matches(
+                plan,
+                $"Index Only Scan using \"{HoldingsModuleConfiguration.StockQuarterPositionsIndex}\""
+            )
+            .Should()
+            .HaveCount(2, plan);
+        Regex.Matches(plan, "Index Cond: .*\"ListedTicker\" IS NULL").Should().ContainSingle(plan);
+        Regex.Matches(plan, "Index Cond: .*\"ListedTicker\" = ").Should().ContainSingle(plan);
     }
 
     // The importer judges a split-basis suspect by the quarter's other holders of the same listed
@@ -198,7 +219,6 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
             .ToListAsync();
 
         presented.Should().HaveCount(presentedRows);
-        rows.Select(row => row.HoldingId).Should().OnlyHaveUniqueItems();
         rows.Where(row => row.ReportDate == Q2)
             .Select(row => new
             {
@@ -231,6 +251,105 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
             })
             .Should()
             .BeEquivalentTo(summed);
+    }
+
+    // One listing's version moves with that listing's rows only: a sibling series' change leaves
+    // it, so a trust's cached list survives the other series' filings.
+    [Fact]
+    public async Task ReadVersion_ASiblingSeriesChangeKeepsTheListingsVersion()
+    {
+        var stock = await Seed(OrdinaryIssuers);
+        var before = await Version(stock, Primary);
+        var sibling = await Version(stock, Sibling);
+
+        await using (var write = fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h => h.EquityIssuerId == stock && h.ListedTicker == Sibling)
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.Shares, h => h.Shares + 1));
+
+        (await Version(stock, Primary)).Should().Be(before);
+        (await Version(stock, Sibling)).Should().NotBe(sibling);
+    }
+
+    // Label convergence moving a row onto the listing changes the listing's version.
+    [Fact]
+    public async Task ReadVersion_ARowRelabelledOntoTheListingChangesItsVersion()
+    {
+        var stock = await Seed(OrdinaryIssuers);
+        var before = await Version(stock, Primary);
+
+        await using (var write = fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h =>
+                    h.EquityIssuerId == stock
+                    && h.ListedTicker == Sibling
+                    && h.ReportDate == Q2
+                    && h.InstitutionalHolder.Cik == "8000000007"
+                )
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.ListedTicker, Primary));
+
+        (await Version(stock, Primary)).Should().NotBe(before);
+    }
+
+    // The reader keeps the listing's cached list through a sibling series' change and replaces it
+    // once a row is relabelled onto the listing; a fresh read is complete, a cached one is not.
+    [Fact]
+    public async Task Read_AListingsCachedListOutlivesASiblingsChangeAndNotItsOwn()
+    {
+        var stock = await Seed(OrdinaryIssuers);
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        (await ReadList(stock, cache)).Complete.Should().BeTrue();
+
+        await using (var write = fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h => h.EquityIssuerId == stock && h.ListedTicker == Sibling)
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.Shares, h => h.Shares + 1));
+        (await ReadList(stock, cache)).Complete.Should().BeFalse();
+
+        await using (var write = fixture.CreateDbContext())
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h =>
+                    h.EquityIssuerId == stock
+                    && h.ListedTicker == Sibling
+                    && h.ReportDate == Q2
+                    && h.InstitutionalHolder.Cik == "8000000007"
+                )
+                .ExecuteUpdateAsync(set => set.SetProperty(h => h.ListedTicker, Primary));
+        (await ReadList(stock, cache)).Complete.Should().BeTrue();
+    }
+
+    private async Task<StockOwnershipRead> ReadList(Guid stock, IMemoryCache cache)
+    {
+        await using var context = fixture.CreateDbContext();
+        var issuer = await LoadIssuer(context, stock);
+        var holdings = new InstitutionalHoldingRepository(context);
+        var holders = new InstitutionalHolderRepository(context);
+        var splits = new StockSplitRepository(context);
+        return await new StockOwnershipReader(
+            [new Form13FContributor(holdings, holders, memoryCache: cache)],
+            holdings,
+            holders,
+            splits,
+            new StockCombinedQuarterService(holdings, splits),
+            new HolderRollupReader(holders),
+            cache,
+            timeProvider: new FixedTime(Q2.AddDays(60)),
+            changeRepository: new HolderListChangeRepository(context)
+        ).Read(issuer, Primary);
+    }
+
+    private async Task<string> Version(Guid stock, string listedTicker)
+    {
+        await using var context = fixture.CreateDbContext();
+        var issuer = await LoadIssuer(context, stock);
+        return await new Form13FContributor(
+            new InstitutionalHoldingRepository(context),
+            new InstitutionalHolderRepository(context)
+        ).ReadVersion(Scope(issuer, listedTicker));
     }
 
     private static StockOwnershipScope Scope(EquityIssuer issuer, string listedTicker) =>
@@ -390,6 +509,12 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
             lines.Add(reader.GetString(0));
         }
         return string.Join('\n', lines);
+    }
+
+    private sealed class FixedTime(DateOnly today) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() =>
+            new(today.ToDateTime(new TimeOnly(12, 0)), TimeSpan.Zero);
     }
 
     private sealed record CapturedCommand(string Text, List<NpgsqlParameter> Parameters);

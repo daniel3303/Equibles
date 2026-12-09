@@ -513,6 +513,61 @@ public class DelayedTradeImportServiceTests
             context.Set<LatestDelayedTrade>().Single().LastPrice.Should().Be(1m);
     }
 
+    private static LatestDelayedTrade Reading(Guid listingId, string isin, DateOnly session) =>
+        new()
+        {
+            EquityListingId = listingId,
+            Isin = isin,
+            Mic = "XLIS",
+            Currency = "EUR",
+            SourceKey = "euronext",
+            MarketCode = "euronext-lisbon",
+            SessionDate = session,
+            LastPrice = 9.99m,
+            SessionOpen = 9.99m,
+            SessionHigh = 9.99m,
+            SessionLow = 9.99m,
+            SourceUrl = "https://example.com/earlier-poll",
+            TermsUrl = EuronextDelayedTradeTerms.TermsUrl,
+        };
+
+    // An earlier poll's reading of a line the file no longer prices rested on prints the venue has since cancelled:
+    // it is withdrawn, so a cancelled trade never stands as the last price. A reading of another session stays.
+    [Fact]
+    public async Task Intraday_AReadingOfTheSessionTheFileNoLongerPrices_IsWithdrawn()
+    {
+        var db = new DelayedTradeDbFixture();
+        var pharol = db.SeedListing("PHR", "PTPTC0AM0009");
+        var cancelled = db.SeedListing("CNC", "PTCNC0AM0001");
+        var older = db.SeedListing("OLD", "PTOLD0AM0001");
+        using (var context = db.NewContext())
+        {
+            context.Add(
+                Reading(db.ListingOf(cancelled).Id, "PTCNC0AM0001", new DateOnly(2026, 9, 15))
+            );
+            context.Add(Reading(db.ListingOf(older).Id, "PTOLD0AM0001", new DateOnly(2026, 9, 14)));
+            context.SaveChanges();
+        }
+        var afterClose = new DateTime(2026, 9, 15, 16, 10, 0, DateTimeKind.Utc);
+
+        await Service(db)
+            .PollIntraday(
+                Lisbon,
+                new FixtureSource(
+                    TradesFixture.Lisbon(DelayedTradeWindow.CurrentSession, afterClose)
+                ),
+                afterClose,
+                CancellationToken.None
+            );
+
+        using var check = db.NewContext();
+        check
+            .Set<LatestDelayedTrade>()
+            .Select(row => row.EquityListingId)
+            .Should()
+            .BeEquivalentTo([db.ListingOf(pharol).Id, db.ListingOf(older).Id]);
+    }
+
     [Fact]
     public async Task PruneCaptures_DropsOnlyRowsPastRetention()
     {
