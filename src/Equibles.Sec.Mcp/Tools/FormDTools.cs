@@ -9,6 +9,7 @@ using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Extensions;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -142,6 +143,92 @@ public class FormDTools
             },
             "GetFormDOfferings",
             $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}"
+        );
+    }
+
+    [McpServerTool(
+        Name = "SearchFormDOfferings",
+        Title = "Search Exempt Offerings (Form D)",
+        ReadOnly = true
+    )]
+    [Description(
+        "Search SEC Form D exempt offerings (Regulation D private placements) across every filer, listed or private: funds, startups, real estate vehicles and operating companies. Each row is one offering, identified by its SEC file number, showing its latest notice (the original D or its newest D/A amendment, so an amended offering is never counted twice): issuer, filer CIK, industry group, date of first sale, offering amount (a dollar figure or \"Indefinite\"), amount sold and remaining, investors, claimed exemptions and filing date, newest first. Filter by issuer name or CIK, industry group and filing dates. For one listed company's notices use GetFormDOfferings with its ticker."
+    )]
+    public Task<string> SearchFormDOfferings(
+        [Description(
+            "Optional issuer name words, or an issuer CIK (e.g., \"Berkshire Lending\" or 2166715)"
+        )]
+            string query = null,
+        [Description(
+            "Optional industry group exactly as filed (e.g., \"Pooled Investment Fund\", \"Other Technology\", \"Biotechnology\")"
+        )]
+            string industryGroup = null,
+        [Description(
+            "Optional earliest filing date of the offering's latest notice, ISO format yyyy-MM-dd"
+        )]
+            string fromDate = null,
+        [Description(
+            "Optional latest filing date of the offering's latest notice, ISO format yyyy-MM-dd"
+        )]
+            string toDate = null,
+        [Description("Maximum number of offerings to return (default: 50, clamped to 1-500)")]
+            int maxResults = 50,
+        [Description("Number of matching offerings to skip before returning rows (default: 0)")]
+            int offset = 0
+    )
+    {
+        return _runner.Execute(
+            async () =>
+            {
+                var range = McpDateRange.Parse(fromDate, toDate);
+                if (range.Error != null)
+                    return range.Error;
+
+                var matches = _formDRepository.SearchLatestNotices(
+                    new FormDOfferingFilter
+                    {
+                        Search = query,
+                        IndustryGroup = industryGroup,
+                        FromDate = range.From,
+                        ToDate = range.To,
+                    }
+                );
+
+                var total = await matches.CountAsync();
+                if (total == 0)
+                    return "No Form D offerings match these filters.";
+
+                offset = McpLimit.ClampOffset(offset);
+                var filings = await matches
+                    .OrderNewestFirst()
+                    .Skip(offset)
+                    .Take(McpLimit.Clamp(maxResults))
+                    .ToListAsync();
+                if (filings.Count == 0)
+                    return McpOutput.PagedTruncationNote(0, total, offset);
+
+                var result = MarkdownTable.Start(
+                    $"Exempt offerings (Form D), latest notice of each offering, newest first ({total} {(total == 1 ? "match" : "matches")}):",
+                    "| Filed | Form | Issuer | CIK | File No. | Industry | First Sale | Offering Amount | Sold | Remaining | Investors | Exemptions | Accession |",
+                    "|-------|------|--------|-----|----------|----------|------------|-----------------|------|-----------|-----------|------------|-----------|"
+                );
+                result.AppendRows(
+                    filings,
+                    f =>
+                        $"| {f.FilingDate:yyyy-MM-dd} | {(f.IsAmendment ? "D/A" : "D")} | {MarkdownTable.EscapeCell(f.EntityName, "-")} | {f.FilerCik?.TrimStart('0') ?? "-"} | {f.FileNumber ?? "-"} | {f.IndustryGroup ?? "-"} | {(f.DateOfFirstSale.HasValue ? f.DateOfFirstSale.Value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) : "-")} | {FormatAmount(f.TotalOfferingAmount, f.IsOfferingAmountIndefinite)} | ${McpFormat.WholeNumber(f.TotalAmountSold)} | {FormatAmount(f.TotalRemaining, f.IsRemainingIndefinite)} | {McpFormat.WholeNumber(f.TotalNumberAlreadyInvested)} | {f.FederalExemptions ?? "-"} | {f.AccessionNumber} |"
+                );
+
+                var paging = McpOutput.PagedTruncationNote(filings.Count, total, offset);
+                if (paging.Length > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine(paging);
+                }
+
+                return result.ToString();
+            },
+            "SearchFormDOfferings",
+            $"query: {query}, industryGroup: {industryGroup}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}"
         );
     }
 
