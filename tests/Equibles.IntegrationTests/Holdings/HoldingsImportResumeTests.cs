@@ -1,3 +1,4 @@
+using System.Data.Common;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
@@ -11,6 +12,7 @@ using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -21,7 +23,7 @@ namespace Equibles.IntegrationTests.Holdings;
 
 /// <summary>
 /// Contract for resuming a bulk data set import: every accession a bulk import commits is
-/// recorded in its own flush transaction, a later import of the same archive at the same parser
+/// recorded in its own flush transaction, with its rollup, a later import of the same archive at the same parser
 /// version leaves those accessions as stored and flushes the rest in the usual pass order, and a
 /// changed archive starts the archive over.
 /// </summary>
@@ -209,6 +211,26 @@ public class HoldingsImportResumeTests : IAsyncLifetime
         holdings.Should().ContainSingle(h => h.EquityIssuerId == _microsoft.Id);
     }
 
+    // Readers take "this holder filed the quarter" from a filing's positions or from its rollup,
+    // so no commit may show one without the other; rollups written only at the end of the
+    // import left every flushed filing without one until then, or for good after a failure.
+    [Fact]
+    public async Task ImportDataSet_CommitsEachFilingsRollupWithItsPositions()
+    {
+        using var archive = OriginalWithNewHoldingsAmendment();
+        var witness = new RollupWitness(_fixture);
+
+        await Importer(witness).ImportDataSet(archive, Since, TimeSpan.Zero, DataSet, default);
+
+        witness.Commits.Should().BeGreaterThan(2);
+        witness.WithoutRollup.Should().BeEmpty();
+        await using var read = _fixture.CreateDbContext();
+        (await read.Set<InstitutionalFiling>().ToListAsync())
+            .Select(filing => (filing.AccessionNumber, filing.PositionCount))
+            .Should()
+            .BeEquivalentTo([("ACC-ORIG", 1), ("ACC-AMEND", 1)]);
+    }
+
     private static DateOnly Since => new(2024, 1, 1);
 
     // The original's rows as its own flush writes them, with the MSFT count changed to 777 so a
@@ -278,7 +300,7 @@ public class HoldingsImportResumeTests : IAsyncLifetime
         return new ZipArchive(buffer, ZipArchiveMode.Read);
     }
 
-    private HoldingsImportService Importer()
+    private HoldingsImportService Importer(IInterceptor witness = null)
     {
         var prices = Substitute.For<IStockPriceProvider>();
         prices
@@ -296,7 +318,7 @@ public class HoldingsImportResumeTests : IAsyncLifetime
                 )
             );
         return new HoldingsImportService(
-            ScopeFactory(),
+            ScopeFactory(witness),
             Substitute.For<ILogger<HoldingsImportService>>(),
             Options.Create(new WorkerOptions()),
             prices,
@@ -304,14 +326,17 @@ public class HoldingsImportResumeTests : IAsyncLifetime
         );
     }
 
-    private IServiceScopeFactory ScopeFactory()
+    private IServiceScopeFactory ScopeFactory(IInterceptor witness)
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
         scopeFactory
             .CreateScope()
             .Returns(_ =>
             {
-                var ctx = _fixture.CreateDbContext();
+                var ctx =
+                    witness == null
+                        ? _fixture.CreateDbContext()
+                        : _fixture.CreateDbContext(options => options.AddInterceptors(witness));
                 _contexts.Add(ctx);
                 var provider = Substitute.For<IServiceProvider>();
                 provider.GetService(typeof(EquiblesFinancialDbContext)).Returns(ctx);
@@ -332,5 +357,33 @@ public class HoldingsImportResumeTests : IAsyncLifetime
                 return scope;
             });
         return scopeFactory;
+    }
+
+    // After every commit of the import, the 13F accessions whose positions are visible without
+    // their rollup.
+    private sealed class RollupWitness(ParadeDbFixture fixture) : DbTransactionInterceptor
+    {
+        public int Commits { get; private set; }
+        public List<string> WithoutRollup { get; } = [];
+
+        public override async Task TransactionCommittedAsync(
+            DbTransaction transaction,
+            TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Commits++;
+            await using var read = fixture.CreateDbContext();
+            WithoutRollup.AddRange(
+                await read.Set<InstitutionalHolding>()
+                    .Where(h => h.FilingType == FilingType.Form13F)
+                    .Select(h => h.AccessionNumber)
+                    .Distinct()
+                    .Where(accession =>
+                        !read.Set<InstitutionalFiling>().Any(f => f.AccessionNumber == accession)
+                    )
+                    .ToListAsync(cancellationToken)
+            );
+        }
     }
 }

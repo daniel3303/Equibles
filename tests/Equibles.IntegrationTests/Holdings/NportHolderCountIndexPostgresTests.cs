@@ -9,8 +9,13 @@ using Npgsql;
 namespace Equibles.IntegrationTests.Holdings;
 
 [Collection(ParadeDbCollection.Name)]
-public class NportHolderCountIndexPostgresTests(ParadeDbFixture fixture)
+public class NportHolderCountIndexPostgresTests(ParadeDbFixture fixture) : IAsyncLifetime
 {
+    // The plans below are costed for empty, never-analyzed tables, as the migration leaves them.
+    public Task InitializeAsync() => fixture.ResetAsync();
+
+    public Task DisposeAsync() => Task.CompletedTask;
+
     [Fact]
     public async Task EquityIdentityCountUsesTheCoveringIndex()
     {

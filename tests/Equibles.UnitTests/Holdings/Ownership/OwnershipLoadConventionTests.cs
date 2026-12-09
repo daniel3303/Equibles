@@ -13,12 +13,8 @@ public class OwnershipLoadConventionTests
         RegexOptions.Compiled
     );
 
-    // Reads of tables other than the holding rows (snapshot state, 13D/G reporting persons).
-    private static readonly string[] NotHoldingRowReads =
-    [
-        "GetMarketActivitySnapshotState",
-        "GetBeneficialOwnershipPersons",
-    ];
+    // Reads of tables other than the holding rows (13D/G reporting persons).
+    private static readonly string[] NotHoldingRowReads = ["GetBeneficialOwnershipPersons"];
 
     [Fact]
     public void OwnershipHoldingLoads_NameTheirFilingType()

@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Data;
+using Equibles.Holdings.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Holdings.Repositories.Models;
@@ -532,6 +533,48 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
             .Set<HolderSuccession>()
             .Where(succession => predecessorIds.Contains(succession.PredecessorHolderId))
             .StillSucceeded(DbContext);
+
+    /// <summary>
+    /// A content hash of the successions still in force: a predecessor that has since filed a 13F
+    /// for its successor's first quarter drops out, whatever quarter that is, before the next
+    /// refresh rewrites the table.
+    /// </summary>
+    public Task<decimal> GetLiveSuccessionsHash(CancellationToken cancellationToken = default) =>
+        DbContext
+            .Set<HolderSuccession>()
+            .StillSucceeded(DbContext)
+            .SumAsync(
+                succession =>
+                    (decimal)
+                        HoldingsDbFunctions.HashText(
+                            succession.PredecessorHolderId + "|" + succession.SuccessorHolderId,
+                            0
+                        ),
+                cancellationToken
+            );
+
+    /// <summary>
+    /// A content hash of every holder's identity and labels (id, CIK, name, state or country), so a
+    /// renamed holder, or one created for a CIK a list already names, changes it.
+    /// </summary>
+    public Task<decimal> GetIdentityHash(CancellationToken cancellationToken = default) =>
+        DbContext
+            .Set<InstitutionalHolder>()
+            .SumAsync(
+                holder =>
+                    (decimal)
+                        HoldingsDbFunctions.HashText(
+                            holder.Id
+                                + "|"
+                                + (holder.Cik ?? "")
+                                + "|"
+                                + (holder.Name ?? "")
+                                + "|"
+                                + (holder.StateOrCountry ?? ""),
+                            0
+                        ),
+                cancellationToken
+            );
 
     /// <summary>When the stored parent rollups were last replaced; null before the first refresh.</summary>
     public Task<DateTime?> GetRollupsComputedAt(CancellationToken cancellationToken = default) =>

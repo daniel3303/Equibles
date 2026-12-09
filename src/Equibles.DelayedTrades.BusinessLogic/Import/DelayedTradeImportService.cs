@@ -18,8 +18,9 @@ using Microsoft.Extensions.Options;
 namespace Equibles.DelayedTrades.BusinessLogic.Import;
 
 // One market, one fetch: the current session feeds LatestDelayedTrade, the previous session feeds the price store.
+// A venue that publishes each session as many parts is read part by part (DelayedTradeImportService.Parts.cs).
 [Service]
-public class DelayedTradeImportService(
+public partial class DelayedTradeImportService(
     IServiceScopeFactory scopeFactory,
     DelayedTradeBarWriter barWriter,
     IOptions<DelayedTradeScraperOptions> options,
@@ -33,6 +34,8 @@ public class DelayedTradeImportService(
         CancellationToken cancellationToken
     )
     {
+        if (source is IIncrementalDelayedTradeSource incremental)
+            return await PollIntradayParts(market, incremental, utcNow, cancellationToken);
         var zone = DelayedTradeClock.Zone(market);
         var file = await source.Fetch(
             market.DelayedTradeLocationCode,
@@ -144,6 +147,8 @@ public class DelayedTradeImportService(
         CancellationToken cancellationToken
     )
     {
+        if (source is IIncrementalDelayedTradeSource incremental)
+            return await SettleParts(market, incremental, rederive, utcNow, cancellationToken);
         var zone = DelayedTradeClock.Zone(market);
         var file = await source.Fetch(
             market.DelayedTradeLocationCode,
@@ -197,8 +202,46 @@ public class DelayedTradeImportService(
             }
         }
 
+        return await SettleFile(
+            market,
+            source,
+            file,
+            zone,
+            rederive,
+            utcNow,
+            null,
+            cancellationToken
+        );
+    }
+
+    // Derives a served session file into the price store and marks it. emptyDay is the session a source that
+    // names its sessions says the file holds: a file of that day with no row at all is a session the venue
+    // filed without trading (a holiday), not a broken map. restateReadings also replaces the session's readings
+    // with the whole session's, for a venue whose intraday read never sees all of it.
+    private async Task<DelayedTradeSettleResult> SettleFile(
+        EquityMarket market,
+        IDelayedTradeSource source,
+        DelayedTradeFile file,
+        TimeZoneInfo zone,
+        bool rederive,
+        DateTime utcNow,
+        DateOnly? emptyDay,
+        CancellationToken cancellationToken,
+        bool restateReadings = false
+    )
+    {
         var counters = new DelayedTradeParseCounters();
         var ledger = DelayedTradeModificationLedger.Build(source.Parse(file, counters));
+        if (counters.Rows == 0 && emptyDay != null)
+        {
+            await RecordCapture(market, file, 0, emptyDay, cancellationToken);
+            return new DelayedTradeSettleResult(
+                DelayedTradeSettleOutcome.NoSession,
+                emptyDay,
+                null,
+                null
+            );
+        }
         var map = await LoadListings(market, cancellationToken);
         var partition = new DelayedTradeImportPartition
         {
@@ -275,6 +318,17 @@ public class DelayedTradeImportService(
             );
         }
         partition.PartitionDate = sessionDate.Value;
+        if (restateReadings)
+            await UpsertLatestTrades(
+                market,
+                source,
+                file,
+                map,
+                aggregation,
+                sessionDate,
+                complete: true,
+                cancellationToken
+            );
 
         DelayedTradeImportPartition existing;
         using (var scope = scopeFactory.CreateScope())
@@ -457,7 +511,8 @@ public class DelayedTradeImportService(
         DelayedTradeSettleOutcome outcome,
         DelayedTradeModificationLedger ledger,
         DelayedTradeListingMap map,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Func<CancellationToken, Task<DelayedTradeFile>> fetchFile = null
     )
     {
         var failures = new List<DelayedTradeSinkFailure>();
@@ -468,7 +523,7 @@ public class DelayedTradeImportService(
             if (sinks.Count == 0)
                 return failures;
             // A pass that found the session already marked parsed nothing; the ledger and the listings
-            // are built only when a sink asks for the prints.
+            // are built only when a sink asks for the prints, and a session read from parts is read only then.
             var session = new DelayedTradeSettledSession(
                 market,
                 sessionDate,
@@ -476,6 +531,7 @@ public class DelayedTradeImportService(
                 outcome,
                 async token =>
                 {
+                    file ??= await fetchFile(token);
                     ledger ??= DelayedTradeModificationLedger.Build(
                         source.Parse(file, new DelayedTradeParseCounters())
                     );
@@ -648,6 +704,10 @@ public class DelayedTradeImportService(
         return DelayedTradeListingMap.Build(listings);
     }
 
+    // Replaces the market's rows of the session with a whole-session aggregation. A row of the session the
+    // aggregation no longer prices lost its every price-forming print to a cancellation or an amendment, so it
+    // goes: a cancelled trade never stands as the last price. Captures land in the same save, so a part's read
+    // and the rows it moved are committed together; a venue read part by part also restates its pending volumes.
     private async Task<int> UpsertLatestTrades(
         EquityMarket market,
         IDelayedTradeSource source,
@@ -656,26 +716,64 @@ public class DelayedTradeImportService(
         DelayedTradeSessionAggregation aggregation,
         DateOnly? sessionDate,
         bool complete,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlyCollection<DelayedTradeFileCapture> captures = null,
+        bool holdUnpriced = false
     )
     {
         if (sessionDate == null)
             return 0;
         using var scope = scopeFactory.CreateScope();
+        var captureRepository =
+            scope.ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>();
+        await using var transaction =
+            captures == null
+                ? null
+                : await captureRepository.LockPartReads(market.Code, cancellationToken);
+        if (
+            captures != null
+            && await IsReadElsewhere(
+                captureRepository,
+                market,
+                sessionDate.Value,
+                captures,
+                cancellationToken
+            )
+        )
+            return 0;
         var repository = scope.ServiceProvider.GetRequiredService<LatestDelayedTradeRepository>();
         var existing = await repository
             .GetByMarket(market.Code)
             .ToDictionaryAsync(row => row.EquityListingId, cancellationToken);
+        var pendingRepository = holdUnpriced
+            ? scope.ServiceProvider.GetRequiredService<DelayedTradePendingVolumeRepository>()
+            : null;
+        var pending =
+            pendingRepository == null
+                ? []
+                : await pendingRepository
+                    .GetByMarket(market.Code)
+                    .ToDictionaryAsync(row => row.EquityListingId, cancellationToken);
+        var held = new HashSet<Guid>();
+        var priced = new HashSet<Guid>();
         var written = 0;
         foreach (var bar in aggregation.Bars)
         {
             if (
-                !bar.HasBar
-                || bar.SessionDate != sessionDate
+                bar.SessionDate != sessionDate
                 || !map.TryResolve(bar.Isin, bar.Venue, out var listing)
             )
                 continue;
-            var last = bar.LastPriceForming;
+            if (!bar.HasBar)
+            {
+                if (pendingRepository != null && bar.PrintCount > 0)
+                {
+                    HoldWhole(pendingRepository, pending, market, listing, bar);
+                    held.Add(listing.EquityListingId);
+                }
+                continue;
+            }
+            priced.Add(listing.EquityListingId);
             if (!existing.TryGetValue(listing.EquityListingId, out var row))
             {
                 row = new LatestDelayedTrade { EquityListingId = listing.EquityListingId };
@@ -683,33 +781,102 @@ public class DelayedTradeImportService(
             }
             else if (row.SessionDate > bar.SessionDate)
                 continue;
-            row.Isin = bar.Isin;
-            row.Mic = bar.Venue;
-            row.Currency = listing.TradingCurrency;
-            row.SourceKey = source.SourceKey;
-            row.MarketCode = market.Code;
-            row.SessionDate = bar.SessionDate;
-            row.LastPrice = bar.Close.Value;
-            row.LastQuantity = Math.Round(last.Quantity, 4, MidpointRounding.AwayFromZero);
-            row.LastTradedAtUtc = last.TradedAtUtc;
-            row.LastPublishedAtUtc = last.PublishedAtUtc;
-            row.LastTradeId = last.TradeId.TruncateToFit(64);
-            row.SessionOpen = bar.Open.Value;
-            row.SessionHigh = bar.High.Value;
-            row.SessionLow = bar.Low.Value;
-            row.Volume = bar.Volume;
-            row.LitVolume = bar.LitVolume;
-            row.PrintCount = bar.PrintCount;
-            row.IsSessionComplete = complete;
-            row.SourceUrl = file.SourceUrl.TruncateToFit(500);
-            row.TermsUrl = file.TermsUrl.TruncateToFit(500);
-            row.FileSha256 = file.Sha256;
-            row.CapturedAtUtc = file.FetchedAtUtc;
-            row.UpdatedAt = DateTime.UtcNow;
+            SetRow(row, market, source, file, listing, bar, complete);
             written++;
         }
+        var withdrawn = existing
+            .Values.Where(row =>
+                row.SessionDate == sessionDate && !priced.Contains(row.EquityListingId)
+            )
+            .ToList();
+        if (withdrawn.Count > 0)
+        {
+            repository.Delete(withdrawn);
+            logger.LogWarning(
+                "{Market} {Session}: {Count} listings lost every price-forming print to a correction; their readings are withdrawn",
+                market.Code,
+                sessionDate,
+                withdrawn.Count
+            );
+        }
+        // A pending volume the whole-session aggregation no longer holds was taken by a reading or corrected away.
+        var released = pending.Values.Where(row => !held.Contains(row.EquityListingId)).ToList();
+        if (pendingRepository != null && released.Count > 0)
+            pendingRepository.Delete(released);
+        if (captures != null)
+            captureRepository.AddRange(captures);
         await repository.SaveChanges();
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
         return written;
+    }
+
+    private static void HoldWhole(
+        DelayedTradePendingVolumeRepository repository,
+        Dictionary<Guid, DelayedTradePendingVolume> pending,
+        EquityMarket market,
+        DelayedTradeListingReference listing,
+        DelayedTradeSessionBar bar
+    )
+    {
+        if (!pending.TryGetValue(listing.EquityListingId, out var row))
+        {
+            row = new DelayedTradePendingVolume { EquityListingId = listing.EquityListingId };
+            repository.Add(row);
+            pending[listing.EquityListingId] = row;
+        }
+        row.MarketCode = market.Code;
+        row.SessionDate = bar.SessionDate;
+        row.Volume = bar.Volume;
+        row.LitVolume = bar.LitVolume;
+        row.PrintCount = bar.PrintCount;
+        row.UpdatedAt = DateTime.UtcNow;
+    }
+
+    // The whole reading of one listing from one session bar.
+    private static void SetRow(
+        LatestDelayedTrade row,
+        EquityMarket market,
+        IDelayedTradeSource source,
+        DelayedTradeFile file,
+        DelayedTradeListingReference listing,
+        DelayedTradeSessionBar bar,
+        bool complete
+    )
+    {
+        row.Isin = bar.Isin;
+        row.Mic = bar.Venue;
+        row.Currency = listing.TradingCurrency;
+        row.SourceKey = source.SourceKey;
+        row.MarketCode = market.Code;
+        row.SessionDate = bar.SessionDate;
+        row.LastPrice = bar.Close.Value;
+        SetLast(row, bar.LastPriceForming);
+        row.SessionOpen = bar.Open.Value;
+        row.SessionHigh = bar.High.Value;
+        row.SessionLow = bar.Low.Value;
+        row.Volume = bar.Volume;
+        row.LitVolume = bar.LitVolume;
+        row.PrintCount = bar.PrintCount;
+        row.IsSessionComplete = complete;
+        SetEvidence(row, file);
+    }
+
+    private static void SetLast(LatestDelayedTrade row, DelayedTradePrint last)
+    {
+        row.LastQuantity = Math.Round(last.Quantity, 4, MidpointRounding.AwayFromZero);
+        row.LastTradedAtUtc = last.TradedAtUtc;
+        row.LastPublishedAtUtc = last.PublishedAtUtc;
+        row.LastTradeId = last.TradeId.TruncateToFit(64);
+    }
+
+    private static void SetEvidence(LatestDelayedTrade row, DelayedTradeFile file)
+    {
+        row.SourceUrl = file.SourceUrl.TruncateToFit(500);
+        row.TermsUrl = file.TermsUrl.TruncateToFit(500);
+        row.FileSha256 = file.Sha256;
+        row.CapturedAtUtc = file.FetchedAtUtc;
+        row.UpdatedAt = DateTime.UtcNow;
     }
 
     private async Task<DelayedTradeImportPartition> MarkImported(

@@ -222,6 +222,20 @@ public class ParadeDbFixture : IAsyncLifetime
             connection,
             () => _respawner.ResetAsync(connection)
         );
+        // TRUNCATE keeps planner statistics, so one test's ANALYZE would steer a later test's
+        // plans; clearing them gives every test a never-analyzed database.
+        await using (
+            var clearStatistics = new NpgsqlCommand(
+                """
+                DELETE FROM pg_statistic
+                WHERE starelid IN (
+                    SELECT oid FROM pg_class WHERE relnamespace = 'public'::regnamespace
+                );
+                """,
+                connection
+            )
+        )
+            await clearStatistics.ExecuteNonQueryAsync();
         InstitutionalHoldingRepository.ResetProcessWideCaches();
     }
 }

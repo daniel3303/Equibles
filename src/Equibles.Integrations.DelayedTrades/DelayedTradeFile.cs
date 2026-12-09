@@ -12,4 +12,8 @@ public sealed record DelayedTradeFile(
     long Bytes,
     DateTime FetchedAtUtc,
     byte[] Content
-);
+)
+{
+    // Set instead of Content when a session was spooled to disk from many parts; the fetcher's caller deletes it.
+    public string SpoolPath { get; init; }
+}

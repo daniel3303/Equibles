@@ -94,6 +94,7 @@ public static class EquityMarketCatalog
         ),
         // Xetra's file and FIRDS place a German share's home on any German exchange (Volkswagen's is Hannover), so home is
         // each exchange's operating MIC plus its regulated and MTF segments, never SI, DLT or non-financial codes.
+        // Deutsche Börse's delayed post-trade parts (location DETR) print shares, funds and exchange-traded notes alike.
         // Trading runs 09:00 to the closing auction's end at 17:35, trade-at-close to 17:40:
         // https://www.cashmarket.deutsche-boerse.com/cash-en/trading/Xetra/continuous-trading-with-auctions
         new(
@@ -108,8 +109,8 @@ public static class EquityMarketCatalog
             new(17, 30),
             new(17, 35),
             DirectorySource: "xetra",
-            DelayedTradeSource: null,
-            DelayedTradeLocationCode: null,
+            DelayedTradeSource: "xetra",
+            DelayedTradeLocationCode: "DETR",
             FirdsVenueCodes: ["XETA", "XETB", "XETS"],
             HomeVenueCodes:
             [
@@ -255,9 +256,8 @@ public static class EquityMarketCatalog
             DelayedTradeLocationCode: null
         ),
         // These markets use official instrument identifiers, independently of the European FIRDS universe. The three
-        // Chinese exchanges trade 09:30 to 11:30 and 13:00 to 14:57, then run a closing call to 15:00:
-        // https://english.sse.com.cn/start/trading/schedule/ states Shanghai's hours, and HKEX's Stock Connect page
-        // (below) states Shanghai's and Shenzhen's alike.
+        // Chinese exchanges each trade 09:30 to 11:30 and 13:00 to 14:57, then run a closing call to 15:00.
+        // Shanghai: https://english.sse.com.cn/start/trading/schedule/
         new(
             "shanghai",
             "Shanghai Stock Exchange",
@@ -278,6 +278,7 @@ public static class EquityMarketCatalog
             MiddayBreakStart = new(11, 30),
             MiddayBreakEnd = new(13, 0),
         },
+        // Shenzhen: https://www.szse.cn/English/services/trading/tradOverview/index.html
         new(
             "shenzhen",
             "Shenzhen Stock Exchange",
@@ -298,6 +299,7 @@ public static class EquityMarketCatalog
             MiddayBreakStart = new(11, 30),
             MiddayBreakEnd = new(13, 0),
         },
+        // Beijing, trading rules 2.3.2: https://www.bse.cn/jygl_list/200028217.html
         new(
             "beijing",
             "Beijing Stock Exchange",

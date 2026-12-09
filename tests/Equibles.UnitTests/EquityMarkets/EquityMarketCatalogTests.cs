@@ -231,6 +231,16 @@ public class EquityMarketCatalogTests
     }
 
     [Fact]
+    public void Xetra_ReadsDeutscheBoersesDelayedPostTradeParts()
+    {
+        var xetra = EquityMarketCatalog.TryGet("xetra");
+
+        xetra.DelayedTradeSource.Should().Be("xetra");
+        xetra.DelayedTradeLocationCode.Should().Be("DETR");
+        xetra.DelayedTradeUnprintedKinds.Should().BeEmpty();
+    }
+
+    [Fact]
     public void EuronextMarkets_AgreeWithTheEuronextDirectoryDefinitions()
     {
         var catalogued = EquityMarketCatalog
@@ -396,14 +406,17 @@ public class EquityMarketCatalogTests
             .Be((market.SessionClose, market.ClosingAuctionEnd));
     }
 
-    // Euronext's delayed-trades file prints shares only; a market whose file declares no such gap prints every kind, and
-    // a market reading no file prints none.
+    // Euronext's delayed-trades file prints shares only; Deutsche Börse's Xetra parts print shares, funds and notes
+    // alike, and a market reading no file prints none.
     [Theory]
     [InlineData("euronext-paris", EquitySecurityKind.OrdinaryShare, true)]
     [InlineData("euronext-paris", null, true)]
     [InlineData("euronext-paris", EquitySecurityKind.ExchangeTradedFund, false)]
     [InlineData("euronext-oslo", EquitySecurityKind.ExchangeTradedNote, false)]
-    [InlineData("xetra", EquitySecurityKind.OrdinaryShare, false)]
+    [InlineData("xetra", EquitySecurityKind.OrdinaryShare, true)]
+    [InlineData("xetra", EquitySecurityKind.ExchangeTradedFund, true)]
+    [InlineData("xetra", EquitySecurityKind.ExchangeTradedNote, true)]
+    [InlineData("lse", EquitySecurityKind.OrdinaryShare, false)]
     public void DelayedTrades_PrintOnlyTheKindsTheMarketsFileCarries(
         string code,
         EquitySecurityKind? kind,
