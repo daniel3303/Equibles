@@ -53,10 +53,18 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
         ("IE000XZSV718", "XETA", "CEOGES", "549300F1TODGOV4WQV40", "USD", "DE", "XETA"),
         ("LU1437018838", "XAMC", "CECGMS", "222100QO3TG8Z3F0JO91", "EUR", "FR", "XPAR"),
         ("IE000K5XQD29", "XAMC", "CEOGLS", "2549003XCWHL3IHORC13", "CZK", "NL", "XAMC"),
+        ("LU1681043599", "ETFP", "CECGMS", "5493003BFED2MWDBYH64", "EUR", "FR", "XPAR"),
+        ("IE000XZSV718", "ETFP", "CEOGES", "549300F1TODGOV4WQV40", "USD", "DE", "XETA"),
+        ("LU1437018838", "ETFP", "CECGMS", "222100QO3TG8Z3F0JO91", "EUR", "FR", "XPAR"),
+        ("IE00B579F325", "ETFP", "EYAYFT", "635400BMHI1HQJRHYS23", "USD", "IE", "XMSM"),
+        ("LU3425654848", "ETFP", "CEOGES", "254900H1RMX96Q4XKE39", "USD", "DE", "FRAA"),
+        // The universe keeps no row of this class; it is seeded to show the class alone refuses the line.
+        ("FR0014003IY1", "ETFP", "CIXGXX", "9695004S2YZ3JVO94R93", "EUR", "IT", "ETFP"),
     ];
 
     private static EquityMarket Paris => EquityMarketCatalog.TryGet("euronext-paris");
     private static EquityMarket Amsterdam => EquityMarketCatalog.TryGet("euronext-amsterdam");
+    private static EquityMarket Milan => EquityMarketCatalog.TryGet("euronext-milan");
     private static EquityMarket Xetra => EquityMarketCatalog.TryGet("xetra");
 
     private ServiceProvider Services() =>
@@ -260,6 +268,111 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
             .OnlyContain(line => line.Active);
     }
 
+    // Milan's ETFplus lines: a fund Paris, Amsterdam and Xetra list gains a Milan line on the same security, a commodity
+    // FIRDS files as a product is a note, and a line not yet traded waits unverified; the commodity FIRDS files as debt
+    // (Amundi's GOLD, no product row) and the fund FIRDS classes as another collective investment are refused.
+    [Fact]
+    public async Task MilanEtfplusLines_JoinTheirFundsAndRefuseWhatFirdsDoesNotFileAsAProduct()
+    {
+        await using var services = Services();
+        var (importer, _, _) = await Arrange(services);
+        await importer.ImportExchangeTradedProducts(Xetra, CancellationToken.None);
+        await importer.ImportExchangeTradedProducts(Paris, CancellationToken.None);
+        await importer.ImportExchangeTradedProducts(Amsterdam, CancellationToken.None);
+
+        var milan = await importer.ImportExchangeTradedProducts(Milan, CancellationToken.None);
+
+        (milan.Error, milan.Listings, milan.Excluded, milan.Imported, milan.Skipped, milan.Failed)
+            .Should()
+            .Be((null, 7, 0, 5, 2, 0));
+        var lines = await Lines();
+        lines
+            .Where(line => line.MarketIdentifierCode == "ETFP")
+            .Select(line =>
+                (
+                    line.Ticker,
+                    line.Security.Isin,
+                    line.IdentityState,
+                    line.TradingCurrency,
+                    line.QuoteUnitMultiplier,
+                    line.Security.SecurityType,
+                    line.MarketCountryCode
+                )
+            )
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    (
+                        "CW8",
+                        "LU1681043599",
+                        EquityIdentityState.Verified,
+                        "EUR",
+                        (decimal?)1m,
+                        EquitySecurityKind.ExchangeTradedFund,
+                        "IT"
+                    ),
+                    (
+                        "SP5A",
+                        "IE000XZSV718",
+                        EquityIdentityState.Verified,
+                        "EUR",
+                        1m,
+                        EquitySecurityKind.ExchangeTradedFund,
+                        "IT"
+                    ),
+                    (
+                        "EPRA",
+                        "LU1437018838",
+                        EquityIdentityState.Verified,
+                        "EUR",
+                        1m,
+                        EquitySecurityKind.ExchangeTradedFund,
+                        "IT"
+                    ),
+                    (
+                        "SGLD",
+                        "IE00B579F325",
+                        EquityIdentityState.Verified,
+                        "EUR",
+                        1m,
+                        EquitySecurityKind.ExchangeTradedNote,
+                        "IT"
+                    ),
+                    (
+                        "USRA",
+                        "LU3425654848",
+                        EquityIdentityState.Legacy,
+                        null,
+                        null,
+                        EquitySecurityKind.ExchangeTradedFund,
+                        "IT"
+                    ),
+                }
+            );
+        Line(lines, "ETFP", "CW8")
+            .EquitySecurityId.Should()
+            .Be(Line(lines, "XPAR", "CW8").EquitySecurityId);
+        Line(lines, "ETFP", "SP5A")
+            .EquitySecurityId.Should()
+            .Be(Line(lines, "XAMS", "SPYL").EquitySecurityId);
+        Line(lines, "ETFP", "EPRA")
+            .EquitySecurityId.Should()
+            .Be(Line(lines, "XAMC", "EPRU").EquitySecurityId);
+        // GLEIF maps the commodity's ISIN to its issuer; it maps none for USRA, whose fund FIRDS's LEI names.
+        Line(lines, "ETFP", "SGLD")
+            .Security.Issuer.LegalEntityIdentifier.Should()
+            .Be("635400BMHI1HQJRHYS23");
+        Line(lines, "ETFP", "USRA")
+            .Security.Issuer.LegalEntityIdentifier.Should()
+            .Be("254900H1RMX96Q4XKE39");
+        lines
+            .Where(line => line.MarketIdentifierCode != "ETFP")
+            .Should()
+            .HaveCount(12)
+            .And.OnlyContain(line => line.Active && line.IsDirectoryListed);
+    }
+
     private async Task<(EquityMarketDirectoryImporter, RecordedHttp, XetraProducts)> Arrange(
         ServiceProvider services
     )
@@ -349,6 +462,7 @@ public class EuronextExchangeTradedProductImportTests(ParadeDbFixture fixture)
             {
                 (EuronextMarket.Paris, "Paris"),
                 (EuronextMarket.Amsterdam, "Amsterdam"),
+                (EuronextMarket.Milan, "Milan"),
             }
         )
         {

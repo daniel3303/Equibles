@@ -20,7 +20,6 @@ public class EuronextExchangeTradedProductSourceTests
         );
 
     private static EquityMarket Amsterdam => EquityMarketCatalog.TryGet("euronext-amsterdam");
-    private static EquityMarket Brussels => EquityMarketCatalog.TryGet("euronext-brussels");
 
     private static async Task<(
         EquityMarketDirectorySnapshot Snapshot,
@@ -34,7 +33,7 @@ public class EuronextExchangeTradedProductSourceTests
         var source = new EuronextExchangeTradedProductSource(
             new EuronextDirectoryClient(new HttpClient(handler))
         );
-        var market = folder == "Brussels" ? Brussels : Amsterdam;
+        var market = EquityMarketCatalog.TryGet("euronext-" + folder.ToLowerInvariant());
         return (await source.CaptureProducts(market, CancellationToken.None), handler);
     }
 
@@ -45,7 +44,7 @@ public class EuronextExchangeTradedProductSourceTests
     [InlineData("euronext-oslo", true)]
     [InlineData("euronext-dublin", false)]
     [InlineData("euronext-lisbon", false)]
-    [InlineData("euronext-milan", false)]
+    [InlineData("euronext-milan", true)]
     [InlineData("xetra", false)]
     public void Supports_OnlyMarketsWhoseProductListIsRead(string code, bool supported)
     {
@@ -139,12 +138,39 @@ public class EuronextExchangeTradedProductSourceTests
         root["iTotalRecords"] = rows.Count;
         root["iTotalDisplayRecords"] = rows.Count;
         if (unclaimedRow)
-            rows[0][0] = rows[0][0].GetValue<string>().Replace("-XPAR\"", "-ETFP\"");
+            rows[0][0] = rows[0][0].GetValue<string>().Replace("-XPAR\"", "-XLIS\"");
 
         var (snapshot, _) = await Capture(root.ToJsonString(), "Brussels");
 
         snapshot.Rows.Should().BeEmpty();
         (snapshot.ProvesNoListing, snapshot.Excluded).Should().Be((proves, excluded));
+    }
+
+    // Milan's list is its ETFplus lines, a segment the catalog's Milan market stores, so every row is carried with the
+    // list's own currency token (none for a line not yet traded) and none is excluded.
+    [Fact]
+    public async Task CaptureProducts_CarriesEveryMilanEtfplusLine()
+    {
+        var (snapshot, handler) = await Capture(await Fixture("Milan", "etfs.json"), "Milan");
+
+        snapshot.EvidenceSource.Should().Be("euronext-milan-etf-list-v1");
+        snapshot.SourceUrl.Should().Be(EuronextMarket.Milan.ProductDirectoryUrl);
+        (snapshot.Excluded, snapshot.ProvesNoListing).Should().Be((0, false));
+        snapshot
+            .Rows.Select(row =>
+                (row.Symbol, row.Isin, row.MarketIdentifierCode, row.ReportedCurrency)
+            )
+            .Should()
+            .Equal(
+                ("USRA", "LU3425654848", "ETFP", null),
+                ("EPRA", "LU1437018838", "ETFP", "EUR"),
+                ("WLDC", "FR0014003IY1", "ETFP", "EUR"),
+                ("CW8", "LU1681043599", "ETFP", "EUR"),
+                ("GOLD", "FR0013416716", "ETFP", "EUR"),
+                ("SGLD", "IE00B579F325", "ETFP", "EUR"),
+                ("SP5A", "IE000XZSV718", "ETFP", "EUR")
+            );
+        handler.Requests[1].Url.AbsolutePath.Should().Be("/en/product_directory/data/etfs-milan");
     }
 
     [Fact]

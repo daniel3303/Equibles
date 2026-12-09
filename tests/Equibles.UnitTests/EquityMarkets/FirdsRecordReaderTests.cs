@@ -99,6 +99,12 @@ public class FirdsRecordReaderTests
     [InlineData("EYAYFT", "XETA", true)]
     [InlineData("EYADFM", "WBDM", false)]
     [InlineData("DBFSEB", "XETA", false)]
+    // Milan's ETFplus lines as the 2026-12-05 ESMA full set files them: a fund, a commodity, a fund of another
+    // collective-investment class and a commodity filed as debt.
+    [InlineData("CECGMS", "ETFP", true)]
+    [InlineData("EYAYFT", "ETFP", true)]
+    [InlineData("CIXGXX", "ETFP", false)]
+    [InlineData("DEMYRT", "ETFP", false)]
     public void Storage_KeepsSharesEverywhereAndProductsOnlyOnCoveredVenues(
         string cfi,
         string mic,
