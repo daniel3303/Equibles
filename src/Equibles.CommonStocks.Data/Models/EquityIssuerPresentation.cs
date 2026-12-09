@@ -10,4 +10,9 @@ public class EquityIssuerPresentation
     public virtual EquityIssuer Issuer { get; set; }
     public Guid EquityListingId { get; set; }
     public virtual EquityListing Listing { get; set; }
+
+    // The line a busier line of its market took the presentation from: its page names the presented line as
+    // canonical, so the company's old address hands its standing to the new one.
+    public Guid? PreviousEquityListingId { get; set; }
+    public virtual EquityListing PreviousListing { get; set; }
 }

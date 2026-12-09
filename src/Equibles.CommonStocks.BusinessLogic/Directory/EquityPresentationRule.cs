@@ -4,13 +4,23 @@ using Equibles.CommonStocks.Data.Models;
 namespace Equibles.CommonStocks.BusinessLogic.Directory;
 
 /// <summary>
-/// Which listing presents a company. The first directory row seen sets it, and it moves only off a line that cannot
-/// present the company: a withdrawn or unverified non-US line of a company with no CIK (the SEC sync owns the
-/// presentation of a company with one), or an extended-session line, which gives way to a regular line of its own
-/// share. A healthy line is never displaced, so a working company keeps its page.
+/// Which listing presents a company. The first directory row seen sets it, and it moves off a line that cannot present
+/// the company: a withdrawn or unverified non-US line of a company with no CIK (the SEC sync owns the presentation of a
+/// company with one), or an extended-session line, which gives way to a regular line of its own share. A healthy line
+/// of a company with no CIK also gives way to a far busier line of its own market (<see cref="Busier"/>).
 /// </summary>
 public static class EquityPresentationRule
 {
+    /// <summary>A line with no session with volume in this many days is quiet.</summary>
+    public const int QuietDays = 14;
+
+    /// <summary>The days over which two lines' volumes are compared.</summary>
+    public const int VolumeDays = 30;
+
+    // The presented line gives way only below a tenth of the other line's volume, so two lines of similar volume never
+    // swap the company's page back and forth as each month's trading shifts.
+    public const int BusierMargin = 10;
+
     /// <summary>
     /// A line that can present a company: active, still in its directory, verified, a company share rather than an
     /// exchange-traded product, and on a regular session.
@@ -50,6 +60,72 @@ public static class EquityPresentationRule
     }
 
     /// <summary>
+    /// Moves each company to the busier line <see cref="Busier"/> gives it, keeping the line it left as the previous
+    /// presentation, and returns how many moved.
+    /// </summary>
+    public static int ApplyBusier(
+        IEnumerable<EquityIssuer> issuers,
+        IReadOnlyDictionary<Guid, EquityLineActivity> activity,
+        IReadOnlyCollection<string> extendedSessionCodes,
+        DateOnly today
+    )
+    {
+        var moves = issuers
+            .Select(issuer =>
+                (Issuer: issuer, Line: Busier(issuer, activity, extendedSessionCodes, today))
+            )
+            .Where(move => move.Line != null)
+            .ToList();
+        foreach (var (issuer, line) in moves)
+        {
+            issuer.Presentation.PreviousListing = Presented(issuer);
+            issuer.Presentation.Listing = line;
+        }
+        return moves.Count;
+    }
+
+    /// <summary>
+    /// The line of the presented line's own market that takes a company with no CIK from its healthy, regular-session
+    /// presented line, or null to keep it: when the presented line had no session with volume in
+    /// <see cref="QuietDays"/> days, or traded under a tenth of the other line's volume over <see cref="VolumeDays"/>
+    /// days. Only a line that itself traded within <see cref="QuietDays"/> days takes over, and the busiest wins.
+    /// </summary>
+    public static EquityListing Busier(
+        EquityIssuer issuer,
+        IReadOnlyDictionary<Guid, EquityLineActivity> activity,
+        IReadOnlyCollection<string> extendedSessionCodes,
+        DateOnly today
+    )
+    {
+        var presented = Presented(issuer);
+        if (
+            issuer.Cik != null
+            || presented?.MarketCountryCode is null or "US"
+            || !IsHealthy(presented)
+            || extendedSessionCodes.Contains(presented.MarketIdentifierCode, StringComparer.Ordinal)
+        )
+            return null;
+        var since = today.AddDays(-QuietDays);
+        var own = activity.GetValueOrDefault(presented.Id);
+        var quiet = own.LastTradedOn is not { } last || last < since;
+        return Lines(issuer)
+            .Where(line =>
+                line.Listing.Id != presented.Id
+                && line.Listing.MarketCountryCode == presented.MarketCountryCode
+                && IsEligible(line.Security, line.Listing, extendedSessionCodes)
+                && activity.TryGetValue(line.Listing.Id, out var other)
+                && other.LastTradedOn >= since
+                && (quiet || own.Volume * BusierMargin < other.Volume)
+            )
+            .OrderByDescending(line => activity[line.Listing.Id].Volume)
+            .ThenBy(line => line.Listing.ListedOn ?? DateOnly.MaxValue)
+            .ThenBy(line => line.Listing.MarketIdentifierCode, StringComparer.Ordinal)
+            .ThenBy(line => line.Listing.Ticker, StringComparer.Ordinal)
+            .Select(line => line.Listing)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
     /// The listing that replaces the issuer's presented one, or null to keep it. Among several, the presented line's
     /// own share wins, then a line on its ISIN's own country's market, then one on another market that is home to the share
     /// (<see cref="EquityHomeMarket"/>), then the earliest admitted, then MIC and ticker: the answer never moves with a
@@ -60,16 +136,8 @@ public static class EquityPresentationRule
         IReadOnlyCollection<string> extendedSessionCodes
     )
     {
-        var lines = issuer
-            .Securities.SelectMany(security =>
-                security.Listings.Select(listing => (Security: security, Listing: listing))
-            )
-            .ToList();
-        var presented = issuer.Presentation?.Listing;
-        if (presented == null && issuer.Presentation != null)
-            presented = lines
-                .Select(line => line.Listing)
-                .FirstOrDefault(listing => listing.Id == issuer.Presentation.EquityListingId);
+        var lines = Lines(issuer);
+        var presented = Presented(issuer);
         if (presented?.MarketCountryCode is null or "US")
             return null;
         var presentedSecurity = lines
@@ -112,4 +180,27 @@ public static class EquityPresentationRule
             .Select(line => line.Listing)
             .FirstOrDefault();
     }
+
+    private static List<(EquitySecurity Security, EquityListing Listing)> Lines(
+        EquityIssuer issuer
+    ) =>
+        issuer
+            .Securities.SelectMany(security =>
+                security.Listings.Select(listing => (Security: security, Listing: listing))
+            )
+            .ToList();
+
+    // The presented listing, found among the issuer's own lines when the navigation is not loaded.
+    private static EquityListing Presented(EquityIssuer issuer) =>
+        issuer.Presentation?.Listing
+        ?? (
+            issuer.Presentation == null
+                ? null
+                : Lines(issuer)
+                    .Select(line => line.Listing)
+                    .FirstOrDefault(listing => listing.Id == issuer.Presentation.EquityListingId)
+        );
 }
+
+/// <summary>How a line traded lately: its newest session with volume and its volume over the comparison window.</summary>
+public readonly record struct EquityLineActivity(DateOnly? LastTradedOn, long Volume);

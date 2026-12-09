@@ -145,6 +145,11 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
                 .WithOne(row => row.Presentation)
                 .HasForeignKey<EquityIssuerPresentation>(row => row.EquityListingId)
                 .OnDelete(DeleteBehavior.Restrict);
+            presentation
+                .HasOne(row => row.PreviousListing)
+                .WithMany()
+                .HasForeignKey(row => row.PreviousEquityListingId)
+                .OnDelete(DeleteBehavior.SetNull);
         });
         builder
             .Entity<EquityListingTickerAlias>()

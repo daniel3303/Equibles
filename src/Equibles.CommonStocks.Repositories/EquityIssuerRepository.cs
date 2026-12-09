@@ -223,6 +223,45 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .OrderBy(id => id);
     }
 
+    /// <summary>
+    /// Companies with no CIK presented by a healthy, regular-session non-US line that hold another line able to present
+    /// them on the same market: the ones <c>EquityPresentationRule.Busier</c> weighs by trading.
+    /// </summary>
+    public IQueryable<Guid> GetSharedMarketPresentationIssuerIds(
+        IReadOnlyCollection<string> extendedSessionCodes
+    )
+    {
+        var codes = extendedSessionCodes.ToArray();
+        return DbContext
+            .Set<EquityIssuer>()
+            .Where(issuer =>
+                issuer.Cik == null
+                && issuer.Presentation != null
+                && issuer.Presentation.Listing.MarketCountryCode != null
+                && issuer.Presentation.Listing.MarketCountryCode != "US"
+                && issuer.Presentation.Listing.Active
+                && issuer.Presentation.Listing.IsDirectoryListed
+                && issuer.Presentation.Listing.IdentityState == EquityIdentityState.Verified
+                && !codes.Contains(issuer.Presentation.Listing.MarketIdentifierCode)
+            )
+            .Where(issuer =>
+                issuer.Securities.Any(security =>
+                    security.SecurityType != EquitySecurityKind.ExchangeTradedFund
+                    && security.SecurityType != EquitySecurityKind.ExchangeTradedNote
+                    && security
+                        .Listings.AsQueryable()
+                        .Where(CanPresent(codes))
+                        .Any(listing =>
+                            listing.Id != issuer.Presentation.EquityListingId
+                            && listing.MarketCountryCode
+                                == issuer.Presentation.Listing.MarketCountryCode
+                        )
+                )
+            )
+            .Select(issuer => issuer.Id)
+            .OrderBy(id => id);
+    }
+
     // Active, directory-listed, verified and on a regular session; the security's kind is the caller's check.
     private static Expression<Func<EquityListing, bool>> CanPresent(string[] codes) =>
         listing =>
