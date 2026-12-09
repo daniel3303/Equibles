@@ -32,6 +32,7 @@ public static class AsFiledHtmlDocumentTypes
                         is SecFormFamily.Proxy
                             or SecFormFamily.Registration
                             or SecFormFamily.TenderOffer
+                            or SecFormFamily.BusinessCombination
                             or SecFormFamily.LateFilingNotice
                             or SecFormFamily.AnnualReportToHolders
                 )
