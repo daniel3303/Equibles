@@ -93,6 +93,84 @@ public class OutboundHostGateTests
     }
 
     [Fact]
+    public async Task ParkUntil_ParksTheHostAndItsSubdomainsUntilThatTime()
+    {
+        var gate = Gate();
+        var until = DateTimeOffset.UtcNow.AddMinutes(20);
+
+        gate.ParkUntil("https://www.acme.com/", until);
+
+        gate.IsCoolingDown("https://ir.acme.com/x").Should().BeTrue();
+        gate.IsCoolingDown("https://other.com/x").Should().BeFalse();
+        (await CooldownEnd(gate, "https://acme.com/")).Should().Be(until);
+    }
+
+    [Fact]
+    public async Task ParkUntil_KeepsALongerCooldownAlreadyInForce()
+    {
+        var gate = Gate(cooldownMinutes: 180);
+        gate.RecordRateLimited("https://acme.com/");
+        var rateLimitedUntil = await CooldownEnd(gate, "https://acme.com/");
+
+        gate.ParkUntil("https://acme.com/", DateTimeOffset.UtcNow.AddMinutes(20));
+
+        (await CooldownEnd(gate, "https://acme.com/")).Should().Be(rateLimitedUntil);
+    }
+
+    [Fact]
+    public async Task ParkUntil_ExtendsAShorterPark()
+    {
+        var gate = Gate();
+        var later = DateTimeOffset.UtcNow.AddMinutes(60);
+        gate.ParkUntil("https://acme.com/", DateTimeOffset.UtcNow.AddMinutes(20));
+
+        gate.ParkUntil("https://acme.com/", later);
+
+        (await CooldownEnd(gate, "https://acme.com/")).Should().Be(later);
+    }
+
+    [Fact]
+    public async Task RecordRateLimited_KeepsALongerPark()
+    {
+        var gate = Gate(cooldownMinutes: 30);
+        var restored = DateTimeOffset.UtcNow.AddMinutes(120);
+        gate.ParkUntil("https://acme.com/", restored);
+
+        gate.RecordRateLimited("https://acme.com/");
+
+        (await CooldownEnd(gate, "https://acme.com/")).Should().Be(restored);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-5)]
+    public void ParkUntil_ATimeNotInTheFuture_ParksNothing(int minutesFromNow)
+    {
+        var gate = Gate();
+
+        gate.ParkUntil("https://acme.com/", DateTimeOffset.UtcNow.AddMinutes(minutesFromNow));
+
+        gate.IsCoolingDown("https://acme.com/").Should().BeFalse();
+    }
+
+    [Fact]
+    public void ParkUntil_UnparseableUrl_DoesNotThrow()
+    {
+        var gate = Gate();
+
+        gate.ParkUntil("not a url", DateTimeOffset.UtcNow.AddMinutes(20));
+
+        gate.IsCoolingDown("not a url").Should().BeFalse();
+    }
+
+    // The end a parked host refuses requests until, as the refusal states it.
+    private static async Task<DateTimeOffset> CooldownEnd(OutboundHostGate gate, string url)
+    {
+        var act = () => gate.WaitForTurn(url, CancellationToken.None);
+        return (await act.Should().ThrowAsync<HostCoolingDownException>()).Which.Until;
+    }
+
+    [Fact]
     public void RecordRateLimited_ZeroOrUnparseableUrl_DoesNotThrow()
     {
         var gate = Gate();
