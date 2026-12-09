@@ -67,6 +67,16 @@ public abstract class MarketWideOfferingLane
         CancellationToken cancellationToken
     );
 
+    /// <summary>
+    /// Reads up to <paramref name="budget"/> stored notices an earlier reader left without what the
+    /// chain needs, newest first; the walker runs it before history. A lane that stores every notice
+    /// complete has nothing to read.
+    /// </summary>
+    public virtual Task<StoredNoticeCompletion> CompleteStored(
+        int budget,
+        CancellationToken cancellationToken
+    ) => Task.FromResult(StoredNoticeCompletion.None);
+
     /// <summary>Links stored notices without an issuer whose filer CIK a held issuer now files under.</summary>
     public async Task<int> LinkHeldIssuers(HeldIssuerCiks held, CancellationToken cancellationToken)
     {

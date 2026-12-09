@@ -14,8 +14,8 @@ namespace Equibles.Sec.HostedService.Services;
 /// <summary>
 /// Form D and D/A from every EDGAR filer, beside the issuer-feed processor that reads held
 /// issuers' notices; both store one row per accession, so whichever reads a notice first owns it.
-/// A notice the issuer feed stored before filer CIKs were kept is re-read once to complete its
-/// filer CIK and file number, never re-attributed.
+/// A notice the issuer feed stored before filer CIKs were kept is re-read once, ahead of history,
+/// to complete its filer CIK and file number, never re-attributed.
 /// </summary>
 [Service]
 public class FormDMarketWideLane : MarketWideOfferingLane
@@ -64,27 +64,15 @@ public class FormDMarketWideLane : MarketWideOfferingLane
     )
     {
         var entry = rows[0];
-        var (bytes, failure) = await FetchFile(
+        var (notice, header, failure) = await Fetch(
             entry.Cik,
             entry.AccessionNumber,
-            $"{entry.AccessionNumber}.txt",
+            entry.FormType,
+            entry.DateFiled,
             cancellationToken
         );
         if (failure != null)
             return failure.Value;
-
-        var content = Encoding.UTF8.GetString(bytes);
-        var header = SecSubmissionFilers.Parse(content);
-        var root = ParseXml(bytes, entry.AccessionNumber);
-        var filing = new FilingData
-        {
-            Cik = entry.Cik,
-            AccessionNumber = entry.AccessionNumber,
-            FilingDate = header.FilingDate ?? entry.DateFiled,
-            ReportDate = header.FilingDate ?? entry.DateFiled,
-            Form = entry.FormType,
-        };
-        var notice = root == null ? null : FormDFilingProcessor.ParseEntity(root, null, filing);
         if (notice == null)
         {
             Logger.LogWarning(
@@ -93,8 +81,6 @@ public class FormDMarketWideLane : MarketWideOfferingLane
             );
             return OfferingReadStatus.Unreadable;
         }
-
-        FormDFilingProcessor.ApplyHeader(notice, header);
 
         var stored = await _repository
             .GetByAccessionNumber(entry.AccessionNumber)
@@ -115,6 +101,121 @@ public class FormDMarketWideLane : MarketWideOfferingLane
         await OfferingNoticeChain.Stage(_repository, notice, cancellationToken);
         _repository.Add(notice);
         return await SaveStaged(cancellationToken);
+    }
+
+    /// <summary>
+    /// The issuer feed stored notices before filer CIKs and file numbers were kept, and each such
+    /// notice stands alone, so a D and its D/A would both be served. They are read newest first
+    /// ahead of history, which may not reach their day for weeks; one EDGAR cannot read is
+    /// completed with its issuer's CIK so it is never fetched again.
+    /// </summary>
+    public override async Task<StoredNoticeCompletion> CompleteStored(
+        int budget,
+        CancellationToken cancellationToken
+    )
+    {
+        var incomplete = _repository
+            .GetAll()
+            .Where(filing =>
+                filing.FilerCik == null
+                && filing.EquityIssuerId != null
+                && filing.Issuer.Cik != null
+            );
+        if (budget <= 0)
+            return new StoredNoticeCompletion(
+                0,
+                await incomplete.AnyAsync(cancellationToken),
+                false
+            );
+
+        var pending = await incomplete
+            .OrderByDescending(filing => filing.FilingDate)
+            .ThenByDescending(filing => filing.AccessionNumber)
+            .Select(filing => new
+            {
+                filing.Id,
+                filing.AccessionNumber,
+                filing.FilingDate,
+                filing.IsAmendment,
+                IssuerCik = filing.Issuer.Cik,
+            })
+            .Take(budget + 1)
+            .ToListAsync(cancellationToken);
+
+        var read = 0;
+        foreach (var row in pending.Take(budget))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var (notice, header, failure) = await Fetch(
+                row.IssuerCik.TrimStart('0'),
+                row.AccessionNumber,
+                row.IsAmendment ? DocumentType.FormDa.DisplayName : DocumentType.FormD.DisplayName,
+                row.FilingDate,
+                cancellationToken
+            );
+            if (failure == OfferingReadStatus.Outage)
+                return new StoredNoticeCompletion(read, true, true);
+
+            var stored = await _repository
+                .GetAll()
+                .FirstAsync(filing => filing.Id == row.Id, cancellationToken);
+            if (notice != null)
+            {
+                stored.FilerCik = notice.FilerCik;
+                stored.FileNumber = notice.FileNumber;
+            }
+            else
+            {
+                stored.FilerCik = CrowdfundingOfferingRepository.PaddedCik(row.IssuerCik);
+                if (header != null)
+                    FormDFilingProcessor.ApplyHeader(stored, header);
+            }
+
+            await OfferingNoticeChain.Stage(_repository, stored, cancellationToken);
+            await SaveStaged(cancellationToken);
+            read++;
+        }
+
+        return new StoredNoticeCompletion(read, pending.Count > budget, false);
+    }
+
+    // The submission's notice with its header, or the status that ends the read; the notice is null
+    // when the submission carries no readable offering data.
+    private async Task<(
+        FormDFiling Notice,
+        SecSubmissionFilers Header,
+        OfferingReadStatus? Failure
+    )> Fetch(
+        string cik,
+        string accessionNumber,
+        string form,
+        DateOnly indexDay,
+        CancellationToken cancellationToken
+    )
+    {
+        var (bytes, failure) = await FetchFile(
+            cik,
+            accessionNumber,
+            $"{accessionNumber}.txt",
+            cancellationToken
+        );
+        if (failure != null)
+            return (null, null, failure);
+
+        var header = SecSubmissionFilers.Parse(Encoding.UTF8.GetString(bytes));
+        var root = ParseXml(bytes, accessionNumber);
+        var filing = new FilingData
+        {
+            Cik = cik,
+            AccessionNumber = accessionNumber,
+            FilingDate = header.FilingDate ?? indexDay,
+            ReportDate = header.FilingDate ?? indexDay,
+            Form = form,
+        };
+        var notice = root == null ? null : FormDFilingProcessor.ParseEntity(root, null, filing);
+        if (notice != null)
+            FormDFilingProcessor.ApplyHeader(notice, header);
+        return (notice, header, null);
     }
 
     protected override async Task<int> LinkBatch(

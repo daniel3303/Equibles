@@ -66,6 +66,21 @@ public class ExemptOfferingSearchToolsTests : ParadeDbMcpTestBase
         }
     }
 
+    private async Task StoreCrowdfunding(params (string Fixture, string Form)[] notices)
+    {
+        foreach (var (fixture, form) in notices)
+        {
+            var notice = ParseNotice(fixture, form);
+            await OfferingNoticeChain.Stage(
+                new CrowdfundingOfferingRepository(DbContext),
+                notice,
+                CancellationToken.None
+            );
+            DbContext.Add(notice);
+            await DbContext.SaveChangesAsync();
+        }
+    }
+
     // Stores each notice the way the writers do, so the offering's latest flag moves with it.
     private async Task StoreFormD(params FormDFiling[] notices)
     {
@@ -96,6 +111,30 @@ public class ExemptOfferingSearchToolsTests : ParadeDbMcpTestBase
             .Contain("| 2026-12-04 | C/A | Eliaz Therapeutics Inc. | 2042609 | 020-37169 |");
         eliaz.Should().Contain("(1 match)");
         eliaz.Should().NotContain("2026-06-10");
+    }
+
+    [Theory]
+    // The backfill reads newest first, so the withdrawal can arrive before the terms it ends.
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task SearchCrowdfundingOfferings_WithdrawnOffering_ShowsItsWithdrawalBesideTheDeadline(
+        bool withdrawalFirst
+    )
+    {
+        (string Fixture, string Form)[] notices =
+        [
+            ("ca-stoke-factory-0002134309-26-000006", "C/A"),
+            ("cw-stoke-factory-0002134309-26-000007", "C-W"),
+        ];
+        await StoreCrowdfunding(withdrawalFirst ? [notices[1], notices[0]] : notices);
+
+        var search = await Crowdfunding().SearchCrowdfundingOfferings(query: "stoke factory");
+        var history = await Crowdfunding().GetCrowdfundingOfferings(fileNumber: "020-37105");
+
+        search.Should().Contain("| 2026-08-19 | C/A | Stoke Factory, Inc. | 2134309 | 020-37105 |");
+        search.Should().Contain("| 2026-11-17 (withdrawn 2026-11-30) |").And.Contain("(1 match)");
+        history.Should().Contain("| 2026-11-30 | C-W | 020-37105 |");
+        history.Should().Contain("| 2026-11-17 (withdrawn 2026-11-30) |");
     }
 
     [Fact]

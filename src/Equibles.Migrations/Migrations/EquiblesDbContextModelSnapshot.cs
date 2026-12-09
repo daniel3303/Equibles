@@ -6321,6 +6321,9 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
 
+                    b.Property<DateOnly?>("WithdrawalDate")
+                        .HasColumnType("date");
+
                     b.HasKey("Id");
 
                     b.HasIndex("AccessionNumber")

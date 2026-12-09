@@ -51,6 +51,12 @@ public class CrowdfundingOffering
     /// </summary>
     public bool IsLatestNotice { get; set; }
 
+    /// <summary>
+    /// Filing day of the C-W that withdrew the offering, kept on its <see cref="IsLatestNotice"/>
+    /// row only, so a withdrawn raise never reads as open; null while the offering stands.
+    /// </summary>
+    public DateOnly? WithdrawalDate { get; set; }
+
     public Guid? EquityIssuerId { get; set; }
     public virtual EquityIssuer Issuer { get; set; }
 

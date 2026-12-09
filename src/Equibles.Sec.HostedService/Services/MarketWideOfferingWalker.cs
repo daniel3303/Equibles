@@ -15,7 +15,8 @@ namespace Equibles.Sec.HostedService.Services;
 /// cursors. The live cursor reads each day once its index is final; the backfill cursor reads
 /// history newest first down to the lane's first day, a bounded number of notices per cycle. A
 /// cursor moves past a day only once every notice that day is read, so an outage repeats the day
-/// and an interrupted cycle resumes where it stopped.
+/// and an interrupted cycle resumes where it stopped. Stored notices the lane must complete are
+/// read between the two.
 /// </summary>
 [Service]
 public class MarketWideOfferingWalker
@@ -96,6 +97,24 @@ public class MarketWideOfferingWalker
 
             live.Floor = ToUtcMidnight(day);
             await SaveCursor(live, cancellationToken);
+        }
+
+        // Stored notices an older reader left incomplete stand alone until read, so they go before
+        // history, which may not reach their day for weeks.
+        var completion = await lane.CompleteStored(maxDocuments - documents, cancellationToken);
+        documents += completion.Read;
+        if (completion.Stopped)
+            return new MarketWideOfferingResult(documents, stored, linked, true, true);
+        if (completion.MoreQueued)
+        {
+            _logger.LogInformation(
+                "{Lane}: read {Documents} notices, completed {Completed} stored ones, linked {Linked}; more stored notices queued before history",
+                lane.Name,
+                documents,
+                completion.Read,
+                linked
+            );
+            return new MarketWideOfferingResult(documents, stored, linked, true, false);
         }
 
         var backfill = await LoadCursor(BackfillCursorName(lane), cancellationToken);

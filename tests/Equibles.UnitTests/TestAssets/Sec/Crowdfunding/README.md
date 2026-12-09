@@ -4,7 +4,8 @@ Captured unchanged from EDGAR on 2026-12-08 for the market-wide crowdfunding lan
 `https://www.sec.gov/Archives/edgar/data/{cik}/{accession without dashes}/{file}`. Each `*.xml` is a notice's
 `primary_doc.xml`; each `*.hdr.sgml` is the same submission's `{accession}.hdr.sgml` header, the only place an
 original Form C states its SEC file number. One capture per form the lane reads: C (2026, and the regime's
-first week in May 2016), C/A with a co-issuer, C-U, C-AR with an "Other" legal form, C-AR/A, C-TR and C-W.
+first week in May 2016), C/A with a co-issuer, C-U, C-AR with an "Other" legal form, C-AR/A, C-TR and C-W, plus
+the C/A of the offering that C-W withdraws (`020-37105`).
 
 SHA-256 as committed:
 
@@ -16,6 +17,8 @@ SHA-256 as committed:
     1b24d1e8debb9a81fc7ee9ed04cf44bf8fdf5970126cd248f030143492cdbdc8  c-violet-marlowe-0002165143-26-000001.xml
     5eecca44724823fb38967b6ffd7b21c07bdfb3c75d0d2c32d34cc129b08fd2cc  ca-eliaz-0001872856-26-000381.hdr.sgml
     88bb68f0e6f43e3e236962b6ae2bc9fdf27d76aa917af01c69662406b636e183  ca-eliaz-0001872856-26-000381.xml
+    1a4d951925a80b5d0ccd7bb53d2ce26be7f9f60c5b5a912eca86f1752caa0ef2  ca-stoke-factory-0002134309-26-000006.hdr.sgml
+    82bf5c90a2369c8300cb926dbcb93b4d98b18c31c4ef3ee53ae1e5f6771c3637  ca-stoke-factory-0002134309-26-000006.xml
     b45d2e06f8d8208bb42e84d05b87a9fe78943a0237670370da23bdd9b14ee786  car-toak-0002032046-26-000005.hdr.sgml
     cc5abab5f395c80a14b6017f727aa514294357e698d3ebe67189757b64e1fa73  car-toak-0002032046-26-000005.xml
     bc315480953b94aac4a6d5c0c0eb6378b6164393ad8ee35eccd2e3803ed315e1  cara-fisher-wallace-0001787792-26-000007.hdr.sgml

@@ -41,7 +41,7 @@ public class CrowdfundingTools
         ReadOnly = true
     )]
     [Description(
-        "Search every SEC Regulation Crowdfunding offering (Form C, from May 2016) across all issuers, almost all of them private companies. Each row is one offering, identified by its SEC file number, showing its latest terms (the original Form C or its newest C/A amendment, so an amended offering is never counted twice): issuer, filer CIK, funding portal, security offered, price, target and maximum amounts, deadline, state and filing date, newest first. Filter by issuer name or CIK, funding portal name or CIK, security type, issuer state, target amount range and filing dates. Use GetCrowdfundingOfferings with a CIK or file number for an offering's full history (progress updates, annual reports with financials, termination)."
+        "Search every SEC Regulation Crowdfunding offering (Form C, from May 2016) across all issuers, almost all of them private companies. Each row is one offering, identified by its SEC file number, showing its latest terms (the original Form C or its newest C/A amendment, so an amended offering is never counted twice): issuer, filer CIK, funding portal, security offered, price, target and maximum amounts, deadline (with the withdrawal day when the issuer withdrew it on Form C-W), state and filing date, newest first. Filter by issuer name or CIK, funding portal name or CIK, security type, issuer state, target amount range and filing dates. Use GetCrowdfundingOfferings with a CIK or file number for an offering's full history (progress updates, annual reports with financials, termination)."
     )]
     public Task<string> SearchCrowdfundingOfferings(
         [Description("Optional issuer name words, or an issuer CIK (e.g., \"Eliaz\" or 2042609)")]
@@ -118,7 +118,7 @@ public class CrowdfundingTools
                 result.AppendRows(
                     offerings,
                     o =>
-                        $"| {o.FilingDate:yyyy-MM-dd} | {o.FormType.DisplayName} | {Cell(o.IssuerName)} | {Cik(o.FilerCik)} | {Cell(o.FileNumber)} | {Cell(o.IntermediaryName)} | {Security(o)} | {Money(o.Price)} | {Money(o.TargetAmount)} | {Money(o.MaximumAmount)} | {Date(o.Deadline)} | {Cell(o.StateOrCountry)} |"
+                        $"| {o.FilingDate:yyyy-MM-dd} | {o.FormType.DisplayName} | {Cell(o.IssuerName)} | {Cik(o.FilerCik)} | {Cell(o.FileNumber)} | {Cell(o.IntermediaryName)} | {Security(o)} | {Money(o.Price)} | {Money(o.TargetAmount)} | {Money(o.MaximumAmount)} | {Deadline(o)} | {Cell(o.StateOrCountry)} |"
                 );
 
                 var paging = McpOutput.PagedTruncationNote(offerings.Count, total, offset);
@@ -211,7 +211,7 @@ public class CrowdfundingTools
                 result.AppendRows(
                     notices,
                     n =>
-                        $"| {n.FilingDate:yyyy-MM-dd} | {n.FormType.DisplayName} | {Cell(n.FileNumber)} | {Cell(n.IntermediaryName)} | {Security(n)} | {Money(n.Price)} | {Money(n.TargetAmount)} | {Money(n.MaximumAmount)} | {Date(n.Deadline)} | {McpFormat.OrDash(n.EmployeeCount, "N0")} | {Money(n.TotalAssets)} | {Money(n.Revenue)} | {Money(n.NetIncome)} | {Note(n)} | {n.AccessionNumber} |"
+                        $"| {n.FilingDate:yyyy-MM-dd} | {n.FormType.DisplayName} | {Cell(n.FileNumber)} | {Cell(n.IntermediaryName)} | {Security(n)} | {Money(n.Price)} | {Money(n.TargetAmount)} | {Money(n.MaximumAmount)} | {Deadline(n)} | {McpFormat.OrDash(n.EmployeeCount, "N0")} | {Money(n.TotalAssets)} | {Money(n.Revenue)} | {Money(n.NetIncome)} | {Note(n)} | {n.AccessionNumber} |"
                 );
                 result.AppendLine();
                 result.AppendLine(
@@ -271,6 +271,12 @@ public class CrowdfundingTools
             ? (value < 0 ? "-$" : "$")
                 + Math.Abs(value).ToString("#,0.##", CultureInfo.InvariantCulture)
             : "-";
+
+    // A withdrawn offering keeps its deadline beside the day it was withdrawn, so it never reads as open.
+    private static string Deadline(CrowdfundingOffering offering) =>
+        offering.WithdrawalDate is { } withdrawn
+            ? $"{Date(offering.Deadline)} (withdrawn {Date(withdrawn)})"
+            : Date(offering.Deadline);
 
     private static string Date(DateOnly? date) =>
         date?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) ?? "-";

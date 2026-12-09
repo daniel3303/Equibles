@@ -221,9 +221,10 @@ public class MarketWideOfferingWalkerTests : IDisposable
         Serve("FormD", "d-berkshire-lending-0002166715-26-000001", "0002166715-26-000001");
 
         var result = await Walker()
-            .Walk(FormDLane(), DayAfterRecordedDay, 1, CancellationToken.None);
+            .Walk(FormDLane(), DayAfterRecordedDay, 2, CancellationToken.None);
 
-        result.Stored.Should().Be(2);
+        // ECP's stored row is completed ahead of history, so the day stores only the private filer.
+        result.Stored.Should().Be(1);
         var filings = await _dbContext
             .Set<FormDFiling>()
             .OrderBy(f => f.AccessionNumber)
@@ -236,6 +237,56 @@ public class MarketWideOfferingWalkerTests : IDisposable
             .Equal(
                 ("0001161148-26-000001", ecp.Id, "0001161148", "021-192113", true),
                 ("0002166715-26-000001", (Guid?)null, "0002166715", "021-606990", true)
+            );
+    }
+
+    [Fact]
+    public async Task Walk_FormD_StoredNoticesWithoutAFileNumber_AreReadNewestFirstBeforeHistory()
+    {
+        var liquidPiston = SeedIssuer("LPTN", "0001446275");
+        // The issuer feed stored an offering's D and D/A before file numbers were kept, so each
+        // stands alone and both are served until they are read again.
+        _dbContext.AddRange(
+            new FormDFiling
+            {
+                EquityIssuerId = liquidPiston.Id,
+                AccessionNumber = "0001446275-19-000002",
+                FilingDate = new DateOnly(2019, 3, 22),
+                EntityName = "LiquidPiston, Inc.",
+            },
+            new FormDFiling
+            {
+                EquityIssuerId = liquidPiston.Id,
+                AccessionNumber = "0001446275-19-000003",
+                FilingDate = new DateOnly(2019, 6, 7),
+                IsAmendment = true,
+                EntityName = "LiquidPiston, Inc.",
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+        Serve("FormD", "d-liquidpiston-0001446275-19-000002", "0001446275-19-000002");
+        Serve("FormD", "da-liquidpiston-0001446275-19-000003", "0001446275-19-000003");
+        var walker = Walker();
+        var lane = FormDLane();
+
+        var first = await walker.Walk(lane, DayAfterRecordedDay, 1, CancellationToken.None);
+
+        first.MoreQueued.Should().BeTrue();
+        _recordedDayIndexReads.Should().Be(0);
+        (await FormDChain())
+            .Should()
+            .Equal(
+                ("0001446275-19-000002", null, null, true),
+                ("0001446275-19-000003", "0001446275", "021-335529", true)
+            );
+
+        await walker.Walk(lane, DayAfterRecordedDay, 1, CancellationToken.None);
+
+        (await FormDChain())
+            .Should()
+            .Equal(
+                ("0001446275-19-000002", "0001446275", "021-335529", false),
+                ("0001446275-19-000003", "0001446275", "021-335529", true)
             );
     }
 
@@ -349,6 +400,19 @@ public class MarketWideOfferingWalkerTests : IDisposable
             )
         );
     }
+
+    private async Task<
+        List<(string Accession, string FilerCik, string FileNumber, bool Latest)>
+    > FormDChain() =>
+        (
+            await _dbContext
+                .Set<FormDFiling>()
+                .AsNoTracking()
+                .OrderBy(f => f.AccessionNumber)
+                .ToListAsync()
+        )
+            .Select(f => (f.AccessionNumber, f.FilerCik, f.FileNumber, f.IsLatestNotice))
+            .ToList();
 
     private EquityIssuer SeedIssuer(string ticker, string cik)
     {

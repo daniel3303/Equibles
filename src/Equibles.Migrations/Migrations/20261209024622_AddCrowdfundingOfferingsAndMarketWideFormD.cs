@@ -59,6 +59,7 @@ namespace Equibles.Migrations.Migrations
                     FilerCik = table.Column<string>(type: "character varying(16)", maxLength: 16, nullable: true),
                     FileNumber = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: true),
                     IsLatestNotice = table.Column<bool>(type: "boolean", nullable: false),
+                    WithdrawalDate = table.Column<DateOnly>(type: "date", nullable: true),
                     EquityIssuerId = table.Column<Guid>(type: "uuid", nullable: true),
                     IssuerName = table.Column<string>(type: "character varying(512)", maxLength: 512, nullable: true),
                     LegalForm = table.Column<string>(type: "character varying(256)", maxLength: 256, nullable: true),
@@ -191,6 +192,9 @@ namespace Equibles.Migrations.Migrations
             migrationBuilder.DropColumn(
                 name: "IsLatestNotice",
                 table: "FormDFiling");
+
+            // Notices of filers that are no held issuer have no owner the restored column could keep.
+            migrationBuilder.Sql("DELETE FROM \"FormDFiling\" WHERE \"EquityIssuerId\" IS NULL;");
 
             migrationBuilder.AlterColumn<Guid>(
                 name: "EquityIssuerId",
