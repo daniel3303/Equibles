@@ -144,10 +144,8 @@ public partial class DelayedTradeImportService
         )
         {
             var days = new Dictionary<DateOnly, int>();
-            foreach (var print in prints)
+            foreach (var print in prints.Where(DelayedTradePrintFilter.IsCounted))
             {
-                if (!DelayedTradePrintFilter.IsCounted(print))
-                    continue;
                 var day = DelayedTradeSessionAggregator.SessionDate(print.TradedAtUtc, zone);
                 days[day] = days.GetValueOrDefault(day) + 1;
             }

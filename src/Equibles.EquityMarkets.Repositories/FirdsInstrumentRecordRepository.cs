@@ -204,6 +204,20 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
         return home;
     }
 
+    // The venues holding a row of one product group (CFI CE funds, EY commodities and notes), live or retired.
+    public async Task<HashSet<string>> GetProductVenues(
+        string authority,
+        string cfiGroup,
+        CancellationToken cancellationToken = default
+    ) =>
+        (
+            await GetAll()
+                .Where(row => row.Authority == authority && row.Cfi.StartsWith(cfiGroup))
+                .Select(row => row.Mic)
+                .Distinct()
+                .ToListAsync(cancellationToken)
+        ).ToHashSet(StringComparer.Ordinal);
+
     public Task UpsertRange(
         IEnumerable<FirdsInstrumentRecord> rows,
         CancellationToken cancellationToken = default
