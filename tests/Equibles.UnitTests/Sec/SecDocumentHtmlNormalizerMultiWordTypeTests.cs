@@ -49,6 +49,26 @@ public class SecDocumentHtmlNormalizerMultiWordTypeTests
     }
 
     [Fact]
+    public void Normalize_BusinessCombinationCommunication_KeepsItsText()
+    {
+        // A Rule 425 filing's primary is the communication itself; before the form was catalogued
+        // its TYPE matched no registered name and the stored filing came out empty.
+        var sgml = """
+            <DOCUMENT>
+            <TYPE>425
+            <FILENAME>d123456d425.htm
+            <TEXT>
+            <html><body><p>Acme and Beta announce a definitive merger agreement</p></body></html>
+            </TEXT>
+            </DOCUMENT>
+            """;
+
+        var result = _sut.Normalize(sgml);
+
+        result.Should().Contain("Acme and Beta announce a definitive merger agreement");
+    }
+
+    [Fact]
     public void Normalize_UnknownMultiWordType_IsFiltered()
     {
         // No token prefix of "SC 13E3" (a going-private schedule, not collected) is a

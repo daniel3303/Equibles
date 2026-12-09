@@ -1,5 +1,7 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Text;
+using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.XbrlFilings;
 using Equibles.Sec.BusinessLogic;
 using Equibles.Sec.HostedService.Services;
@@ -14,6 +16,10 @@ internal sealed class EsefVisualReportTestHandler : HttpMessageHandler
     public Dictionary<string, string> Bodies { get; } = new(StringComparer.Ordinal);
     public List<Uri> Requests { get; } = [];
 
+    // When set, every request is refused with this Retry-After, the way the host throttles.
+    public RetryConditionHeaderValue Refusal { get; set; }
+
+    // Each service has a gate of its own, so a refusal one test scripts never closes the host to another.
     public EsefVisualReportText Service() =>
         new(
             new XbrlFilingsClient(new HttpClient(this))
@@ -21,6 +27,11 @@ internal sealed class EsefVisualReportTestHandler : HttpMessageHandler
                 Pace = new Equibles.Integrations.Common.RateLimiter.RateLimiter(
                     1000,
                     TimeSpan.FromSeconds(1)
+                ),
+                Gate = new ThrottleGate(
+                    TimeProvider.System,
+                    XbrlFilingsClient.RefusalPause,
+                    TimeSpan.FromMinutes(XbrlFilingsClient.MaxThrottlePauseMinutes)
                 ),
             },
             new SecDocumentHtmlNormalizer(),
@@ -62,6 +73,15 @@ internal sealed class EsefVisualReportTestHandler : HttpMessageHandler
     )
     {
         Requests.Add(request.RequestUri);
+        if (Refusal != null)
+        {
+            var refused = new HttpResponseMessage(HttpStatusCode.TooManyRequests)
+            {
+                RequestMessage = request,
+            };
+            refused.Headers.RetryAfter = Refusal;
+            return Task.FromResult(refused);
+        }
         string body;
         if (!Bodies.TryGetValue(request.RequestUri.PathAndQuery, out body))
         {

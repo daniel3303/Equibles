@@ -1,7 +1,8 @@
 namespace Equibles.Integrations.Common.Http;
 
 // One bounded response from a publisher's own HTTPS origin, kept as bytes. A redirect off the origin or a body
-// past the cap is a signal to re-verify the source, never something to follow or truncate.
+// past the cap is a signal to re-verify the source, never something to follow or truncate. `onResponse` sees the
+// status and headers before anything is checked or read, so a caller can act on a refusal's Retry-After.
 public static class SameOriginBinaryReader
 {
     public static async Task<SameOriginPayload> Read(
@@ -10,7 +11,8 @@ public static class SameOriginBinaryReader
         Uri uri,
         int maxBytes,
         CancellationToken cancellationToken,
-        string accept = null
+        string accept = null,
+        Action<HttpResponseMessage> onResponse = null
     )
     {
         ArgumentNullException.ThrowIfNull(httpClient);
@@ -26,6 +28,7 @@ public static class SameOriginBinaryReader
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken
         );
+        onResponse?.Invoke(response);
         response.EnsureSuccessStatusCode();
         if (response.RequestMessage?.RequestUri is { } actual && !IsOnOrigin(origin, actual))
             throw new InvalidDataException($"{origin.Host} response left its official origin.");
