@@ -21,7 +21,13 @@ public class ReportedDepreciationPartsTests
     private const string Impairment =
         "AdjustmentsForImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss";
 
-    private sealed record Report(Guid IssuerId, Guid DocumentId, string Accession, string Filed);
+    private sealed record Report(
+        Guid IssuerId,
+        Guid DocumentId,
+        string Accession,
+        string Filed,
+        string Unit = "EUR"
+    );
 
     private static readonly Report Legrand = new(
         Guid.NewGuid(),
@@ -97,7 +103,7 @@ public class ReportedDepreciationPartsTests
             EquityIssuerId = report.IssuerId,
             DocumentId = report.DocumentId,
             FinancialConceptId = conceptId,
-            Unit = "EUR",
+            Unit = report.Unit,
             PeriodType = FactPeriodType.Duration,
             PeriodStart = new DateOnly(year, 1, 1),
             PeriodEnd = new DateOnly(year, 12, 31),
@@ -242,13 +248,35 @@ public class ReportedDepreciationPartsTests
         IEnumerable<ReportedDepreciationParts.Line> lines,
         IEnumerable<FinancialFact> lineFacts,
         IEnumerable<FinancialFact> statingFacts = null,
-        IEnumerable<FinancialFact> impairmentFacts = null
+        IEnumerable<FinancialFact> impairmentFacts = null,
+        ReportedDepreciationParts.Statement statement = null
     ) =>
         ReportedDepreciationParts.Sums(
             [.. lines],
             [.. lineFacts],
             [.. statingFacts ?? []],
-            [.. impairmentFacts ?? []]
+            [.. impairmentFacts ?? []],
+            statement ?? ReportedDepreciationParts.Statement.None
+        );
+
+    // An IFRS concept a report states itself, beside its add-backs.
+    private sealed record StatedConcept(Report Report, string Tag)
+    {
+        public Guid ConceptId { get; } = Guid.NewGuid();
+
+        public FinancialFact Year(int year, decimal millions) =>
+            Fact(Report, ConceptId, year, millions);
+    }
+
+    private static ReportedDepreciationParts.Statement Statement(
+        CompanyLine[] lines,
+        StatedConcept[] concepts,
+        FinancialFact[] facts
+    ) =>
+        new(
+            [.. lines.Select(line => line.Anchors)],
+            concepts.ToDictionary(concept => concept.ConceptId, concept => concept.Tag),
+            facts
         );
 
     // A copy of a stated fact with another amount, made up for its test.
@@ -277,8 +305,9 @@ public class ReportedDepreciationPartsTests
         DepreciationTotal.NoteFor(sum).Should().Be(note);
     }
 
+    // Made up: Schneider's lines and 53M impairment add-back, without the 457M of impairment its report states besides.
     [Fact]
-    public void Sums_SchneiderPlainLinesBesideAStatedImpairment_SumsAsPlain()
+    public void Sums_PlainLinesBesideAnAddBackCoveringTheImpairmentStated_SumsAsPlain()
     {
         var sums = Sums(SchneiderAnchors, SchneiderYear, impairmentFacts: [SchneiderImpairment]);
 
@@ -821,6 +850,229 @@ public class ReportedDepreciationPartsTests
         var sum = sums.Should().ContainSingle().Subject;
         sum.Value.Should().Be(1_652_000_000m);
         sum.FinancialConceptId.Should().Be(DepreciationTotal.ImpairmentInclusiveSumConceptId);
+    }
+
+    // Schneider's FY2025 report states 457M of impairment of intangible assets and goodwill, adds back 53M of
+    // impairment apart, and states no line of the expense its parts could add up to: nothing proves the parts leave the
+    // rest of the impairment out.
+    [Fact]
+    public void Sums_SchneiderPartsBesideLessImpairmentThanItStates_GiveNone()
+    {
+        var impairment = new StatedConcept(
+            Schneider,
+            "ImpairmentLossRecognisedInProfitOrLossIntangibleAssetsAndGoodwill"
+        );
+
+        var sums = Sums(
+            SchneiderAnchors,
+            SchneiderYear,
+            impairmentFacts: [SchneiderImpairment],
+            statement: Statement([], [impairment], [impairment.Year(2025, 457m)])
+        );
+
+        sums.Should().BeEmpty();
+    }
+
+    private static readonly Report Emgs = new(
+        Guid.NewGuid(),
+        new Guid("44dcebd9-9e64-4bcb-b0cb-1519042a1bec"),
+        "5967007LIEEXZXI7OG55-20251231-NO",
+        "2026-10-21",
+        "USD"
+    );
+
+    // EMGS's FY2025 report, in millions of dollars: its cash flow adds back 7.351 in three lines and 3.274 of
+    // impairment, while its income statement charges 2.388 of multi-client amortisation, 1.782 of other depreciation
+    // and amortisation and 4.092 of impairment, and its lease note 2.355 of right-of-use depreciation. The multi-client
+    // add-back (3.206) holds the other 0.818 of impairment, so the parts are not the 6.525 charge.
+    [Fact]
+    public void Sums_EmgsPartsHoldingImpairmentAddedBackOnlyInPart_GiveNone()
+    {
+        CompanyLine[] parts =
+        [
+            new(
+                Emgs,
+                Guid.NewGuid(),
+                "emgs:AdjustmentsForDepreciationRightOfUseAssets Adjustments For Depreciation Right Of Use Assets",
+                [Depreciation]
+            ),
+            new(
+                Emgs,
+                Guid.NewGuid(),
+                "emgs:AdjustmentsForMultiClientAmortisation Adjustments For Multi Client Amortisation",
+                ["AdjustmentsForAmortisationExpense"]
+            ),
+            new(
+                Emgs,
+                Guid.NewGuid(),
+                "emgs:AdjustmentsForOtherDepreciationAndAmortisation Adjustments For Other Depreciation And Amortisation",
+                [Plain]
+            ),
+        ];
+        CompanyLine[] expense =
+        [
+            new(
+                Emgs,
+                Guid.NewGuid(),
+                "emgs:MulticlientAmortisationExpenses Multiclient Amortisation Expenses",
+                ["AmortisationExpense"]
+            ),
+            new(
+                Emgs,
+                Guid.NewGuid(),
+                "emgs:OtherDepreciationAndAmortisation Other Depreciation And Amortisation",
+                ["DepreciationAndAmortisationExpense"]
+            ),
+        ];
+        var rightOfUse = new StatedConcept(Emgs, "DepreciationRightofuseAssets");
+        var impairment = new StatedConcept(
+            Emgs,
+            "ImpairmentLossRecognisedInProfitOrLossPropertyPlantAndEquipment"
+        );
+
+        var sums = Sums(
+            parts.Select(line => line.Anchors),
+            [parts[0].Year(2025, 2.363m), parts[1].Year(2025, 3.206m), parts[2].Year(2025, 1.782m)],
+            impairmentFacts: [Fact(Emgs, Guid.NewGuid(), 2025, 3.274m)],
+            statement: Statement(
+                expense,
+                [rightOfUse, impairment],
+                [
+                    expense[0].Year(2025, 2.388m),
+                    expense[1].Year(2025, 1.782m),
+                    rightOfUse.Year(2025, 2.355m),
+                    impairment.Year(2025, 4.092m),
+                ]
+            )
+        );
+
+        sums.Should().BeEmpty();
+    }
+
+    // Zalaris adds back no impairment apart, but its FY2025 report charges amortisation of intangible assets on a line
+    // of its own and depreciation of property, plant and equipment and of right-of-use assets on the IFRS concepts, in
+    // the very amounts its parts add back: none includes impairment.
+    [Fact]
+    public void Sums_ZalarisPartsAddingUpToItsExpenseLines_SumAsPlain()
+    {
+        var intangibles = new CompanyLine(
+            Zalaris2025,
+            Guid.NewGuid(),
+            "zal:AmortisationIntangibleAssets Amortisation, intangible assets",
+            ["AmortisationExpense"]
+        );
+        var plant = new StatedConcept(Zalaris2025, "DepreciationPropertyPlantAndEquipment");
+        var rightOfUse = new StatedConcept(Zalaris2025, "DepreciationRightofuseAssets");
+        FinancialFact[] stated =
+        [
+            intangibles.Year(2025, 33.18m),
+            plant.Year(2025, 4.356m),
+            rightOfUse.Year(2025, 32.744m),
+            intangibles.Year(2024, 32.272m),
+            plant.Year(2024, 5.045m),
+            rightOfUse.Year(2024, 25.741m),
+        ];
+
+        var sums = Sums(
+            ZalarisAnchors(restated: false),
+            ZalarisFacts(restatedContractCosts: null),
+            statement: Statement([intangibles], [plant, rightOfUse], [.. stated.Select(Kroner)])
+        );
+
+        sums.Should().OnlyContain(sum => sum.FinancialConceptId == DepreciationTotal.ConceptId);
+        sums.Select(sum => (sum.FiscalYear, sum.Value))
+            .Should()
+            .BeEquivalentTo([(2025, 70_280_000m), (2024, 63_058_000m)]);
+    }
+
+    private static readonly Report Brinova = new(
+        Guid.NewGuid(),
+        new Guid("3c79028f-5d7d-4468-8099-9d214826b194"),
+        "5493002JE0BBAIJ06O61-20251231-SE",
+        "2026-10-26",
+        "SEK"
+    );
+
+    // Brinova's FY2025 report, for FY2024: 3.3M and 0.7M of depreciation, and an impairment add-back of 10.1M that
+    // covers the 10.1M of impairment it states.
+    [Fact]
+    public void Sums_BrinovaPartsBesideAnAddBackCoveringItsImpairment_SumAsPlain()
+    {
+        CompanyLine[] parts =
+        [
+            new(
+                Brinova,
+                Guid.NewGuid(),
+                "brin:AvskrivningNyttjanderaettstillgang Depreciation of right-of-use assets",
+                [Depreciation]
+            ),
+            new(
+                Brinova,
+                Guid.NewGuid(),
+                "brin:AvskrivningarAvMateriellaAnlaeggningstillgangar Depreciation of property, plant and equipment",
+                [Depreciation]
+            ),
+        ];
+        var impairment = new StatedConcept(
+            Brinova,
+            "ImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss"
+        );
+
+        var sums = Sums(
+            parts.Select(line => line.Anchors),
+            [parts[0].Year(2024, 3.3m), parts[1].Year(2024, 0.7m)],
+            impairmentFacts: [Fact(Brinova, Guid.NewGuid(), 2024, 10.1m)],
+            statement: Statement([], [impairment], [impairment.Year(2024, 10.1m)])
+        );
+
+        var sum = sums.Should().ContainSingle().Subject;
+        sum.Value.Should().Be(4_000_000m);
+        sum.FinancialConceptId.Should().Be(DepreciationTotal.ConceptId);
+    }
+
+    private static readonly Report Viridien = new(
+        Guid.NewGuid(),
+        new Guid("742f9fa2-0375-47a5-80a3-6740934ecf0f"),
+        "969500FCVQ5SLAAUJV59-20251231-FR",
+        "2026-04-07",
+        "USD"
+    );
+
+    // Viridien's FY2025 report, for FY2024: two lines under the add-back that includes impairment (124.7M and 261.4M)
+    // and, under a wider add-back, -16.6M of the charge it capitalises in its surveys, so the parts read 386.1M against
+    // a 369.5M charge.
+    [Fact]
+    public void Sums_ViridienPartsBesideTheChargeItCapitalises_GiveNone()
+    {
+        CompanyLine[] parts =
+        [
+            new(
+                Viridien,
+                Guid.NewGuid(),
+                "viridien:AdjustmentForDepreciationAmortizationImpairmentExcludingMulticlientSurveys Adjustment For Depreciation amortization impairment excluding multiclient surveys",
+                [WithImpairment]
+            ),
+            new(
+                Viridien,
+                Guid.NewGuid(),
+                "viridien:AdjustmentForEarthDataSurveysImpairmentAmortization Adjustment For Earth Data surveys impairment amortization",
+                [WithImpairment]
+            ),
+        ];
+        var capitalised = new CompanyLine(
+            Viridien,
+            Guid.NewGuid(),
+            "viridien:AdjustmentForDepreciationAmortizationCapitalizedEarthDataSurveys Adjustment For Depreciation amortization capitalized Earth Data surveys",
+            ["AdjustmentsToReconcileProfitLossOtherThanChangesInWorkingCapital"]
+        );
+
+        var sums = Sums(
+            parts.Select(line => line.Anchors),
+            [parts[0].Year(2024, 124.7m), parts[1].Year(2024, 261.4m)],
+            statement: Statement([capitalised], [], [capitalised.Year(2024, -16.6m)])
+        );
+
+        sums.Should().BeEmpty();
     }
 
     // Made up: Schneider's lines with the plant line renamed. French "dépréciation" is impairment, the English

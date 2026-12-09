@@ -126,6 +126,7 @@ public static class DepreciationTotalFacts
         if (issuerIds.Count == 0)
             return [];
         var treeTags = ReportedDepreciationParts.TreeTags.ToList();
+        var statementTags = ReportedDepreciationParts.StatementTags.ToList();
         var ifrsConcepts = await financialConceptRepository
             .GetAll()
             .Where(c =>
@@ -133,6 +134,7 @@ public static class DepreciationTotalFacts
                 && (
                     treeTags.Contains(c.Tag)
                     || c.Tag.StartsWith(ReportedDepreciationParts.ImpairmentTagPrefix)
+                    || statementTags.Contains(c.Tag)
                 )
             )
             .Select(c => new { c.Id, c.Tag })
@@ -157,10 +159,10 @@ public static class DepreciationTotalFacts
         if (!anchors.Any(a => a.IfrsIsWider && treeTags.Contains(tagById[a.IfrsConceptId])))
             return [];
 
-        var lineConceptIds = anchors.Select(a => a.FinancialConceptId).Distinct().ToList();
+        var anchoredIds = anchors.Select(a => a.FinancialConceptId).Distinct().ToList();
         var names = await financialConceptRepository
             .GetAll()
-            .Where(c => lineConceptIds.Contains(c.Id))
+            .Where(c => anchoredIds.Contains(c.Id))
             .Select(c => new
             {
                 c.Id,
@@ -168,7 +170,7 @@ public static class DepreciationTotalFacts
                 c.Label,
             })
             .ToDictionaryAsync(c => c.Id, c => c.Tag + " " + c.Label, cancellationToken);
-        var lines = anchors
+        var anchoredLines = anchors
             .GroupBy(a => (a.DocumentId, a.FinancialConceptId))
             .Select(g => new ReportedDepreciationParts.Line(
                 g.Key.DocumentId,
@@ -178,6 +180,18 @@ public static class DepreciationTotalFacts
                 g.Where(a => !a.IfrsIsWider).Select(a => tagById[a.IfrsConceptId]).ToHashSet()
             ))
             .ToList();
+        bool IsAddBackTag(string tag) =>
+            treeTags.Contains(tag)
+            || tag.StartsWith(ReportedDepreciationParts.ImpairmentTagPrefix);
+        var lines = anchoredLines
+            .Where(line => line.Under.Concat(line.Over).Any(IsAddBackTag))
+            .ToList();
+        var lineConceptIds = lines.Select(line => line.ConceptId).ToHashSet();
+        var statementLines = anchoredLines.Where(ReportedDepreciationParts.BearsOnASum).ToList();
+        var statementLineIds = statementLines.Select(line => line.ConceptId).ToHashSet();
+        var statementTagById = ifrsConcepts
+            .Where(c => statementTags.Contains(c.Tag))
+            .ToDictionary(c => c.Id, c => c.Tag);
 
         FinancialConceptAliases.TryResolve(DepreciationTotal.Alias, out var family);
         var statingRefs = family.Concat(DepreciationTotal.ImpairmentPartRefs).ToList();
@@ -200,7 +214,13 @@ public static class DepreciationTotalFacts
             .Where(c => ReportedDepreciationParts.IsAssetImpairmentTag(c.Tag))
             .Select(c => c.Id)
             .ToHashSet();
-        var readIds = lineConceptIds.Concat(statingIds).Concat(impairmentIds).Distinct().ToList();
+        var readIds = lineConceptIds
+            .Concat(statingIds)
+            .Concat(impairmentIds)
+            .Concat(statementLineIds)
+            .Concat(statementTagById.Keys)
+            .Distinct()
+            .ToList();
         // Every report of the issuers, not only those that anchor a line: a later report that restates a period
         // decides it, anchored or not.
         var reportFacts = await financialFactRepository
@@ -213,7 +233,17 @@ public static class DepreciationTotalFacts
             lines,
             reportFacts.Where(f => lineConceptIds.Contains(f.FinancialConceptId)).ToList(),
             reportFacts.Where(f => statingIds.Contains(f.FinancialConceptId)).ToList(),
-            reportFacts.Where(f => impairmentIds.Contains(f.FinancialConceptId)).ToList()
+            reportFacts.Where(f => impairmentIds.Contains(f.FinancialConceptId)).ToList(),
+            new ReportedDepreciationParts.Statement(
+                statementLines,
+                statementTagById,
+                reportFacts
+                    .Where(f =>
+                        statementLineIds.Contains(f.FinancialConceptId)
+                        || statementTagById.ContainsKey(f.FinancialConceptId)
+                    )
+                    .ToList()
+            )
         );
     }
 

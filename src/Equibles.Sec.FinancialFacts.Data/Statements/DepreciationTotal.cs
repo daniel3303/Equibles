@@ -17,8 +17,8 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// (Microsoft FY2026: 34,300M plus 4,700M). An IFRS filer that tags neither a total nor both parts
 /// gets its depreciation, amortisation and impairment line, labelled as including impairment
 /// (Wolters Kluwer FY2025: 477M, its only such charge). An IFRS filer that states the charge only in
-/// its own lines gets their sum (<see cref="ReportedDepreciationParts"/>; Schneider FY2025: 871M plus
-/// 781M), labelled as including impairment when it may (Legrand FY2025: 409.1M).
+/// its own lines gets their sum (<see cref="ReportedDepreciationParts"/>; Zalaris FY2025: 70.28M in
+/// three lines), labelled as including impairment when it may (Legrand FY2025: 409.1M).
 /// </summary>
 public static class DepreciationTotal
 {
