@@ -19,14 +19,14 @@ See [`docs/`](docs/README.md) for the user guide and technical documentation.
 
 ## What's Included
 
-Everything marked **Self-hosted** is scraped, stored, and served by this repo — **70 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
+Everything marked **Self-hosted** is scraped, stored, and served by this repo — **73 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
 
 | Domain | Data Source | Self-hosted | [Equibles Cloud](https://equibles.com) | Description |
 |--------|------------|:---:|:---:|-------------|
 | **SEC Filings** | SEC EDGAR | ✅ | ✅ | Annual, quarterly and current reports (10-K, 10-Q, 8-K, 20-F, 6-K, 40-F), proxies (DEF 14A, DEFA14A, PRE 14A), registration statements (S-1, S-3, S-3ASR, S-4, F-1, F-3, F-3ASR, F-4) and final prospectuses (424B4), tender offers (SC TO, SC 14D9) and late-filing notices (NT 10-K, NT 10-Q, NT 20-F), with full-text search |
 | **Financial Statements** | SEC XBRL | ✅ | ✅ | Parsed income statement, balance sheet, and cash flow facts per fiscal period |
 | **Holdings** | SEC 13F-HR | ✅ | ✅ | Institutional ownership — who owns what, how much, and trend over time |
-| **Fund Filings** | SEC NPORT / N-CEN / Form D | ✅ | ✅ | Fund portfolio holdings, registered-fund operations (service providers, fund types, advisers by CRD), and exempt offerings (private placements) |
+| **Fund Filings** | SEC NPORT / N-CEN / Form D / Form C | ✅ | ✅ | Fund portfolio holdings, registered-fund operations (service providers, fund types, advisers by CRD), exempt offerings (Form D private placements from every filer since 2008) and Regulation Crowdfunding offerings (Form C family since 2016) |
 | **Investment Advisers** | SEC Form ADV | ✅ | ✅ | SEC-registered and exempt reporting advisers — assets under management, main office, employee count, fee structure |
 | **Insider Trading** | SEC Forms 3/4/5/144 | ✅ | ✅ | Director, officer, and 10% owner transactions, annual ownership statements, and proposed (Form 144) sales |
 | **Congressional Trading** | House/Senate disclosures | ✅ | ✅ | Securities transactions by members of Congress, including the filed stock, option, bond, or other instrument |
@@ -246,7 +246,7 @@ The MCP server exposes financial data tools for AI assistants (Claude, ChatGPT, 
 - **Congressional Trading** — Trades for a ticker, trades by one member, member search
 - **SEC Documents** — Full-text search, semantic search, document browsing, keyword search within filings
 - **Financial Statements** — XBRL fact time series per ticker, cross-ticker fact comparison, full income statement / balance sheet / cash flow per fiscal period
-- **Fund & Adviser Filings** — Fund portfolio holdings (NPORT), registered-fund operations (N-CEN), exempt offerings (Form D), and SEC-registered and exempt reporting investment-adviser lookup and search (Form ADV)
+- **Fund & Adviser Filings** — Fund portfolio holdings (NPORT), registered-fund operations (N-CEN), exempt offerings (Form D), crowdfunding offerings (Form C), and SEC-registered and exempt reporting investment-adviser lookup and search (Form ADV)
 - **Short Data** — Daily short volume, market-wide largest daily short volume, bi-monthly short interest, and the latest short-interest snapshot across tickers
 - **Economic Indicators** — FRED, Bank of Canada, Statistics Canada and European Central Bank lookup, a latest macro snapshot per country (US, CA or EZ), indicator search across categories
 - **Stock Prices** — Daily OHLCV history with adjusted close, latest close across one or more tickers, and on-demand technical indicators (28, from moving averages, MACD, ADX and the Ichimoku Cloud to RSI, Williams %R, Bollinger Bands, Keltner Channels, ATR and Money Flow Index)
@@ -370,7 +370,7 @@ Build first: a plain `dotnet run` restores and prints build output on stdout, wh
 
 ## Tools
 
-This self-hosted build exposes 70 tools over MCP. The hosted server at `https://mcp.equibles.com/mcp` runs this same core and [adds more on top](#whats-included). Full catalog and client setup: [daniel3303/stock-market-mcp-server](https://github.com/daniel3303/stock-market-mcp-server).
+This self-hosted build exposes 73 tools over MCP. The hosted server at `https://mcp.equibles.com/mcp` runs this same core and [adds more on top](#whats-included). Full catalog and client setup: [daniel3303/stock-market-mcp-server](https://github.com/daniel3303/stock-market-mcp-server).
 
 **13F institutional holdings**
 
@@ -418,7 +418,10 @@ This self-hosted build exposes 70 tools over MCP. The hosted server at `https://
 - GetInvestmentAdviser — ADV profile by CRD
 - GetFundNcenReports — fund ops from N-CEN with exact directory-identifier resolution
 - GetFundsHoldingStock — funds holding a stock
-- GetFormDOfferings — private placements (Form D)
+- GetFormDOfferings — one company's private placements (Form D)
+- SearchFormDOfferings — private placements by any filer, one row per offering (Form D)
+- SearchCrowdfundingOfferings — Regulation Crowdfunding offerings by issuer, funding portal, security, state or amount (Form C)
+- GetCrowdfundingOfferings — every crowdfunding notice of an issuer or offering, with reported financials (Form C, C-U, C-AR)
 - GetFailsToDeliver — SEC FTD data
 - SearchFunds — strict-first tokenized fund/registrant/ticker search with verified share-class aliases
 - GetFundProfile — fund profile + NPORT-P holdings with explicit reported-versus-stored coverage counts
