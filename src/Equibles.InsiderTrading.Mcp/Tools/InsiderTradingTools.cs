@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Text;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
@@ -15,6 +16,7 @@ using Equibles.Errors.Data.Models;
 using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Mcp.Captures;
+using Equibles.InsiderTrading.Mcp.Contracts;
 using Equibles.InsiderTrading.Mcp.Models;
 using Equibles.InsiderTrading.Mcp.Paging;
 using Equibles.InsiderTrading.Repositories;
@@ -35,6 +37,7 @@ public class InsiderTradingTools
     private readonly Form144FilingRepository _form144Repository;
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly StockSplitRepository _stockSplitRepository;
+    private readonly IReadOnlyList<IListingInsiderSource> _listingSources;
     private readonly McpToolRunner _runner;
 
     public InsiderTradingTools(
@@ -44,7 +47,8 @@ public class InsiderTradingTools
         EquityIssuerRepository commonStockRepository,
         StockSplitRepository stockSplitRepository,
         ErrorManager errorManager,
-        ILogger<InsiderTradingTools> logger
+        ILogger<InsiderTradingTools> logger,
+        IEnumerable<IListingInsiderSource> listingSources = null
     )
     {
         _transactionRepository = transactionRepository;
@@ -52,6 +56,7 @@ public class InsiderTradingTools
         _form144Repository = form144Repository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
+        _listingSources = listingSources?.ToList() ?? [];
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -93,10 +98,13 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get insider transactions for a stock from SEC Forms 4 and 5, newest first; Form 3 supplies initial ownership, not a transaction. Type is the SEC transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M: a derivative exercised or converted into shares, typically an option exercise; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a pre-arranged Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Date is the trade day; Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through, as filed). Pages hold whole trade days; continue at the offset each answer states. Filters reach older history."
+        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads its own country's insider regime where the server covers one, and says so where none is covered. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Pages hold whole trade days; continue at the offset each answer states."
     )]
     public Task<string> GetInsiderTransactions(
-        [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
+        [Description(
+            "Company ticker symbol (e.g., AAPL, MSFT), or MIC:TICKER (e.g., XTSE:RY) for a listing outside the US"
+        )]
+            string ticker,
         [Description(
             "Transactions per page (default: 50, max: 500; values outside 1-500 are clamped). A page ends on a whole trade day, so it can run up to 200 rows past this to finish its last day"
         )]
@@ -126,10 +134,48 @@ public class InsiderTradingTools
         return _runner.Execute(
             async () =>
             {
+                // A listing outside the US files no Form 4: MIC:TICKER, or a provider suffix after a plain US miss,
+                // reads the insider regime of the listing's own country.
+                if (EquityListingSymbol.TryParse(ticker, out _, out _))
+                {
+                    var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
+                        ticker
+                    );
+                    return venue == null
+                        ? venueError
+                        : await ReadListing(
+                            issuer,
+                            venue,
+                            maxResults,
+                            fromDate,
+                            toDate,
+                            transactionType,
+                            insiderName,
+                            offset
+                        );
+                }
+
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                {
+                    var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
+                        ticker,
+                        stockError
+                    );
+                    return suffixed.Venue == null
+                        ? stockError
+                        : await ReadListing(
+                            suffixed.Stock,
+                            suffixed.Venue,
+                            maxResults,
+                            fromDate,
+                            toDate,
+                            transactionType,
+                            insiderName,
+                            offset
+                        );
+                }
 
                 maxResults = McpLimit.Clamp(maxResults);
                 offset = McpLimit.ClampOffset(offset);
@@ -321,6 +367,92 @@ public class InsiderTradingTools
             "GetInsiderTransactions",
             $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, transactionType: {transactionType}, insiderName: {insiderName}, offset: {offset}"
         );
+    }
+
+    // The listing's own country picks its regime; a country no source covers is said to be uncovered, never answered
+    // with an empty list, which would read as no dealings. Arguments are checked as the US read checks them.
+    private async Task<string> ReadListing(
+        EquityIssuer issuer,
+        EquityListing listing,
+        int maxResults,
+        string fromDate,
+        string toDate,
+        string transactionType,
+        string insiderName,
+        int offset
+    )
+    {
+        var symbol = EquityListingSymbol.Display(listing);
+        var source = _listingSources.FirstOrDefault(candidate =>
+            string.Equals(
+                candidate.CountryCode,
+                listing.MarketCountryCode,
+                StringComparison.OrdinalIgnoreCase
+            )
+        );
+        if (source == null)
+            return NotCovered(symbol, issuer.Name, listing.MarketCountryCode, _listingSources);
+
+        DateOnly? fromDay = null;
+        DateOnly? toDay = null;
+        if (!string.IsNullOrWhiteSpace(fromDate))
+        {
+            if (!McpOutput.TryParseDate(fromDate, out var from))
+                return McpOutput.InvalidArgument("fromDate", fromDate, "yyyy-MM-dd");
+            fromDay = DateOnly.FromDateTime(from);
+        }
+        if (!string.IsNullOrWhiteSpace(toDate))
+        {
+            if (!McpOutput.TryParseDate(toDate, out var to))
+                return McpOutput.InvalidArgument("toDate", toDate, "yyyy-MM-dd");
+            toDay = DateOnly.FromDateTime(to);
+        }
+        if (fromDay > toDay)
+            return "fromDate must be on or before toDate.";
+
+        return await source.Read(
+            new ListingInsiderQuery(
+                issuer,
+                listing,
+                symbol,
+                McpLimit.Clamp(maxResults),
+                McpLimit.ClampOffset(offset),
+                fromDay,
+                toDay,
+                string.IsNullOrWhiteSpace(transactionType) ? null : transactionType.Trim(),
+                string.IsNullOrWhiteSpace(insiderName) ? null : insiderName.Trim()
+            )
+        );
+    }
+
+    internal static string NotCovered(
+        string symbol,
+        string companyName,
+        string countryCode,
+        IEnumerable<IListingInsiderSource> sources
+    )
+    {
+        var covered = sources
+            .Select(source => source.RegimeName)
+            .OrderBy(name => name, StringComparer.Ordinal)
+            .ToList();
+        var also = covered.Count == 0 ? "" : $", and listings in {string.Join(", ", covered)}";
+        return $"No insider regime is covered for {symbol} ({companyName}), a listing in {CountryName(countryCode)}, so "
+            + "nothing here says whether its insiders traded. Insider transactions cover US listings (SEC Forms 4 and 5)"
+            + also
+            + ".";
+    }
+
+    private static string CountryName(string countryCode)
+    {
+        try
+        {
+            return new RegionInfo(countryCode).EnglishName;
+        }
+        catch (ArgumentException)
+        {
+            return countryCode;
+        }
     }
 
     [McpServerTool(
