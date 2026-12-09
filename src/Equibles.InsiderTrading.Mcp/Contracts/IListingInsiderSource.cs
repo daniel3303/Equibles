@@ -20,6 +20,16 @@ public interface IListingInsiderSource
     /// asks for them. A filter or a request a regime cannot answer is refused in the answer, never ignored.
     /// </summary>
     Task<string> Read(ListingInsiderQuery query, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// A sentence naming the company's listings outside the US that a covered regime reads, for a US read that finds no
+    /// Form 4 or 5 rows (a foreign private issuer files none), or <c>null</c> when it has none. The listings come from the
+    /// listing registry, never from the ticker text.
+    /// </summary>
+    Task<string> ListingsElsewhere(
+        EquityIssuer issuer,
+        CancellationToken cancellationToken = default
+    );
 }
 
 /// <summary>One call for a listing outside the US, its arguments already validated and clamped as the US read clamps them.</summary>
