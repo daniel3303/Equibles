@@ -59,7 +59,7 @@ public class CompanySyncService : ICompanySyncService
         _bus = bus;
     }
 
-    public async Task SyncCompaniesFromSecApi()
+    public async Task SyncCompaniesFromSecApi(CancellationToken cancellationToken = default)
     {
         try
         {
@@ -126,7 +126,8 @@ public class CompanySyncService : ICompanySyncService
                 var kept = await WithoutGivenUpTickers(
                     state.IssuerIdByCik.TryGetValue(canonicalCik, out var ownerId) ? ownerId : null,
                     normalizedTickers,
-                    state
+                    state,
+                    cancellationToken
                 );
                 if (kept.Count == 0 && normalizedTickers.Count > 0)
                 {
@@ -343,16 +344,17 @@ public class CompanySyncService : ICompanySyncService
     private static async Task<List<string>> WithoutGivenUpTickers(
         Guid? issuerId,
         List<string> tickers,
-        StockSyncState state
+        StockSyncState state,
+        CancellationToken cancellationToken
     )
     {
         if (issuerId == null || tickers.Count == 0)
             return tickers;
         if (state.GivenUpTickers == null)
         {
-            var ended = await EndedFundSeries.Load(state.DbContext, CancellationToken.None);
+            var ended = await EndedFundSeries.Load(state.DbContext, cancellationToken);
             state.GivenUpTickers = (
-                await EndedFundSeries.LoadHomes(state.DbContext, ended, CancellationToken.None)
+                await EndedFundSeries.LoadHomes(state.DbContext, ended, cancellationToken)
             )
                 .GroupBy(home => home.IssuerId)
                 .ToDictionary(

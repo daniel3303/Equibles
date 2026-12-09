@@ -945,12 +945,20 @@ public class HoldingLabelConvergenceService
             throw new InvalidOperationException(
                 "Stored labels converge within the caller's transaction only"
             );
+        // Every issuer lock up front in Id order, the order the import flush takes them, so a
+        // flush spanning two of these issuers waits behind this transaction instead of deadlocking.
+        var ordered = issuerIds.Distinct().Order().ToArray();
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT "Id" FROM "EquityIssuer" WHERE "Id" = ANY({ordered}) ORDER BY "Id" FOR NO KEY UPDATE
+            """,
+            cancellationToken
+        );
         var ended = await LoadEndedSeriesCarriers(dbContext, cancellationToken);
         var relabelled = 0;
         var settled = new List<(CandidateIssuer Issuer, string Fingerprint)>();
-        foreach (var issuerId in issuerIds.Distinct())
+        foreach (var issuerId in ordered)
         {
-            await LockIssuer(dbContext, issuerId, cancellationToken);
             var identity = await LoadIdentity(
                 dbContext,
                 stockRepo,
@@ -1014,6 +1022,7 @@ public class HoldingLabelConvergenceService
             null
         );
 
+    // A held move is the designed outcome, logged every pass at Information as the worklist dated evidence resolves.
     private static readonly Action<
         ILogger,
         Guid,
@@ -1024,7 +1033,7 @@ public class HoldingLabelConvergenceService
         DateOnly,
         Exception
     > HeldMoveLog = LoggerMessage.Define<Guid, int, string, DateOnly, string, DateOnly>(
-        LogLevel.Warning,
+        LogLevel.Information,
         new EventId(1, nameof(HeldMoveLog)),
         "Held stored positions of issuer {IssuerId} on their label: {Count} under CUSIP {Cusip} are "
             + "dated up to {Newest}, more than a quarter after ended fund series ticker {Ticker} last "
