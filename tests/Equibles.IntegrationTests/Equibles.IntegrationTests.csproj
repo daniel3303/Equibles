@@ -61,6 +61,21 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/Crowdfunding/*"
+      Link="TestAssets/Sec/Crowdfunding/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/FormD/*.txt"
+      Link="TestAssets/Sec/FormD/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/DailyIndex/*.gz"
+      Link="TestAssets/Sec/DailyIndex/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Esef/dila-tff-2026.xhtml"
       Link="TestAssets/Esef/dila-tff-2026.xhtml"
       CopyToOutputDirectory="PreserveNewest"

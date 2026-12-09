@@ -120,6 +120,30 @@ public static class SecForms
         new(DocumentType.Form144, SecFormFamily.Ownership),
         new(DocumentType.FormD, SecFormFamily.Offering),
         new(DocumentType.FormDa, SecFormFamily.Offering, DocumentType.FormD),
+        // Read market-wide from the daily index into crowdfunding notices, never through an issuer's feed.
+        new(DocumentType.FormC, SecFormFamily.Offering, SyncedByDefault: false),
+        new(
+            DocumentType.FormCa,
+            SecFormFamily.Offering,
+            DocumentType.FormC,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.FormCu, SecFormFamily.Offering, SyncedByDefault: false),
+        new(
+            DocumentType.FormCuA,
+            SecFormFamily.Offering,
+            DocumentType.FormCu,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.FormCar, SecFormFamily.Offering, SyncedByDefault: false),
+        new(
+            DocumentType.FormCarA,
+            SecFormFamily.Offering,
+            DocumentType.FormCar,
+            SyncedByDefault: false
+        ),
+        new(DocumentType.FormCtr, SecFormFamily.Offering, SyncedByDefault: false),
+        new(DocumentType.FormCw, SecFormFamily.Offering, SyncedByDefault: false),
         new(DocumentType.NCen, SecFormFamily.Fund),
         new(DocumentType.NCenA, SecFormFamily.Fund, DocumentType.NCen),
         new(DocumentType.NportP, SecFormFamily.Fund),

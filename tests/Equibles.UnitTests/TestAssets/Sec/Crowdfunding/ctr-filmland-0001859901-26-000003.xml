@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<edgarSubmission xmlns="http://www.sec.gov/edgar/formc" xmlns:com="http://www.sec.gov/edgar/common">
+  <headerData>
+    <submissionType>C-TR</submissionType>
+    <filerInfo>
+      <filer>
+        <filerCredentials>
+          <filerCik>0001859901</filerCik>
+          <filerCcc>XXXXXXXX</filerCcc>
+        </filerCredentials>
+      </filer>
+      <liveTestFlag>LIVE</liveTestFlag>
+      <flags>
+        <confirmingCopyFlag>false</confirmingCopyFlag>
+        <returnCopyFlag>false</returnCopyFlag>
+        <overrideInternetFlag>false</overrideInternetFlag>
+      </flags>
+    </filerInfo>
+  </headerData>
+  <formData>
+    <issuerInformation>
+      <issuerInfo>
+        <nameOfIssuer>Filmland Spirits, Inc.</nameOfIssuer>
+        <legalStatus>
+          <legalStatusForm>Corporation</legalStatusForm>
+          <jurisdictionOrganization>DE</jurisdictionOrganization>
+          <dateIncorporation>03-16-2021</dateIncorporation>
+        </legalStatus>
+        <issuerAddress>
+          <com:street1>22512 CANTLAY STREET</com:street1>
+          <com:city>WEST HILLS</com:city>
+          <com:stateOrCountry>CA</com:stateOrCountry>
+          <com:zipCode>91307</com:zipCode>
+        </issuerAddress>
+        <issuerWebsite>https://www.filmlandspirits.com/</issuerWebsite>
+      </issuerInfo>
+      <isCoIssuer>N</isCoIssuer>
+    </issuerInformation>
+    <signatureInfo>
+      <issuerSignature>
+        <issuer>Filmland Spirits, Inc.</issuer>
+        <issuerSignature>Troy Bolotnick</issuerSignature>
+        <issuerTitle>CEO and Chairman</issuerTitle>
+      </issuerSignature>
+      <signaturePersons>
+        <signaturePerson>
+          <personSignature>Troy Bolotnick</personSignature>
+          <personTitle>CEO and Chairman</personTitle>
+          <signatureDate>11-18-2026</signatureDate>
+        </signaturePerson>
+        <signaturePerson>
+          <personSignature>Stephen Canepa</personSignature>
+          <personTitle>CFO/Director</personTitle>
+          <signatureDate>11-18-2026</signatureDate>
+        </signaturePerson>
+      </signaturePersons>
+    </signatureInfo>
+  </formData>
+</edgarSubmission>
