@@ -18,7 +18,8 @@ using Microsoft.Extensions.Options;
 namespace Equibles.DelayedTrades.BusinessLogic.Import;
 
 // One market, one fetch: the current session feeds LatestDelayedTrade, the previous session feeds the price store.
-// A fetch may bring companion files (DelayedTradeFile.Companions), whose prints are the same session's.
+// A fetch may bring companion files (DelayedTradeFile.Companions), whose prints are the same session's; one that
+// cannot be read leaves the session partial (DelayedTradeImportService.Members.cs), never failed.
 // A venue that publishes each session as many parts is read part by part (DelayedTradeImportService.Parts.cs).
 [Service]
 public partial class DelayedTradeImportService(
@@ -38,14 +39,14 @@ public partial class DelayedTradeImportService(
         if (source is IIncrementalDelayedTradeSource incremental)
             return await PollIntradayParts(market, incremental, utcNow, cancellationToken);
         var zone = DelayedTradeClock.Zone(market);
-        var file = await source.Fetch(
+        var fetched = await source.Fetch(
             market.DelayedTradeLocationCode,
             DelayedTradeWindow.CurrentSession,
             cancellationToken
         );
-        if (file.Outcome != DelayedTradeFetchOutcome.Served)
+        if (fetched.Outcome != DelayedTradeFetchOutcome.Served)
         {
-            await RecordCapture(market, file, 0, null, cancellationToken);
+            await RecordCapture(market, fetched, 0, null, cancellationToken);
             return new DelayedTradeIntradayResult(
                 DelayedTradeIntradayOutcome.NoSession,
                 null,
@@ -57,6 +58,8 @@ public partial class DelayedTradeImportService(
             );
         }
 
+        var members = SessionMembers.Read(source, fetched, zone);
+        var file = members.File;
         var counters = new DelayedTradeParseCounters();
         var rows = new List<int>();
         var ledger = DelayedTradeModificationLedger.Build(
@@ -67,6 +70,7 @@ public partial class DelayedTradeImportService(
         var droppedAsFresh = 0;
         var unmatched = new HashSet<(string, string)>();
         var printedBy = new Dictionary<(string, string), DelayedTradeFile>();
+        var firstFileKeys = new HashSet<(string, string)>();
         // The second pass streams into the aggregator, so a million-print file is never held as a list;
         // the counters it fills are complete once Aggregate returns.
         IEnumerable<DelayedTradePrint> Matched()
@@ -95,7 +99,9 @@ public partial class DelayedTradeImportService(
                     )
                 )
                     continue;
-                if (!ReferenceEquals(member, file))
+                if (ReferenceEquals(member, file))
+                    firstFileKeys.Add((print.Isin, print.Venue));
+                else
                     printedBy[(print.Isin, print.Venue)] = member;
                 yield return print;
             }
@@ -105,7 +111,11 @@ public partial class DelayedTradeImportService(
             zone,
             options.Value.DetectDuplicateTradeIds
         );
-        var sessionDate = SessionDateOf(aggregation);
+        var sessionDate = SessionDateOf(aggregation, firstFileKeys);
+        await members.Resolve(
+            sessionDate,
+            (companion, day) => ServedForSession(market, companion, day, cancellationToken)
+        );
         var local = DelayedTradeClock.Local(utcNow, zone);
         // Complete once the closing auction's own prints have aged past the delay the poll enforces.
         var complete =
@@ -115,6 +125,8 @@ public partial class DelayedTradeImportService(
                 || TimeOnly.FromDateTime(local)
                     > DelayedTradeSchedule.CompletionTime(market, options.Value)
             );
+        // A partial read withdraws only readings a file it read could have printed: a companion it went without
+        // still holds its lines' prints of the session.
         var written = await UpsertLatestTrades(
             market,
             source,
@@ -124,9 +136,17 @@ public partial class DelayedTradeImportService(
             sessionDate,
             complete,
             cancellationToken,
-            fileOf: bar => printedBy.GetValueOrDefault((bar.Isin, bar.Venue), file)
+            fileOf: bar => printedBy.GetValueOrDefault((bar.Isin, bar.Venue), file),
+            withdrawFrom: members.IsWhole ? null : members.Covering
         );
-        await RecordCapture(market, file, rows, sessionDate, cancellationToken);
+        await RecordCapture(
+            market,
+            members.File,
+            rows,
+            members.CaptureSessions(sessionDate),
+            cancellationToken
+        );
+        LogUnread(market, sessionDate, members);
         var matchedListings = aggregation.Bars.Count(bar => bar.HasBar);
         logger.LogInformation(
             "{Market} intraday: {Rows} rows, {Matched} listings updated, {Unmatched} unmatched ISIN/venue keys, {Fresh} prints younger than the delay",
@@ -146,7 +166,10 @@ public partial class DelayedTradeImportService(
             unmatched.Count,
             droppedAsFresh,
             written
-        );
+        )
+        {
+            UnreadFiles = members.Unread,
+        };
     }
 
     public async Task<DelayedTradeSettleResult> SettleSession(
@@ -160,14 +183,14 @@ public partial class DelayedTradeImportService(
         if (source is IIncrementalDelayedTradeSource incremental)
             return await SettleParts(market, incremental, rederive, utcNow, cancellationToken);
         var zone = DelayedTradeClock.Zone(market);
-        var file = await source.Fetch(
+        var fetched = await source.Fetch(
             market.DelayedTradeLocationCode,
             DelayedTradeWindow.PreviousSession,
             cancellationToken
         );
-        if (file.Outcome != DelayedTradeFetchOutcome.Served)
+        if (fetched.Outcome != DelayedTradeFetchOutcome.Served)
         {
-            await RecordCapture(market, file, 0, null, cancellationToken);
+            await RecordCapture(market, fetched, 0, null, cancellationToken);
             return new DelayedTradeSettleResult(
                 DelayedTradeSettleOutcome.NoSession,
                 null,
@@ -176,46 +199,80 @@ public partial class DelayedTradeImportService(
             );
         }
 
+        SessionMembers members = null;
         if (!rederive)
         {
             // The venue still serves the files the latest marker was derived from: nothing new to parse.
             var latest = await LatestMarker(market, cancellationToken);
-            if (latest != null && latest.FileSha256 == file.SessionSha256)
+            if (latest != null && latest.FileSha256 == fetched.SessionSha256)
             {
-                await RecordCapture(
-                    market,
-                    file,
-                    await RowsOfFiles(market, file, cancellationToken),
-                    latest.PartitionDate,
-                    cancellationToken
-                );
-                var unchangedFailures = await OfferSession(
-                    market,
-                    source,
-                    file,
-                    zone,
-                    latest.PartitionDate,
-                    DelayedTradeSettleOutcome.AlreadyImported,
-                    null,
-                    null,
-                    cancellationToken
-                );
-                return new DelayedTradeSettleResult(
-                    DelayedTradeSettleOutcome.AlreadyImported,
-                    latest.PartitionDate,
-                    latest,
-                    null
-                )
+                if (latest.UnreadFileCount == 0)
                 {
-                    SinkFailures = unchangedFailures,
-                };
+                    await RecordCapture(
+                        market,
+                        fetched,
+                        await RowsOfFiles(market, fetched, cancellationToken),
+                        latest.PartitionDate,
+                        cancellationToken
+                    );
+                    var unchangedFailures = await OfferSession(
+                        market,
+                        source,
+                        fetched,
+                        zone,
+                        latest.PartitionDate,
+                        DelayedTradeSettleOutcome.AlreadyImported,
+                        null,
+                        null,
+                        cancellationToken
+                    );
+                    return new DelayedTradeSettleResult(
+                        DelayedTradeSettleOutcome.AlreadyImported,
+                        latest.PartitionDate,
+                        latest,
+                        null
+                    )
+                    {
+                        SinkFailures = unchangedFailures,
+                    };
+                }
+                // Settled without a companion, from these same files: only the companions are read again, to learn
+                // whether one now reads whole (one that failed and now answers missing, never served for the session:
+                // nothing of it traded). A partial session was offered when it was derived, so nothing is offered.
+                members = SessionMembers.Read(source, fetched, zone);
+                await members.Resolve(
+                    latest.PartitionDate,
+                    (companion, day) => ServedForSession(market, companion, day, cancellationToken)
+                );
+                if (!members.IsWhole)
+                {
+                    await RecordCapture(
+                        market,
+                        members.File,
+                        await RowsOfFiles(market, members.File, cancellationToken),
+                        members.CaptureSessions(latest.PartitionDate),
+                        cancellationToken
+                    );
+                    LogUnread(market, latest.PartitionDate, members);
+                    return new DelayedTradeSettleResult(
+                        DelayedTradeSettleOutcome.AlreadyImported,
+                        latest.PartitionDate,
+                        latest,
+                        null
+                    )
+                    {
+                        UnreadFiles = members.Unread,
+                    };
+                }
+                rederive = true;
             }
         }
 
+        members ??= SessionMembers.Read(source, fetched, zone);
         return await SettleFile(
             market,
             source,
-            file,
+            members,
             zone,
             rederive,
             utcNow,
@@ -228,7 +285,7 @@ public partial class DelayedTradeImportService(
     // names its sessions says the file holds: a file of that day with no row at all is a session the venue
     // filed without trading (a holiday), not a broken map. restateReadings also replaces the session's readings
     // with the whole session's, for a venue whose intraday read never sees all of it.
-    private async Task<DelayedTradeSettleResult> SettleFile(
+    private Task<DelayedTradeSettleResult> SettleFile(
         EquityMarket market,
         IDelayedTradeSource source,
         DelayedTradeFile file,
@@ -238,8 +295,34 @@ public partial class DelayedTradeImportService(
         DateOnly? emptyDay,
         CancellationToken cancellationToken,
         bool restateReadings = false
+    ) =>
+        SettleFile(
+            market,
+            source,
+            SessionMembers.Read(source, file, zone),
+            zone,
+            rederive,
+            utcNow,
+            emptyDay,
+            cancellationToken,
+            restateReadings
+        );
+
+    // A session settled without a companion is marked with the count it went without (UnreadFileCount), so a
+    // later settle derives it again, and never withdraws a reading or deletes what that companion printed.
+    private async Task<DelayedTradeSettleResult> SettleFile(
+        EquityMarket market,
+        IDelayedTradeSource source,
+        SessionMembers members,
+        TimeZoneInfo zone,
+        bool rederive,
+        DateTime utcNow,
+        DateOnly? emptyDay,
+        CancellationToken cancellationToken,
+        bool restateReadings = false
     )
     {
+        var file = members.File;
         var counters = new DelayedTradeParseCounters();
         var rows = new List<int>();
         var ledger = DelayedTradeModificationLedger.Build(
@@ -270,10 +353,13 @@ public partial class DelayedTradeImportService(
         var unmatched = new HashSet<(string, string)>();
         var ambiguous = new HashSet<(string, string)>();
         var isins = new HashSet<string>(StringComparer.Ordinal);
+        var firstFileKeys = new HashSet<(string, string)>();
         // Streams into the aggregator like the intraday pass; the sets and counters are complete once it returns.
         IEnumerable<DelayedTradePrint> Matched()
         {
-            foreach (var print in ReadSession(source, file, new DelayedTradeParseCounters()))
+            foreach (
+                var (member, print) in ReadMembers(source, file, new DelayedTradeParseCounters())
+            )
             {
                 if (!ledger.IsEffective(print) || !DelayedTradePrintFilter.IsCounted(print))
                     continue;
@@ -297,6 +383,8 @@ public partial class DelayedTradeImportService(
                     partition.CurrencyMismatchCount++;
                     continue;
                 }
+                if (ReferenceEquals(member, file))
+                    firstFileKeys.Add((print.Isin, print.Venue));
                 yield return print;
             }
         }
@@ -313,8 +401,22 @@ public partial class DelayedTradeImportService(
         partition.UnmatchedCount = unmatched.Count;
         partition.AmbiguousCount = ambiguous.Count;
 
-        var sessionDate = SessionDateOf(aggregation);
-        await RecordCapture(market, file, rows, sessionDate, cancellationToken);
+        var sessionDate = SessionDateOf(aggregation, firstFileKeys);
+        await members.Resolve(
+            sessionDate,
+            (companion, day) => ServedForSession(market, companion, day, cancellationToken)
+        );
+        file = members.File;
+        var unread = members.Unread;
+        partition.UnreadFileCount = members.UncoveredCount;
+        await RecordCapture(
+            market,
+            file,
+            rows,
+            members.CaptureSessions(sessionDate),
+            cancellationToken
+        );
+        LogUnread(market, sessionDate, members);
         if (sessionDate == null)
         {
             // A file that matches no verified listing is a broken map or an empty market, never a settled session.
@@ -328,7 +430,10 @@ public partial class DelayedTradeImportService(
                 null,
                 partition,
                 "no print matched a verified listing"
-            );
+            )
+            {
+                UnreadFiles = unread,
+            };
         }
         partition.PartitionDate = sessionDate.Value;
         if (restateReadings)
@@ -340,7 +445,8 @@ public partial class DelayedTradeImportService(
                 aggregation,
                 sessionDate,
                 complete: true,
-                cancellationToken
+                cancellationToken,
+                withdrawFrom: members.IsWhole ? null : members.Covering
             );
 
         DelayedTradeImportPartition existing;
@@ -355,7 +461,9 @@ public partial class DelayedTradeImportService(
                     cancellationToken
                 );
         }
-        if (existing != null && !rederive)
+        // A session marked without a companion is derived again whatever the pass, so the lines it went without are
+        // settled once their file reads.
+        if (existing != null && !rederive && existing.UnreadFileCount == 0)
         {
             var markedFailures = await OfferSession(
                 market,
@@ -366,7 +474,8 @@ public partial class DelayedTradeImportService(
                 DelayedTradeSettleOutcome.AlreadyImported,
                 ledger,
                 map,
-                cancellationToken
+                cancellationToken,
+                whole: members.IsWhole
             );
             return new DelayedTradeSettleResult(
                 DelayedTradeSettleOutcome.AlreadyImported,
@@ -438,7 +547,10 @@ public partial class DelayedTradeImportService(
                 sessionDate,
                 partition,
                 "no bar matched a verified listing"
-            );
+            )
+            {
+                UnreadFiles = unread,
+            };
         // A session no bar of which reached the store is not settled: unsettled or skipped bars are counted, never marked.
         var landed =
             partition.BarsInserted
@@ -460,7 +572,10 @@ public partial class DelayedTradeImportService(
                 sessionDate,
                 partition,
                 refusal
-            );
+            )
+            {
+                UnreadFiles = unread,
+            };
         }
         if (failures > 0)
         {
@@ -475,7 +590,10 @@ public partial class DelayedTradeImportService(
                 sessionDate,
                 partition,
                 $"{failures} bar writes failed"
-            );
+            )
+            {
+                UnreadFiles = unread,
+            };
         }
 
         var marker = await MarkImported(partition, existing, cancellationToken);
@@ -504,11 +622,13 @@ public partial class DelayedTradeImportService(
             settled,
             ledger,
             map,
-            cancellationToken
+            cancellationToken,
+            whole: members.IsWhole
         );
         return new DelayedTradeSettleResult(settled, sessionDate, marker, null)
         {
             SinkFailures = sinkFailures,
+            UnreadFiles = unread,
         };
     }
 
@@ -525,7 +645,8 @@ public partial class DelayedTradeImportService(
         DelayedTradeModificationLedger ledger,
         DelayedTradeListingMap map,
         CancellationToken cancellationToken,
-        Func<CancellationToken, Task<DelayedTradeFile>> fetchFile = null
+        Func<CancellationToken, Task<DelayedTradeFile>> fetchFile = null,
+        bool whole = true
     )
     {
         var failures = new List<DelayedTradeSinkFailure>();
@@ -551,7 +672,10 @@ public partial class DelayedTradeImportService(
                     map ??= await LoadListings(market, token);
                     return SessionPrints(source, file, ledger, map, zone, sessionDate);
                 }
-            );
+            )
+            {
+                IsWhole = whole,
+            };
             foreach (var sink in sinks)
             {
                 try
@@ -630,6 +754,18 @@ public partial class DelayedTradeImportService(
         }
     }
 
+    private void LogUnread(EquityMarket market, DateOnly? sessionDate, SessionMembers members)
+    {
+        foreach (var unread in members.Unread)
+            logger.LogWarning(
+                unread.Failure,
+                "{Market} {Session}: {File} was not read; its lines keep what they hold until it reads",
+                market.Code,
+                sessionDate,
+                unread.SourceUrl
+            );
+    }
+
     public async Task<int> PruneCaptures(DateTime utcNow, CancellationToken cancellationToken)
     {
         using var scope = scopeFactory.CreateScope();
@@ -641,10 +777,18 @@ public partial class DelayedTradeImportService(
         );
     }
 
-    // The session a file describes is the date most of its counted prints fall on in the market's zone.
-    internal static DateOnly? SessionDateOf(DelayedTradeSessionAggregation aggregation) =>
+    // The session a file describes is the date most of its counted prints fall on in the market's zone. With
+    // companions only the first file's lines vote: the venue flips its files at different moments, and a companion
+    // still holding the last session must never date the first file's prints to it.
+    internal static DateOnly? SessionDateOf(
+        DelayedTradeSessionAggregation aggregation,
+        IReadOnlySet<(string Isin, string Venue)> firstFileKeys = null
+    ) =>
         aggregation
-            .Bars.Where(bar => bar.HasBar)
+            .Bars.Where(bar =>
+                bar.HasBar
+                && (firstFileKeys == null || firstFileKeys.Contains((bar.Isin, bar.Venue)))
+            )
             .GroupBy(bar => bar.SessionDate)
             .OrderByDescending(group => group.Sum(bar => bar.PrintCount))
             .ThenByDescending(group => group.Key)
@@ -767,7 +911,8 @@ public partial class DelayedTradeImportService(
         CancellationToken cancellationToken,
         IReadOnlyCollection<DelayedTradeFileCapture> captures = null,
         bool holdUnpriced = false,
-        Func<DelayedTradeSessionBar, DelayedTradeFile> fileOf = null
+        Func<DelayedTradeSessionBar, DelayedTradeFile> fileOf = null,
+        IReadOnlySet<string> withdrawFrom = null
     )
     {
         if (sessionDate == null)
@@ -836,7 +981,9 @@ public partial class DelayedTradeImportService(
         }
         var withdrawn = existing
             .Values.Where(row =>
-                row.SessionDate == sessionDate && !priced.Contains(row.EquityListingId)
+                row.SessionDate == sessionDate
+                && !priced.Contains(row.EquityListingId)
+                && (withdrawFrom == null || withdrawFrom.Contains(row.SourceUrl))
             )
             .ToList();
         if (withdrawn.Count > 0)
@@ -986,6 +1133,7 @@ public partial class DelayedTradeImportService(
         to.BarsSkippedInvalid = from.BarsSkippedInvalid;
         to.BarsSkippedIdentity = from.BarsSkippedIdentity;
         to.BarsUnsettled = from.BarsUnsettled;
+        to.UnreadFileCount = from.UnreadFileCount;
     }
 
     private Task RecordCapture(
@@ -994,14 +1142,23 @@ public partial class DelayedTradeImportService(
         int rows,
         DateOnly? sessionDate,
         CancellationToken cancellationToken
-    ) => RecordCapture(market, file, [rows], sessionDate, cancellationToken);
+    ) => RecordCapture(market, file, [rows], [sessionDate], cancellationToken);
 
-    // One ledger row per member file, each with its own rows; a companion the venue did not serve held no session.
-    private async Task RecordCapture(
+    private Task RecordCapture(
         EquityMarket market,
         DelayedTradeFile file,
         IReadOnlyList<int> rows,
         DateOnly? sessionDate,
+        CancellationToken cancellationToken
+    ) => RecordCapture(market, file, rows, [sessionDate], cancellationToken);
+
+    // One ledger row per member file, each with its own rows and the session it holds (SessionMembers.CaptureSessions);
+    // a companion the venue did not serve held no session.
+    private async Task RecordCapture(
+        EquityMarket market,
+        DelayedTradeFile file,
+        IReadOnlyList<int> rows,
+        IReadOnlyList<DateOnly?> sessionDates,
         CancellationToken cancellationToken
     )
     {
@@ -1026,9 +1183,9 @@ public partial class DelayedTradeImportService(
                     Bytes = member.Bytes,
                     Rows = index < rows.Count ? rows[index] : 0,
                     SessionDate =
-                        index == 0 || member.Outcome == DelayedTradeFetchOutcome.Served
-                            ? sessionDate
-                            : null,
+                        index < sessionDates.Count ? sessionDates[index]
+                        : member.Outcome == DelayedTradeFetchOutcome.Served ? sessionDates[0]
+                        : null,
                     FetchedAtUtc = member.FetchedAtUtc,
                 }
             );

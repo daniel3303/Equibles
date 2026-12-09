@@ -433,7 +433,7 @@ public class EquityMarketCatalogTests
     [InlineData("euronext-oslo", EquitySecurityKind.ExchangeTradedNote, true)]
     [InlineData("euronext-lisbon", EquitySecurityKind.OrdinaryShare, true)]
     [InlineData("euronext-lisbon", EquitySecurityKind.ExchangeTradedFund, false)]
-    [InlineData("euronext-milan", EquitySecurityKind.ExchangeTradedNote, false)]
+    [InlineData("euronext-milan", EquitySecurityKind.ExchangeTradedNote, true)]
     [InlineData("xetra", EquitySecurityKind.OrdinaryShare, true)]
     [InlineData("xetra", EquitySecurityKind.ExchangeTradedFund, true)]
     [InlineData("xetra", EquitySecurityKind.ExchangeTradedNote, true)]

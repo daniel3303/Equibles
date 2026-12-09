@@ -14,6 +14,10 @@ public class EuronextDelayedTradeSource(HttpClient httpClient) : IDelayedTradeSo
     private const int MaxRetries = 3;
     private static readonly TimeSpan Timeout = TimeSpan.FromMinutes(2);
 
+    // The longest a funds file may hold up its market's read, retries included: the control loop polls every market
+    // in turn, so a hung or failing companion must cost a bounded wait, never the equities file's own timeouts.
+    public TimeSpan CompanionFetchBudget { get; init; } = TimeSpan.FromSeconds(60);
+
     public string SourceKey => EuronextDelayedTradeTerms.SourceKey;
     public DelayedTradeAttribution Attribution => EuronextDelayedTradeTerms.Attribution;
 
@@ -67,13 +71,55 @@ public class EuronextDelayedTradeSource(HttpClient httpClient) : IDelayedTradeSo
         // an empty file as missing, so a funds file it does not serve then is a session in which no fund traded.
         if (equities.Outcome != DelayedTradeFetchOutcome.Served || !ReadsFunds(locationCode))
             return equities;
-        var funds = await FetchFile(
-            locationCode,
-            window,
-            EuronextTradesFileKind.Funds,
-            cancellationToken
-        );
-        return equities with { Companions = [funds] };
+        return equities with
+        {
+            Companions = [await FetchCompanion(locationCode, window, cancellationToken)],
+        };
+    }
+
+    // The funds file in its own try and time budget: a refusal, a server error past the retries, an answer off the
+    // origin or a hang is carried as unread, so the shares of the session are still read.
+    private async Task<DelayedTradeFile> FetchCompanion(
+        string locationCode,
+        DelayedTradeWindow window,
+        CancellationToken cancellationToken
+    )
+    {
+        using var budget = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        budget.CancelAfter(CompanionFetchBudget);
+        try
+        {
+            return await FetchFile(
+                locationCode,
+                window,
+                EuronextTradesFileKind.Funds,
+                budget.Token
+            );
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            var url = FileUrl(locationCode, window, EuronextTradesFileKind.Funds).ToString();
+            return new DelayedTradeFile(
+                SourceKey,
+                locationCode,
+                window,
+                DelayedTradeFetchOutcome.Unreadable,
+                url,
+                EuronextDelayedTradeTerms.TermsUrl,
+                null,
+                0,
+                DateTime.UtcNow,
+                null
+            )
+            {
+                Failure = budget.IsCancellationRequested
+                    ? new TimeoutException(
+                        $"Euronext funds file {url} was not read within {CompanionFetchBudget.TotalSeconds:0} s.",
+                        exception
+                    )
+                    : exception,
+            };
+        }
     }
 
     private async Task<DelayedTradeFile> FetchFile(

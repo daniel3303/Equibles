@@ -21,9 +21,13 @@ public sealed record DelayedTradeFile(
     public string SpoolPath { get; init; }
 
     // Further files the venue publishes for the same location and window, each fetched and recorded on its own
-    // (Euronext's funds file beside its equities file): the session is every file's prints together, so a companion
-    // that could not be fetched fails the whole read rather than leaving its lines out of a session marked whole.
+    // (Euronext's funds file beside its equities file): the session is every file's prints together. This file is
+    // the session; a companion that cannot be read leaves it partial, never failed, so its lines wait for the next
+    // read while every other line is quoted and settled.
     public IReadOnlyList<DelayedTradeFile> Companions { get; init; } = [];
+
+    // Why the file was not read (Outcome Unreadable): reported, never stored.
+    public Exception Failure { get; init; }
 
     // This file, then its companions; a method, so a record's printed form never recurses into itself.
     public IEnumerable<DelayedTradeFile> Members() => [this, .. Companions];
@@ -40,6 +44,15 @@ public sealed record DelayedTradeFile(
                     )
                 )
             );
+
+    // This file as one that could not be read: nothing is parsed from it, and its hash stays as evidence.
+    public DelayedTradeFile AsUnread(Exception failure) =>
+        this with
+        {
+            Outcome = DelayedTradeFetchOutcome.Unreadable,
+            Content = null,
+            Failure = failure,
+        };
 
     public long SessionBytes => Members().Sum(member => member.Bytes);
 }

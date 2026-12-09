@@ -12,6 +12,10 @@ internal static class TradesFixture
     public const string HeaderOnly = "Trades_Equities.header-only.csv";
     public const string AmsterdamEquitiesExcerpt = "Trades_Equities.amsterdam-excerpt.csv";
     public const string AmsterdamFundsExcerpt = "Trades_ETFSFunds.amsterdam-excerpt.csv";
+    public const string AmsterdamCurrentEquitiesExcerpt =
+        "Trades_Equities.amsterdam-current-excerpt.csv";
+    public const string MilanEquitiesExcerpt = "Trades_Equities.milan-excerpt.csv";
+    public const string MilanFundsExcerpt = "Trades_ETFSFunds.milan-excerpt.csv";
     public static readonly DateTime FetchedAt = new(2026, 9, 16, 3, 54, 32, DateTimeKind.Utc);
 
     // The morning after the Amsterdam excerpts' session of 2026-12-08.
@@ -75,31 +79,67 @@ internal static class TradesFixture
     )
     {
         var at = fetchedAt ?? AmsterdamFetchedAt;
-        var funds = fundsServed
-            ? Served(
-                Zip(Csv(AmsterdamFundsExcerpt), EuronextTradesFileParser.FundsEntryName),
-                window,
-                at,
-                "AMS",
-                EuronextTradesFileKind.Funds
-            )
-            : new DelayedTradeFile(
-                EuronextDelayedTradeTerms.SourceKey,
-                "AMS",
-                window,
-                DelayedTradeFetchOutcome.NoSession,
-                EuronextDelayedTradeSource
-                    .FileUrl("AMS", window, EuronextTradesFileKind.Funds)
-                    .ToString(),
-                EuronextDelayedTradeTerms.TermsUrl,
-                null,
-                0,
-                at,
-                null
-            );
-        return Served(Zip(Csv(AmsterdamEquitiesExcerpt)), window, at, "AMS") with
-        {
-            Companions = [funds],
-        };
+        return WithFunds(
+            Served(Zip(Csv(AmsterdamEquitiesExcerpt)), window, at, "AMS"),
+            fundsServed ? Funds(AmsterdamFundsExcerpt) : FundsNotServed()
+        );
     }
+
+    // An equities file with a funds file beside it, the funds file stated for the same location, window and fetch.
+    public static DelayedTradeFile WithFunds(
+        DelayedTradeFile equities,
+        Func<DelayedTradeFile, DelayedTradeFile> funds
+    ) => equities with { Companions = [funds(equities)] };
+
+    public static Func<DelayedTradeFile, DelayedTradeFile> Funds(
+        string csv,
+        string entryName = EuronextTradesFileParser.FundsEntryName
+    ) => equities => FundsServing(Zip(Csv(csv), entryName))(equities);
+
+    public static Func<DelayedTradeFile, DelayedTradeFile> FundsServing(byte[] body) =>
+        equities =>
+            Served(
+                body,
+                equities.Window,
+                equities.FetchedAtUtc,
+                equities.LocationCode,
+                EuronextTradesFileKind.Funds
+            );
+
+    public static Func<DelayedTradeFile, DelayedTradeFile> FundsNotServed() =>
+        equities => new DelayedTradeFile(
+            EuronextDelayedTradeTerms.SourceKey,
+            equities.LocationCode,
+            equities.Window,
+            DelayedTradeFetchOutcome.NoSession,
+            FundsUrl(equities),
+            EuronextDelayedTradeTerms.TermsUrl,
+            null,
+            0,
+            equities.FetchedAtUtc,
+            null
+        );
+
+    // What the source returns for a funds file it could not fetch (a refusal, a server error past its retries).
+    public static Func<DelayedTradeFile, DelayedTradeFile> FundsFailing(Exception failure) =>
+        equities => new DelayedTradeFile(
+            EuronextDelayedTradeTerms.SourceKey,
+            equities.LocationCode,
+            equities.Window,
+            DelayedTradeFetchOutcome.Unreadable,
+            FundsUrl(equities),
+            EuronextDelayedTradeTerms.TermsUrl,
+            null,
+            0,
+            equities.FetchedAtUtc,
+            null
+        )
+        {
+            Failure = failure,
+        };
+
+    private static string FundsUrl(DelayedTradeFile equities) =>
+        EuronextDelayedTradeSource
+            .FileUrl(equities.LocationCode, equities.Window, EuronextTradesFileKind.Funds)
+            .ToString();
 }

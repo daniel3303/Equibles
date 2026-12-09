@@ -72,7 +72,8 @@ public static class EquityMarketCatalog
             printsProducts: true
         ),
         // ETFplus (ETFP) is the segment Milan's exchange-traded funds, commodities and notes trade on, and FIRDS files
-        // their lines under that code; no share trades there, so it adds product lines only.
+        // their lines under that code; no share trades there, so it adds product lines only. Milan's funds file prints
+        // those lines on ETFP.
         Euronext(
             "euronext-milan",
             "Euronext Milan",
@@ -80,7 +81,8 @@ public static class EquityMarketCatalog
             ["MTAA", "MTAH", "EXGM", "ETLX", "BGEM", "MIVX", "ETFP"],
             ".MI",
             "Europe/Rome",
-            "MIL"
+            "MIL",
+            printsProducts: true
         ) with
         {
             ExtendedSessionCodes = ["MTAH"],

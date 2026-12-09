@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Net;
 using System.Security.Cryptography;
 using Equibles.Integrations.DelayedTrades;
@@ -9,7 +10,8 @@ namespace Equibles.UnitTests.DelayedTrades;
 /// Contract: the source composes the venue's file URL from the file, location and window, treats a 404 as
 /// "no session" rather than a fault, retries a throttle or server error, refuses a redirect off the
 /// official origin, and records the zip's hash and size on the served file. Where the location's product
-/// list is read, the funds file comes beside a served equities file as its companion.
+/// list is read, the funds file comes beside a served equities file as its companion, and one that fails
+/// within its time budget comes back unread instead of failing the fetch.
 /// </summary>
 public class EuronextDelayedTradeSourceTests
 {
@@ -128,18 +130,123 @@ public class EuronextDelayedTradeSourceTests
         handler.Requests.Should().ContainSingle();
     }
 
+    // A refused, failing or hung funds file must never cost the session its shares: it comes back unread beside the
+    // served equities file, and the import reads the session without it.
     [Fact]
-    public async Task AFundsFileThatFails_FailsTheFetch()
+    public async Task AFundsFileThatIsRefused_IsCarriedUnreadBesideTheEquitiesFile()
     {
-        var (source, _) = Build(
+        var (source, handler) = Build(
             (HttpStatusCode.OK, Zip, null),
             (HttpStatusCode.Forbidden, [], null)
         );
 
-        var act = () =>
-            source.Fetch("OSL", DelayedTradeWindow.PreviousSession, CancellationToken.None);
+        var file = await source.Fetch(
+            "OSL",
+            DelayedTradeWindow.PreviousSession,
+            CancellationToken.None
+        );
 
-        await act.Should().ThrowAsync<HttpRequestException>();
+        file.Outcome.Should().Be(DelayedTradeFetchOutcome.Served);
+        file.Content.Should().Equal(Zip);
+        var funds = file.Companions.Should().ContainSingle().Subject;
+        funds.Outcome.Should().Be(DelayedTradeFetchOutcome.Unreadable);
+        funds.Failure.Should().BeOfType<HttpRequestException>();
+        funds.SourceUrl.Should().Be(handler.Requests[1].ToString());
+        funds.Content.Should().BeNull();
+        source.Parse(funds, new DelayedTradeParseCounters()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task AFundsFileAnsweringOffTheOrigin_IsCarriedUnread()
+    {
+        var (source, _) = Build(
+            (HttpStatusCode.OK, Zip, null),
+            (HttpStatusCode.OK, Zip, new Uri("https://cdn.example.com/funds.zip"))
+        );
+
+        var file = await source.Fetch(
+            "PAR",
+            DelayedTradeWindow.CurrentSession,
+            CancellationToken.None
+        );
+
+        file.Companions.Single().Failure.Should().BeOfType<InvalidDataException>();
+    }
+
+    [Fact]
+    public async Task AFundsFileThatKeepsFailing_CostsNoMoreThanItsBudget()
+    {
+        var (_, handler) = Build(
+            (HttpStatusCode.OK, Zip, null),
+            (HttpStatusCode.InternalServerError, [], null)
+        );
+        var source = new EuronextDelayedTradeSource(new HttpClient(handler))
+        {
+            CompanionFetchBudget = TimeSpan.FromMilliseconds(500),
+        };
+        var watch = Stopwatch.StartNew();
+
+        var file = await source.Fetch(
+            "AMS",
+            DelayedTradeWindow.CurrentSession,
+            CancellationToken.None
+        );
+
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
+        file.Outcome.Should().Be(DelayedTradeFetchOutcome.Served);
+        var funds = file.Companions.Single();
+        funds.Outcome.Should().Be(DelayedTradeFetchOutcome.Unreadable);
+        funds.Failure.Should().BeOfType<TimeoutException>();
+        handler.Requests.Should().HaveCount(2, "the retry wait outlasts the budget");
+    }
+
+    [Fact]
+    public async Task AFundsFileThatHangs_CostsNoMoreThanItsBudget()
+    {
+        var source = new EuronextDelayedTradeSource(new HttpClient(new HangingFundsHandler(Zip)))
+        {
+            CompanionFetchBudget = TimeSpan.FromMilliseconds(300),
+        };
+        var watch = Stopwatch.StartNew();
+
+        var file = await source.Fetch(
+            "PAR",
+            DelayedTradeWindow.CurrentSession,
+            CancellationToken.None
+        );
+
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(10));
+        file.Outcome.Should().Be(DelayedTradeFetchOutcome.Served);
+        file.Companions.Single().Failure.Should().BeOfType<TimeoutException>();
+    }
+
+    [Fact]
+    public async Task AFetchCancelledWhileTheFundsFileHangs_IsCancelled_NotUnread()
+    {
+        var source = new EuronextDelayedTradeSource(new HttpClient(new HangingFundsHandler(Zip)));
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+
+        var act = () => source.Fetch("PAR", DelayedTradeWindow.CurrentSession, cancellation.Token);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+    }
+
+    // Serves the equities file and never answers the funds file until the request is cancelled.
+    private sealed class HangingFundsHandler(byte[] equities) : HttpMessageHandler
+    {
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            if (request.RequestUri.AbsolutePath.Contains("/ETFS_FUNDS/"))
+                await Task.Delay(Timeout.Infinite, cancellationToken);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(equities),
+                RequestMessage = request,
+            };
+        }
     }
 
     [Theory]
