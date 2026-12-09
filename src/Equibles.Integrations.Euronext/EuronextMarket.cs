@@ -3,7 +3,7 @@ namespace Equibles.Integrations.Euronext;
 // Euronext publishes one directory per location; the slug is the URL segment and the MIC set is what
 // the gateway must cover exactly, or the snapshot is filtered and cannot withdraw absent listings.
 // Its exchange-traded product list is a second directory whose gateway covers its own venue set, which differs from
-// the equities set (Amsterdam's adds ALXA, Milan's ETFs trade on ETFP), so each set is a market definition apart.
+// the equities set (Amsterdam's adds ALXA, Milan's funds trade on ETFplus, ETFP), so each set is a market definition apart.
 public sealed record EuronextMarket(
     string Slug,
     IReadOnlySet<string> MarketIdentifierCodes,
@@ -54,14 +54,14 @@ public sealed record EuronextMarket(
         ListsProducts: true
     );
 
-    // Milan's funds trade on ETFplus (ETFP), a venue the catalog's Milan market does not store, so its list is not
-    // read; the set still lets another market's row linked to ETFP be read as a Euronext line, which no read list claims.
+    // Milan's funds, commodities and notes trade on ETFplus (ETFP), which the catalog's Milan market stores beside its
+    // share segments; the gateway also names MTAA, where no product line trades.
     public static readonly EuronextMarket Milan = new(
         "milan",
         Set("BGEM", "ETLX", "EXGM", "MIVX", "MTAA", "MTAH"),
         "MIL",
         Set("ETFP", "MTAA"),
-        ListsProducts: false
+        ListsProducts: true
     );
     public static readonly EuronextMarket Lisbon = new(
         "lisbon",

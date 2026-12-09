@@ -47,6 +47,7 @@
 - For a share, read issuer code from the product's `custom.instrument` record after matching ISIN, MIC, ticker, product key, and source type; unrelated global settings are not identity evidence.
 - Retain the exact instrument JSON and source URL; Euronext's broad `STOCK` type does not establish ordinary-share or receipt form.
 - An exchange-traded fund, commodity or note, read from each market's product list (`euronext-etp`), keys its issuer on the fund's own LEI from FIRDS, never on Euronext's issuer code, which names the sponsor every one of its funds shares; a row FIRDS states no LEI for is refused.
+- A market's product list is read only where the catalog stores the venues its lines trade on (Milan's ETFplus, `ETFP`, is a stored Milan segment); FIRDS keeps product rows only on catalog venues, so a newly stored venue's lines are admitted once the next weekly full set has loaded its rows.
 
 ## Native quotation basis
 

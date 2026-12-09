@@ -252,7 +252,13 @@ public class EquityMarketCatalogTests
         {
             var euronext = EuronextMarket.FromSlug(market.Code["euronext-".Length..]);
             euronext.Should().NotBeNull(market.Code);
-            euronext.MarketIdentifierCodes.Should().BeEquivalentTo(market.MarketIdentifierCodes);
+            // A market stores its equities directory's venues plus any venue only its product list covers (Milan's
+            // ETFplus); a stored code no Euronext list names would hold lines no capture can state.
+            euronext.MarketIdentifierCodes.Should().BeSubsetOf(market.MarketIdentifierCodes);
+            market
+                .MarketIdentifierCodes.Except(euronext.MarketIdentifierCodes)
+                .Should()
+                .BeSubsetOf(euronext.ProductMarketIdentifierCodes, market.Code);
             market.DelayedTradeSource.Should().Be("euronext");
             market.DelayedTradeLocationCode.Should().Be(euronext.TradesLocationCode);
             // A market's funds and notes print exactly where the source reads the location's funds file.
