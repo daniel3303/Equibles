@@ -10,6 +10,12 @@ namespace Equibles.Holdings.BusinessLogic.Ownership;
 /// </summary>
 public interface IVersionedHolderSourceContributor : IHolderSourceContributor
 {
+    /// <summary>
+    /// The change log keys the version reads from <see cref="StockOwnershipScope.ChangeDigests"/>,
+    /// so the reader reads every lane's digests in its one round trip.
+    /// </summary>
+    IEnumerable<string> ChangeKeys(StockOwnershipScope scope) => [];
+
     Task<string> ReadVersion(
         StockOwnershipScope scope,
         CancellationToken cancellationToken = default

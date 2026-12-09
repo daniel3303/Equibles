@@ -45,6 +45,8 @@ public class FundContributor : IVersionedHolderSourceContributor
         _rollupReader = rollupReader;
     }
 
+    public IEnumerable<string> ChangeKeys(StockOwnershipScope scope) => [HolderListChangeKeys.Nport];
+
     /// <summary>
     /// The N-PORT tables' change digest with the listing's CUSIP identity: reading the lane costs
     /// a join over every report that ever held the security, and its inputs are written in batches,

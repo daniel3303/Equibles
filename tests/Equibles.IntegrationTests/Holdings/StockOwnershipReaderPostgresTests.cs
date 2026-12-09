@@ -1,10 +1,14 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Globalization;
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Extensions;
 using Equibles.Holdings.BusinessLogic.Links;
 using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
@@ -21,6 +25,9 @@ using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using NSubstitute;
 using Xunit;
 
@@ -318,6 +325,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         [
             "13D/G filing",
             "insider transaction",
+            "insider owner",
             "fund report",
             "holder name",
             "holder profile",
@@ -653,6 +661,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
                         SecurityKind = InsiderSecurityKind.NonDerivative,
                     }
                 );
+                break;
+            case "insider owner":
+                var reporting = await write
+                    .Set<InsiderTransaction>()
+                    .Where(row => row.EquityIssuerId == stock.Id)
+                    .Select(row => row.InsiderOwner)
+                    .FirstAsync();
+                reporting.Name += " Jr.";
                 break;
             case "fund report":
                 await write
@@ -1169,6 +1185,329 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         context.ChangeTracker.Entries<HolderQuarterlyMetrics>().Should().BeEmpty();
     }
 
+    // The insider lane's version is its issuer's change key, so a cached read reads none of the
+    // issuer's Forms 3, 4 and 5.
+    [Fact]
+    public async Task Read_ACachedReadNeverReadsTheInsiderRows()
+    {
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        await Reader(cache).Read(_nvda, "NVDA");
+        var statements = new StatementCapture();
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(statements)
+        );
+
+        var read = await Reader(cache, context: context).Read(_nvda, "NVDA");
+
+        read.Complete.Should().BeFalse();
+        statements.Texts.Should().NotContain(text => text.Contains("\"InsiderTransaction\""));
+    }
+
+    // A rebuild says which parts of the version moved, so a list rebuilt too often names its cause.
+    [Fact]
+    public async Task Read_ARebuiltReadNamesTheVersionPartsThatMoved()
+    {
+        var log = new LogCapture();
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        await Reader(cache, logger: log).Read(_nvda, "NVDA");
+
+        await Write("insider transaction", _nvda, new MutableInputs());
+        await Reader(cache, logger: log).Read(_nvda, "NVDA");
+
+        log.Messages.Should().HaveCount(2);
+        log.Messages[0].Should().Contain("read rebuilt").And.Contain("(moved: new)");
+        log.Messages[1].Should().Contain("read rebuilt").And.Contain("(moved: InsiderContributor)");
+    }
+
+    // With slots free, parts run on extra connections that import the read's snapshot: three
+    // parts that wait for each other can only finish side by side, each sees the one snapshot,
+    // and the list is the one a single connection reads.
+    [Fact]
+    public async Task Read_PartsReadSideBySideInTheReadsOneSnapshot()
+    {
+        var probes = new ProbeLog { Meeting = 3 };
+        await using var services = PartsServices(
+            new HolderListReadSlots(4),
+            probes,
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        var read = await ReadThrough(services);
+
+        probes.Met.Should().BeTrue("the three waiting parts ran at once");
+        probes.Seen.Select(seen => seen.Pid).Distinct().Should().HaveCount(3);
+        probes.Seen.Select(seen => seen.Snapshot).Distinct().Should().ContainSingle();
+        var single = await Reader().Read(_nvda, "NVDA");
+        Shape(read).Should().Equal(Shape(single));
+        JsonSerializer
+            .Serialize(read.Summary)
+            .Should()
+            .Be(JsonSerializer.Serialize(single.Summary));
+    }
+
+    // The slots cap the extra connections across reads: with one, a read adds one connection. Two
+    // parts wait for each other, so the slot's connection takes one however late it opens.
+    [Fact]
+    public async Task Read_AddsNoMoreConnectionsThanTheSlots()
+    {
+        var probes = new ProbeLog { Meeting = 2, SleepSeconds = 0.3 };
+        await using var services = PartsServices(
+            new HolderListReadSlots(1),
+            probes,
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        await ReadThrough(services);
+
+        probes.Met.Should().BeTrue("one part ran on the slot's connection");
+        probes.Seen.Should().HaveCount(3);
+        probes.MaxInFlight.Should().Be(2, "the read's own connection and one slot's");
+    }
+
+    // Every slot taken, the read runs its parts on its own connection at once: it never waits.
+    [Fact]
+    public async Task Read_WithEverySlotTakenRunsItsPartsOnItsOwnConnection()
+    {
+        var slots = new HolderListReadSlots(1);
+        slots.TryTake().Should().BeTrue();
+        var probes = new ProbeLog();
+        await using var services = PartsServices(
+            slots,
+            probes,
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>)
+        );
+
+        var read = await ReadThrough(services).WaitAsync(TimeSpan.FromSeconds(30));
+
+        read.Complete.Should().BeTrue();
+        probes.Seen.Should().HaveCount(2);
+        probes.Seen.Select(seen => seen.Pid).Distinct().Should().ContainSingle();
+        slots.Free.Should().Be(0);
+    }
+
+    // The request loaded its issuer before the read's snapshot began. A fork loads its own copy in
+    // the snapshot; when its listing structure differs, its parts run on the request's context, so
+    // every part of one read reads through one issuer. A first read warms the forks' queries, so
+    // the slots' connections open while the request's connection still holds its first probe.
+    [Fact]
+    public async Task Read_AForkSeeingAChangedIssuerHandsItsPartsBack()
+    {
+        var probes = new ProbeLog { SleepSeconds = 0.3 };
+        await using var services = PartsServices(
+            new HolderListReadSlots(4),
+            probes,
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>),
+            typeof(ProbeLane<ProbeD>)
+        );
+        await ReadThrough(services);
+        probes.Seen.Clear();
+
+        await ReadThrough(
+            services,
+            async () =>
+            {
+                await using var write = Fixture.CreateDbContext();
+                await write
+                    .Set<EquitySecurity>()
+                    .Where(security => security.EquityIssuerId == _nvda.Id)
+                    .ExecuteUpdateAsync(set =>
+                        set.SetProperty(security => security.Isin, "US67066G1040")
+                    );
+            }
+        );
+
+        probes
+            .Seen.Should()
+            .HaveCount(4)
+            .And.OnlyContain(seen => !seen.Isins.Contains("US67066G1040"));
+        probes.Seen.Select(seen => seen.Pid).Distinct().Should().ContainSingle();
+    }
+
+    // The holder list through dependency injection as a host wires it, read in a request scope
+    // whose issuer is loaded first; the write, if any, commits after that load.
+    private async Task<StockOwnershipRead> ReadThrough(
+        ServiceProvider services,
+        Func<Task> afterLoad = null
+    )
+    {
+        await using var request = services.CreateAsyncScope();
+        var stock = await request
+            .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+            .GetByIds([_nvda.Id])
+            .SingleAsync();
+        if (afterLoad != null)
+            await afterLoad();
+        return await request
+            .ServiceProvider.GetRequiredService<StockOwnershipReader>()
+            .Read(stock, "NVDA");
+    }
+
+    private ServiceProvider PartsServices(
+        HolderListReadSlots slots,
+        ProbeLog probes,
+        params Type[] probeLanes
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddScoped(_ => Fixture.CreateDbContext());
+        services.AddScoped<InstitutionalHoldingRepository>();
+        services.AddScoped<InstitutionalHolderRepository>();
+        services.AddScoped<StockSplitRepository>();
+        services.AddScoped<InsiderTransactionRepository>();
+        services.AddScoped<NportFilingRepository>();
+        services.AddScoped<FundSeriesRepository>();
+        services.AddScoped<HolderListChangeRepository>();
+        services.AddScoped<EquityIssuerRepository>();
+        services.AddScoped<StockCombinedQuarterService>();
+        services.AddSingleton<TimeProvider>(new FixedTime(Today));
+        var shares = Substitute.For<ISharesOutstandingProvider>();
+        shares
+            .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(SharesOutstanding);
+        services.AddSingleton(shares);
+        services.AddSingleton(slots);
+        services.AddSingleton(probes);
+        foreach (var lane in probeLanes)
+            services.TryAddEnumerable(
+                ServiceDescriptor.Scoped(typeof(IHolderSourceContributor), lane)
+            );
+        services.AddStockOwnership();
+        return services.BuildServiceProvider();
+    }
+
+    private static List<(string, string, long, long?, decimal?)> Shape(StockOwnershipRead read) =>
+        read.Rows.Select(row =>
+                (row.Source.ToString(), row.Name, row.Shares, row.ChangeShares, row.PercentOutstanding)
+            )
+            .ToList();
+
+    private sealed class ProbeA;
+
+    private sealed class ProbeB;
+
+    private sealed class ProbeC;
+
+    private sealed class ProbeD;
+
+    // A lane recording the connection and snapshot it read in and the issuer it was handed.
+    private sealed class ProbeLane<TTag>(EquiblesFinancialDbContext db, ProbeLog log)
+        : IHolderSourceContributor
+    {
+        public async Task<IReadOnlyList<StockHolderRow>> Read(
+            StockOwnershipScope scope,
+            CancellationToken cancellationToken = default
+        )
+        {
+            log.Enter();
+            try
+            {
+                await Probe(scope, cancellationToken);
+            }
+            finally
+            {
+                log.Exit();
+            }
+            return [];
+        }
+
+        private async Task Probe(StockOwnershipScope scope, CancellationToken cancellationToken)
+        {
+            // One scalar, since an ad hoc entity type would have to satisfy the context's proxies.
+            var sight = await db
+                .Database.SqlQueryRaw<string>(
+                    "SELECT pg_backend_pid()::text || '|' || pg_current_snapshot()::text AS \"Value\""
+                )
+                .SingleAsync(cancellationToken);
+            var parts = sight.Split('|');
+            log.Seen.Add(
+                (
+                    int.Parse(parts[0], CultureInfo.InvariantCulture),
+                    parts[1],
+                    string.Join(",", scope.Stock.Securities.Select(security => security.Isin))
+                )
+            );
+            await log.Hold(db, cancellationToken);
+        }
+    }
+
+    private sealed class ProbeLog
+    {
+        private readonly TaskCompletionSource _met = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly Lock _gate = new();
+        private int _arrived;
+        private int _inFlight;
+
+        public ConcurrentBag<(int Pid, string Snapshot, string Isins)> Seen { get; } = [];
+
+        // How many probes must be reading at once before any returns; zero waits for none.
+        public int Meeting { get; init; }
+
+        public double SleepSeconds { get; init; }
+
+        public bool Met { get; private set; } = true;
+
+        public int MaxInFlight { get; private set; }
+
+        public void Enter()
+        {
+            lock (_gate)
+            {
+                MaxInFlight = Math.Max(MaxInFlight, ++_inFlight);
+            }
+        }
+
+        public void Exit()
+        {
+            lock (_gate)
+            {
+                _inFlight--;
+            }
+        }
+
+        public async Task Hold(EquiblesFinancialDbContext db, CancellationToken cancellationToken)
+        {
+            if (SleepSeconds > 0)
+                await db.Database.ExecuteSqlAsync(
+                    $"SELECT pg_sleep({SleepSeconds})",
+                    cancellationToken
+                );
+            if (Meeting == 0)
+                return;
+            if (Interlocked.Increment(ref _arrived) == Meeting)
+                _met.TrySetResult();
+            var first = await Task.WhenAny(_met.Task, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken));
+            if (first != _met.Task)
+                Met = false;
+        }
+    }
+
+    private sealed class LogCapture : ILogger<StockOwnershipReader>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception exception,
+            Func<TState, Exception, string> formatter
+        ) => Messages.Add(formatter(state, exception));
+    }
+
     private sealed class StatementCapture : DbCommandInterceptor
     {
         public List<string> Texts { get; } = [];
@@ -1201,7 +1540,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         EquiblesFinancialDbContext context = null,
         DateOnly? today = null,
         Func<long> sharesOutstanding = null,
-        bool withChangeLog = true
+        bool withChangeLog = true,
+        ILogger<StockOwnershipReader> logger = null
     )
     {
         var db = context ?? DbContext;
@@ -1239,7 +1579,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             shares,
             new FixedTime(today ?? Today),
             purposeSource,
-            changes
+            changes,
+            logger
         );
     }
 

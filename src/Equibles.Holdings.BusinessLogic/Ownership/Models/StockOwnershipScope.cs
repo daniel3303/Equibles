@@ -36,6 +36,22 @@ public sealed class StockOwnershipScope
     /// </summary>
     public IReadOnlyDictionary<string, long> ChangeDigests { get; internal set; }
 
+    /// <summary>
+    /// This scope over another loaded instance of the issuer, for a part of the read that runs on
+    /// another connection: lanes may load navigations, which only the instance's own context can.
+    /// </summary>
+    internal StockOwnershipScope On(EquityIssuer stock) =>
+        new()
+        {
+            Stock = stock,
+            ListedTicker = ListedTicker,
+            ExactListing = ExactListing,
+            Anchor = Anchor,
+            Splits = Splits,
+            Today = Today,
+            ChangeDigests = ChangeDigests,
+        };
+
     public string PrimaryTicker => Stock.Presentation.Listing.Ticker;
 
     public bool IsPrimaryListing =>

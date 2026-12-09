@@ -35,6 +35,9 @@ public class Form13FContributor : IVersionedHolderSourceContributor
         _memoryCache = memoryCache;
     }
 
+    public IEnumerable<string> ChangeKeys(StockOwnershipScope scope) =>
+        [HolderListChangeKeys.Filings];
+
     /// <summary>
     /// A content hash of what the lane reads in the 13F tables: the listing's rows in every quarter
     /// it compares, every filer's 13F report and every withheld report in those quarters. The

@@ -31,6 +31,20 @@ public static class HolderListChangeKeys
     public const string Holders = "institutional_holders";
 
     /// <summary>
+    /// InsiderTransaction and InsiderOwner emptied by TRUNCATE, which names no rows; every other
+    /// write to them moves only the <see cref="InsiderIssuer"/> keys of the issuers it touched.
+    /// </summary>
+    public const string Insider = "insider";
+
+    /// <summary>
+    /// One issuer's Forms 3, 4 and 5: a statement on InsiderTransaction moves the key of every
+    /// issuer whose rows it inserted, deleted or changed, and a changed InsiderOwner moves the key
+    /// of every issuer the owner reported at. The trigger spells it as
+    /// <c>'insider:' || "EquityIssuerId"</c>, the uuid's lowercase text with dashes.
+    /// </summary>
+    public static string InsiderIssuer(Guid issuerId) => "insider:" + issuerId.ToString("D");
+
+    /// <summary>
     /// Not a trigger key: the holdings worker's heartbeat, whose weight is the database's epoch
     /// second when it last beat. Only a writer that commits each 13F rollup with its positions
     /// beats, so a fleet running an older writer (a deferred roll or a rollback) caches nothing.
@@ -43,6 +57,6 @@ public static class HolderListChangeKeys
     /// <summary>Every installed trigger's name starts with this.</summary>
     public const string TriggerPrefix = "HolderListChange_";
 
-    /// <summary>How many triggers the migration installs.</summary>
-    public const int TriggerCount = 10;
+    /// <summary>How many triggers the migrations install.</summary>
+    public const int TriggerCount = 16;
 }

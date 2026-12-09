@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.RegularExpressions;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories.Models;
@@ -6,9 +7,13 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.Repositories;
 
-public class HolderListChangeRepository(EquiblesFinancialDbContext dbContext)
+public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbContext)
     : BaseRepository<HolderListChange>(dbContext)
 {
+    // What pg_export_snapshot() returns; SET TRANSACTION SNAPSHOT takes only a literal.
+    [GeneratedRegex("^[0-9A-F]{1,16}-[0-9A-F]{1,16}-[0-9]{1,10}$")]
+    private static partial Regex SnapshotIdPattern();
+
     // LIKE reads an unescaped underscore as any one character.
     private static readonly string TriggerPattern =
         HolderListChangeKeys.TriggerPrefix.Replace("_", "\\_") + "%";
@@ -146,6 +151,55 @@ public class HolderListChangeRepository(EquiblesFinancialDbContext dbContext)
                 );
                 // Nothing was written, so the transaction ends when it is disposed.
                 return await read(true, operationCancellationToken);
+            },
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Names the snapshot of the transaction <see cref="ReadInOneSnapshot{T}"/> opened on this
+    /// context, so other connections can read in it while that transaction stays open.
+    /// </summary>
+    public async Task<string> ExportSnapshot(CancellationToken cancellationToken = default)
+    {
+        var exported = await DbContext
+            .Database.SqlQueryRaw<string>("SELECT pg_export_snapshot() AS \"Value\"")
+            .ToListAsync(cancellationToken);
+        return exported.Single();
+    }
+
+    /// <summary>
+    /// Runs <paramref name="read"/> on this context in a REPEATABLE READ, READ ONLY transaction
+    /// that sees exactly the exported snapshot <paramref name="snapshotId"/>, and ends it when the
+    /// read returns, so the connection is held for the read's own statements only. The exporting
+    /// transaction must still be open.
+    /// </summary>
+    public async Task<T> ReadInImportedSnapshot<T>(
+        string snapshotId,
+        Func<CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (snapshotId == null || !SnapshotIdPattern().IsMatch(snapshotId))
+            throw new ArgumentException("Not an exported snapshot id.", nameof(snapshotId));
+        if (DbContext.Database.CurrentTransaction != null)
+            throw new InvalidOperationException("A snapshot is imported only by a new transaction.");
+        var importSnapshot =
+            "SET TRANSACTION SNAPSHOT '" + snapshotId + "'; SET TRANSACTION READ ONLY";
+        var strategy = DbContext.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(
+            async operationCancellationToken =>
+            {
+                await using var transaction = await DbContext.Database.BeginTransactionAsync(
+                    IsolationLevel.RepeatableRead,
+                    operationCancellationToken
+                );
+                // Before any query: a transaction takes its snapshot at its first statement.
+                await DbContext.Database.ExecuteSqlRawAsync(
+                    importSnapshot,
+                    operationCancellationToken
+                );
+                return await read(operationCancellationToken);
             },
             cancellationToken
         );
