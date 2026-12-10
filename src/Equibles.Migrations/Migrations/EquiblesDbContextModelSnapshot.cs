@@ -7931,12 +7931,6 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("Isin")
-                        .HasDatabaseName("IX_NportHolding_IsinFiling")
-                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
-
-                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex("Isin"), new[] { "NportFilingId" });
-
                     b.HasIndex("Cusip", "NportFilingId")
                         .HasDatabaseName("IX_NportHolding_CusipFiling")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
