@@ -84,6 +84,37 @@ public class NportHolderCountIndexPostgresTests(ParadeDbFixture fixture) : IAsyn
         leftovers.Should().Be(0);
     }
 
+    [Fact]
+    public async Task MigratedDatabase_CoversIsinPositionsAndKeepsLegacyIndexForExpandContract()
+    {
+        await using var db = fixture.CreateDbContext();
+        var definition = await db
+            .Database.SqlQueryRaw<string>(
+                """
+                SELECT pg_get_indexdef(c.oid) AS "Value"
+                FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+                WHERE c.relname = 'IX_NportHolding_PositionsByIsin' AND i.indisvalid
+                """
+            )
+            .SingleAsync();
+        definition
+            .Should()
+            .Contain(
+                "(\"Isin\", \"NportFilingId\") INCLUDE (\"Id\", \"Balance\", \"Units\", \"ValueUsd\", \"PercentValue\", \"PayoffProfile\") WHERE (\"Isin\" IS NOT NULL)"
+            );
+        // Expand/contract: the legacy ISIN index stays valid while containers roll over to this release.
+        var legacyValid = await db
+            .Database.SqlQueryRaw<int>(
+                """
+                SELECT count(*)::int AS "Value"
+                FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
+                WHERE c.relname = 'IX_NportHolding_IsinFiling' AND i.indisvalid
+                """
+            )
+            .SingleAsync();
+        legacyValid.Should().Be(1);
+    }
+
     // The series-reports read must start from the series' filings and serve its latest-per-period
     // check index-only from the same index, for an issuer-owned series and for a registrant-owned
     // one, instead of from every holding of a widely held CUSIP.
