@@ -7,6 +7,10 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Fixed
+
+- Move a company's presentation off a line quoted outside its market's currency (such as Eiffage's dollar line in Paris or Konami's yen line in London) onto its share's line quoted in its market's currency in the same country or its ISIN country, preserving `PreviousListing` when replacing a healthy line and preventing the busier-line pass from moving a market-currency presentation back onto a foreign-currency line.
+
 ### Added
 
 - Read a listing outside the US through any filing registers the host covers alongside stored documents. `ListFilings` gains optional `query` and `regime` parameters and delegates a covered `MIC:TICKER` listing to the optional `IListingFilingSource` the host registers (`Equibles.Sec.Mcp.Contracts`), which also resolves recorded issuer lines and provides the `ListingsElsewhere` pointer when a US ticker has no stored documents. Without a source registered, `ListFilings` reads stored documents only and refuses `query` and `regime`.

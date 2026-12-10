@@ -171,12 +171,15 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
 
     /// <summary>
     /// Companies whose presented line the directory's presentation rule would move, in Id order: a withdrawn or
-    /// unverified non-US line of a company with no CIK beside a line that can present it, or an extended-session line
-    /// beside a regular line of its own share. It only nominates; the caller re-reads each company under the directory
-    /// lock before moving anything.
+    /// unverified non-US line of a company with no CIK beside a line that can present it, an extended-session line
+    /// beside a regular line of its own share, or a line quoted outside its market's currency beside a line of its own
+    /// share quoted in its market's currency in the same country or the share's ISIN country
+    /// (<paramref name="marketCurrencies"/> maps each catalog venue code to its market's currency). It only nominates;
+    /// the caller re-reads each company under the directory lock before moving anything.
     /// </summary>
     public IQueryable<Guid> GetReplaceablePresentationIssuerIds(
-        IReadOnlyCollection<string> extendedSessionCodes
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies = null
     )
     {
         var codes = extendedSessionCodes.ToArray();
@@ -217,11 +220,57 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
             .Where(issuer =>
                 issuer.Presentation.Listing.Security.Listings.AsQueryable().Any(CanPresent(codes))
             );
-        return broken
+        var baseQuery = broken
             .Select(issuer => issuer.Id)
-            .Union(extendedSession.Select(issuer => issuer.Id))
-            .OrderBy(id => id);
+            .Union(extendedSession.Select(issuer => issuer.Id));
+        if (marketCurrencies is not { Count: > 0 })
+            return baseQuery.OrderBy(id => id);
+
+        var cataloguedCodes = marketCurrencies.Keys.ToArray();
+        // A venue code and its market's currency, joined so one array comparison tests the pair.
+        var inMarketCurrency = marketCurrencies
+            .Select(pair => pair.Key + CodeCurrencySeparator + pair.Value)
+            .ToArray();
+        var foreignCurrency = healthy
+            .Where(issuer =>
+                !codes.Contains(issuer.Presentation.Listing.MarketIdentifierCode)
+                && issuer.Presentation.Listing.TradingCurrency != null
+                && cataloguedCodes.Contains(issuer.Presentation.Listing.MarketIdentifierCode)
+                && !inMarketCurrency.Contains(
+                    issuer.Presentation.Listing.MarketIdentifierCode
+                        + CodeCurrencySeparator
+                        + issuer.Presentation.Listing.TradingCurrency
+                )
+            )
+            .Where(issuer =>
+                issuer.Presentation.Listing.Security.SecurityType
+                    != EquitySecurityKind.ExchangeTradedFund
+                && issuer.Presentation.Listing.Security.SecurityType
+                    != EquitySecurityKind.ExchangeTradedNote
+            )
+            .Where(issuer =>
+                issuer
+                    .Presentation.Listing.Security.Listings.AsQueryable()
+                    .Where(CanPresent(codes))
+                    .Any(listing =>
+                        (
+                            listing.MarketCountryCode
+                                == issuer.Presentation.Listing.MarketCountryCode
+                            || listing.Security.Isin != null
+                                && listing.Security.Isin.Substring(0, 2)
+                                    == listing.MarketCountryCode
+                        )
+                        && inMarketCurrency.Contains(
+                            listing.MarketIdentifierCode
+                                + CodeCurrencySeparator
+                                + listing.TradingCurrency
+                        )
+                    )
+            );
+        return baseQuery.Union(foreignCurrency.Select(issuer => issuer.Id)).OrderBy(id => id);
     }
+
+    private const string CodeCurrencySeparator = "|";
 
     /// <summary>
     /// Companies with no CIK presented by a healthy, regular-session non-US line that hold another line able to present
