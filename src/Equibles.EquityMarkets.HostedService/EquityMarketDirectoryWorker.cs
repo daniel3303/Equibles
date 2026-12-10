@@ -98,8 +98,9 @@ public class EquityMarketDirectoryWorker(
         }
     }
 
-    // After each pass, a company left presented by a line that cannot present it moves to one that can; a failure here
-    // never marks the market's pass failed, and the next pass retries it.
+    // After each pass, a company left presented by a line that cannot present it moves to one that can, and one whose line
+    // trades far less than another line of its market moves to that line; a failure here never marks the market's pass
+    // failed, and the next pass retries it.
     private async Task ReconcilePresentations(EquityMarket market, CancellationToken stoppingToken)
     {
         try
@@ -107,10 +108,14 @@ public class EquityMarketDirectoryWorker(
             await using var scope = scopeFactory.CreateAsyncScope();
             var moved = await scope
                 .ServiceProvider.GetRequiredService<EquityPresentationReconciler>()
-                .Reconcile(EquityMarketCatalog.ExtendedSessionCodes, stoppingToken);
+                .Reconcile(
+                    EquityMarketCatalog.ExtendedSessionCodes,
+                    EquityMarketCatalog.MarketCurrencies,
+                    stoppingToken
+                );
             if (moved > 0)
                 logger.LogInformation(
-                    "Moved {Count} company presentations off lines that cannot present them after the {Market} pass",
+                    "Moved {Count} company presentations off lines that cannot present them or trade far less than another line after the {Market} pass",
                     moved,
                     market.Code
                 );

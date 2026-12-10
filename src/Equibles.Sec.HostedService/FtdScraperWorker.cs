@@ -82,12 +82,15 @@ public class FtdScraperWorker : BaseScraperWorker
         // And the sibling-listing sweep: secondary tickers' CUSIPs (share classes, units)
         // recorded against the exact listed symbol so 13F lines filed under them resolve.
         var listedCusipBacklog = await ftdService.BackfillListedTickerCusips(stoppingToken);
+        var listedSettlementBacklog = await ftdService.BackfillListedCusipSettlementDates(
+            stoppingToken
+        );
 
         // The old data importer admitted primary symbols only. Replay a bounded, durable slice
         // until historical secondary ETF/listing FTD rows have been restored.
         var listedRecordBacklog = await ftdService.BackfillListedRecords(stoppingToken);
 
-        if (listedCusipBacklog || listedRecordBacklog)
+        if (listedCusipBacklog || listedSettlementBacklog || listedRecordBacklog)
             RequestImmediateContinuation();
     }
 }

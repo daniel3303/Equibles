@@ -95,7 +95,13 @@ public static class EndedFundSeries
     /// that late belong to whatever carries the symbol or the CUSIP now, never to the ended fund.
     /// </summary>
     public static bool IsAfterItsEnd(DateOnly date, DateOnly lastReport) =>
-        date > lastReport.AddMonths(3);
+        date > EndOf(lastReport);
+
+    /// <summary>
+    /// The last date that still belongs to a series whose last report is <paramref name="lastReport"/>:
+    /// a fund trades on, and its final positions are filed, for up to a quarter after that report.
+    /// </summary>
+    public static DateOnly EndOf(DateOnly lastReport) => lastReport.AddMonths(3);
 
     /// <summary>
     /// Every ticker the given ended series (from <see cref="Load"/>) carried: each class ticker of

@@ -572,6 +572,225 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
             .BeNull();
     }
 
+    [Theory]
+    [InlineData(Doubt.EarlierListingDelisted)]
+    [InlineData(Doubt.EarlierListingWasReferenceListed)]
+    [InlineData(Doubt.SymbolIsTheListersPresentation)]
+    public async Task Transfer_HeldBackClaimDatedAfterTheEarlierHolder_MovesWithItsPositions(
+        Doubt doubt
+    )
+    {
+        // The guard holds the claim back because the earlier issuer once traded the symbol, or
+        // the lister presents it. The claim starts after delisting for C, and on the
+        // lister's recorded symbol start for D and G.
+        await Seed(doubt);
+        if (doubt != Doubt.EarlierListingDelisted)
+        {
+            await SeedSymbolStart(_trustId, FundTicker, new DateOnly(2025, 7, 1));
+            // An archived start under a different ticker does not date this listing's current ticker.
+            await SeedSymbolStart(
+                _trustId,
+                FundTicker,
+                new DateOnly(2026, 8, 1),
+                tickerAtStart: "OLD"
+            );
+        }
+        await DateClaim(_claimId, new DateOnly(2025, 7, 1), new DateOnly(2026, 11, 13));
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_trustId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_trustId);
+    }
+
+    [Fact]
+    public async Task Transfer_RecycledSymbolOfADelistedSecurity_MovesTheFundAndKeepsTheSecuritysClaim()
+    {
+        // The earlier issuer's own security traded under the symbol until its delisting; the
+        // fund's CUSIP first settles after both that and the security's last settlement.
+        await Seed(Doubt.EarlierListingDelisted);
+        var earlierClaim = await SeedClaim(_sponsorId, FundTicker, EarlierSecurityCusip);
+        await DateClaim(earlierClaim, new DateOnly(2017, 6, 15), new DateOnly(2025, 6, 27));
+        await DateClaim(_claimId, new DateOnly(2025, 7, 1), new DateOnly(2026, 11, 13));
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+        var earlierSecurity = await SeedHolding(
+            _sponsorId,
+            EarlierSecurityCusip,
+            FundTicker,
+            reportDate: Quarter.AddMonths(-15)
+        );
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_trustId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_trustId);
+        (await ClaimOwner(earlierClaim)).Should().Be(_sponsorId);
+        (await Reload(earlierSecurity)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Theory]
+    [InlineData("2025-09-30", "2025-07-01")]
+    [InlineData(null, "2025-07-01")]
+    [InlineData("2025-05-30", "2025-06-02")]
+    public async Task Transfer_HeldBackClaimTheEarlierStretchOverlapsOrLeavesUndated_LeavesBothClaims(
+        string earlierThrough,
+        string fundFrom
+    )
+    {
+        // Overlapping the earlier security's last settlement, beside an undated earlier claim, or
+        // starting before the delisting date: the dates do not show the fund came after.
+        await Seed(Doubt.EarlierListingDelisted);
+        var earlierClaim = await SeedClaim(_sponsorId, FundTicker, EarlierSecurityCusip);
+        if (earlierThrough != null)
+            await DateClaim(
+                earlierClaim,
+                new DateOnly(2017, 6, 15),
+                DateOnly.Parse(earlierThrough)
+            );
+        await DateClaim(_claimId, DateOnly.Parse(fundFrom), new DateOnly(2026, 11, 13));
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await ClaimOwner(earlierClaim)).Should().Be(_sponsorId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Fact]
+    public async Task Transfer_ClaimDatedBeforeTheListersSymbolStart_LeavesItWhereItIs()
+    {
+        // The lister presents the symbol and its cover page dates its use from 2025-08-01; a CUSIP
+        // settling under the symbol before then traded while someone else held it.
+        await Seed(Doubt.SymbolIsTheListersPresentation);
+        await SeedSymbolStart(_trustId, FundTicker, new DateOnly(2025, 8, 1));
+        await DateClaim(_claimId, new DateOnly(2025, 7, 1), new DateOnly(2026, 11, 13));
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Fact]
+    public async Task Transfer_HeldBackClaimWithNoRecordedBoundary_LeavesItWhereItIs()
+    {
+        await Seed(Doubt.EarlierListingWasReferenceListed);
+        await DateClaim(_claimId, new DateOnly(2025, 7, 1), new DateOnly(2026, 11, 13));
+        var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(0, 0, 0, 0));
+        (await ClaimOwner(_claimId)).Should().Be(_sponsorId);
+        (await Reload(fund)).EquityIssuerId.Should().Be(_sponsorId);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Transfer_BitqClaims_DatesAllowTheNewCusipOnceItsIssuerNumberIsCorroborated(
+        bool secondReporter
+    )
+    {
+        // BITQ's recorded rows: 301505624 ends on 2025-10-27, and 09175C103 begins the next day.
+        // One reporter gives the new number Bitwise's LEI. A second reporter, if present, lets
+        // the dated claim cross the presentation guard under the existing issuer-number proof.
+        var bitq = await SeedBitq();
+        if (secondReporter)
+            await SeedPortfolioReport("1500002", holdings: ("09175C103", "549300P1JHTWCPFC1N08"));
+        var latest = await SeedHolding(
+            bitq.EarlierTrustId,
+            "09175C103",
+            "BITQ",
+            reportDate: new DateOnly(2025, 12, 31)
+        );
+        var earlier = await SeedHolding(
+            bitq.EarlierTrustId,
+            "301505624",
+            "BITQ",
+            reportDate: new DateOnly(2024, 4, 30)
+        );
+        var expectedOwner = secondReporter ? bitq.LaterTrustId : bitq.EarlierTrustId;
+        var count = secondReporter ? 1 : 0;
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        result.Should().Be(new ListedCusipTransferService.Result(count, count, count, 0));
+        (await ClaimOwner(bitq.NewClaimId)).Should().Be(expectedOwner);
+        (await Reload(latest)).EquityIssuerId.Should().Be(expectedOwner);
+        (await ClaimOwner(bitq.OldClaimId)).Should().Be(bitq.EarlierTrustId);
+        (await Reload(earlier)).EquityIssuerId.Should().Be(bitq.EarlierTrustId);
+    }
+
+    [Theory]
+    [InlineData(false, "2026-06-16", false, true)]
+    [InlineData(true, "2026-06-16", false, true)]
+    [InlineData(false, "2024-01-02", false, false)]
+    [InlineData(true, "2025-04-04", false, false)]
+    [InlineData(false, null, false, false)]
+    [InlineData(true, "2026-06-16", true, false)]
+    public async Task Transfer_EndedFundsClaimCrossesTheListingGuardOnlyWithDisjointDates(
+        bool beforeSync,
+        string successorStarts,
+        bool hasConflictingSecurity,
+        bool moves
+    )
+    {
+        // SPAX's closed CUSIP stops settling in April 2025. The successor first settles in
+        // June 2026. Until the listing sync runs, the successor's old reference line is inactive.
+        await Seed(Doubt.SecondIssuerListsTheSymbol, claim: false);
+        await EndTrustSeriesAndRetireItsListing(retire: !beforeSync);
+        var otherId = await IssuerByCik(OtherCik);
+        await using (var seed = FreshContext())
+        {
+            var listing = await seed.Set<EquityListing>()
+                .Include(row => row.Security)
+                .SingleAsync(row =>
+                    row.Ticker == FundTicker && row.Security.EquityIssuerId == otherId
+                );
+            listing.Active = !beforeSync;
+            listing.IsReferenceListed = !beforeSync;
+            listing.WasReferenceListed = true;
+            if (hasConflictingSecurity)
+                listing.Security.Cusip = "26923V431";
+            await seed.SaveChangesAsync();
+        }
+
+        var closedClaim = await SeedClaim(otherId, FundTicker, FundCusip);
+        var laterClaim = await SeedClaim(otherId, FundTicker, LaterFundCusip);
+        await DateClaim(closedClaim, new DateOnly(2021, 6, 25), new DateOnly(2025, 4, 4));
+        if (successorStarts != null)
+            await DateClaim(
+                laterClaim,
+                DateOnly.Parse(successorStarts),
+                new DateOnly(2026, 11, 13)
+            );
+        var closed = await SeedHolding(
+            otherId,
+            FundCusip,
+            FundTicker,
+            reportDate: new DateOnly(2025, 3, 31)
+        );
+        var later = await SeedHolding(otherId, LaterFundCusip, FundTicker);
+
+        var result = await CreateService().Transfer(CancellationToken.None);
+
+        var count = moves ? 1 : 0;
+        var closedOwner = moves ? _trustId : otherId;
+        result.Should().Be(new ListedCusipTransferService.Result(count, count, count, 0));
+        (await ClaimOwner(closedClaim)).Should().Be(closedOwner);
+        (await Reload(closed)).EquityIssuerId.Should().Be(closedOwner);
+        (await ClaimOwner(laterClaim)).Should().Be(otherId);
+        (await Reload(later)).EquityIssuerId.Should().Be(otherId);
+    }
+
     /// <summary>The ways a fund's annual reports can fail to place its symbol with the lister.</summary>
     public enum ReportDoubt
     {
@@ -1464,6 +1683,101 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         await using var seed = FreshContext();
         seed.Set<NportFiling>().Add(filing);
         await seed.SaveChangesAsync();
+    }
+
+    // The settlement dates the listed-CUSIP sweep reads from the fails archive.
+    private async Task DateClaim(Guid claimId, DateOnly first, DateOnly last)
+    {
+        await using var seed = FreshContext();
+        await seed.Set<EquityListingCusipEvidence>()
+            .Where(claim => claim.Id == claimId)
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(claim => claim.FirstSettledOn, first)
+                    .SetProperty(claim => claim.LastSettledOn, last)
+            );
+    }
+
+    private async Task SeedSymbolStart(
+        Guid issuerId,
+        string ticker,
+        DateOnly startsOn,
+        string tickerAtStart = null
+    )
+    {
+        await using var seed = FreshContext();
+        var listingId = await seed.Set<EquityListing>()
+            .Where(listing =>
+                listing.Ticker == ticker && listing.Security.EquityIssuerId == issuerId
+            )
+            .Select(listing => listing.Id)
+            .SingleAsync();
+        seed.Set<EquityListingSymbolStart>()
+            .Add(
+                new EquityListingSymbolStart
+                {
+                    EquityListingId = listingId,
+                    Ticker = tickerAtStart ?? ticker,
+                    StartsOn = startsOn,
+                    EvidenceSource = "cover-page",
+                }
+            );
+        await seed.SaveChangesAsync();
+    }
+
+    private sealed record Bitq(
+        Guid EarlierTrustId,
+        Guid LaterTrustId,
+        Guid OldClaimId,
+        Guid NewClaimId
+    );
+
+    // BITQ as production records it on 2026-12-09, with the claims' archive dates.
+    private async Task<Bitq> SeedBitq()
+    {
+        var earlierTrust = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ETCT",
+            Name: "Exchange Traded Concepts Trust",
+            Cik: "1452937"
+        );
+        UsEquityDirectory.GetOrAddListing(earlierTrust, "BITQ").Active = false;
+        var laterTrust = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BITQ",
+            Name: "Bitwise Funds Trust",
+            Cik: "1928561",
+            ReferenceTickers: ["BITQ"]
+        );
+        // Files its fund's portfolio reports as a tracked issuer, with no registrant CIK.
+        var reporter = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "NLFT",
+            Name: "Northern Lights Fund Trust III",
+            Cik: "1537140"
+        );
+        var holder = new InstitutionalHolder { Cik = "0001000001", Name = "Sample Capital" };
+        _holderId = holder.Id;
+        await using (var seed = FreshContext())
+        {
+            seed.Set<EquityIssuer>().AddRange(earlierTrust, laterTrust, reporter);
+            seed.Set<InstitutionalHolder>().Add(holder);
+            seed.Set<FundSeries>().Add(Series(laterTrust.Id, "S000093581", "BITQ"));
+            await seed.SaveChangesAsync();
+        }
+
+        var oldClaim = await SeedClaim(earlierTrust.Id, "BITQ", "301505624");
+        var newClaim = await SeedClaim(earlierTrust.Id, "BITQ", "09175C103");
+        await DateClaim(oldClaim, new DateOnly(2021, 5, 14), new DateOnly(2025, 10, 27));
+        await DateClaim(newClaim, new DateOnly(2025, 10, 28), new DateOnly(2026, 11, 12));
+        await SeedAnnualReport(
+            "1928561",
+            "S000093581",
+            "BITQ",
+            registrantLei: "549300P1JHTWCPFC1N08"
+        );
+        await SeedPortfolioReport(
+            null,
+            reporter.Id,
+            holdings: ("09175C103", "549300P1JHTWCPFC1N08")
+        );
+        return new Bitq(earlierTrust.Id, laterTrust.Id, oldClaim, newClaim);
     }
 
     private async Task<Guid> SeedClaim(Guid issuerId, string ticker, string cusip)

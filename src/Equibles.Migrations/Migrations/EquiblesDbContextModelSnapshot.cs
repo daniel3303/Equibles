@@ -486,10 +486,15 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid>("EquityListingId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("PreviousEquityListingId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("EquityIssuerId");
 
                     b.HasIndex("EquityListingId")
                         .IsUnique();
+
+                    b.HasIndex("PreviousEquityListingId");
 
                     b.ToTable("EquityIssuerPresentation");
                 });
@@ -754,6 +759,12 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<Guid>("EquityIssuerId")
                         .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("FirstSettledOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("LastSettledOn")
+                        .HasColumnType("date");
 
                     b.Property<string>("ListedTicker")
                         .IsRequired()
@@ -6628,6 +6639,27 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("FailToDeliver");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.FailToDeliverCusipSpan", b =>
+                {
+                    b.Property<string>("Cusip")
+                        .HasMaxLength(9)
+                        .HasColumnType("character varying(9)");
+
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateOnly>("FirstSettledOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("LastSettledOn")
+                        .HasColumnType("date");
+
+                    b.HasKey("Cusip", "Symbol");
+
+                    b.ToTable("FailToDeliverCusipSpan");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.FailedFilingIngest", b =>
                 {
                     b.Property<string>("AccessionNumber")
@@ -7909,6 +7941,13 @@ namespace Equibles.Migrations.Migrations
                         .HasFilter("\"AssetCategory\" = 'EC' AND \"Isin\" IS NOT NULL")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
+                    b.HasIndex(new[] { "Isin", "NportFilingId" }, "IX_NportHolding_PositionsByIsin")
+                        .HasDatabaseName("IX_NportHolding_PositionsByIsin")
+                        .HasFilter("\"Isin\" IS NOT NULL")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Isin", "NportFilingId" }, "IX_NportHolding_PositionsByIsin"), new[] { "Id", "Balance", "Units", "ValueUsd", "PercentValue", "PayoffProfile" });
+
                     b.HasIndex(new[] { "Cusip", "NportFilingId" }, "IX_NportHolding_ShareLinesByCusip")
                         .HasDatabaseName("IX_NportHolding_ShareLinesByCusip")
                         .HasFilter("\"Units\" = 'NS' AND \"Cusip\" IS NOT NULL")
@@ -8669,9 +8708,16 @@ namespace Equibles.Migrations.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "PreviousListing")
+                        .WithMany()
+                        .HasForeignKey("PreviousEquityListingId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Issuer");
 
                     b.Navigation("Listing");
+
+                    b.Navigation("PreviousListing");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityIssuerSourceIdentifier", b =>

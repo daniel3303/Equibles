@@ -16,7 +16,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
     // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
     // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
-    // Form D insert.
+    // Form D insert; AddEquityIssuerPreviousPresentation's column is written by every presentation insert.
+    // The FTD sweep reads and writes its claim dates and span table on the same historical schema.
     protected override string PostMigrationSql =>
         "ALTER TABLE \"CashDividend\" ADD COLUMN \"PriceAdjustmentUnservedTime\" timestamp with time zone NULL;"
         + "ALTER TABLE \"CashDividend\" ADD COLUMN \"SupersededPriceExDate\" date NULL;"
@@ -35,7 +36,13 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"InsiderTransaction\" ADD COLUMN \"RepeatOfAccessionNumber\" character varying(32) NULL;"
         + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"FileNumber\" character varying(32) NULL;"
         + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"FilerCik\" character varying(16) NULL;"
-        + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"IsLatestNotice\" boolean NOT NULL DEFAULT true";
+        + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"IsLatestNotice\" boolean NOT NULL DEFAULT true;"
+        + "ALTER TABLE \"EquityIssuerPresentation\" ADD COLUMN \"PreviousEquityListingId\" uuid NULL;"
+        + "ALTER TABLE \"EquityListingCusipEvidence\" ADD COLUMN \"FirstSettledOn\" date NULL;"
+        + "ALTER TABLE \"EquityListingCusipEvidence\" ADD COLUMN \"LastSettledOn\" date NULL;"
+        + "CREATE TABLE \"FailToDeliverCusipSpan\" (\"Cusip\" character varying(9) NOT NULL, "
+        + "\"Symbol\" character varying(32) NOT NULL, \"FirstSettledOn\" date NOT NULL, \"LastSettledOn\" date NOT NULL, "
+        + "PRIMARY KEY (\"Cusip\", \"Symbol\"))";
 }
 
 [CollectionDefinition(Name)]

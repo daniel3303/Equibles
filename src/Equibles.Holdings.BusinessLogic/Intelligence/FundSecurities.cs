@@ -50,6 +50,9 @@ public sealed class FundSecurities
         CancellationToken cancellationToken
     )
     {
+        if (issuerIds != null && issuerIds.Count == 0)
+            return None;
+
         var scoped =
             issuerIds == null ? issuers : issuers.Where(issuer => issuerIds.Contains(issuer.Id));
         var listings = await scoped
@@ -84,6 +87,59 @@ public sealed class FundSecurities
             .Distinct()
             .ToListAsync(cancellationToken);
         fundIssuers.UnionWith(linked);
+
+        if (issuerIds != null)
+        {
+            // Scoped reads ask about a handful of issuers; seeking their CIK spellings in
+            // IX_FundSeries_RegistrantCik_SeriesId avoids scanning all 13k rows of FundSeries.
+            var ciks = await scoped
+                .Where(issuer => issuer.Cik != null)
+                .Select(issuer => new { issuer.Id, issuer.Cik })
+                .ToListAsync(cancellationToken);
+            if (ciks.Count > 0)
+            {
+                var candidateCiks = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var issuer in ciks)
+                {
+                    if (string.IsNullOrEmpty(issuer.Cik))
+                        continue;
+                    candidateCiks.Add(issuer.Cik);
+                    if (CikNormalizer.Canonicalize(issuer.Cik) is { Length: > 0 } canonical)
+                    {
+                        candidateCiks.Add(canonical);
+                        if (canonical.Length < 10)
+                            candidateCiks.Add(canonical.PadLeft(10, '0'));
+                    }
+                }
+                if (candidateCiks.Count > 0)
+                {
+                    var matchedRegistrants = (
+                        await series
+                            .Where(fund =>
+                                fund.RegistrantCik != null
+                                && candidateCiks.Contains(fund.RegistrantCik)
+                            )
+                            .Select(fund => fund.RegistrantCik)
+                            .Distinct()
+                            .ToListAsync(cancellationToken)
+                    )
+                        .Select(CikNormalizer.Canonicalize)
+                        .Where(cik => !string.IsNullOrEmpty(cik))
+                        .ToHashSet(StringComparer.Ordinal);
+                    if (matchedRegistrants.Count > 0)
+                    {
+                        fundIssuers.UnionWith(
+                            ciks.Where(issuer =>
+                                    CikNormalizer.Canonicalize(issuer.Cik) is { } cik
+                                    && matchedRegistrants.Contains(cik)
+                                )
+                                .Select(issuer => issuer.Id)
+                        );
+                    }
+                }
+            }
+            return new FundSecurities(exchangeTraded, fundIssuers);
+        }
 
         var registrants = (
             await series

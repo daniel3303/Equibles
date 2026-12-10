@@ -1,4 +1,6 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using Equibles.Core.AutoWiring;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
@@ -13,7 +15,7 @@ namespace Equibles.EquityMarkets.BusinessLogic.Firds;
 
 // Keeps the FIRDS universe current per authority: shares, plus exchange-traded funds, commodities and notes on venues the
 // catalog covers. Each CFI category's newest complete full set replaces that category's rows, then every delta published
-// since is applied in order. Files are never re-read.
+// since is applied in order. A file is read again only for a venue the catalog started covering after it was read.
 [Service]
 public class FirdsUniverseImporter(
     IEnumerable<IFirdsFileIndex> indexes,
@@ -68,6 +70,7 @@ public class FirdsUniverseImporter(
             latestFull[category] ?? today.AddDays(-IndexLookback.Days)
         );
         var files = await index.ListEquityFiles(since, cancellationToken);
+        var readNow = new HashSet<char>();
         foreach (var category in Categories)
         {
             var newest = files
@@ -105,6 +108,7 @@ public class FirdsUniverseImporter(
                         cancellationToken
                     );
                     latestFull[category] = newest.Key;
+                    readNow.Add(category);
                 }
                 // A broken fund set must not stall the share deltas; it records no run, so the next pass retries it.
                 catch (Exception exception)
@@ -119,6 +123,28 @@ public class FirdsUniverseImporter(
                     );
                 }
             }
+        }
+        // Like a broken fund set, a failed re-read must not stall the share deltas; it records no coverage, so the
+        // next pass retries it.
+        try
+        {
+            await ReadNewlyCoveredVenues(
+                index,
+                runs,
+                records,
+                files,
+                latestFull,
+                readNow,
+                cancellationToken
+            );
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogWarning(
+                exception,
+                "{Authority} stored full sets could not be read again for newly covered venues; the next pass retries",
+                index.Authority
+            );
         }
         // Shares drive the delta walk, as before; a delta older than a category's full set must not rewind that category.
         if (latestFull['E'] is not { } sharesFrom)
@@ -138,13 +164,111 @@ public class FirdsUniverseImporter(
                 index,
                 records,
                 delta,
-                category => latestFull[category] is { } from && delta.PublishedOn >= from,
+                record => latestFull[record.Cfi[0]] is { } from && delta.PublishedOn >= from,
                 cancellationToken
             );
             runs.Add(run);
             await runs.SaveChanges();
         }
     }
+
+    // Products are stored only on covered venues, so a venue the catalog starts covering holds none of its rows until
+    // the next weekly full set. When the covered set changes, each stored full set is read once more for the covered
+    // venues holding no product row of its category; every other row stays as the deltas since left it.
+    private async Task ReadNewlyCoveredVenues(
+        IFirdsFileIndex index,
+        FirdsImportRunRepository runs,
+        FirdsInstrumentRecordRepository records,
+        IReadOnlyList<FirdsFile> files,
+        Dictionary<char, DateOnly?> latestFull,
+        HashSet<char> readNow,
+        CancellationToken cancellationToken
+    )
+    {
+        if (await runs.Exists(index.Authority, Coverage, cancellationToken))
+            return;
+        var reads =
+            new List<(
+                char Category,
+                DateOnly PublishedOn,
+                HashSet<string> Added,
+                List<FirdsFile> Parts
+            )>();
+        // A set read in this pass already carries every covered venue.
+        foreach (
+            var category in Categories.Where(category =>
+                !readNow.Contains(category) && latestFull[category].HasValue
+            )
+        )
+        {
+            var publishedOn = latestFull[category].Value;
+            var held = await records.GetProductVenues(
+                index.Authority,
+                category == 'C' ? "CE" : "EY",
+                cancellationToken
+            );
+            var added = CoveredVenues
+                .Where(venue => !held.Contains(venue))
+                .ToHashSet(StringComparer.Ordinal);
+            if (added.Count == 0)
+                continue;
+            var parts = files
+                .Where(file =>
+                    file.FileType == FirdsFileType.Full
+                    && FirdsFileNames.FullCategory(file.FileName) == category
+                    && file.PublishedOn == publishedOn
+                )
+                .ToList();
+            // The index lists the stored set in part or not at all: nothing is read and the coverage stays unrecorded,
+            // so a later pass asks again without reading another category's set twice.
+            if (parts.Count == 0 || !IsCompleteSet(index.Authority, publishedOn, parts))
+                return;
+            reads.Add((category, publishedOn, added, parts));
+        }
+        foreach (var (category, publishedOn, added, parts) in reads)
+        {
+            var stored = 0;
+            foreach (var part in parts.OrderBy(part => part.FileName))
+                stored += (
+                    await ImportFile(
+                        index,
+                        records,
+                        part,
+                        record =>
+                            record.Cfi[0] == category
+                            && IsExchangeTradedProduct(record.Cfi)
+                            && added.Contains(record.Mic ?? ""),
+                        cancellationToken
+                    )
+                ).RowsStored;
+            logger.LogInformation(
+                "{Authority} full {Category} set {PublishedOn} read again for {Venues} covered venues holding no product row: {Stored} rows stored",
+                index.Authority,
+                category,
+                publishedOn,
+                added.Count,
+                stored
+            );
+        }
+        await runs.SetCoverage(index.Authority, Coverage, cancellationToken);
+    }
+
+    // The covered venue set as one stored marker per authority.
+    private static readonly string Coverage =
+        FirdsImportRunRepository.CoveragePrefix
+        + Convert.ToHexString(
+            SHA256.HashData(
+                Encoding.UTF8.GetBytes(
+                    string.Join(
+                        ',',
+                        EquityMarketCatalog
+                            .All.SelectMany(market => market.FirdsVenueCodes)
+                            .Distinct(StringComparer.Ordinal)
+                            .Order(StringComparer.Ordinal)
+                    )
+                )
+            )
+        )[..16];
 
     // Parts are named NNofMM; a set is complete only when every part is listed once and all agree on the total.
     private bool IsCompleteSet(string authority, DateOnly publishedOn, List<FirdsFile> parts)
@@ -192,7 +316,7 @@ public class FirdsUniverseImporter(
                     index,
                     records,
                     part,
-                    recordCategory => recordCategory == category,
+                    record => record.Cfi[0] == category,
                     cancellationToken
                 )
             );
@@ -222,7 +346,7 @@ public class FirdsUniverseImporter(
         IFirdsFileIndex index,
         FirdsInstrumentRecordRepository records,
         FirdsFile file,
-        Func<char, bool> admitsCategory,
+        Func<FirdsRecord, bool> admits,
         CancellationToken cancellationToken
     )
     {
@@ -236,7 +360,7 @@ public class FirdsUniverseImporter(
             await foreach (var record in FirdsRecordReader.Read(xml, cancellationToken))
             {
                 read++;
-                if (!IsStored(record) || !admitsCategory(record.Cfi[0]))
+                if (!IsStored(record) || !admits(record))
                     continue;
                 batch[(record.Isin, record.Mic)] = Map(index.Authority, record, observedAt);
                 if (batch.Count >= BatchSize)

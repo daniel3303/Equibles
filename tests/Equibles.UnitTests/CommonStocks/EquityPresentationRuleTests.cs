@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.EquityMarkets.Data.Catalog;
 
 namespace Equibles.UnitTests.CommonStocks;
 
@@ -8,6 +9,8 @@ namespace Equibles.UnitTests.CommonStocks;
 public class EquityPresentationRuleTests
 {
     private static readonly string[] MilanAfterHours = ["MTAH"];
+    private static readonly IReadOnlyDictionary<string, string> Currencies =
+        EquityMarketCatalog.MarketCurrencies;
 
     [Fact]
     public void Replacement_WithdrawnLineBesideANewIsin_MovesToTheNewShare()
@@ -56,6 +59,21 @@ public class EquityPresentationRuleTests
         Present(issuer, old);
 
         EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeSameAs(helsinki);
+    }
+
+    [Fact]
+    public void Replacement_EeaShareWithNoLineInItsOwnCountry_PrefersAnotherEeaMarketOverAnEarlierForeignOne()
+    {
+        // A Dutch share on Brussels is home under the EEA passport; its Zurich line, admitted earlier, trades abroad.
+        var issuer = Issuer();
+        var old = Line(issuer, "NL0010832176", "BE", "XBRU", "ARGX", active: false);
+        var zurich = Line(issuer, "NL0010832999", "CH", "XSWX", "ARGX");
+        zurich.ListedOn = new DateOnly(2014, 7, 9);
+        var brussels = Line(zurich.Security, "BE", "XBRU", "ARGX");
+        brussels.ListedOn = new DateOnly(2016, 1, 4);
+        Present(issuer, old);
+
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeSameAs(brussels);
     }
 
     [Fact]
@@ -148,6 +166,384 @@ public class EquityPresentationRuleTests
         EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeNull();
     }
 
+    // Busier-line shapes and volumes are production rows read 2026-12-09 (30-day volume, newest session with volume).
+    private static readonly DateOnly Today = new(2026, 12, 9);
+
+    [Fact]
+    public void Busier_ThinLineOfTheSameShare_GivesWayToTheBusiestLineOfItsMarket()
+    {
+        // Eiffage: presented by XPMC:FGRMC, a dollar line of the share that traded 1,035 shares, while XPAR:FGR traded
+        // 4.68 million.
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPMC", "FGRMC");
+        var paris = Line(dollars.Security, "FR", "XPAR", "FGR");
+        Present(issuer, dollars);
+        var activity = Activity(
+            (dollars, Today.AddDays(-1), 1_035),
+            (paris, Today.AddDays(-1), 4_680_161)
+        );
+
+        EquityPresentationRule
+            .Busier(issuer, activity, MilanAfterHours, Today)
+            .Should()
+            .BeSameAs(paris);
+        EquityPresentationRule
+            .ApplyBusier([issuer], activity, MilanAfterHours, Today)
+            .Should()
+            .Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(paris);
+        issuer.Presentation.PreviousListing.Should().BeSameAs(dollars);
+    }
+
+    [Fact]
+    public void Busier_LineWithNoVolume_GivesWayToALineOfItsMarketThatTrades()
+    {
+        // Antofagasta: presented by XLON:70GD, a preference share with no session with volume, beside XLON:ANTO.
+        var issuer = Issuer();
+        var preference = Line(issuer, "GB0000455849", "GB", "XLON", "70GD");
+        var ordinary = Line(issuer, "GB0000456144", "GB", "XLON", "ANTO");
+        Present(issuer, preference);
+        var activity = Activity((ordinary, Today.AddDays(-1), 31_041_426));
+
+        EquityPresentationRule
+            .Busier(issuer, activity, MilanAfterHours, Today)
+            .Should()
+            .BeSameAs(ordinary);
+    }
+
+    [Fact]
+    public void Busier_LineAtAFifthOfTheOther_Stays()
+    {
+        var issuer = Issuer();
+        var presented = Line(issuer, "DK0010181676", "DK", "XCSE", "CARL-A");
+        var other = Line(issuer, "DK0010181759", "DK", "XCSE", "CARL-B");
+        Present(issuer, presented);
+        var activity = Activity(
+            (presented, Today.AddDays(-1), 1_000_000),
+            (other, Today.AddDays(-1), 5_148_820)
+        );
+
+        EquityPresentationRule.Busier(issuer, activity, MilanAfterHours, Today).Should().BeNull();
+    }
+
+    [Fact]
+    public void Busier_ClassAShareUnderATenthOfClassB_GivesWayToClassB()
+    {
+        // Carlsberg: CARL-A traded 11,428 shares, CARL-B 5.15 million.
+        var issuer = Issuer();
+        var classA = Line(issuer, "DK0010181676", "DK", "XCSE", "CARL-A");
+        var classB = Line(issuer, "DK0010181759", "DK", "XCSE", "CARL-B");
+        Present(issuer, classA);
+        var activity = Activity(
+            (classA, Today.AddDays(-1), 11_428),
+            (classB, Today.AddDays(-1), 5_148_820)
+        );
+
+        EquityPresentationRule
+            .Busier(issuer, activity, MilanAfterHours, Today)
+            .Should()
+            .BeSameAs(classB);
+    }
+
+    [Fact]
+    public void Busier_TwoThinLinesTradingInTurn_MoveTheCompanyOnce()
+    {
+        // Josapar's shape: two thin lines of one company that trade in turn. The company leaves the line with no volume
+        // once, and never moves back, since every move needs the other line ten times busier over 30 days.
+        var issuer = Issuer();
+        var preferred = Line(issuer, "BRJOPAACNPR2", "BR", "BVMF", "JOPA4");
+        var ordinary = Line(issuer, "BRJOPAACNOR5", "BR", "BVMF", "JOPA3");
+        Present(issuer, preferred);
+        (EquityListing Line, int Day, long Volume)[] trades =
+        [
+            (ordinary, -1, 100),
+            (preferred, 14, 10),
+            (ordinary, 29, 100),
+            (preferred, 44, 10),
+            (ordinary, 59, 100),
+            (preferred, 74, 10),
+            (ordinary, 89, 100),
+        ];
+
+        var moves = 0;
+        for (var day = 0; day <= 90; day++)
+        {
+            var activity = trades
+                .Where(trade =>
+                    trade.Day <= day && trade.Day > day - EquityPresentationRule.VolumeDays
+                )
+                .GroupBy(trade => trade.Line.Id)
+                .ToDictionary(
+                    group => group.Key,
+                    group => new EquityLineActivity(
+                        Today.AddDays(group.Max(trade => trade.Day)),
+                        group.Sum(trade => trade.Volume)
+                    )
+                );
+            moves += EquityPresentationRule.ApplyBusier(
+                [issuer],
+                activity,
+                MilanAfterHours,
+                Today.AddDays(day)
+            );
+        }
+
+        moves.Should().Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(ordinary);
+    }
+
+    [Fact]
+    public void Busier_OtherLineWithNoSessionInTheQuietWindow_NeverTakesOver()
+    {
+        // Josapar: JOPA4 has no volume and JOPA3 last traded 100 shares on 2026-11-13; neither trades.
+        var issuer = Issuer();
+        var preferred = Line(issuer, "BRJOPAACNPR2", "BR", "BVMF", "JOPA4");
+        var ordinary = Line(issuer, "BRJOPAACNOR5", "BR", "BVMF", "JOPA3");
+        Present(issuer, preferred);
+        var activity = Activity((ordinary, new DateOnly(2026, 11, 13), 100));
+
+        EquityPresentationRule.Busier(issuer, activity, MilanAfterHours, Today).Should().BeNull();
+    }
+
+    [Fact]
+    public void Busier_BusierLineOnAnotherMarket_NeverTakesOver()
+    {
+        var issuer = Issuer();
+        var helsinki = Line(issuer, "FI0009000202", "FI", "XHEL", "KESKOB");
+        var stockholm = Line(helsinki.Security, "SE", "XSTO", "KESKOB");
+        Present(issuer, helsinki);
+        var activity = Activity(
+            (helsinki, Today.AddDays(-1), 1_000),
+            (stockholm, Today.AddDays(-1), 19_355_158)
+        );
+
+        EquityPresentationRule.Busier(issuer, activity, MilanAfterHours, Today).Should().BeNull();
+    }
+
+    [Fact]
+    public void Busier_CompanyWithACik_NeverMoves()
+    {
+        var issuer = Issuer();
+        issuer.Cik = "0001234567";
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPMC", "FGRMC");
+        var paris = Line(dollars.Security, "FR", "XPAR", "FGR");
+        Present(issuer, dollars);
+        var activity = Activity(
+            (dollars, Today.AddDays(-1), 1_035),
+            (paris, Today.AddDays(-1), 4_680_161)
+        );
+
+        EquityPresentationRule.Busier(issuer, activity, MilanAfterHours, Today).Should().BeNull();
+    }
+
+    [Fact]
+    public void Busier_ExchangeTradedProductLine_IsNeverChosen()
+    {
+        var issuer = Issuer();
+        var share = Line(issuer, "DE0005194005", "DE", "XETR", "BYW");
+        var fund = Line(issuer, "IE00BLB2CQ65", "DE", "XETR", "FLXD");
+        fund.Security.SecurityType = EquitySecurityKind.ExchangeTradedFund;
+        Present(issuer, share);
+        var activity = Activity(
+            (share, Today.AddDays(-1), 2_399),
+            (fund, Today.AddDays(-1), 450_383)
+        );
+
+        EquityPresentationRule.Busier(issuer, activity, MilanAfterHours, Today).Should().BeNull();
+    }
+
+    [Fact]
+    public void Busier_SeveralBusierLines_TheBusiestWins()
+    {
+        // IGL Spirits trades on both Indian exchanges; a third line is added to show the busiest of several wins.
+        var issuer = Issuer();
+        var bombay = Line(issuer, "INE2W6901017", "IN", "XBOM", "IGLSPIRITS");
+        var national = Line(bombay.Security, "IN", "XNSE", "IGLSPIRITS");
+        var smaller = Line(issuer, "INE0RLR01028", "IN", "XNSE", "IGLSPIRITS-PP");
+        Present(issuer, bombay);
+        var activity = Activity(
+            (bombay, Today, 133_682),
+            (smaller, Today, 1_500_000),
+            (national, Today, 1_984_742)
+        );
+
+        EquityPresentationRule
+            .Busier(issuer, activity, MilanAfterHours, Today)
+            .Should()
+            .BeSameAs(national);
+    }
+
+    // Recorded 2026-12-08: Eiffage was presented by its dollar line on a Paris segment beside its euro line on Paris.
+    [Fact]
+    public void Replacement_LineQuotedOutsideItsMarketsCurrency_MovesToItsSharesLineInIt()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPMC", "FGRMC", currency: "USD");
+        var euros = Line(dollars.Security, "FR", "XPAR", "FGR", currency: "EUR");
+        Present(issuer, dollars);
+
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(euros);
+    }
+
+    // Recorded 2026-12-08: a Toronto unit's -U line trades in dollars beside its Canadian-dollar -UN line, with no ISIN
+    // stated on the security.
+    [Fact]
+    public void Replacement_TorontoDollarUnitLine_MovesToTheCanadianDollarLine()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, null, "CA", "XTSX", "PINE-U", currency: "USD");
+        var loonies = Line(dollars.Security, "CA", "XTSX", "PINE-UN", currency: "CAD");
+        Present(issuer, dollars);
+
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(loonies);
+    }
+
+    // Recorded 2026-12-08: Konami was presented by a yen-quoted London line; its share trades in yen in Tokyo, its ISIN's
+    // country.
+    [Fact]
+    public void Replacement_LineQuotedInItsHomeCurrencyAbroad_MovesToItsHomeMarket()
+    {
+        var issuer = Issuer();
+        var london = Line(issuer, "JP3300200007", "GB", "XLON", "KNM", currency: "JPY");
+        var tokyo = Line(london.Security, "JP", "XTKS", "9766", currency: "JPY");
+        Present(issuer, london);
+
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(tokyo);
+    }
+
+    // Recorded 2026-12-08: Tetragon's Amsterdam line trades only in dollars; its sterling London line is neither on that
+    // market nor in its Guernsey ISIN's country, so Amsterdam keeps the company.
+    [Fact]
+    public void Replacement_DollarLineWithNoLineInItsMarketsCurrencyAtHome_IsKept()
+    {
+        var issuer = Issuer();
+        var amsterdam = Line(issuer, "GG00B1RMC548", "NL", "XAMS", "TFG", currency: "USD");
+        Line(amsterdam.Security, "GB", "XLON", "TFGS", currency: "GBP");
+        Present(issuer, amsterdam);
+
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
+    }
+
+    [Fact]
+    public void Apply_HealthyForeignCurrencyLine_SetsPreviousListing()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPMC", "FGRMC", currency: "USD");
+        var euros = Line(dollars.Security, "FR", "XPAR", "FGR", currency: "EUR");
+        Present(issuer, dollars);
+
+        EquityPresentationRule.Apply([issuer], MilanAfterHours, Currencies).Should().Be(1);
+
+        issuer.Presentation.Listing.Should().BeSameAs(euros);
+        issuer.Presentation.PreviousListing.Should().BeSameAs(dollars);
+    }
+
+    [Fact]
+    public void Busier_MarketCurrencyLine_NeverMovesOntoBusierForeignCurrencyLine()
+    {
+        var issuer = Issuer();
+        var euros = Line(issuer, "FR0000130452", "FR", "XPAR", "FGR", currency: "EUR");
+        var dollars = Line(euros.Security, "FR", "XPMC", "FGRMC", currency: "USD");
+        Present(issuer, euros);
+        var activity = Activity(
+            (euros, Today.AddDays(-1), 1_000),
+            (dollars, Today.AddDays(-1), 500_000)
+        );
+
+        EquityPresentationRule
+            .Busier(issuer, activity, MilanAfterHours, Today, Currencies)
+            .Should()
+            .BeNull();
+    }
+
+    [Fact]
+    public void Apply_WithdrawnReplacementReturningToPreviousListing_ClearsPreviousListing()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPMC", "FGRMC", currency: "USD");
+        var euros = Line(dollars.Security, "FR", "XPAR", "FGR", currency: "EUR");
+        Present(issuer, dollars);
+        EquityPresentationRule.Apply([issuer], MilanAfterHours, Currencies).Should().Be(1);
+        issuer.Presentation.PreviousEquityListingId = dollars.Id;
+
+        euros.Active = false;
+        euros.IsDirectoryListed = false;
+
+        EquityPresentationRule.Apply([issuer], MilanAfterHours, Currencies).Should().Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(dollars);
+        issuer.Presentation.PreviousListing.Should().BeNull();
+        issuer.Presentation.PreviousEquityListingId.Should().BeNull();
+
+        var fkOnly = Issuer();
+        var oldDollars = Line(fkOnly, "FR0000130452", "FR", "XPMC", "FGRMC", currency: "USD");
+        var withdrawnEuros = Line(
+            oldDollars.Security,
+            "FR",
+            "XPAR",
+            "FGR",
+            active: false,
+            currency: "EUR"
+        );
+        Present(fkOnly, withdrawnEuros);
+        fkOnly.Presentation.PreviousEquityListingId = oldDollars.Id;
+
+        EquityPresentationRule.Apply([fkOnly], MilanAfterHours, Currencies).Should().Be(1);
+        fkOnly.Presentation.Listing.Should().BeSameAs(oldDollars);
+        fkOnly.Presentation.PreviousListing.Should().BeNull();
+        fkOnly.Presentation.PreviousEquityListingId.Should().BeNull();
+    }
+
+    [Fact]
+    public void Busier_MarketCurrencyLine_NeverMovesOntoUncataloguedVenue()
+    {
+        var issuer = Issuer();
+        var paris = Line(issuer, "FR0000130452", "FR", "XPAR", "FGR", currency: "EUR");
+        var uncatalogued = Line(paris.Security, "FR", "XUNC", "FGRD", currency: "USD");
+        var dollars = Line(paris.Security, "FR", "XPMC", "FGRMC", currency: "USD");
+        Present(issuer, paris);
+        var activity = Activity(
+            (paris, Today.AddDays(-1), 1_000),
+            (uncatalogued, Today.AddDays(-1), 20_000),
+            (dollars, Today.AddDays(-1), 500_000)
+        );
+
+        EquityPresentationRule
+            .Busier(issuer, activity, MilanAfterHours, Today, Currencies)
+            .Should()
+            .BeNull();
+
+        var ukIssuer = Issuer();
+        var london = Line(ukIssuer, "GB0000456144", "GB", "XLON", "ANTO", currency: "GBP");
+        var aqs = Line(london.Security, "GB", "AQSE", "ANTQ", currency: "USD");
+        Present(ukIssuer, london);
+        var ukActivity = Activity(
+            (london, Today.AddDays(-1), 1_000),
+            (aqs, Today.AddDays(-1), 20_000)
+        );
+
+        EquityPresentationRule
+            .Busier(ukIssuer, ukActivity, MilanAfterHours, Today, Currencies)
+            .Should()
+            .BeNull();
+    }
+
+    private static Dictionary<Guid, EquityLineActivity> Activity(
+        params (EquityListing Line, DateOnly LastTradedOn, long Volume)[] lines
+    ) =>
+        lines.ToDictionary(
+            line => line.Line.Id,
+            line => new EquityLineActivity(line.LastTradedOn, line.Volume)
+        );
+
     private static EquityIssuer Issuer() => new() { Name = "Test AG" };
 
     private static void Present(EquityIssuer issuer, EquityListing listing) =>
@@ -165,12 +561,13 @@ public class EquityPresentationRuleTests
         string mic,
         string ticker,
         bool active = true,
-        bool verified = true
+        bool verified = true,
+        string currency = null
     )
     {
         var security = new EquitySecurity { Issuer = issuer, Isin = isin };
         issuer.Securities.Add(security);
-        return Line(security, country, mic, ticker, active, verified);
+        return Line(security, country, mic, ticker, active, verified, currency);
     }
 
     private static EquityListing Line(
@@ -179,7 +576,8 @@ public class EquityPresentationRuleTests
         string mic,
         string ticker,
         bool active = true,
-        bool verified = true
+        bool verified = true,
+        string currency = null
     )
     {
         var listing = new EquityListing
@@ -188,6 +586,7 @@ public class EquityPresentationRuleTests
             MarketCountryCode = country,
             MarketIdentifierCode = mic,
             Ticker = ticker,
+            TradingCurrency = currency,
             Active = active,
             IsDirectoryListed = active,
             IdentityState = verified ? EquityIdentityState.Verified : EquityIdentityState.Legacy,

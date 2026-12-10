@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
@@ -7,9 +8,11 @@ using Equibles.CorporateActions.Repositories;
 using Equibles.Holdings.BusinessLogic.Advisers;
 using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.BusinessLogic.Intelligence.Models;
+using Equibles.Holdings.BusinessLogic.Signals;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Equibles.Holdings.BusinessLogic;
 
@@ -28,13 +31,15 @@ public class HolderMixReader
     private readonly StockSplitRepository _stockSplitRepository;
     private readonly StockCombinedQuarterService _combinedQuarterService;
     private readonly HoldingsCorpusCoverage _corpusCoverage;
+    private readonly IMemoryCache _memoryCache;
 
     public HolderMixReader(
         InstitutionalHoldingRepository holdingRepository,
         InstitutionalHolderRepository holderRepository,
         StockSplitRepository stockSplitRepository,
         StockCombinedQuarterService combinedQuarterService,
-        HoldingsCorpusCoverage corpusCoverage
+        HoldingsCorpusCoverage corpusCoverage,
+        IMemoryCache memoryCache = null
     )
     {
         _holdingRepository = holdingRepository;
@@ -42,6 +47,7 @@ public class HolderMixReader
         _stockSplitRepository = stockSplitRepository;
         _combinedQuarterService = combinedQuarterService;
         _corpusCoverage = corpusCoverage;
+        _memoryCache = memoryCache;
     }
 
     /// <summary>
@@ -76,7 +82,11 @@ public class HolderMixReader
                 Unavailable = $"No institutional holdings data available for {requestedTicker}.",
             };
 
-        var newest = StockCombinedQuarterService.UpToDelisting(stock, reportDates).Max();
+        var eligibleDates = StockCombinedQuarterService
+            .UpToDelisting(stock, reportDates)
+            .OrderByDescending(date => date)
+            .ToList();
+        var newest = eligibleDates[0];
         var dates = new List<DateOnly> { newest };
         while (
             dates.Count <= Math.Clamp(periods, 1, MaxPeriods)
@@ -94,18 +104,19 @@ public class HolderMixReader
             };
 
         // Carry-forward is filer-wide, so only a company's primary stock reads the combined view.
+        // Resolve the filing window directly from the report-date spine already loaded above
+        // instead of re-querying Get13FReportDatesByStockSnapshotBacked through _combinedQuarterService.
         var isPrimary = string.Equals(
             listedTicker,
             stock.Presentation.Listing.Ticker,
             StringComparison.OrdinalIgnoreCase
         );
-        var anchor =
-            isPrimary && !exactListing
-                ? await _combinedQuarterService.Resolve(stock, cancellationToken)
-                : null;
         var combinedDate =
-            anchor is { IsCombined: true } && anchor.ReportDate == newest
-                ? anchor.ReportDate
+            isPrimary
+            && !exactListing
+            && eligibleDates.Count >= 2
+            && CombinedQuarterHelper.IsFilingWindowOpen(newest)
+                ? newest
                 : (DateOnly?)null;
         var splits = await _stockSplitRepository
             .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
@@ -225,14 +236,30 @@ public class HolderMixReader
             })
             .ToList();
 
-        // One MAX per column walks the ReportDate index backwards; a DISTINCT over every measured
-        // quarter would read the whole index instead.
+        // Read the tiny computed-quarter state table once instead of one MAX per quarter; fall
+        // back to per-date MAX when no state row exists (e.g. unit tests seeding metrics directly).
+        var computedDates = await _holderRepository
+            .GetComputedIntelligenceQuarters()
+            .AsNoTracking()
+            .Select(state => state.ReportDate)
+            .OrderByDescending(date => date)
+            .ToListAsync(cancellationToken);
         var measuredQuarters = new Dictionary<DateOnly, DateOnly?>();
         foreach (var date in ordered.Skip(1))
-            measuredQuarters[date] = await _holderRepository.GetLatestMetricsReportDate(
-                date,
-                cancellationToken
-            );
+        {
+            DateOnly? match = null;
+            foreach (var computed in computedDates)
+            {
+                if (computed <= date)
+                {
+                    match = computed;
+                    break;
+                }
+            }
+            measuredQuarters[date] =
+                match
+                ?? await _holderRepository.GetLatestMetricsReportDate(date, cancellationToken);
+        }
         // A successor across a CIK change can hold none of the stock and still take its
         // predecessor's position, so every succession member needs its profile too.
         var holderIds = rows.Select(row => row.InstitutionalHolderId)
@@ -281,31 +308,15 @@ public class HolderMixReader
                 profile.AdviserCrd,
             })
             .ToDictionaryAsync(profile => profile.InstitutionalHolderId, cancellationToken);
-        var advisers = await AdviserHistory.FactsAt(
+        var crds = AdviserHistory.Crds(profiles.Values.Select(profile => profile.AdviserCrd));
+        var adviserLookup = await LoadAdviserMixFacts(crds, reportDates, cancellationToken);
+        var metrics = await HolderQuarterlyMetricsCache.LoadByQuarters(
             _holderRepository,
-            AdviserHistory.Crds(profiles.Values.Select(profile => profile.AdviserCrd)),
-            reportDates,
+            _memoryCache,
+            holderIds,
+            measured,
             cancellationToken
         );
-        var metrics =
-            measured.Count == 0
-                ? []
-                : await _holderRepository
-                    .GetQuarterlyMetrics(holderIds, measured)
-                    .AsNoTracking()
-                    .Select(row => new
-                    {
-                        row.InstitutionalHolderId,
-                        row.ReportDate,
-                        row.StyleBand,
-                        row.TurnoverBand,
-                        row.HorizonBand,
-                        row.EquityAum,
-                    })
-                    .ToDictionaryAsync(
-                        row => (row.InstitutionalHolderId, row.ReportDate),
-                        cancellationToken
-                    );
         var locations = await _holderRepository
             .GetAll()
             .AsNoTracking()
@@ -320,17 +331,18 @@ public class HolderMixReader
         return (holderId, reportDate, quarter) =>
         {
             var profile = profiles.GetValueOrDefault(holderId);
-            var measurement = quarter is { } date
-                ? metrics.GetValueOrDefault((holderId, date))
-                : null;
+            HolderQuarterMetricsSummary? measurement =
+                quarter is { } date
+                && metrics.TryGetValue(date, out var quarterMetrics)
+                && quarterMetrics.TryGetValue(holderId, out var found)
+                    ? found
+                    : null;
             return HolderMixHolder.Of(
                 profile == null
                     ? null
-                    : HolderMixProfile.At(
+                    : ToHolderMixProfile(
                         profile.EntityType,
-                        profile.AdviserCrd is { } crd
-                            ? advisers.GetValueOrDefault((crd, reportDate))
-                            : null
+                        profile.AdviserCrd is { } crd ? adviserLookup(crd, reportDate) : null
                     ),
                 measurement?.StyleBand,
                 measurement?.TurnoverBand,
@@ -340,4 +352,131 @@ public class HolderMixReader
             );
         };
     }
+
+    private static HolderMixProfile ToHolderMixProfile(
+        HolderEntityType entityType,
+        AdviserMixSnapshot? adviser
+    ) =>
+        adviser is { } facts
+            ? new HolderMixProfile(
+                entityType,
+                facts.ClientBase,
+                facts.AdvisesPrivateFunds,
+                facts.PrivateFundFocus
+            )
+            : new HolderMixProfile(
+                entityType,
+                HolderClientBase.Unknown,
+                null,
+                PrivateFundFocus.None
+            );
+
+    private async Task<Func<int, DateOnly, AdviserMixSnapshot?>> LoadAdviserMixFacts(
+        List<int> crds,
+        List<DateOnly> reportDates,
+        CancellationToken cancellationToken
+    )
+    {
+        if (crds.Count == 0 || reportDates.Count == 0)
+            return (_, _) => null;
+
+        if (_memoryCache == null)
+        {
+            var direct = await AdviserHistory.FactsAt(
+                _holderRepository,
+                crds,
+                reportDates,
+                cancellationToken
+            );
+            return (crd, date) =>
+                direct.TryGetValue((crd, date), out var facts)
+                    ? new AdviserMixSnapshot(
+                        facts.ClientBase,
+                        facts.AdvisesPrivateFunds,
+                        facts.PrivateFundFocus
+                    )
+                    : null;
+        }
+
+        var stamp = await _holderRepository.GetFormAdvStamp(cancellationToken);
+        var distinctDates = reportDates.Distinct().ToList();
+        var byDate = new Dictionary<DateOnly, CachedAdviserMixDate>(distinctDates.Count);
+        var missingDates = new List<DateOnly>();
+        foreach (var date in distinctDates)
+        {
+            var key = AdviserMixCacheKey(date, stamp);
+            if (_memoryCache.TryGetValue(key, out CachedAdviserMixDate cached))
+                byDate[date] = cached;
+            else
+                missingDates.Add(date);
+        }
+
+        if (missingDates.Count > 0)
+        {
+            var (profiledCrds, loaded) = await AdviserHistory.LoadAllProfiledMixFactsAt(
+                _holderRepository,
+                missingDates,
+                cancellationToken
+            );
+            foreach (var date in missingDates)
+            {
+                var entry = new CachedAdviserMixDate(
+                    profiledCrds,
+                    loaded.GetValueOrDefault(date) ?? []
+                );
+                _memoryCache.Set(
+                    AdviserMixCacheKey(date, stamp),
+                    entry,
+                    HolderSignalsReader.CacheDuration
+                );
+                byDate[date] = entry;
+            }
+        }
+
+        // If a holder's profile was created after a date's cached snapshot, load only those few
+        // missing CRDs directly so no newly profiled adviser ever falls back to Unknown.
+        Dictionary<(int Crd, DateOnly Date), AdviserMixSnapshot> extras = null;
+        foreach (var date in distinctDates)
+        {
+            var entry = byDate[date];
+            var unprofiledInCache = crds.Where(crd => !entry.ProfiledCrds.Contains(crd)).ToList();
+            if (unprofiledInCache.Count == 0)
+                continue;
+            var fallback = await AdviserHistory.FactsAt(
+                _holderRepository,
+                unprofiledInCache,
+                [date],
+                cancellationToken
+            );
+            extras ??= new Dictionary<(int, DateOnly), AdviserMixSnapshot>();
+            foreach (var pair in fallback)
+            {
+                extras[pair.Key] = new AdviserMixSnapshot(
+                    pair.Value.ClientBase,
+                    pair.Value.AdvisesPrivateFunds,
+                    pair.Value.PrivateFundFocus
+                );
+            }
+        }
+
+        return (crd, date) =>
+        {
+            if (
+                byDate.TryGetValue(date, out var entry)
+                && entry.Facts.TryGetValue(crd, out var found)
+            )
+                return found;
+            if (extras != null && extras.TryGetValue((crd, date), out var extra))
+                return extra;
+            return null;
+        };
+    }
+
+    private static string AdviserMixCacheKey(DateOnly date, string stamp) =>
+        string.Create(CultureInfo.InvariantCulture, $"holdings:adviser-mix:{date:O}:{stamp}");
+
+    private sealed record CachedAdviserMixDate(
+        HashSet<int> ProfiledCrds,
+        Dictionary<int, AdviserMixSnapshot> Facts
+    );
 }

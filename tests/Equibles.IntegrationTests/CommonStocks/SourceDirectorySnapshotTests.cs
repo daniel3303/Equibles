@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -19,6 +20,7 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .AddScoped<EquityIssuerRepository>()
             .AddScoped<EquityListingRepository>()
             .AddScoped<EquityDirectorySourceRecordRepository>()
+            .AddScoped<EquityDailyStockPriceRepository>()
             .BuildServiceProvider();
 
     private static EquityDirectoryListingInput Listing(
@@ -448,6 +450,68 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .Be(filer.Presentation.EquityListingId, "the SEC sync owns a filer's presentation");
     }
 
+    [Fact]
+    public async Task TheRecurringReconcile_HandsAThinLineToTheBusiestLineOfItsMarketOnce()
+    {
+        // Eiffage, read 2026-12-09: presented by its dollar line XPMC:FGRMC, which traded 1,035 shares in 30 days
+        // while XPAR:FGR traded 4.68 million.
+        var issuer = new EquityIssuer { Name = "Eiffage" };
+        var security = new EquitySecurity { Issuer = issuer, Isin = "FR0000130452" };
+        issuer.Securities.Add(security);
+        EquityListing Line(string mic, string ticker, string currency)
+        {
+            var listing = new EquityListing
+            {
+                Security = security,
+                Ticker = ticker,
+                MarketIdentifierCode = mic,
+                MarketCountryCode = "FR",
+                TradingCurrency = currency,
+                QuoteUnitMultiplier = 1m,
+                IdentityState = EquityIdentityState.Verified,
+                IdentitySourceUrl = "https://live.euronext.com/en/markets/paris/equities/list",
+                Active = true,
+                IsDirectoryListed = true,
+            };
+            security.Listings.Add(listing);
+            return listing;
+        }
+        var dollars = Line("XPMC", "FGRMC", "USD");
+        var paris = Line("XPAR", "FGR", "EUR");
+        issuer.Presentation = new EquityIssuerPresentation { Issuer = issuer, Listing = dollars };
+        DbContext.Add(issuer);
+        var yesterday = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-1);
+        EquityDailyStockPrice Bar(EquityListing line, long volume) =>
+            new()
+            {
+                EquityListingId = line.Id,
+                SourceTicker = line.Ticker,
+                Date = yesterday,
+                Open = 140m,
+                High = 140m,
+                Low = 140m,
+                Close = 140m,
+                AdjustedClose = 140m,
+                Volume = volume,
+            };
+        DbContext.AddRange(Bar(dollars, 1_035), Bar(paris, 4_680_161));
+        await DbContext.SaveChangesAsync();
+        await using var services = Services();
+        var reconciler = new EquityPresentationReconciler(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+
+        (await reconciler.Reconcile(["MTAH"])).Should().Be(1);
+        (await reconciler.Reconcile(["MTAH"])).Should().Be(0);
+
+        DbContext.ChangeTracker.Clear();
+        var presentation = await DbContext
+            .Set<EquityIssuerPresentation>()
+            .SingleAsync(row => row.EquityIssuerId == issuer.Id);
+        presentation.EquityListingId.Should().Be(paris.Id);
+        presentation.PreviousEquityListingId.Should().Be(dollars.Id);
+    }
+
     private static EquityIssuer StrandedIssuer(string cik, out EquityListing live)
     {
         var issuer = new EquityIssuer { Name = "Stranded " + (cik ?? "company"), Cik = cik };
@@ -476,6 +540,56 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         live = cik == null ? Line("DE000CBK1001", "CBK", true) : Line("DE0007236101", "SIE", true);
         issuer.Presentation = new EquityIssuerPresentation { Issuer = issuer, Listing = withdrawn };
         return issuer;
+    }
+
+    // London moved a share from pence to euros under the same symbol. The pence line ends and a euro line opens,
+    // so no price in one unit is ever read in the other; the next capture finds the euro line again.
+    [Fact]
+    public async Task ALineTheVenueRequotesInAnotherUnit_EndsAndItsSuccessorOpens()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var pence = CompanyLine("DE000CBK1001", "CBK");
+        pence.TradingCurrency = "GBP";
+        pence.QuoteUnitMultiplier = 0.01m;
+        pence.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(0, false, pence));
+        var penceId = await importer.ImportListing(pence);
+        var euros = CompanyLine("DE000CBK1001", "CBK");
+        euros.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(1, false, euros));
+
+        var euroId = await importer.ImportListing(euros);
+
+        euroId.Should().NotBe(penceId);
+        (await Active(penceId)).Should().BeFalse();
+        (await Active(euroId)).Should().BeTrue();
+        (await CurrentPresentation(euroId)).Should().Be(euroId);
+        euros.DirectorySnapshotId = await snapshots.Reconcile(XetraSnapshot(2, false, euros));
+        (await importer.ImportListing(euros)).Should().Be(euroId);
+        (await Active(penceId)).Should().BeFalse();
+    }
+
+    // A second source's empty proven capture speaks only for itself: a line the first source's own identifier still
+    // lists stays, or one source listing nothing would unlist another's whole market.
+    [Fact]
+    public async Task AnEmptyProvenCapture_KeepsTheLinesAnotherSourceStillLists()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var snapshots = new EquityDirectorySnapshotManager(factory);
+        var fund = SourceLine("fund", "BOVA11", EquitySecurityKind.ExchangeTradedFund);
+        fund.DirectorySnapshotId = await snapshots.Reconcile(SourceSnapshot(0, true, fund));
+        var fundId = await new EquityDirectoryIdentityImporter(factory).ImportListing(fund);
+        var other = SourceSnapshot(1, true);
+        other.Source = "second-directory";
+        other.EvidenceSource = "second-directory-snapshot";
+        other.SourceRecordKey = "https://example.org/second/products";
+        other.ProvesNoListing = true;
+
+        await snapshots.Reconcile(other);
+
+        (await Active(fundId)).Should().BeTrue();
     }
 
     [Fact]

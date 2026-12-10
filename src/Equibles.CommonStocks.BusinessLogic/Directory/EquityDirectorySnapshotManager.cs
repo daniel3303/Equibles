@@ -38,8 +38,9 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             throw new InvalidOperationException(
                 "Directory reconciliation requires an independent relational transaction."
             );
-        // An empty capture withdraws every listed line of its half on the market's venues, whichever source claimed it,
-        // while a source keyed on its own listing identifiers withdraws only its own claims; its empty capture is refused.
+        // An empty capture withdraws every listed line of its half on the market's venues that no other source's
+        // identifier lists, while a source keyed on its own listing identifiers withdraws only its own claims; its
+        // empty capture is refused.
         if (
             input.Listings.Count == 0
             && await issuers
@@ -94,9 +95,23 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
                 token
             )
             : null;
+        // An empty capture speaks for its own source only: a line another source's identifier still lists stays, or
+        // one source's proof that it lists nothing would unlist every other source's lines on the venue.
+        var listedElsewhere =
+            input.Listings.Count == 0
+                ? (
+                    await issuers
+                        .GetListingIdentifiers()
+                        .Where(row => row.Source != input.Source && row.IsDirectoryListed)
+                        .Select(row => row.EquityListingId)
+                        .ToListAsync(token)
+                ).ToHashSet()
+                : [];
         var withdrawn = new List<Guid>();
         foreach (var listing in existing)
         {
+            if (listedElsewhere.Contains(listing.Id))
+                continue;
             if (
                 retained != null
                     ? retained.Contains(listing.Id)
@@ -151,7 +166,8 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         await issuers.LockIssuersForNoKeyUpdate(issuerIds, token);
         EquityPresentationRule.Apply(
             await issuers.GetByIds(issuerIds).ToListAsync(token),
-            input.ExtendedSessionMarketIdentifierCodes
+            input.ExtendedSessionMarketIdentifierCodes,
+            input.MarketCurrencies
         );
     }
 }

@@ -252,6 +252,24 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 Value = g.Sum(h => h.Value),
             });
 
+    /// <summary>
+    /// Distinct 13F filers with a positive common-share position in <paramref name="issuerId"/>
+    /// at <paramref name="reportDate"/>, read inside the covering positions index instead of the
+    /// presence table's heap.
+    /// </summary>
+    public IQueryable<Guid> Get13FCommonShareHolderIdsAt(Guid issuerId, DateOnly reportDate) =>
+        GetAll()
+            .Where(Is13F)
+            .Where(h =>
+                h.EquityIssuerId == issuerId
+                && h.ReportDate == reportDate
+                && h.ShareType == ShareType.Shares
+                && h.OptionType == null
+                && h.Shares > 0
+            )
+            .Select(h => h.InstitutionalHolderId)
+            .Distinct();
+
     // Same stock/date 13F-only filter as Get13FByStock, with the InstitutionalHolder navigation
     // eagerly loaded for callers that render holder fields while aggregating rows.
     public IQueryable<InstitutionalHolding> Get13FByStockWithHolder(
@@ -925,6 +943,17 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                 && row.PriceSeriesTicker == seriesTicker
             );
     }
+
+    // Closed-quarter listing snapshot rows for one stock across all of its listed tickers.
+    // Single-listing issuers can read issuer-wide concentration directly from this row instead
+    // of grouping twelve quarters of holdings; multi-class quarters carry multiple positive
+    // listing rows and fall back to live grouping.
+    public IQueryable<StockQuarterlyListingActivity> GetListingActivitySnapshots(
+        EquityIssuer stock
+    ) =>
+        DbContext
+            .Set<StockQuarterlyListingActivity>()
+            .Where(row => row.EquityIssuerId == stock.Id && !row.IsCombined);
 
     // Snapshot-backed twin for request paths. The live DISTINCT above scans every historical
     // position for a heavily held stock; under ingest pressure that scan exhausted the 30-second
@@ -2959,6 +2988,38 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .Set<HolderSuccession>()
             .Where(succession => reportDates.Contains(succession.SuccessorFirstReportDate))
             .StillSucceeded(DbContext);
+
+    // Unfiltered successions whose successor first filed in these quarters; callers that already
+    // loaded the quarters' 13F filings drop predecessors with a filing in memory instead of
+    // running StillSucceeded's correlated anti-join once per pair.
+    public IQueryable<HolderSuccession> GetRawSuccessionsFirstReportedOn(
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        DbContext
+            .Set<HolderSuccession>()
+            .Where(succession => reportDates.Contains(succession.SuccessorFirstReportDate));
+
+    /// <summary>
+    /// Every 13F filer with an <see cref="InstitutionalFiling"/> rollup in
+    /// <paramref name="reportDates"/>, read inside <c>IX_InstitutionalFiling_Quarter13F</c>.
+    /// Comparison coverage checks this small rollup set before probing the positions table and
+    /// reuses it to filter live successions without per-pair scans of the quarter's filings.
+    /// </summary>
+    public IQueryable<QuarterFilingEvidence> Get13FFilingEvidence(
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        DbContext
+            .Set<InstitutionalFiling>()
+            .Where(f => f.FilingType == FilingType.Form13F && reportDates.Contains(f.ReportDate))
+            .Select(f => new QuarterFilingEvidence
+            {
+                ReportDate = f.ReportDate,
+                InstitutionalHolderId = f.InstitutionalHolderId,
+                HasFiledEvidence =
+                    f.PositionCount > 0
+                    || (f.IsAmendment && f.PositionCount == 0 && f.DeclaredTotalValue == 0),
+            })
+            .Distinct();
 
     // Distinct holder ids among the given set that filed ANY 13F at reportDate — the "has this
     // fund reported yet?" test behind the combined view's reported-so-far counts. Each holder is

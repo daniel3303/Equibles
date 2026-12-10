@@ -20,6 +20,11 @@ public class EquityDirectorySnapshotInput
     // moves onto one; a host directory with no such sessions leaves it empty.
     public IReadOnlyList<string> ExtendedSessionMarketIdentifierCodes { get; set; } = [];
 
+    // Every catalog venue code's market currency, so a withdrawn presentation moves onto its share's line in that
+    // currency; a host directory that leaves it empty moves no company by currency.
+    public IReadOnlyDictionary<string, string> MarketCurrencies { get; set; } =
+        new Dictionary<string, string>();
+
     // An empty capture is refused as a failed read unless its source proved the market lists nothing here; only then
     // may a capture without rows withdraw the market's last listings. It withdraws every active listed line of its half
     // on the market's venues, whichever source claimed it, so it is safe only for a source without its own listing

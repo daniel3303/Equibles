@@ -465,6 +465,11 @@ public static class EquityMarketCatalog
         .. All.SelectMany(market => market.ExtendedSessionCodes).Distinct(StringComparer.Ordinal),
     ];
 
+    // Every venue code's market currency, for the presentation rule: a company quoted outside its market's currency is
+    // presented by its share's line in it, on whichever market that is.
+    public static readonly IReadOnlyDictionary<string, string> MarketCurrencies =
+        ByMic.ToDictionary(pair => pair.Key, pair => pair.Value.Currency, StringComparer.Ordinal);
+
     public static EquityMarket TryGet(string code) =>
         code != null && ByCode.TryGetValue(code, out var market) ? market : null;
 

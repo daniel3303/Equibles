@@ -10,6 +10,7 @@ public enum FirdsFileKind
 }
 
 // Completion marker per published file, so a restart never re-reads a file and the newest full set is known.
+// One further row per authority names no file: it records the covered venue set the stored full sets were read for.
 [Index(nameof(Authority), nameof(FileName), IsUnique = true)]
 [Index(nameof(Authority), nameof(Kind), nameof(PublishedOn))]
 public class FirdsImportRun

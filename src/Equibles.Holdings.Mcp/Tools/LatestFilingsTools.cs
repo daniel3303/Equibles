@@ -4,6 +4,7 @@ using System.Text;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.Mcp.Helpers;
 using Equibles.Holdings.Mcp.Models;
 using Equibles.Holdings.Repositories;
@@ -27,15 +28,18 @@ public class LatestFilingsTools
     private const int SummaryWindowDays = 14;
 
     private readonly InstitutionalHoldingRepository _holdingRepository;
+    private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
 
     public LatestFilingsTools(
         InstitutionalHoldingRepository holdingRepository,
         ErrorManager errorManager,
-        ILogger<LatestFilingsTools> logger
+        ILogger<LatestFilingsTools> logger,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         _holdingRepository = holdingRepository;
+        _institutionLinkBuilder = institutionLinkBuilder;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -110,7 +114,7 @@ public class LatestFilingsTools
                     page.RemoveAt(page.Count - 1);
 
                 var summary = await ReadSummary(filings);
-                return Render(page, offset, hasMore, summary, quarter);
+                return Render(page, offset, hasMore, summary, quarter, _institutionLinkBuilder);
             },
             "GetLatest13FFilings",
             $"reportDate: {reportDate}, filedSince: {filedSince}, maxResults: {maxResults}, offset: {offset}"
@@ -152,7 +156,8 @@ public class LatestFilingsTools
         int offset,
         bool hasMore,
         LatestFilingsSummary summary,
-        DateOnly? quarter
+        DateOnly? quarter,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         var result = new StringBuilder();
@@ -176,12 +181,19 @@ public class LatestFilingsTools
             result.AppendLine(
                 $"Newest load among these filing days: {HolderFilingNotes.LoadedAt(newestLoad)}."
             );
+        var links = page.Select(filing =>
+                institutionLinkBuilder?.BuildInstitutionUrl(filing.FilerCik, filing.FilerName)
+            )
+            .ToList();
+        var withPage = links.Any(url => !string.IsNullOrEmpty(url));
         result.AppendLine();
         result.AppendLine(
             "| # | Filer | CIK | Report date | Filed | Loaded (UTC) | Form | Positions | Value ($M) |"
+                + (withPage ? " Page |" : "")
         );
         result.AppendLine(
             "|---|-------|-----|-------------|-------|--------------|------|-----------|-----------|"
+                + (withPage ? "------|" : "")
         );
         for (var index = 0; index < page.Count; index++)
         {
@@ -193,6 +205,7 @@ public class LatestFilingsTools
                     + $"{(filing.IsAmendment ? "13F-HR/A" : "13F-HR")} | "
                     + $"{McpFormat.WholeNumber(filing.PositionCount)} | "
                     + $"{McpFormat.Invariant(filing.TotalValue / 1_000_000m, "N1")} |"
+                    + (withPage ? $" {MarkdownTable.EscapeCell(links[index], "—")} |" : "")
             );
         }
         result.AppendLine();

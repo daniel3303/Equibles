@@ -34,6 +34,34 @@ public class FirdsImportRunRepository(EquiblesFinancialDbContext dbContext)
         CancellationToken cancellationToken = default
     ) => FullRuns(authority, category).AnyAsync(cancellationToken);
 
+    // A coverage marker is a run row that names no file: it records which covered venue set the stored full sets
+    // were last read for.
+    public const string CoveragePrefix = "COVERED_";
+
+    public async Task SetCoverage(
+        string authority,
+        string marker,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var earlier = await GetAll()
+            .Where(row => row.Authority == authority && row.FileName.StartsWith(CoveragePrefix))
+            .ToListAsync(cancellationToken);
+        Delete(earlier);
+        var now = DateTime.UtcNow;
+        Add(
+            new FirdsImportRun
+            {
+                Authority = authority,
+                Kind = FirdsFileKind.Full,
+                FileName = marker,
+                PublishedOn = DateOnly.FromDateTime(now),
+                ImportedAt = now,
+            }
+        );
+        await SaveChanges();
+    }
+
     private IQueryable<FirdsImportRun> FullRuns(string authority, char category)
     {
         var prefix = "FULINS_" + category + "_";

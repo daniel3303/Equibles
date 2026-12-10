@@ -4,6 +4,7 @@ using System.Text;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.BusinessLogic.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
@@ -24,17 +25,20 @@ public class CloneBacktestTools
 
     private readonly HoldingsCloneBacktestProvider _backtestProvider;
     private readonly InstitutionalHolderRepository _holderRepository;
+    private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
 
     public CloneBacktestTools(
         HoldingsCloneBacktestProvider backtestProvider,
         InstitutionalHolderRepository holderRepository,
         ErrorManager errorManager,
-        ILogger<CloneBacktestTools> logger
+        ILogger<CloneBacktestTools> logger,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         _backtestProvider = backtestProvider;
         _holderRepository = holderRepository;
+        _institutionLinkBuilder = institutionLinkBuilder;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -96,7 +100,7 @@ public class CloneBacktestTools
                     if (resolution.Candidates.Count == 0)
                         return $"No match for '{institution}' in the tracked 13F filer set.";
                     return $"'{institution}' is ambiguous in the tracked 13F filer set: "
-                        + FormatCandidates(resolution.Candidates)
+                        + FormatCandidatesWithLinks(resolution.Candidates, _institutionLinkBuilder)
                         + ". Pass the intended SEC CIK or an exact filed name.";
                 }
                 var holder = resolution.Selected.Holder;
@@ -112,8 +116,18 @@ public class CloneBacktestTools
                     return $"Benchmark ticker '{outcome.Benchmark}' is not known.";
 
                 if (outcome.Result.Points.Count == 0)
-                    return $"Could not backtest {holder.Name} (CIK {holder.Cik}): "
+                {
+                    var missingPage = _institutionLinkBuilder?.BuildInstitutionUrl(
+                        holder.Cik,
+                        holder.Name
+                    );
+                    var reason =
+                        $"Could not backtest {holder.Name} (CIK {holder.Cik}): "
                         + (outcome.Result.Reason ?? "no data available for the requested window.");
+                    return string.IsNullOrEmpty(missingPage)
+                        ? reason
+                        : $"{reason}\nPage: {missingPage}";
+                }
 
                 var notes = BuildNotes(
                     outcome,
@@ -122,7 +136,7 @@ public class CloneBacktestTools
                     requestedYears,
                     windowYears
                 );
-                return Render(holder, outcome, notes);
+                return Render(holder, outcome, notes, _institutionLinkBuilder);
             },
             "GetInstitutionCloneBacktest",
             $"institution: {institution}"
@@ -158,12 +172,20 @@ public class CloneBacktestTools
 
     private static string FormatCandidates(
         IReadOnlyList<InstitutionalHolderSearchMatch> candidates
+    ) => FormatCandidatesWithLinks(candidates, null);
+
+    internal static string FormatCandidatesWithLinks(
+        IReadOnlyList<InstitutionalHolderSearchMatch> candidates,
+        IInstitutionLinkBuilder institutionLinkBuilder
     ) =>
         string.Join(
             "; ",
             candidates.Select(c =>
-                $"{MarkdownTable.EscapeCell(c.Holder.Name, "—")} (CIK {c.Holder.Cik}, latest {FormatOptionalDate(c.LatestReportDate)}, tracked 13F value {FormatOptionalDollars(c.ReportedAum)}, positions {FormatOptionalCount(c.PositionCount)})"
-            )
+            {
+                var page = institutionLinkBuilder?.BuildInstitutionUrl(c.Holder.Cik, c.Holder.Name);
+                var pageSuffix = string.IsNullOrEmpty(page) ? "" : $", page {page}";
+                return $"{MarkdownTable.EscapeCell(c.Holder.Name, "—")} (CIK {c.Holder.Cik}, latest {FormatOptionalDate(c.LatestReportDate)}, tracked 13F value {FormatOptionalDollars(c.ReportedAum)}, positions {FormatOptionalCount(c.PositionCount)}{pageSuffix})";
+            })
         );
 
     private static string FormatOptionalDate(DateOnly? value) =>
@@ -178,7 +200,8 @@ public class CloneBacktestTools
     private static string Render(
         InstitutionalHolder holder,
         CloneBacktestOutcome outcome,
-        List<string> notes
+        List<string> notes,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         var result = outcome.Result;
@@ -191,6 +214,9 @@ public class CloneBacktestTools
             $"Clone backtest of {holder.Name} (CIK {holder.Cik}) vs {outcome.BenchmarkName} "
                 + $"({outcome.Benchmark}), {FormatDate(result.StartDate)} to {FormatDate(result.EndDate)}:"
         );
+        var page = institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name);
+        if (!string.IsNullOrEmpty(page))
+            output.AppendLine($"Page: {page}");
         foreach (var note in notes)
             output.AppendLine(note);
         output.AppendLine();
