@@ -95,6 +95,34 @@ public class HoldingLabelConvergenceServiceTests : IAsyncLifetime
 
         (await Reload(labelled)).ListedTicker.Should().Be("BF-B");
         (await Reload(primary)).ListedTicker.Should().BeNull();
+        await using var read = FreshContext();
+        (await read.Set<HoldingsImportFailure>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Converge_OccupiedTargetWithSameResolvedSecurity_QueuesStoredReplay()
+    {
+        const string aliasCusip = "115637308";
+        await using (var seed = FreshContext())
+        {
+            seed.Set<EquityIssuerCusipAlias>()
+                .Add(new EquityIssuerCusipAlias { EquityIssuerId = _issuerId, Cusip = aliasCusip });
+            await seed.SaveChangesAsync();
+        }
+        var labelled = await SeedHolding(ClassBCusip, "BF-B", shares: 8);
+        var primary = await SeedHolding(aliasCusip, null, shares: 5);
+
+        (await CreateService().Converge(CancellationToken.None)).Should().Be(0);
+
+        (await Reload(labelled)).ListedTicker.Should().Be("BF-B");
+        (await Reload(primary)).ListedTicker.Should().BeNull();
+        await using var read = FreshContext();
+        var queued = await read.Set<HoldingsImportFailure>().SingleAsync();
+        queued.AccessionNumber.Should().Be("0001000001-26-000001");
+        queued.Cik.Should().Be("0001000001");
+        queued.Reason.Should().Be(HoldingsImportFailureReason.StoredReplay);
+        queued.ResolvedAt.Should().BeNull();
+        (await read.Set<HoldingLabelConvergenceState>().AnyAsync()).Should().BeTrue();
     }
 
     [Fact]

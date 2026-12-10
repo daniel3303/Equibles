@@ -63,6 +63,38 @@ public class SenateAgreementTests
         site.AgreementPosts.Should().Be(1);
     }
 
+    // Contract: the prohibition agreement runs inside ISenateBrowserContextOpener.Open, so a
+    // routing opener whose first route serves 200 on the home page yet holds the agreement POST
+    // closes that context and fails over to the next route.
+    [Fact]
+    public async Task EnsureAuthenticated_AgreementHeldOnFirstRoute_FailsOverToNextRouteAndSearches()
+    {
+        InstallFirefox();
+        var heldRoute = new FakeEfd(acceptsAgreement: false);
+        var workingRoute = new FakeEfd(acceptsAgreement: true);
+        var opener = new FailoverOpener(heldRoute, workingRoute);
+        await using var session = new PlaywrightSenateBrowserSession(
+            NullLogger<PlaywrightSenateBrowserSession>.Instance,
+            new OpenGate(),
+            opener
+        )
+        {
+            AgreementTimeoutMs = 3_000,
+        };
+
+        await session.EnsureAuthenticated(CancellationToken.None);
+        var search = await session.Fetch(
+            Origin + "/search/report/data/",
+            new Dictionary<string, string> { ["start"] = "0", ["length"] = "5" },
+            CancellationToken.None
+        );
+
+        heldRoute.AgreementPosts.Should().Be(1);
+        workingRoute.AgreementPosts.Should().Be(2);
+        opener.FirstRouteContextClosed.Should().BeTrue();
+        search.Status.Should().Be(200);
+    }
+
     private static void InstallFirefox()
     {
         // Idempotent; the session launches Firefox itself.
@@ -170,9 +202,57 @@ public class SenateAgreementTests
         )
         {
             var context = await browser.NewContextAsync();
-            await context.RouteAsync(Origin + "/**", site.Answer);
-            var home = await loadHome(context);
-            return new SenateBrowserContext(home, () => new ValueTask(context.CloseAsync()));
+            try
+            {
+                await context.RouteAsync(Origin + "/**", site.Answer);
+                var home = await loadHome(context);
+                return new SenateBrowserContext(home, () => new ValueTask(context.CloseAsync()));
+            }
+            catch
+            {
+                await context.CloseAsync();
+                throw;
+            }
+        }
+    }
+
+    private sealed class FailoverOpener(params FakeEfd[] routes) : ISenateBrowserContextOpener
+    {
+        public bool FirstRouteContextClosed { get; private set; }
+
+        public async Task<SenateBrowserContext> Open(
+            IBrowser browser,
+            string homeUrl,
+            Func<IBrowserContext, Task<IResponse>> loadHome
+        )
+        {
+            SenateAccessDeniedException lastDenial = null;
+            for (var i = 0; i < routes.Length; i++)
+            {
+                var context = await browser.NewContextAsync();
+                if (i == 0)
+                    context.Close += (_, _) => FirstRouteContextClosed = true;
+                try
+                {
+                    await context.RouteAsync(Origin + "/**", routes[i].Answer);
+                    var home = await loadHome(context);
+                    return new SenateBrowserContext(
+                        home,
+                        () => new ValueTask(context.CloseAsync())
+                    );
+                }
+                catch (SenateAccessDeniedException ex) when (ex.Observed)
+                {
+                    lastDenial = ex;
+                    await context.CloseAsync();
+                }
+                catch
+                {
+                    await context.CloseAsync();
+                    throw;
+                }
+            }
+            throw lastDenial;
         }
     }
 

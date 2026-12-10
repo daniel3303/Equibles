@@ -8,6 +8,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
+using Equibles.Holdings.Repositories;
 using Equibles.Sec.FinancialFacts.Data.Registrations;
 using Equibles.Sec.Repositories;
 using Equibles.Sec.Repositories.Models;
@@ -771,13 +772,16 @@ public class HoldingLabelConvergenceService
             cancellationToken
         );
         await LockIssuer(dbContext, issuerId, cancellationToken);
-        if (
-            (
-                await LoadIdentity(dbContext, stockRepo, issuerId, ended, cancellationToken)
-            )?.Fingerprint != plannedFingerprint
-        )
+        var identity = await LoadIdentity(dbContext, stockRepo, issuerId, ended, cancellationToken);
+        if (identity == null || identity.Fingerprint != plannedFingerprint)
             return null;
-        var applied = await ApplyMoves(dbContext, issuerId, moves, cancellationToken);
+        var applied = await ApplyMoves(
+            dbContext,
+            issuerId,
+            moves,
+            identity.Mapping,
+            cancellationToken
+        );
         await transaction.CommitAsync(cancellationToken);
         return applied;
     }
@@ -799,6 +803,7 @@ public class HoldingLabelConvergenceService
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
         List<Relabel> moves,
+        IReadOnlyDictionary<string, CusipTarget> mapping,
         CancellationToken cancellationToken
     )
     {
@@ -845,7 +850,10 @@ public class HoldingLabelConvergenceService
                         RETURNING h."ReportDate" AS "Value"
                         """
                     );
-            dates.AddRange(await update.ToListAsync(cancellationToken));
+            var moved = await update.ToListAsync(cancellationToken);
+            dates.AddRange(moved);
+            if (moved.Count < move.Count)
+                await EnqueueOccupiedReplays(dbContext, issuerId, move, mapping, cancellationToken);
         }
         // The label and its rebuild intent must survive together: a retry cannot discover
         // the old quarter labels after the position update has committed.
@@ -857,6 +865,123 @@ public class HoldingLabelConvergenceService
         );
         return (dates.Count, changedDates);
     }
+
+    // Queues a stored 13F replay when convergence skips an occupied slot whose blocking row also
+    // resolves to the move's target security, so the importer can retire the split observation.
+    private static async Task EnqueueOccupiedReplays(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        Relabel move,
+        IReadOnlyDictionary<string, CusipTarget> mapping,
+        CancellationToken cancellationToken
+    )
+    {
+        if (!ResolvesToTarget(mapping, issuerId, move.ToTicker, move.Cusip))
+            return;
+
+        var fromTicker = move.FromTicker;
+        var toTicker = move.ToTicker;
+        var moveCusip = move.Cusip;
+        // Separate IS NULL and '=' predicates so PostgreSQL seeks the label index instead of
+        // scanning every sibling row under a null-safe OR.
+        var source =
+            fromTicker == null
+                ? dbContext
+                    .Set<InstitutionalHolding>()
+                    .Where(h =>
+                        h.EquityIssuerId == issuerId
+                        && h.ListedTicker == null
+                        && h.Cusip == moveCusip
+                        && h.FilingType == FilingType.Form13F
+                    )
+                : dbContext
+                    .Set<InstitutionalHolding>()
+                    .Where(h =>
+                        h.EquityIssuerId == issuerId
+                        && h.ListedTicker == fromTicker
+                        && h.Cusip == moveCusip
+                        && h.FilingType == FilingType.Form13F
+                    );
+        var target =
+            toTicker == null
+                ? dbContext
+                    .Set<InstitutionalHolding>()
+                    .Where(o =>
+                        o.EquityIssuerId == issuerId
+                        && o.ListedTicker == null
+                        && o.FilingType == FilingType.Form13F
+                    )
+                : dbContext
+                    .Set<InstitutionalHolding>()
+                    .Where(o =>
+                        o.EquityIssuerId == issuerId
+                        && o.ListedTicker == toTicker
+                        && o.FilingType == FilingType.Form13F
+                    );
+        var rows = await (
+            from h in source
+            join o in target
+                on new
+                {
+                    h.EquityIssuerId,
+                    h.InstitutionalHolderId,
+                    h.ReportDate,
+                    h.ShareType,
+                    h.FilingType,
+                } equals new
+                {
+                    o.EquityIssuerId,
+                    o.InstitutionalHolderId,
+                    o.ReportDate,
+                    o.ShareType,
+                    o.FilingType,
+                }
+            join holder in dbContext.Set<InstitutionalHolder>()
+                on h.InstitutionalHolderId equals holder.Id
+            where o.OptionType == h.OptionType
+            select new
+            {
+                h.AccessionNumber,
+                holder.Cik,
+                h.FilingDate,
+                BlockingCusip = o.Cusip,
+            }
+        ).ToListAsync(cancellationToken);
+
+        var due = rows.Where(row =>
+                !string.IsNullOrWhiteSpace(row.AccessionNumber)
+                && !string.IsNullOrWhiteSpace(row.Cik)
+                && ResolvesToTarget(mapping, issuerId, move.ToTicker, row.BlockingCusip)
+            )
+            .Select(row => (row.AccessionNumber, row.Cik, row.FilingDate))
+            .Distinct()
+            .ToList();
+        if (due.Count == 0)
+            return;
+
+        var failures = new HoldingsImportFailureRepository(dbContext);
+        foreach (var (accession, cik, filingDate) in due)
+        {
+            await failures.EnqueueRecovery(
+                accession,
+                cik,
+                filingDate,
+                cancellationToken,
+                reason: HoldingsImportFailureReason.StoredReplay
+            );
+        }
+    }
+
+    private static bool ResolvesToTarget(
+        IReadOnlyDictionary<string, CusipTarget> mapping,
+        Guid issuerId,
+        string toTicker,
+        string cusip
+    ) =>
+        cusip != null
+        && mapping.TryGetValue(cusip, out var target)
+        && target.CommonStockId == issuerId
+        && string.Equals(target.ListedTicker, toTicker, StringComparison.Ordinal);
 
     // Re-derives one issuer's fingerprint the way the pass does: its own claims decide which
     // CUSIPs count, and every issuer's claims on those CUSIPs decide how they resolve. The ended
@@ -990,7 +1115,13 @@ public class HoldingLabelConvergenceService
             );
             if (moves.Count > 0)
                 relabelled += (
-                    await ApplyMoves(dbContext, issuerId, moves, cancellationToken)
+                    await ApplyMoves(
+                        dbContext,
+                        issuerId,
+                        moves,
+                        identity.Mapping,
+                        cancellationToken
+                    )
                 ).Moved;
             foreach (var move in held)
                 HeldMoveLog(
