@@ -752,9 +752,15 @@ public class FtdImportService
     private async Task DateListedCusipClaims(CancellationToken cancellationToken)
     {
         using var scope = _scopeFactory.CreateScope();
+        // Keep the spans used by the transfer's locked recheck stable until it commits.
+        await using var transaction = await scope
+            .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+            .BeginCusipIdentityWrite(cancellationToken);
         var dated = await scope
             .ServiceProvider.GetRequiredService<FailToDeliverCusipSpanRepository>()
             .DateListedCusipClaims(cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
         if (dated > 0)
             _logger.LogInformation(
                 "Listed-CUSIP sweep: dated {Count} listed-CUSIP claim(s) from the fails archive",
