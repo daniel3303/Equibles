@@ -108,6 +108,21 @@ public class WorkerCycleGateTests
     }
 
     [Fact]
+    public void TryAcquire_FullGateReturnsFalseImmediatelyAndAdmitsAfterRelease()
+    {
+        using var gate = CreateGate(maxConcurrentCycles: 1);
+
+        gate.TryAcquire(out var first).Should().BeTrue();
+        gate.TryAcquire(out var rejected).Should().BeFalse();
+        rejected.Dispose();
+
+        first.Dispose();
+
+        gate.TryAcquire(out var second).Should().BeTrue();
+        second.Dispose();
+    }
+
+    [Fact]
     public async Task PaceStartup_ConsecutiveCallers_SpacesAdmissionsByIntervalWithoutBlockingIdleGap()
     {
         var clock = new FakeTimeProvider(new DateTimeOffset(2026, 6, 1, 12, 0, 0, TimeSpan.Zero));

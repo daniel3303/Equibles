@@ -51,6 +51,35 @@ public sealed class WorkerCycleGate : IDisposable
         return AcquireCore(cancellationToken);
     }
 
+    /// <summary>
+    /// Attempts to claim a cycle slot without blocking so hybrid lanes can skip optional heavy
+    /// work and keep their fast path responsive while the gate is saturated.
+    /// </summary>
+    public bool TryAcquire(out IDisposable permit)
+    {
+        if (_cycleSemaphore is null)
+        {
+            permit = NoOpPermit;
+            return true;
+        }
+
+        try
+        {
+            if (_cycleSemaphore.Wait(0))
+            {
+                permit = new CyclePermit(_cycleSemaphore);
+                return true;
+            }
+        }
+        catch (ObjectDisposedException)
+        {
+            // Host teardown can dispose the singleton gate while a worker checks capacity.
+        }
+
+        permit = NoOpPermit;
+        return false;
+    }
+
     private async ValueTask<IDisposable> AcquireCore(CancellationToken cancellationToken)
     {
         await _cycleSemaphore.WaitAsync(cancellationToken).ConfigureAwait(false);

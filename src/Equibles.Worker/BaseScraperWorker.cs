@@ -442,6 +442,18 @@ public abstract class BaseScraperWorker : BackgroundService
             : gate.Acquire(cancellationToken);
     }
 
+    protected bool TryAcquireCycleGate(out IDisposable permit)
+    {
+        var gate = ResolveCycleGate();
+        if (gate is null)
+        {
+            permit = WorkerCycleGate.NoOpPermit;
+            return true;
+        }
+
+        return gate.TryAcquire(out permit);
+    }
+
     protected virtual Task PaceStartup(CancellationToken stoppingToken)
     {
         var gate = ResolveCycleGate();

@@ -57,7 +57,6 @@ public class Holdings13DGCoverageWorker : BaseScraperWorker
     // Staggered behind the realtime sweep and the detail sync on the shared SEC limiter.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(23);
 
-    protected override bool UsesCycleGate => true;
     protected override bool SkipStartupCycleWhenFresh => true;
 
     public Holdings13DGCoverageWorker(

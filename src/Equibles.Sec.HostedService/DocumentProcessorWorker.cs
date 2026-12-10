@@ -53,21 +53,34 @@ public class DocumentProcessorWorker : BaseScraperWorker
         var chunked = true;
         while (chunked && !stoppingToken.IsCancellationRequested)
         {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var documentManager = scope.ServiceProvider.GetRequiredService<DocumentManager>();
-            chunked = await documentManager.ChunkDocumentBatch(stoppingToken);
+            chunked = await ChunkDocumentBatch(stoppingToken);
         }
     }
 
     private async Task<bool> EmbedBatch(CancellationToken stoppingToken)
     {
-        // Keep 15s chunking ungated so fresh filings enter text search immediately while the
-        // heavier missing-embedding scan competes for a shared cycle slot.
-        using (await AcquireCycleGate(stoppingToken))
+        // Keep 15s chunking non-blocking when the shared cycle gate is full: yield this pass so
+        // newly scraped filings still enter text search while busy sweeps finish.
+        if (!TryAcquireCycleGate(out var permit))
+            return false;
+
+        using (permit)
         {
-            await using var scope = ScopeFactory.CreateAsyncScope();
-            var documentManager = scope.ServiceProvider.GetRequiredService<DocumentManager>();
-            return await documentManager.GenerateEmbeddingBatch(_embeddingCursor, stoppingToken);
+            return await GenerateEmbeddingBatch(stoppingToken);
         }
+    }
+
+    protected virtual async Task<bool> ChunkDocumentBatch(CancellationToken stoppingToken)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var documentManager = scope.ServiceProvider.GetRequiredService<DocumentManager>();
+        return await documentManager.ChunkDocumentBatch(stoppingToken);
+    }
+
+    protected virtual async Task<bool> GenerateEmbeddingBatch(CancellationToken stoppingToken)
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var documentManager = scope.ServiceProvider.GetRequiredService<DocumentManager>();
+        return await documentManager.GenerateEmbeddingBatch(_embeddingCursor, stoppingToken);
     }
 }
