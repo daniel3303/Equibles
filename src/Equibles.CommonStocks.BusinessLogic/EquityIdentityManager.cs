@@ -514,6 +514,13 @@ public class EquityIdentityManager
     /// different listed CUSIP, so the sibling keeps its identity through that claim.
     /// </para>
     /// <para>
+    /// A retired security of the same issuer holding the CUSIP is released to a CUSIP-less active
+    /// presentation only when the caller names it in <paramref name="renamedPredecessorTicker"/>,
+    /// having proven the two tickers never shared a 12(b) cover page, and dated evidence settled on
+    /// or after every dated retirement of that security shows the CUSIP trading under the
+    /// presentation ticker: the predecessor was this same share before a ticker change.
+    /// </para>
+    /// <para>
     /// This is a financial-domain event, so it publishes via the root
     /// <see cref="IBus"/> rather than the scoped <c>IPublishEndpoint</c>. A host
     /// that enables a bus outbox on a different context (e.g. the commercial
@@ -530,7 +537,8 @@ public class EquityIdentityManager
         string cusip,
         string displacedListedTicker = null,
         string releasedSiblingTicker = null,
-        DateOnly? evidenceSettledOn = null
+        DateOnly? evidenceSettledOn = null,
+        string renamedPredecessorTicker = null
     )
     {
         ArgumentNullException.ThrowIfNull(commonStock);
@@ -596,12 +604,19 @@ public class EquityIdentityManager
         EquitySecurity releasedHolder = null;
         if (holderIds.Count > 0)
         {
-            releasedHolder = await FindReleasableSibling(
-                commonStock,
-                holderIds,
-                normalizedCusip,
-                releasedSiblingTicker
-            );
+            releasedHolder =
+                await FindReleasableSibling(
+                    commonStock,
+                    holderIds,
+                    normalizedCusip,
+                    releasedSiblingTicker
+                )
+                ?? FindRenamedPredecessor(
+                    commonStock,
+                    holderIds,
+                    renamedPredecessorTicker,
+                    evidenceSettledOn
+                );
             if (releasedHolder == null)
                 return false;
         }
@@ -1000,6 +1015,68 @@ public class EquityIdentityManager
 
         return holder;
     }
+
+    // The presentation's own share under its former ticker: retired by dated evidence that
+    // already settled under the new ticker, and the same kind of security. A product the reference
+    // directory ever listed is a fund series of its own, never a renamed predecessor.
+    private static EquitySecurity FindRenamedPredecessor(
+        EquityIssuer commonStock,
+        IReadOnlyCollection<Guid> holderIds,
+        string renamedPredecessorTicker,
+        DateOnly? evidenceSettledOn
+    )
+    {
+        var predecessorTicker = renamedPredecessorTicker?.Trim().ToUpperInvariant();
+        var presentation = commonStock.Presentation.Listing;
+        if (
+            predecessorTicker == null
+            || evidenceSettledOn is not { } settledOn
+            || holderIds.Count != 1
+            || presentation.Security.Cusip != null
+            || !presentation.Active
+            || presentation.DelistedOn != null
+            || presentation.WasReferenceListed
+            || string.Equals(
+                predecessorTicker,
+                presentation.Ticker,
+                StringComparison.OrdinalIgnoreCase
+            )
+        )
+            return null;
+
+        var holder = commonStock.Securities.SingleOrDefault(security =>
+            security.Id == holderIds.Single() && security.Id != presentation.EquitySecurityId
+        );
+        if (
+            holder == null
+            || holder.Listings.Count == 0
+            || holder.Listings.Any(listing =>
+                (listing.Active && listing.DelistedOn == null)
+                || listing.DelistedOn > settledOn
+                || listing.WasReferenceListed
+            )
+            || !SameKind(holder.SecurityType, presentation.Security.SecurityType)
+            || !SameKind(holder.RegistrationType, presentation.Security.RegistrationType)
+            || holder.SecurityType
+                is EquitySecurityKind.ExchangeTradedFund
+                    or EquitySecurityKind.ExchangeTradedNote
+        )
+            return null;
+
+        var holderTickers = holder
+            .Listings.Where(listing => listing.MarketCountryCode == "US")
+            .Select(listing => listing.Ticker.ToUpperInvariant())
+            .Distinct()
+            .ToList();
+        return holderTickers.Count == 1 && holderTickers[0] == predecessorTicker ? holder : null;
+    }
+
+    // An unclassified side states nothing, so only two known, different kinds disagree.
+    private static bool SameKind<TKind>(TKind first, TKind second)
+        where TKind : struct, Enum =>
+        EqualityComparer<TKind>.Default.Equals(first, default)
+        || EqualityComparer<TKind>.Default.Equals(second, default)
+        || EqualityComparer<TKind>.Default.Equals(first, second);
 
     private async Task<bool> TryStageExactListingPromotion(
         EquityIssuer commonStock,
