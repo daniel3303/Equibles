@@ -99,8 +99,11 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                         cancellationToken
                     )
             );
+        if (digests == null)
+            return null;
+
         // A re-enabled trigger can have missed writes without moving any journal key.
-        var triggerGeneration = digests?.Keys.FirstOrDefault(key =>
+        var triggerGeneration = digests.Keys.FirstOrDefault(key =>
             key.StartsWith(HolderListChangeKeys.PositionTriggerGeneration, StringComparison.Ordinal)
         );
         if (
