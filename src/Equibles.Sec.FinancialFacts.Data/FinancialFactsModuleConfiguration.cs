@@ -77,6 +77,21 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasForeignKey(anchor => anchor.IfrsConceptId)
                 .OnDelete(DeleteBehavior.Restrict);
         });
+        builder.Entity<FinancialConceptCalculation>(b =>
+        {
+            b.HasOne(calculation => calculation.Document)
+                .WithMany()
+                .HasForeignKey(calculation => calculation.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.HasOne(calculation => calculation.ParentConcept)
+                .WithMany()
+                .HasForeignKey(calculation => calculation.ParentConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(calculation => calculation.ChildConcept)
+                .WithMany()
+                .HasForeignKey(calculation => calculation.ChildConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
         builder
             .Entity<EsefTaxonomyRead>()
             .HasOne(read => read.Document)

@@ -122,4 +122,162 @@ public class EsefExtensionTaxonomyParserTests
                 }
             );
     }
+
+    private const string SchneiderFolder =
+        "969500A1YF1XUYYXS284-2025-12-31-fr/schneiderelectric.com/xbrl/2025/";
+
+    // Schneider's cash-flow block mixes its own concepts into IFRS totals, with negative weights for add-backs.
+    [Fact]
+    public void Parse_SchneiderPackage_ReadsTheOperatingCashFlowBlockWithItsFilerConcepts()
+    {
+        var root = Path.Combine(
+            AppContext.BaseDirectory,
+            "TestAssets",
+            "Esef",
+            "schneider-2025-calculation",
+            SchneiderFolder
+        );
+        var files = new Dictionary<string, byte[]>
+        {
+            [SchneiderFolder + "969500A1YF1XUYYXS284-2025-12-31.xsd"] = File.ReadAllBytes(
+                Path.Combine(root, "969500A1YF1XUYYXS284-2025-12-31.xsd")
+            ),
+            [SchneiderFolder + "969500A1YF1XUYYXS284-2025-12-31_cal.xml"] = File.ReadAllBytes(
+                Path.Combine(root, "969500A1YF1XUYYXS284-2025-12-31_cal.xml")
+            ),
+        };
+        const string Schneider = "http://schneiderelectric.com/xbrl/2025";
+
+        var taxonomy = EsefExtensionTaxonomyParser.Parse(files);
+
+        var block = taxonomy
+            .Calculations.Where(arc =>
+                arc.ParentIsIfrs
+                && arc.ParentName == "CashFlowsFromUsedInOperationsBeforeChangesInWorkingCapital"
+            )
+            .ToList();
+        block.Should().HaveCount(11);
+        block
+            .Where(arc => !arc.ChildIsIfrs)
+            .Select(arc => (arc.ChildNamespace, arc.ChildName, arc.Weight))
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    (Schneider, "AdjustmentsForDepreciationOfPropertyPlantAndEquipment", 1m),
+                    (
+                        Schneider,
+                        "AdjustmentsForDepreciationOfIntangibleAssetsOtherThanGoodwill",
+                        1m
+                    ),
+                    (
+                        Schneider,
+                        "AdjustmentsForImpairmentOfInvestmentsInAssociatesAndJointVentures",
+                        -1m
+                    ),
+                }
+            );
+        block
+            .Should()
+            .OnlyContain(arc =>
+                arc.Role == "http://schneiderelectric.com/xbrl/2025/roles/EtatDesFluxDeTresorerie"
+            );
+    }
+
+    // A prohibiting arc removes the arc it names in the same role and is never output itself.
+    [Fact]
+    public void Parse_ProhibitedArc_RemovesTheArcItNames()
+    {
+        var taxonomy = EsefExtensionTaxonomyParser.Parse(
+            Calculation(
+                """
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="a" weight="1"/>
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="b" weight="1"/>
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="a" use="prohibited" weight="1"/>
+                """
+            )
+        );
+
+        taxonomy.Calculations.Should().ContainSingle().Which.ChildName.Should().Be("PartB");
+    }
+
+    // The same pair stated twice with the same weight is one arc; with two weights it is ambiguous and dropped.
+    [Fact]
+    public void Parse_RepeatedArcs_CollapseOrDropWhenTheWeightsConflict()
+    {
+        var taxonomy = EsefExtensionTaxonomyParser.Parse(
+            Calculation(
+                """
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="a" weight="1"/>
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="a" weight="1.0"/>
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="b" weight="1"/>
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="b" weight="-1"/>
+                """
+            )
+        );
+
+        taxonomy
+            .Calculations.Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeEquivalentTo(new { ChildName = "PartA", Weight = 1m });
+    }
+
+    [Fact]
+    public void Parse_Calculation2023ArcroleAndUnusableArcs_KeepsOnlyTheUsableArc()
+    {
+        var taxonomy = EsefExtensionTaxonomyParser.Parse(
+            Calculation(
+                """
+                <link:calculationArc xlink:type="arc" xlink:arcrole="https://xbrl.org/2023/arcrole/summation-item" xlink:from="total" xlink:to="a" weight="-1"/>
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://example.com/arcrole/other" xlink:from="total" xlink:to="b" weight="1"/>
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="missing" weight="1"/>
+                <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="total" xlink:to="b" weight="lots"/>
+                """
+            )
+        );
+
+        taxonomy
+            .Calculations.Should()
+            .ContainSingle()
+            .Which.Should()
+            .BeEquivalentTo(
+                new
+                {
+                    Role = "http://example.com/role/Totals",
+                    ParentName = "Total",
+                    ParentIsIfrs = false,
+                    ChildName = "PartA",
+                    Weight = -1m,
+                }
+            );
+    }
+
+    // A filer total over two filer parts, in one calculation link.
+    private static Dictionary<string, byte[]> Calculation(string arcs) =>
+        new()
+        {
+            ["pkg/ex.xsd"] = Encoding.UTF8.GetBytes(
+                """
+                <schema xmlns="http://www.w3.org/2001/XMLSchema" targetNamespace="http://example.com/tax">
+                  <element id="ex_Total" name="Total"/>
+                  <element id="ex_PartA" name="PartA"/>
+                  <element id="ex_PartB" name="PartB"/>
+                </schema>
+                """
+            ),
+            ["pkg/ex_cal.xml"] = Encoding.UTF8.GetBytes(
+                $"""
+                <link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+                  <link:calculationLink xlink:type="extended" xlink:role="http://example.com/role/Totals">
+                    <link:loc xlink:type="locator" xlink:label="total" xlink:href="ex.xsd#ex_Total"/>
+                    <link:loc xlink:type="locator" xlink:label="a" xlink:href="ex.xsd#ex_PartA"/>
+                    <link:loc xlink:type="locator" xlink:label="b" xlink:href="ex.xsd#ex_PartB"/>
+                    <link:loc xlink:type="locator" xlink:label="missing" xlink:href="ex.xsd#ex_Nowhere"/>
+                    {arcs}
+                  </link:calculationLink>
+                </link:linkbase>
+                """
+            ),
+        };
 }

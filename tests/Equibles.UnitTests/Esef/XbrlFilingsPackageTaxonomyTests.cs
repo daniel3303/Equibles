@@ -33,6 +33,43 @@ public class XbrlFilingsPackageTaxonomyTests
         handler.BytesServed.Should().BeLessThan(package.Length / 4);
     }
 
+    // Each request costs seconds on the host, so adjacent taxonomy files share one read after the tail.
+    [Fact]
+    public async Task GetPackageTaxonomy_AdjacentFiles_AreReadWithOneRangeAfterTheTail()
+    {
+        var taxonomy = TaxonomyFiles();
+        var handler = new RangeHandler(Package(taxonomy));
+        var client = new XbrlFilingsClient(new HttpClient(handler))
+        {
+            Pace = new CountingRateLimiter(),
+        };
+
+        var files = await client.GetPackageTaxonomy(PackageUrl, CancellationToken.None);
+
+        files.Should().OnlyContain(file => file.Value.SequenceEqual(taxonomy[file.Key]));
+        files.Should().HaveCount(taxonomy.Count);
+        handler.Requests.Where(range => range.From != null).Should().ContainSingle();
+    }
+
+    // A file more than a megabyte past its neighbour is not worth reading the bytes between, so it has its own read.
+    [Fact]
+    public async Task GetPackageTaxonomy_FarApartFiles_GetTheirOwnRange()
+    {
+        var taxonomy = TaxonomyFiles();
+        var handler = new RangeHandler(Package(taxonomy, gap: 1_500_000));
+        var client = new XbrlFilingsClient(new HttpClient(handler))
+        {
+            Pace = new CountingRateLimiter(),
+        };
+
+        var files = await client.GetPackageTaxonomy(PackageUrl, CancellationToken.None);
+
+        files.Should().OnlyContain(file => file.Value.SequenceEqual(taxonomy[file.Key]));
+        files.Should().HaveCount(taxonomy.Count);
+        handler.Requests.Where(range => range.From != null).Should().HaveCount(2);
+        handler.BytesServed.Should().BeLessThan(1_000_000);
+    }
+
     // A host that ignores the range would send the whole report, so its answer is refused before the body is read.
     [Fact]
     public async Task GetPackageTaxonomy_HostWithoutRanges_IsRefused()
@@ -86,7 +123,8 @@ public class XbrlFilingsPackageTaxonomyTests
             );
     }
 
-    private static byte[] Package(Dictionary<string, byte[]> taxonomy)
+    // With a gap, an incompressible entry of that size sits after the first taxonomy file.
+    private static byte[] Package(Dictionary<string, byte[]> taxonomy, int gap = 0)
     {
         using var output = new MemoryStream();
         using (var zip = new ZipArchive(output, ZipArchiveMode.Create, leaveOpen: true))
@@ -101,10 +139,23 @@ public class XbrlFilingsPackageTaxonomyTests
                     .Open()
             )
                 stream.Write(report);
+            var first = true;
             foreach (var (path, bytes) in taxonomy)
             {
-                using var stream = zip.CreateEntry(path, CompressionLevel.Optimal).Open();
-                stream.Write(bytes);
+                using (var stream = zip.CreateEntry(path, CompressionLevel.Optimal).Open())
+                    stream.Write(bytes);
+                if (first && gap > 0)
+                {
+                    var filler = new byte[gap];
+                    new Random(7).NextBytes(filler);
+                    using var stream = zip.CreateEntry(
+                            "filler/report.bin",
+                            CompressionLevel.NoCompression
+                        )
+                        .Open();
+                    stream.Write(filler);
+                }
+                first = false;
             }
         }
         return output.ToArray();
