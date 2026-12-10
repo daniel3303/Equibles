@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Equibles.Holdings.Data.Models;
 
 /// <summary>
@@ -31,6 +33,48 @@ public static class HolderListChangeKeys
     public const string Holders = "institutional_holders";
 
     /// <summary>
+    /// InsiderTransaction and InsiderOwner emptied by TRUNCATE, which names no rows; every other
+    /// write to them moves only the <see cref="InsiderIssuer"/> keys of the issuers it touched.
+    /// </summary>
+    public const string Insider = "insider";
+
+    /// <summary>InsiderOwner updates, including owners whose first filing commits concurrently.</summary>
+    public const string InsiderOwners = "insider:owners";
+
+    /// <summary>
+    /// One issuer's Forms 3, 4 and 5: a statement on InsiderTransaction moves the key of every
+    /// issuer whose rows it inserted, deleted or changed, and a changed InsiderOwner moves the key
+    /// of every issuer the owner reported at. The trigger spells it as
+    /// <c>'insider:' || "EquityIssuerId"</c>, the uuid's lowercase text with dashes.
+    /// </summary>
+    public static string InsiderIssuer(Guid issuerId) => "insider:" + issuerId.ToString("D");
+
+    /// <summary>
+    /// InstitutionalHolding emptied by TRUNCATE, which names no rows; every other write to it moves
+    /// only the <see cref="PositionsAt"/> and <see cref="ListingPositionsAt"/> keys it touched.
+    /// </summary>
+    public const string Positions = "holdings";
+
+    /// <summary>
+    /// One issuer's 13F common-share rows at one report date: a statement on InstitutionalHolding
+    /// moves the key of every issuer and date whose such rows it inserted or deleted, or changed in
+    /// a column the holder list reads. The trigger uses the same date format and maps PostgreSQL
+    /// infinities back to the corresponding <see cref="DateOnly"/> bounds.
+    /// </summary>
+    public static string PositionsAt(Guid issuerId, DateOnly reportDate) =>
+        "holdings:"
+        + issuerId.ToString("D")
+        + ":"
+        + reportDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The same rows under one stored listing label, empty for unlabelled rows, so one series of a
+    /// fund trust keeps its key through the other series' writes.
+    /// </summary>
+    public static string ListingPositionsAt(Guid issuerId, DateOnly reportDate, string label) =>
+        PositionsAt(issuerId, reportDate) + ":" + label;
+
+    /// <summary>
     /// Not a trigger key: the holdings worker's heartbeat, whose weight is the database's epoch
     /// second when it last beat. Only a writer that commits each 13F rollup with its positions
     /// beats, so a fleet running an older writer (a deferred roll or a rollback) caches nothing.
@@ -43,6 +87,6 @@ public static class HolderListChangeKeys
     /// <summary>Every installed trigger's name starts with this.</summary>
     public const string TriggerPrefix = "HolderListChange_";
 
-    /// <summary>How many triggers the migration installs.</summary>
-    public const int TriggerCount = 10;
+    /// <summary>How many triggers the migrations install.</summary>
+    public const int TriggerCount = 20;
 }

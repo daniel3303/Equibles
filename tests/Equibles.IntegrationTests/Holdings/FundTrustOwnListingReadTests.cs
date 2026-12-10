@@ -346,9 +346,13 @@ public class FundTrustOwnListingReadTests(ParadeDbFixture fixture) : IAsyncLifet
     {
         await using var context = fixture.CreateDbContext();
         var issuer = await LoadIssuer(context, stock);
+        // The change digests vouch for nothing until a holdings worker of this release beats.
+        var changes = new HolderListChangeRepository(context);
+        await changes.Heartbeat();
         return await new Form13FContributor(
             new InstitutionalHoldingRepository(context),
-            new InstitutionalHolderRepository(context)
+            new InstitutionalHolderRepository(context),
+            changeRepository: changes
         ).ReadVersion(Scope(issuer, listedTicker));
     }
 

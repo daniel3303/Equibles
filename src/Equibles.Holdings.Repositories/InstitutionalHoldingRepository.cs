@@ -97,51 +97,14 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .Aggregate((all, label) => all.Concat(label));
 
     /// <summary>
-    /// A fingerprint of what the holder list's 13F lane reads of one stock at the given quarters:
-    /// the issuer's common-share rows, or one exact listing's when <paramref name="listedTicker"/>
-    /// is set, read inside the positions index, and every withheld book there. The quarters' 13F
-    /// filings, the same for every stock, are <see cref="GetQuarterFilingsHash"/>.
+    /// A content hash of every withheld 13F book at the given quarters, which the holder list's 13F
+    /// lane reads beside the positions; the positions themselves are versioned by the change log.
     /// </summary>
-    public async Task<HolderListFingerprint> GetHolderListFingerprint(
-        EquityIssuer stock,
-        string listedTicker,
+    public Task<decimal> GetWithheldBooksHash(
         IReadOnlyCollection<DateOnly> reportDates,
         CancellationToken cancellationToken = default
-    )
-    {
-        decimal positions = 0;
-        var labels =
-            listedTicker == null
-                ? [Get13FHistoryByStock(stock)]
-                : ListingLabels(stock, listedTicker);
-        foreach (var rows in labels)
-            positions += await CommonShareRows(rows, reportDates)
-                .SumAsync(
-                    h =>
-                        (decimal)
-                            HoldingsDbFunctions.HashText(
-                                h.InstitutionalHolderId
-                                    + "|"
-                                    + h.ReportDate.DayNumber
-                                    + "|"
-                                    + (h.ListedTicker ?? "")
-                                    + "|"
-                                    + h.Shares
-                                    + "|"
-                                    + h.Value
-                                    + "|"
-                                    + (h.ValuePending ? "p" : "")
-                                    + (h.ValueUnavailable ? "u" : "")
-                                    + "|"
-                                    + h.FilingDate.DayNumber
-                                    + "|"
-                                    // A null operand would null the whole text, and SUM skips it.
-                                    + (h.AccessionNumber ?? ""),
-                                0
-                            ),
-                    cancellationToken
-                );
-        var withheld = await DbContext
+    ) =>
+        DbContext
             .Set<Form13FConfidentialFiling>()
             .Where(f => reportDates.Contains(f.ReportDate) && f.DisclosedPositionCount == 0)
             .SumAsync(
@@ -153,8 +116,6 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                         ),
                 cancellationToken
             );
-        return new HolderListFingerprint(positions, withheld);
-    }
 
     /// <summary>
     /// A content hash of every filer's 13F filings at the given quarters, read inside the quarter's

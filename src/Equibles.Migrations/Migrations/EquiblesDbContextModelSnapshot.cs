@@ -3885,8 +3885,8 @@ namespace Equibles.Migrations.Migrations
 
                     b.Property<string>("Key")
                         .IsRequired()
-                        .HasMaxLength(32)
-                        .HasColumnType("character varying(32)");
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)");
 
                     b.Property<long>("Weight")
                         .HasColumnType("bigint");
@@ -5867,6 +5867,13 @@ namespace Equibles.Migrations.Migrations
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     b.HasIndex("SecurityKind", "TransactionDate");
+
+                    b.HasIndex(new[] { "EquityIssuerId", "InsiderOwnerId", "TransactionDate" }, "IX_InsiderTransaction_IssuerOwnerFilings")
+                        .HasDatabaseName("IX_InsiderTransaction_IssuerOwnerFilings")
+                        .HasFilter("\"SecurityKind\" = 1")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "EquityIssuerId", "InsiderOwnerId", "TransactionDate" }, "IX_InsiderTransaction_IssuerOwnerFilings"), new[] { "FilingDate", "AccessionNumber" });
 
                     b.ToTable("InsiderTransaction");
                 });

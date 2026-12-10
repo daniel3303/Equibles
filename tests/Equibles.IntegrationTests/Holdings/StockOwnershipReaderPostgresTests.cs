@@ -1,10 +1,15 @@
+using System.Collections.Concurrent;
 using System.Data.Common;
+using System.Diagnostics;
+using System.Globalization;
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Extensions;
 using Equibles.Holdings.BusinessLogic.Links;
 using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
@@ -21,8 +26,13 @@ using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
+using Npgsql;
 using NSubstitute;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace Equibles.IntegrationTests.Holdings;
 
@@ -44,9 +54,10 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
 
     private EquityIssuer _nvda;
     private EquityIssuer _other;
+    private readonly ITestOutputHelper _output;
 
-    public StockOwnershipReaderPostgresTests(ParadeDbFixture fixture)
-        : base(fixture) { }
+    public StockOwnershipReaderPostgresTests(ParadeDbFixture fixture, ITestOutputHelper output)
+        : base(fixture) => _output = output;
 
     public override async Task InitializeAsync()
     {
@@ -205,6 +216,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     [Fact]
     public async Task Read_ACachedReadKeepsTheSummaryAndTheFirstDefaultRows()
     {
+        var institutions = await DbContext
+            .Set<InstitutionalHolder>()
+            .Where(holder => holder.Cik == "315066" || holder.Cik == "35368")
+            .ToListAsync();
+        foreach (var institution in institutions)
+            institution.Cik = institution.Cik.PadLeft(10, '0');
+        await DbContext.SaveChangesAsync();
+
         var cache = new MemoryCache(new MemoryCacheOptions());
         var first = await Reader(cache).Read(_nvda, "NVDA");
         var second = await Reader(cache).Read(_nvda, "NVDA");
@@ -217,6 +236,72 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             .Should()
             .Equal(first.DefaultRows.Select(row => row.RowKey));
         second.Summary.Should().BeSameAs(first.Summary);
+        var fmr = second.DefaultRows.Single(row => row.Cik == "315066");
+        fmr.StoredHolderCik.Should().Be("0000315066");
+        fmr.Children.Single(row => row.Cik == "35368").StoredHolderCik.Should().Be("0000035368");
+    }
+
+    [Fact]
+    public async Task Read_FundWritesRebuildOnlyWhenTheListingFundRowsChange()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var token = timeout.Token;
+        var reader = Reader(cache);
+        var first = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+
+        IdlessFund("31001", "Unrelated Income Fund", 4_000m, cusip: "037833100");
+        await DbContext.SaveChangesAsync(token);
+        var afterUnrelatedWrite = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+        afterUnrelatedWrite.Complete.Should().BeFalse();
+        afterUnrelatedWrite.Summary.Should().BeSameAs(first.Summary);
+
+        var prior = await DbContext
+            .Set<NportHolding>()
+            .SingleAsync(
+                row =>
+                    row.Cusip == NvdaCusip
+                    && row.NportFiling.ReportPeriodDate == new DateOnly(2026, 4, 30),
+                token
+            );
+        prior.Balance += 500m;
+        await DbContext.SaveChangesAsync(token);
+        var afterPriorWrite = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+        afterPriorWrite.Complete.Should().BeTrue();
+        afterPriorWrite
+            .Rows.Single(row => row.Source == StockHolderSource.Fund)
+            .ChangeShares.Should()
+            .Be(9_500);
+    }
+
+    [Fact]
+    public async Task Read_OwnerUpdateInvalidatesAFirstFilingItCouldNotSee()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var token = timeout.Token;
+        var owner = Owner("1900888", "New Director");
+        await DbContext.SaveChangesAsync(token);
+        await using var ownerWriter = Fixture.CreateDbContext();
+        await using var update = await ownerWriter.Database.BeginTransactionAsync(token);
+        await ownerWriter
+            .Set<InsiderOwner>()
+            .Where(row => row.Id == owner.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.Name, "Renamed Director"), token);
+
+        // The owner trigger has run, and the foreign key permits this filing to commit while
+        // the name update is still open. The first read sees the filing with the old name.
+        Form4(owner, Today.AddDays(-7), 12_500, "first-owner-filing");
+        await DbContext.SaveChangesAsync(token);
+        await using var readDb = Fixture.CreateDbContext();
+        var reader = Reader(cache, context: readDb);
+        var first = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+        first.Rows.Should().Contain(row => row.Name == "New Director");
+
+        await update.CommitAsync(token);
+        var second = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+        second.Complete.Should().BeTrue();
+        second.Rows.Should().Contain(row => row.Name == "Renamed Director");
     }
 
     // A quarter waiting for its snapshot rebuild no longer turns the cache off: the 13F lane's
@@ -318,6 +403,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         [
             "13D/G filing",
             "insider transaction",
+            "insider owner",
             "fund report",
             "holder name",
             "holder profile",
@@ -653,6 +739,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
                         SecurityKind = InsiderSecurityKind.NonDerivative,
                     }
                 );
+                break;
+            case "insider owner":
+                var reporting = await write
+                    .Set<InsiderTransaction>()
+                    .Where(row => row.EquityIssuerId == stock.Id)
+                    .Select(row => row.InsiderOwner)
+                    .FirstAsync();
+                reporting.Name += " Jr.";
                 break;
             case "fund report":
                 await write
@@ -1169,6 +1263,583 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         context.ChangeTracker.Entries<HolderQuarterlyMetrics>().Should().BeEmpty();
     }
 
+    // The insider lane's version is its issuer's change key, so a cached read reads none of the
+    // issuer's Forms 3, 4 and 5.
+    [Fact]
+    public async Task Read_ACachedReadNeverReadsTheInsiderRows()
+    {
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        await Reader(cache).Read(_nvda, "NVDA");
+        var statements = new StatementCapture();
+        await using var context = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(statements)
+        );
+
+        var read = await Reader(cache, context: context).Read(_nvda, "NVDA");
+
+        read.Complete.Should().BeFalse();
+        statements.Texts.Should().NotContain(text => text.Contains("\"InsiderTransaction\""));
+    }
+
+    // A rebuild says which parts of the version moved, so a list rebuilt too often names its cause.
+    [Fact]
+    public async Task Read_ARebuiltReadNamesTheVersionPartsThatMoved()
+    {
+        var log = new LogCapture();
+        var cache = new MemoryCache(new MemoryCacheOptions());
+        await Reader(cache, logger: log).Read(_nvda, "NVDA");
+
+        await Write("insider transaction", _nvda, new MutableInputs());
+        await Reader(cache, logger: log).Read(_nvda, "NVDA");
+
+        log.Messages.Should().HaveCount(2);
+        log.Messages[0].Should().Contain("read rebuilt").And.Contain("(moved: new)");
+        log.Messages[1].Should().Contain("read rebuilt").And.Contain("(moved: InsiderContributor)");
+    }
+
+    // With slots free, parts run on extra connections that import the read's snapshot: three
+    // parts that wait for each other can only finish side by side, each sees the one snapshot,
+    // and the list is the one a single connection reads.
+    [Fact]
+    public async Task Read_PartsReadSideBySideInTheReadsOneSnapshot()
+    {
+        var probes = new ProbeLog { Meeting = 3 };
+        await using var services = PartsServices(
+            new HolderListReadSlots(4),
+            probes,
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        var read = await ReadThrough(services);
+
+        probes.Met.Should().BeTrue("the three waiting parts ran at once");
+        probes.Seen.Select(seen => seen.Pid).Distinct().Should().HaveCount(3);
+        probes.Seen.Select(seen => seen.Snapshot).Distinct().Should().ContainSingle();
+        var single = await Reader().Read(_nvda, "NVDA");
+        Shape(read).Should().Equal(Shape(single));
+        JsonSerializer
+            .Serialize(read.Summary)
+            .Should()
+            .Be(JsonSerializer.Serialize(single.Summary));
+    }
+
+    // The slots cap the extra connections across reads: with one, a read adds one connection. Two
+    // parts wait for each other, so the slot's connection takes one however late it opens.
+    [Fact]
+    public async Task Read_AddsNoMoreConnectionsThanTheSlots()
+    {
+        var probes = new ProbeLog { Meeting = 2, SleepSeconds = 0.3 };
+        await using var services = PartsServices(
+            new HolderListReadSlots(1),
+            probes,
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        await ReadThrough(services);
+
+        probes.Met.Should().BeTrue("one part ran on the slot's connection");
+        probes.Seen.Should().HaveCount(3);
+        probes.MaxInFlight.Should().Be(2, "the read's own connection and one slot's");
+    }
+
+    // Every slot taken, the read runs its parts on its own connection at once: it never waits.
+    [Fact]
+    public async Task Read_WithEverySlotTakenRunsItsPartsOnItsOwnConnection()
+    {
+        var slots = new HolderListReadSlots(1);
+        slots.TryTake().Should().BeTrue();
+        var probes = new ProbeLog();
+        await using var services = PartsServices(
+            slots,
+            probes,
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>)
+        );
+
+        var read = await ReadThrough(services).WaitAsync(TimeSpan.FromSeconds(30));
+
+        read.Complete.Should().BeTrue();
+        probes.Seen.Should().HaveCount(2);
+        probes.Seen.Select(seen => seen.Pid).Distinct().Should().ContainSingle();
+        slots.Free.Should().Be(0);
+    }
+
+    [Theory]
+    [InlineData("pool")]
+    [InlineData("rental")]
+    [InlineData("snapshot")]
+    public async Task Read_WhenForkAdmissionFailsRunsUntouchedPartsOnTheOriginalSnapshot(
+        string failure
+    )
+    {
+        var single = await Reader().Read(_nvda, "NVDA");
+        var slots = new HolderListReadSlots(4);
+        var probes = new ProbeLog { SleepSeconds = 0.07 };
+        var open = new ForkConnectionProbe(failure == "rental");
+        var import = new SnapshotImportProbe();
+        var connectionString = new NpgsqlConnectionStringBuilder(Fixture.ConnectionString)
+        {
+            MaxPoolSize = 2,
+            Timeout = 2,
+            ApplicationName = Guid.NewGuid().ToString("N"),
+        }.ToString();
+        await using var held = new NpgsqlConnection(connectionString);
+        // The request will rent the other connection and keep it through its exported snapshot.
+        if (failure == "pool")
+            await held.OpenAsync();
+        var contexts = 0;
+        await using var services = PartsServices(
+            slots,
+            probes,
+            () =>
+            {
+                var fork = Interlocked.Increment(ref contexts) > 1;
+                var db = Fixture.CreateDbContext(options =>
+                {
+                    if (fork)
+                        options.AddInterceptors(open);
+                    if (failure == "snapshot")
+                        options.AddInterceptors(import);
+                });
+                if (failure == "pool")
+                    db.Database.SetConnectionString(connectionString);
+                return db;
+            },
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        var started = Stopwatch.GetTimestamp();
+        var read = await ReadThrough(services);
+        var elapsed = Stopwatch.GetElapsedTime(started);
+        _output.WriteLine($"{failure} fallback: {elapsed.TotalMilliseconds:F1} ms");
+
+        open.Attempts.Should().BeGreaterThan(0);
+        if (failure == "snapshot")
+            import.Attempts.Should().BeGreaterThan(0);
+        elapsed.Should().BeLessThan(TimeSpan.FromSeconds(1));
+        slots.Free.Should().Be(slots.Capacity);
+        probes.Seen.Should().HaveCount(3);
+        probes.Seen.Select(seen => seen.Pid).Distinct().Should().ContainSingle();
+        probes.Seen.Select(seen => seen.Snapshot).Distinct().Should().ContainSingle();
+        Shape(read).Should().Equal(Shape(single));
+        JsonSerializer
+            .Serialize(read.Summary)
+            .Should()
+            .Be(JsonSerializer.Serialize(single.Summary));
+    }
+
+    [Fact]
+    public async Task Read_AnImportPastTheAdmissionDeadlineDoesNotStartTheCallback()
+    {
+        using var admission = new CancellationTokenSource();
+        var import = new SnapshotImportProbe(admission);
+        await using var request = Fixture.CreateDbContext();
+        await using var fork = Fixture.CreateDbContext(options => options.AddInterceptors(import));
+        var owner = new HolderListChangeRepository(request);
+        var optional = new HolderListChangeRepository(fork);
+        var started = false;
+
+        var admitted = await owner.ReadInOneSnapshot(
+            async (_, token) =>
+            {
+                var snapshot = await owner.ExportSnapshot(token);
+                return await optional.TryReadInImportedSnapshot(
+                    snapshot,
+                    _ =>
+                    {
+                        started = true;
+                        return Task.CompletedTask;
+                    },
+                    admission.Token,
+                    token
+                );
+            }
+        );
+
+        import.Attempts.Should().Be(1);
+        admitted.Should().BeFalse();
+        started.Should().BeFalse();
+        fork.Database.CurrentTransaction.Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("request")]
+    [InlineData("caller")]
+    [InlineData("fork")]
+    public async Task Read_AStartedPartIsNeverReplayedAndForksDrainBeforeFailureReturns(
+        string failure
+    )
+    {
+        using var caller = new CancellationTokenSource();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finished = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var forkCancelled = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        var seen = new ConcurrentDictionary<Type, int>();
+        var error = new InvalidOperationException("The part failed after it started.");
+        var requestId = Guid.Empty;
+        var probes = new ProbeLog
+        {
+            AfterProbe = async (tag, db, token) =>
+            {
+                seen.AddOrUpdate(tag, 1, (_, count) => count + 1);
+                if (db.ContextId.InstanceId == requestId)
+                {
+                    await started.Task.WaitAsync(TimeSpan.FromSeconds(5), token);
+                    if (failure == "request")
+                        throw error;
+                    if (failure == "caller")
+                        await caller.CancelAsync();
+                    token.ThrowIfCancellationRequested();
+                    return;
+                }
+
+                started.TrySetResult();
+                try
+                {
+                    if (failure == "fork")
+                        throw error;
+                    await Task.Delay(TimeSpan.FromSeconds(5), token);
+                }
+                catch (OperationCanceledException) when (token.IsCancellationRequested)
+                {
+                    forkCancelled.TrySetResult();
+                    throw;
+                }
+                finally
+                {
+                    finished.TrySetResult();
+                }
+            },
+        };
+        var slots = new HolderListReadSlots(1);
+        await using var services = PartsServices(
+            slots,
+            probes,
+            () =>
+            {
+                var context = Fixture.CreateDbContext();
+                if (requestId == Guid.Empty)
+                    requestId = context.ContextId.InstanceId;
+                return context;
+            },
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>)
+        );
+
+        var read = () => ReadThrough(services, cancellationToken: caller.Token);
+        if (failure == "caller")
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(read);
+        else
+            Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(read));
+
+        Assert.True(finished.Task.IsCompletedSuccessfully);
+        if (failure != "fork")
+            Assert.True(forkCancelled.Task.IsCompletedSuccessfully);
+        seen.Values.Should().OnlyContain(count => count == 1);
+        slots.Free.Should().Be(1);
+    }
+
+    // The request loaded its issuer before the read's snapshot began. A fork loads its own copy in
+    // the snapshot; when its listing structure differs, its parts run on the request's context, so
+    // every part of one read reads through one issuer. A first read warms the forks' queries, so
+    // the slots' connections open while the request's connection still holds its first probe.
+    [Fact]
+    public async Task Read_AForkSeeingAChangedIssuerHandsItsPartsBack()
+    {
+        var probes = new ProbeLog { SleepSeconds = 0.3 };
+        await using var services = PartsServices(
+            new HolderListReadSlots(4),
+            probes,
+            typeof(ProbeLane<ProbeA>),
+            typeof(ProbeLane<ProbeB>),
+            typeof(ProbeLane<ProbeC>),
+            typeof(ProbeLane<ProbeD>)
+        );
+        await ReadThrough(services);
+        probes.Seen.Clear();
+
+        await ReadThrough(
+            services,
+            async () =>
+            {
+                await using var write = Fixture.CreateDbContext();
+                await write
+                    .Set<EquitySecurity>()
+                    .Where(security => security.EquityIssuerId == _nvda.Id)
+                    .ExecuteUpdateAsync(set =>
+                        set.SetProperty(security => security.Isin, "US67066G1040")
+                    );
+            }
+        );
+
+        probes
+            .Seen.Should()
+            .HaveCount(4)
+            .And.OnlyContain(seen => !seen.Isins.Contains("US67066G1040"));
+        probes.Seen.Select(seen => seen.Pid).Distinct().Should().ContainSingle();
+    }
+
+    // The holder list through dependency injection as a host wires it, read in a request scope
+    // whose issuer is loaded first; the write, if any, commits after that load.
+    private async Task<StockOwnershipRead> ReadThrough(
+        ServiceProvider services,
+        Func<Task> afterLoad = null,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await using var request = services.CreateAsyncScope();
+        var stock = await request
+            .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+            .GetByIds([_nvda.Id])
+            .SingleAsync(cancellationToken);
+        if (afterLoad != null)
+            await afterLoad();
+        return await request
+            .ServiceProvider.GetRequiredService<StockOwnershipReader>()
+            .Read(stock, "NVDA", cancellationToken: cancellationToken);
+    }
+
+    private ServiceProvider PartsServices(
+        HolderListReadSlots slots,
+        ProbeLog probes,
+        params Type[] probeLanes
+    ) => PartsServices(slots, probes, Fixture.CreateDbContext, probeLanes);
+
+    private ServiceProvider PartsServices(
+        HolderListReadSlots slots,
+        ProbeLog probes,
+        Func<EquiblesFinancialDbContext> createContext,
+        params Type[] probeLanes
+    )
+    {
+        var services = new ServiceCollection();
+        services.AddScoped(_ => createContext());
+        services.AddScoped<InstitutionalHoldingRepository>();
+        services.AddScoped<InstitutionalHolderRepository>();
+        services.AddScoped<StockSplitRepository>();
+        services.AddScoped<InsiderTransactionRepository>();
+        services.AddScoped<NportFilingRepository>();
+        services.AddScoped<FundSeriesRepository>();
+        services.AddScoped<HolderListChangeRepository>();
+        services.AddScoped<EquityIssuerRepository>();
+        services.AddScoped<StockCombinedQuarterService>();
+        services.AddSingleton<TimeProvider>(new FixedTime(Today));
+        var shares = Substitute.For<ISharesOutstandingProvider>();
+        shares
+            .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(SharesOutstanding);
+        services.AddSingleton(shares);
+        services.AddSingleton(slots);
+        services.AddSingleton(probes);
+        foreach (var lane in probeLanes)
+            services.TryAddEnumerable(
+                ServiceDescriptor.Scoped(typeof(IHolderSourceContributor), lane)
+            );
+        services.AddStockOwnership();
+        return services.BuildServiceProvider();
+    }
+
+    private static List<(string, string, long, long?, decimal?)> Shape(StockOwnershipRead read) =>
+        read
+            .Rows.Select(row =>
+                (
+                    row.Source.ToString(),
+                    row.Name,
+                    row.Shares,
+                    row.ChangeShares,
+                    row.PercentOutstanding
+                )
+            )
+            .ToList();
+
+    private sealed class ProbeA;
+
+    private sealed class ProbeB;
+
+    private sealed class ProbeC;
+
+    private sealed class ProbeD;
+
+    private sealed class ForkConnectionProbe(bool reject) : DbConnectionInterceptor
+    {
+        public int Attempts;
+
+        public override ValueTask<InterceptionResult> ConnectionOpeningAsync(
+            DbConnection connection,
+            ConnectionEventData eventData,
+            InterceptionResult result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Interlocked.Increment(ref Attempts);
+            if (reject)
+                throw new NpgsqlException("The optional connection could not be rented.");
+            return base.ConnectionOpeningAsync(connection, eventData, result, cancellationToken);
+        }
+    }
+
+    private sealed class SnapshotImportProbe(CancellationTokenSource slowImport = null)
+        : DbCommandInterceptor
+    {
+        public int Attempts;
+
+        public override async ValueTask<InterceptionResult<int>> NonQueryExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (
+                command.CommandText.StartsWith("SET TRANSACTION SNAPSHOT", StringComparison.Ordinal)
+            )
+            {
+                Interlocked.Increment(ref Attempts);
+                if (slowImport != null)
+                {
+                    // Start the deadline at the import so fixture setup cannot consume it first.
+                    slowImport.CancelAfter(TimeSpan.FromMilliseconds(40));
+                    await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+                }
+                command.CommandText = "SET TRANSACTION SNAPSHOT '00000000-00000000-0'";
+            }
+            return await base.NonQueryExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    // A lane recording the connection and snapshot it read in and the issuer it was handed.
+    private sealed class ProbeLane<TTag>(EquiblesFinancialDbContext db, ProbeLog log)
+        : IHolderSourceContributor
+    {
+        public async Task<IReadOnlyList<StockHolderRow>> Read(
+            StockOwnershipScope scope,
+            CancellationToken cancellationToken = default
+        )
+        {
+            log.Enter();
+            try
+            {
+                await Probe(scope, cancellationToken);
+            }
+            finally
+            {
+                log.Exit();
+            }
+            return [];
+        }
+
+        private async Task Probe(StockOwnershipScope scope, CancellationToken cancellationToken)
+        {
+            // One scalar, since an ad hoc entity type would have to satisfy the context's proxies.
+            var sight = await db
+                .Database.SqlQueryRaw<string>(
+                    "SELECT pg_backend_pid()::text || '|' || pg_current_snapshot()::text AS \"Value\""
+                )
+                .SingleAsync(cancellationToken);
+            var parts = sight.Split('|');
+            log.Seen.Add(
+                (
+                    int.Parse(parts[0], CultureInfo.InvariantCulture),
+                    parts[1],
+                    string.Join(",", scope.Stock.Securities.Select(security => security.Isin))
+                )
+            );
+            if (log.AfterProbe != null)
+                await log.AfterProbe(typeof(TTag), db, cancellationToken);
+            await log.Hold(db, cancellationToken);
+        }
+    }
+
+    private sealed class ProbeLog
+    {
+        private readonly TaskCompletionSource _met = new(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
+        private readonly Lock _gate = new();
+        private int _arrived;
+        private int _inFlight;
+
+        public ConcurrentBag<(int Pid, string Snapshot, string Isins)> Seen { get; } = [];
+
+        // How many probes must be reading at once before any returns; zero waits for none.
+        public int Meeting { get; init; }
+
+        public double SleepSeconds { get; init; }
+
+        public Func<
+            Type,
+            EquiblesFinancialDbContext,
+            CancellationToken,
+            Task
+        > AfterProbe { get; init; }
+
+        public bool Met { get; private set; } = true;
+
+        public int MaxInFlight { get; private set; }
+
+        public void Enter()
+        {
+            lock (_gate)
+            {
+                MaxInFlight = Math.Max(MaxInFlight, ++_inFlight);
+            }
+        }
+
+        public void Exit()
+        {
+            lock (_gate)
+            {
+                _inFlight--;
+            }
+        }
+
+        public async Task Hold(EquiblesFinancialDbContext db, CancellationToken cancellationToken)
+        {
+            if (SleepSeconds > 0)
+                await db.Database.ExecuteSqlAsync(
+                    $"SELECT pg_sleep({SleepSeconds})",
+                    cancellationToken
+                );
+            if (Meeting == 0)
+                return;
+            if (Interlocked.Increment(ref _arrived) == Meeting)
+                _met.TrySetResult();
+            var first = await Task.WhenAny(
+                _met.Task,
+                Task.Delay(TimeSpan.FromSeconds(10), cancellationToken)
+            );
+            if (first != _met.Task)
+                Met = false;
+        }
+    }
+
+    private sealed class LogCapture : ILogger<StockOwnershipReader>
+    {
+        public List<string> Messages { get; } = [];
+
+        public IDisposable BeginScope<TState>(TState state)
+            where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception exception,
+            Func<TState, Exception, string> formatter
+        ) => Messages.Add(formatter(state, exception));
+    }
+
     private sealed class StatementCapture : DbCommandInterceptor
     {
         public List<string> Texts { get; } = [];
@@ -1201,7 +1872,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         EquiblesFinancialDbContext context = null,
         DateOnly? today = null,
         Func<long> sharesOutstanding = null,
-        bool withChangeLog = true
+        bool withChangeLog = true,
+        ILogger<StockOwnershipReader> logger = null
     )
     {
         var db = context ?? DbContext;
@@ -1221,12 +1893,13 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             [
                 new Form13FContributor(holdingRepository, holderRepository, memoryCache: memory),
                 new Schedule13DGContributor(holdingRepository),
-                new InsiderContributor(new InsiderTransactionRepository(db)),
+                new InsiderContributor(new InsiderTransactionRepository(db), memoryCache: memory),
                 new FundContributor(
                     new NportFilingRepository(db),
                     new FundSeriesRepository(db),
                     rollupReader,
-                    changes
+                    changes,
+                    memory
                 ),
                 .. (lanes ?? []),
             ],
@@ -1239,7 +1912,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             shares,
             new FixedTime(today ?? Today),
             purposeSource,
-            changes
+            changes,
+            logger
         );
     }
 
@@ -1582,7 +2256,12 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             );
     }
 
-    private void IdlessFund(string registrantCik, string name, decimal balance)
+    private void IdlessFund(
+        string registrantCik,
+        string name,
+        decimal balance,
+        string cusip = NvdaCusip
+    )
     {
         var period = Q3;
         var filing = new NportFiling
@@ -1602,7 +2281,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             {
                 NportFilingId = filing.Id,
                 Name = "NVIDIA Corp",
-                Cusip = NvdaCusip,
+                Cusip = cusip,
                 Balance = balance,
                 Units = FundContributor.SharesUnit,
                 ValueUsd = balance * 100,

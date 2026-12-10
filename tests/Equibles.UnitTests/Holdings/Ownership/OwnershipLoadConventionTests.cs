@@ -13,8 +13,12 @@ public class OwnershipLoadConventionTests
         RegexOptions.Compiled
     );
 
-    // Reads of tables other than the holding rows (13D/G reporting persons).
-    private static readonly string[] NotHoldingRowReads = ["GetBeneficialOwnershipPersons"];
+    // Reporting persons and Form13FConfidentialFiling already have form-specific tables.
+    private static readonly string[] NotHoldingRowReads =
+    [
+        "GetBeneficialOwnershipPersons",
+        "GetWithheldBooksHash",
+    ];
 
     [Fact]
     public void OwnershipHoldingLoads_NameTheirFilingType()

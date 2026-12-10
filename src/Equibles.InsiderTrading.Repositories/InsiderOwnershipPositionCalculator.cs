@@ -70,6 +70,8 @@ public class InsiderOwnershipPositionCalculator
             newest.TryAdd(row.InsiderOwnerId, (row.Id, row.AccessionNumber));
         if (newest.Count == 0)
             return [];
+        // A caller can reuse its context after a write commits. Tracked rows or owners would
+        // then carry the previous snapshot's values into the rebuilt holder list.
         var rows = await _transactionRepository
             .GetCurrentPositionRows(
                 stock.Id,
@@ -80,6 +82,7 @@ public class InsiderOwnershipPositionCalculator
                     .Distinct()
                     .ToList()
             )
+            .AsNoTracking()
             .ToListAsync(cancellationToken);
         return rows.Where(row =>
                 newest.TryGetValue(row.InsiderOwnerId, out var key)
@@ -138,6 +141,7 @@ public class InsiderOwnershipPositionCalculator
                 stock.Id,
                 previous.Select(filing => filing.AccessionNumber).Distinct().ToList()
             )
+            .AsNoTracking()
             .ToListAsync(cancellationToken);
         return rows.Where(row => wanted.Contains((row.InsiderOwnerId, row.AccessionNumber)))
             .GroupBy(row => row.InsiderOwnerId)
