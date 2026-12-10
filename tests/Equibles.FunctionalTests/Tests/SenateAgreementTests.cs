@@ -38,13 +38,38 @@ public class SenateAgreementTests
         search.Status.Should().Be(200);
     }
 
+    // Contract: an agreement eFD never accepts is a denial like its 403 on the home page, so
+    // SenateAccessGate holds both Senate lanes for a day instead of each retrying every cycle.
+    [Fact]
+    public async Task EnsureAuthenticated_AgreementNeverAccepted_ThrowsObservedDenial()
+    {
+        InstallFirefox();
+        var site = new FakeEfd(acceptsAgreement: false);
+        await using var session = new PlaywrightSenateBrowserSession(
+            NullLogger<PlaywrightSenateBrowserSession>.Instance,
+            new OpenGate(),
+            new RoutedOpener(site)
+        )
+        {
+            AgreementTimeoutMs = 1_000,
+        };
+
+        var act = () => session.EnsureAuthenticated(CancellationToken.None);
+
+        var denial = (await act.Should().ThrowAsync<SenateAccessDeniedException>()).Which;
+        denial.Observed.Should().BeTrue();
+        denial.Message.Should().Contain("did not accept the prohibition agreement");
+        denial.InnerException.Should().BeAssignableTo<TimeoutException>();
+        site.AgreementPosts.Should().Be(1);
+    }
+
     private static void InstallFirefox()
     {
         // Idempotent; the session launches Firefox itself.
         Microsoft.Playwright.Program.Main(["install", "firefox"]).Should().Be(0);
     }
 
-    private sealed class FakeEfd
+    private sealed class FakeEfd(bool acceptsAgreement = true)
     {
         private const string Home = """
             <html><head><title>eFD: Home</title></head><body>
@@ -60,6 +85,12 @@ public class SenateAgreementTests
             <form id="retry" method="post" action="/search/home/">
             <input type="hidden" name="prohibition_agreement" value="1"></form>
             <script>setTimeout(() => document.getElementById('retry').submit(), 500);</script>
+            </body></html>
+            """;
+
+        // Akamai holding the agreement: the POST is answered, but nothing ever redirects.
+        private const string Held = """
+            <html><head><title>Loading https://efdsearch.senate.gov/search/home/</title></head><body>
             </body></html>
             """;
 
@@ -79,6 +110,11 @@ public class SenateAgreementTests
             var path = new Uri(request.Url).AbsolutePath;
             if (path == "/search/home/" && request.Method == "POST")
             {
+                if (!acceptsAgreement)
+                {
+                    AgreementPosts++;
+                    return Html(route, Held);
+                }
                 if (++AgreementPosts == 1)
                     return Html(route, Challenge);
                 _agreed = true;

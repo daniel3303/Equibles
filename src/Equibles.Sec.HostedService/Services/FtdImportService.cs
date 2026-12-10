@@ -2187,7 +2187,8 @@ public class FtdImportService
         // The plan was made on the candidate snapshot; a presentation that moved since abstains.
         var presentation = stock.Presentation?.Listing;
         if (
-            presentation?.Ticker != handover.PresentationTicker
+            presentation == null
+            || presentation.Ticker != handover.PresentationTicker
             || presentation.Security.Cusip != null
         )
             return false;
