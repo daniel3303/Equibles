@@ -74,6 +74,176 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         await new HolderListChangeRepository(beat).Heartbeat();
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task QuarterBooksMatchLiveRowsAndRejectAnEditedSlice(bool openQuarter)
+    {
+        await using var write = Fixture.CreateDbContext();
+        var beforeQ1 = new DateOnly(2025, 12, 31);
+        var carried = await write
+            .Set<InstitutionalHolder>()
+            .SingleAsync(holder => holder.Cik == "2012383");
+        var alreadyFiled = await write
+            .Set<InstitutionalHolder>()
+            .SingleAsync(holder => holder.Cik == "35368");
+        InstitutionalHolding Shares(Guid holderId) =>
+            new()
+            {
+                EquityIssuerId = _nvda.Id,
+                InstitutionalHolderId = holderId,
+                ReportDate = Q1,
+                FilingDate = Q1.AddDays(40),
+                AccessionNumber = "prior-stock",
+                FilingType = FilingType.Form13F,
+                ShareType = ShareType.Shares,
+                Value = 100_000,
+                Shares = 1_000,
+            };
+        write.AddRange(
+            Shares(carried.Id),
+            Shares(alreadyFiled.Id),
+            new InstitutionalHolding
+            {
+                EquityIssuerId = _other.Id,
+                InstitutionalHolderId = alreadyFiled.Id,
+                ReportDate = Q2,
+                FilingDate = Q2.AddDays(10),
+                AccessionNumber = "current-option",
+                FilingType = FilingType.Form13F,
+                ShareType = ShareType.Shares,
+                OptionType = OptionType.Call,
+                Shares = 1_000,
+            },
+            new AumQuarterlySnapshot { ReportDate = beforeQ1, StockCount = 1 },
+            new AumQuarterlySnapshot { ReportDate = Q1, StockCount = 1 },
+            new AumQuarterlySnapshot { ReportDate = Q2, StockCount = 1 },
+            new StockQuarterlyActivity { EquityIssuerId = _nvda.Id, ReportDate = beforeQ1 },
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = _nvda.Id,
+                ReportDate = Q1,
+                CurrentFilerCount = 3,
+            },
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = _nvda.Id,
+                ReportDate = Q2,
+                CurrentFilerCount = 3,
+            }
+        );
+        await write.SaveChangesAsync();
+        var snapshots = new Stock13FQuarterSummaryRepository(write);
+        (await snapshots.RefreshBatch(CancellationToken.None)).Should().Be(3);
+        (await snapshots.RefreshBatch(CancellationToken.None)).Should().Be(0);
+
+        var today = openQuarter ? Q2.AddDays(15) : Today;
+        var source = await Reader(today: today, withQuarterBooks: false)
+            .Read(_nvda, "NVDA", complete: true);
+        var summary = await Reader(today: today, withQuarterBooks: true)
+            .Read(_nvda, "NVDA", complete: true);
+        summary.Anchor.IsCombined.Should().Be(openQuarter);
+        if (openQuarter)
+            summary
+                .Rows.Where(row => row.Carried)
+                .Should()
+                .ContainSingle()
+                .Which.InstitutionalHolderId.Should()
+                .Be(carried.Id);
+        summary.Should().BeEquivalentTo(source, options => options.WithStrictOrdering());
+
+        // The existing snapshot still sees its original book. A new snapshot rejects only the
+        // edited issuer and quarter, preserving the live path until the next bounded refresh.
+        await new HolderListChangeRepository(DbContext).ReadInOneSnapshot(
+            async (_, token) =>
+            {
+                var bookReader = new Stock13FQuarterSummaryRepository(DbContext);
+                (await bookReader.ReadCurrent(_nvda.Id, [Q1, Q2], token)).Should().HaveCount(2);
+                await write
+                    .Set<InstitutionalHolding>()
+                    .Where(row =>
+                        row.EquityIssuerId == _nvda.Id
+                        && row.FilingType == FilingType.Form13F
+                        && row.ReportDate == Q2
+                    )
+                    .ExecuteUpdateAsync(
+                        setters => setters.SetProperty(row => row.ValuePending, true),
+                        token
+                    );
+                (await bookReader.ReadCurrent(_nvda.Id, [Q1, Q2], token)).Should().HaveCount(2);
+                return true;
+            }
+        );
+        (await snapshots.ReadCurrent(_nvda.Id, [Q1, Q2], CancellationToken.None))
+            .Should()
+            .ContainSingle()
+            .Which.ReportDate.Should()
+            .Be(Q1);
+        var fresh = await Reader(today: today, withQuarterBooks: false)
+            .Read(_nvda, "NVDA", complete: true);
+        var fallback = await Reader(today: today, withQuarterBooks: true)
+            .Read(_nvda, "NVDA", complete: true);
+        fallback.Should().BeEquivalentTo(fresh, options => options.WithStrictOrdering());
+        (await snapshots.RefreshBatch(CancellationToken.None)).Should().Be(1);
+        var rebuilt = await Reader(today: today, withQuarterBooks: true)
+            .Read(_nvda, "NVDA", complete: true);
+        rebuilt.Should().BeEquivalentTo(fresh, options => options.WithStrictOrdering());
+    }
+
+    [Fact]
+    public async Task TrackedLaneReusesRowsUntilAWriteOrMissingTrigger()
+    {
+        await using var write = Fixture.CreateDbContext();
+        await write.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TRIGGER "OwnershipLaneChange_Test"
+                AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON "StockQuarterlyActivity"
+                FOR EACH STATEMENT EXECUTE FUNCTION "HolderListChange_Bump"('test_ownership_lane')
+            """
+        );
+        try
+        {
+            using var cache = new MemoryCache(new MemoryCacheOptions());
+            var lane = new TrackedLane();
+            var reader = Reader(cache: cache, lanes: [lane]);
+            await reader.Read(_nvda, "NVDA", complete: false);
+            await reader.Read(_nvda, "NVDA", complete: false);
+            lane.Reads.Should().Be(1);
+
+            await write.Set<StockQuarterlyActivity>().ExecuteDeleteAsync();
+            await reader.Read(_nvda, "NVDA", complete: false);
+            lane.Reads.Should().Be(2);
+
+            await write.Database.ExecuteSqlRawAsync(
+                """ALTER TABLE "StockQuarterlyActivity" DISABLE TRIGGER "OwnershipLaneChange_Test" """
+            );
+            await reader.Read(_nvda, "NVDA", complete: false);
+            lane.Reads.Should().Be(3);
+        }
+        finally
+        {
+            await write.Database.ExecuteSqlRawAsync(
+                """DROP TRIGGER "OwnershipLaneChange_Test" ON "StockQuarterlyActivity" """
+            );
+        }
+    }
+
+    private sealed class TrackedLane : IChangeTrackedHolderSourceContributor
+    {
+        public string ChangeKey => "test_ownership_lane";
+        public IReadOnlyList<string> ChangeTriggers { get; } = ["OwnershipLaneChange_Test"];
+        public int Reads { get; private set; }
+
+        public Task<IReadOnlyList<StockHolderRow>> Read(
+            StockOwnershipScope scope,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Reads++;
+            return Task.FromResult<IReadOnlyList<StockHolderRow>>([]);
+        }
+    }
+
     [Fact]
     public async Task Read_NestsByConfirmedRollupsAndSumsEachHolderOnce()
     {
@@ -1873,7 +2043,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         DateOnly? today = null,
         Func<long> sharesOutstanding = null,
         bool withChangeLog = true,
-        ILogger<StockOwnershipReader> logger = null
+        ILogger<StockOwnershipReader> logger = null,
+        bool withQuarterBooks = false
     )
     {
         var db = context ?? DbContext;
@@ -1891,7 +2062,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             .Returns(foreignPrivateIssuer);
         return new StockOwnershipReader(
             [
-                new Form13FContributor(holdingRepository, holderRepository, memoryCache: memory),
+                new Form13FContributor(
+                    holdingRepository,
+                    holderRepository,
+                    memoryCache: memory,
+                    quarterSummaries: withQuarterBooks
+                        ? new Stock13FQuarterSummaryRepository(db)
+                        : null
+                ),
                 new Schedule13DGContributor(holdingRepository),
                 new InsiderContributor(new InsiderTransactionRepository(db), memoryCache: memory),
                 new FundContributor(

@@ -22,13 +22,15 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     private readonly HoldingsCorpusCoverage _corpusCoverage;
     private readonly IMemoryCache _memoryCache;
     private readonly HolderListChangeRepository _changeRepository;
+    private readonly Stock13FQuarterSummaryRepository _quarterSummaries;
 
     public Form13FContributor(
         InstitutionalHoldingRepository holdingRepository,
         InstitutionalHolderRepository holderRepository,
         HoldingsCorpusCoverage corpusCoverage = null,
         IMemoryCache memoryCache = null,
-        HolderListChangeRepository changeRepository = null
+        HolderListChangeRepository changeRepository = null,
+        Stock13FQuarterSummaryRepository quarterSummaries = null
     )
     {
         _holdingRepository = holdingRepository;
@@ -36,6 +38,7 @@ public class Form13FContributor : IVersionedHolderSourceContributor
         _corpusCoverage = corpusCoverage ?? HoldingsCorpusCoverage.Default;
         _memoryCache = memoryCache;
         _changeRepository = changeRepository;
+        _quarterSummaries = quarterSummaries;
     }
 
     public IEnumerable<string> ChangeKeys(StockOwnershipScope scope) =>
@@ -133,10 +136,14 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     {
         if (scope.Anchor is not { } anchor)
             return [];
+        var summary = await ReadSummary(scope, anchor, cancellationToken);
         var (positions, compared, dates) =
-            scope.ExactListing && !anchor.IsCombined
-                ? await ReadListing(scope, anchor.ReportDate, cancellationToken)
-                : await ReadIssuer(scope, anchor, cancellationToken);
+            summary
+            ?? (
+                scope.ExactListing && !anchor.IsCombined
+                    ? await ReadListing(scope, anchor.ReportDate, cancellationToken)
+                    : await ReadIssuer(scope, anchor, cancellationToken)
+            );
         if (positions.Count == 0)
             return [];
         var restatedAt = compared
@@ -155,27 +162,34 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                     group => group.Key,
                     group => group.Select(row => row.InstitutionalHolderId).ToHashSet()
                 ),
-            cancellationToken
+            cancellationToken,
+            (filingDates, token) => ReadFilingEvidence(scope, filingDates, token)
         );
 
         var priorShares = PriorShares(comparisons, restatedAt);
 
-        var holderIds = positions.Select(p => p.InstitutionalHolderId).Distinct().ToList();
-        var reportDates = positions.Select(p => p.ReportDate).Distinct().ToList();
-        var books = await _holderRepository
-            .GetQuarterlyMetrics(holderIds, reportDates)
-            .AsNoTracking()
-            .Select(metrics => new
-            {
-                metrics.InstitutionalHolderId,
-                metrics.ReportDate,
-                metrics.EquityAum,
-            })
-            .ToDictionaryAsync(
-                metrics => (metrics.InstitutionalHolderId, metrics.ReportDate),
-                metrics => metrics.EquityAum,
-                cancellationToken
-            );
+        var books = summary.HasValue
+            ? null
+            : await _holderRepository
+                .GetQuarterlyMetrics(
+                    positions
+                        .Select(position => position.InstitutionalHolderId)
+                        .Distinct()
+                        .ToList(),
+                    positions.Select(position => position.ReportDate).Distinct().ToList()
+                )
+                .AsNoTracking()
+                .Select(metrics => new
+                {
+                    metrics.InstitutionalHolderId,
+                    metrics.ReportDate,
+                    metrics.EquityAum,
+                })
+                .ToDictionaryAsync(
+                    metrics => (metrics.InstitutionalHolderId, metrics.ReportDate),
+                    metrics => metrics.EquityAum,
+                    cancellationToken
+                );
 
         var rows = new List<StockHolderRow>();
         foreach (var holder in positions.GroupBy(p => p.InstitutionalHolderId))
@@ -192,7 +206,8 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                 ? shares - priorShares[date].GetValueOrDefault(holder.Key)
                 : null;
             DateOnly? priorAsOf = comparable ? status.PreviousReportDate : null;
-            var book = books.GetValueOrDefault((holder.Key, date));
+            var book =
+                books == null ? first.EquityAum : books.GetValueOrDefault((holder.Key, date));
             var cik = CikNormalizer.Canonicalize(first.HolderCik);
             rows.Add(
                 new StockHolderRow
@@ -232,6 +247,176 @@ public class Form13FContributor : IVersionedHolderSourceContributor
             );
         }
         return rows;
+    }
+
+    // Coverage uses the same market-wide rollups for every stock. Memoize those exact rows by
+    // the journal revision, while keeping position probes and withheld-report checks live.
+    private Task<List<QuarterFilingEvidence>> ReadFilingEvidence(
+        StockOwnershipScope scope,
+        DateOnly[] dates,
+        CancellationToken cancellationToken
+    ) =>
+        ChangeGatedMemo.Get(
+            _memoryCache,
+            "stock-ownership:filing-evidence:"
+                + string.Join(
+                    ",",
+                    dates.Order().Select(date => date.ToString("O", CultureInfo.InvariantCulture))
+                ),
+            ChangeGatedMemo.Digest(scope.ChangeDigests, HolderListChangeKeys.Filings),
+            () => _holdingRepository.Get13FFilingEvidence(dates).ToListAsync(cancellationToken)
+        );
+
+    private async Task<(
+        List<ListingSharePosition> Positions,
+        List<ComparedShares> Compared,
+        DateOnly[] Dates
+    )?> ReadSummary(
+        StockOwnershipScope scope,
+        StockQuarterAnchor anchor,
+        CancellationToken cancellationToken
+    )
+    {
+        if (_quarterSummaries == null)
+            return null;
+
+        var presented = anchor.IsCombined
+            ? new[] { anchor.ReportDate, anchor.PreviousReportDate!.Value }
+            : [anchor.ReportDate];
+        var needed = ComparedDates(presented).Concat(presented).Distinct().ToArray();
+        var summaries = await _quarterSummaries.ReadCurrent(
+            scope.Stock.Id,
+            needed,
+            cancellationToken,
+            presented
+        );
+        if (summaries.Count != needed.Length)
+            return null;
+
+        bool InListing(Stock13FQuarterSummary summary, int index)
+        {
+            if (!scope.ExactListing)
+                return true;
+            var label = summary.ListedTickers[index];
+            return scope.IsPrimaryListing
+                ? label == null || label == scope.PrimaryTicker
+                : label == scope.ListedTicker;
+        }
+
+        static IEnumerable<int> Lines(Stock13FQuarterSummary summary) =>
+            Enumerable.Range(0, summary.Holders.Length);
+
+        var current = summaries.Single(summary => summary.ReportDate == anchor.ReportDate);
+        var lines = Lines(current)
+            .Where(index => anchor.IsCombined || InListing(current, index))
+            .Select(index => (Book: current, Index: index))
+            .ToList();
+        if (anchor.IsCombined)
+        {
+            var previous = summaries.Single(summary =>
+                summary.ReportDate == anchor.PreviousReportDate
+            );
+            // Carry uses any 13F in the new quarter, including options at other issuers and a
+            // verified zero restatement. The compact common-share books cannot prove absence.
+            var filed = (
+                await _holdingRepository
+                    .GetFiledHolderIdsAmong(
+                        anchor.ReportDate,
+                        previous.Holders.Distinct().ToArray()
+                    )
+                    .ToListAsync(cancellationToken)
+            ).ToHashSet();
+            lines.AddRange(
+                Lines(previous)
+                    .Where(index => !filed.Contains(previous.Holders[index]))
+                    .Select(index => (previous, index))
+            );
+        }
+        if (lines.Count == 0)
+            return ([], [], []);
+        var dates = ComparedDates(lines.Select(line => line.Book.ReportDate));
+
+        // Ticker labels normally use a canonical spelling. Where old data has different casing
+        // for the same holder, leave its existing detail and ordering to the live reader.
+        if (
+            lines
+                .GroupBy(line => line.Book.Holders[line.Index])
+                .Any(holder =>
+                    holder
+                        .Select(line => line.Book.ListedTickers[line.Index] ?? scope.PrimaryTicker)
+                        .GroupBy(label => label, StringComparer.OrdinalIgnoreCase)
+                        .Any(labels => labels.Distinct(StringComparer.Ordinal).Skip(1).Any())
+                )
+        )
+            return null;
+
+        var holderIds = lines.Select(line => line.Book.Holders[line.Index]).Distinct().ToArray();
+        // A left join keeps holders with no book. Identity and AUM come from the reader's
+        // snapshot in one round trip, so a holder move or metrics refresh takes effect at once.
+        var identities = await _holderRepository
+            .GetAll()
+            .Where(holder => holderIds.Contains(holder.Id))
+            .LeftJoin(
+                _holderRepository.GetQuarterlyMetrics(holderIds, presented),
+                holder => holder.Id,
+                metric => metric.InstitutionalHolderId,
+                (holder, metric) =>
+                    new
+                    {
+                        holder.Id,
+                        holder.Cik,
+                        holder.Name,
+                        holder.StateOrCountry,
+                        Date = (DateOnly?)metric.ReportDate,
+                        Amount = (long?)metric.EquityAum,
+                    }
+            )
+            .ToListAsync(cancellationToken);
+        var holders = identities.ToLookup(holder => holder.Id);
+        var positions = lines
+            .Select(line =>
+            {
+                var (book, index) = line;
+                var id = book.Holders[index];
+                var identity = holders[id];
+                var holder = identity.First();
+                return new ListingSharePosition
+                {
+                    InstitutionalHolderId = id,
+                    ReportDate = book.ReportDate,
+                    ListedTicker = book.ListedTickers[index],
+                    Shares = book.Shares[index],
+                    Value = book.Values[index],
+                    Unvalued = book.Unvalued[index],
+                    FilingDate = book.FilingDates[index],
+                    AccessionNumber = book.Accessions[index],
+                    HolderCik = holder.Cik,
+                    HolderName = holder.Name,
+                    HolderStateOrCountry = holder.StateOrCountry,
+                    EquityAum =
+                        identity.SingleOrDefault(entry => entry.Date == book.ReportDate)?.Amount
+                        ?? 0,
+                };
+            })
+            .ToList();
+        var compared = summaries
+            .Where(summary => dates.Contains(summary.ReportDate))
+            .SelectMany(summary =>
+                Lines(summary)
+                    .Where(index => InListing(summary, index))
+                    .GroupBy(index =>
+                        (HolderId: summary.Holders[index], Ticker: summary.ListedTickers[index])
+                    )
+                    .Select(group => new ComparedShares
+                    {
+                        ReportDate = summary.ReportDate,
+                        InstitutionalHolderId = group.Key.HolderId,
+                        ListedTicker = group.Key.Ticker,
+                        Shares = group.Sum(index => summary.Shares[index]),
+                    })
+            )
+            .ToList();
+        return (positions, compared, dates);
     }
 
     // One exact listing as filed: the presented quarter and the one before it come back in a

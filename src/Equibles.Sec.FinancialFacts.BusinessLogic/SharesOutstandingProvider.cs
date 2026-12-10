@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
@@ -91,6 +93,63 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         DocumentType Form,
         string AccessionNumber
     );
+
+    /// <summary>
+    /// A compact fingerprint of the inputs to the ownership share count and share-class test.
+    /// The caller adds the issuer listing graph and effective splits, and computes the count
+    /// in the same snapshot. The scope includes fallback and historical evidence for a correction,
+    /// the facts' filing dates and report periods, and the dimensions used to decide share class.
+    /// </summary>
+    public async Task<string> ReadOwnershipInputsVersion(
+        EquityIssuer stock,
+        CancellationToken cancellationToken
+    )
+    {
+        var concepts = ShareConcepts();
+        var members = _financialFactRepository.GetDimensionMembers();
+        var facts = await _financialFactRepository
+            .GetByIssuerId(stock.Id)
+            .Where(fact => fact.Unit == SharesUnit)
+            .Join(
+                concepts,
+                fact => fact.FinancialConceptId,
+                concept => concept.Id,
+                (fact, concept) =>
+                    new
+                    {
+                        Fact = fact,
+                        concept.Taxonomy,
+                        concept.Tag,
+                    }
+            )
+            .OrderBy(row => row.Fact.Id)
+            .AsSingleQuery()
+            .Select(row => new
+            {
+                row.Fact.Id,
+                row.Fact.FinancialConceptId,
+                row.Taxonomy,
+                row.Tag,
+                row.Fact.Value,
+                row.Fact.FiledDate,
+                row.Fact.PeriodEnd,
+                row.Fact.Form,
+                row.Fact.AccessionNumber,
+                row.Fact.DimensionsKey,
+                ReportingFor = row.Fact.Document == null
+                    ? (DateOnly?)null
+                    : row.Fact.Document.ReportingForDate,
+                FilingForm = row.Fact.Document == null ? null : row.Fact.Document.DocumentType,
+                Members = members
+                    .Where(member => member.DimensionSetKey == row.Fact.DimensionsKey)
+                    .OrderBy(member => member.Axis)
+                    .ThenBy(member => member.Member)
+                    .Select(member => new { member.Axis, member.Member })
+                    .ToList(),
+            })
+            .ToListAsync(cancellationToken);
+        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(facts)));
+    }
 
     // The shares on the most-recently-filed consolidated cover-page fact, or null when the issuer
     // has none on record (e.g. a multi-class filer that reports the count only per share class).
@@ -380,8 +439,10 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         var collapseThreshold = latest.Shares * CoverPageCollapseFactor;
         var historyWindowStart = latest.Filed.AddDays(-CollapseHistoryWindowDays);
 
+        // These explicit share concepts need no cost-of-sales presentation anti-join.
         var priorCoverPageMax = await _financialFactRepository
-            .GetConsolidatedByIssuerId(stock.Id)
+            .GetByIssuerId(stock.Id)
+            .Where(f => f.DimensionsKey == "")
             .Where(f =>
                 coverPageConceptIds.Contains(f.FinancialConceptId)
                 && f.Unit == SharesUnit
@@ -455,7 +516,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             return null;
 
         var consolidated = await _financialFactRepository
-            .GetConsolidatedByIssuerId(stock.Id)
+            .GetByIssuerId(stock.Id)
+            .Where(f => f.DimensionsKey == "")
             .Where(f =>
                 balanceSheetConceptIds.Contains(f.FinancialConceptId)
                 && f.Unit == SharesUnit
@@ -529,7 +591,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         // is a whole share count. FromValue round-trips Form back to the cached DocumentType
         // statics, so reference equality holds after materialization.
         var match = await _financialFactRepository
-            .GetConsolidatedByIssuerId(stock.Id)
+            .GetByIssuerId(stock.Id)
+            .Where(f => f.DimensionsKey == "")
             .Where(CurrentShareEvidenceDates.Eligible)
             .Where(f => conceptIds.Contains(f.FinancialConceptId) && f.Unit == SharesUnit)
             .OrderByDescending(f => f.FiledDate)
@@ -689,24 +752,21 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     // to that source: FactTaxonomy.Dei isolates the authoritative EntityCommonStockSharesOutstanding
     // cover-page tag from the us-gaap CommonStockSharesOutstanding balance-sheet tag the alias also
     // maps.
-    private async Task<List<Guid>> ResolveConceptIds(
+    private Task<List<Guid>> ResolveConceptIds(
         CancellationToken cancellationToken,
         FactTaxonomy? taxonomy = null
-    )
+    ) => ShareConcepts(taxonomy).Select(concept => concept.Id).ToListAsync(cancellationToken);
+
+    private IQueryable<FinancialConcept> ShareConcepts(FactTaxonomy? taxonomy = null)
     {
         if (!FinancialConceptAliases.TryResolve("shares-outstanding", out var refs))
-            return [];
+            return _financialConceptRepository.GetAll().Where(_ => false);
 
-        IReadOnlyList<FinancialConceptAliases.ConceptRef> selected =
-            taxonomy == null ? refs : refs.Where(r => r.Taxonomy == taxonomy.Value).ToList();
-        if (selected.Count == 0)
-            return [];
-
-        var taxonomies = selected.Select(r => r.Taxonomy).Distinct().ToList();
-        var tags = selected.Select(r => r.Tag).ToList();
-        return await _financialConceptRepository
-            .GetMatching(taxonomies, tags)
-            .Select(c => c.Id)
-            .ToListAsync(cancellationToken);
+        var selected =
+            taxonomy == null ? refs : refs.Where(reference => reference.Taxonomy == taxonomy.Value);
+        return _financialConceptRepository.GetMatching(
+            selected.Select(reference => reference.Taxonomy).Distinct().ToList(),
+            selected.Select(reference => reference.Tag).Distinct().ToList()
+        );
     }
 }

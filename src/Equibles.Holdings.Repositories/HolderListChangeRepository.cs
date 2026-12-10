@@ -27,7 +27,8 @@ public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbCon
     /// </summary>
     public async Task<IReadOnlyDictionary<string, long>> GetDigests(
         IReadOnlyCollection<string> keys,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        IReadOnlyCollection<string> laneTriggers = null
     )
     {
         if (!DbContext.Database.IsNpgsql())
@@ -50,11 +51,16 @@ public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbCon
                 SELECT {2}, count(*)
                 FROM "HolderListChange" AS c
                 WHERE c."Key" = {2} AND c."Weight" >= extract(epoch FROM now())::bigint - {3}
+                UNION ALL
+                SELECT 'trigger:' || t.tgname, 1::bigint
+                FROM pg_trigger AS t
+                WHERE t.tgname = ANY({4}) AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
                 """,
                 wanted,
                 TriggerPattern,
                 HolderListChangeKeys.Writer,
-                (long)HolderListChangeKeys.WriterLeaseSeconds
+                (long)HolderListChangeKeys.WriterLeaseSeconds,
+                laneTriggers?.Distinct(StringComparer.Ordinal).ToArray() ?? Array.Empty<string>()
             )
             .ToListAsync(cancellationToken);
         var installed = rows.Where(row => row.Key == "").Sum(row => row.Weight);

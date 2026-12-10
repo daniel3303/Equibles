@@ -172,6 +172,15 @@ public class NportFilingRepository : BaseRepository<NportFiling>
     }
 
     /// <summary>
+    /// Positions for an already resolved CUSIP set in the caller's snapshot. Used on the
+    /// ownership path to avoid resolving the listing again in both current and prior reads.
+    /// </summary>
+    public IQueryable<NportHolding> GetHoldingsByCusips(IReadOnlyCollection<string> cusips) =>
+        DbContext
+            .Set<NportHolding>()
+            .Where(holding => holding.Cusip != null && cusips.Contains(holding.Cusip));
+
+    /// <summary>
     /// The CUSIPs that identify one listed security: a primary listing's current and retired ones,
     /// a secondary listing's own evidence.
     /// </summary>
