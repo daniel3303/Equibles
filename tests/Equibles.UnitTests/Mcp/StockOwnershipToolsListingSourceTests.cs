@@ -58,7 +58,7 @@ public class StockOwnershipToolsListingSourceTests
             ),
             new ErrorManager(new ErrorRepository(db)),
             Substitute.For<ILogger<StockOwnershipTools>>(),
-            source
+            listingSource: source
         );
 
     private static IListingMajorHoldingSource Source()

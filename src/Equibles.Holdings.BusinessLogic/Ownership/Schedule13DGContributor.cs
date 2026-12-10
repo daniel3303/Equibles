@@ -83,6 +83,7 @@ public class Schedule13DGContributor : IHolderSourceContributor
                             : StockHolderSource.Schedule13G,
                     Name = p.HolderName,
                     Cik = cik,
+                    StoredHolderCik = p.HolderCik,
                     InstitutionalHolderId = p.InstitutionalHolderId,
                     Detail = RuleLabel(p.Rules),
                     ReportingPersonCiks =

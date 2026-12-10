@@ -6,6 +6,7 @@ using Equibles.Holdings.BusinessLogic.Intelligence;
 using Equibles.Holdings.BusinessLogic.Intelligence.Models;
 using Equibles.Holdings.BusinessLogic.Signals.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
@@ -90,6 +91,7 @@ public class HolderTargetsReader
                     stock,
                     listedTicker,
                     latest.Value.ReportDate,
+                    latest.Value.ComputedAt.Ticks,
                     sort,
                     cancellationToken
                 );
@@ -102,6 +104,7 @@ public class HolderTargetsReader
         EquityIssuer stock,
         string listedTicker,
         DateOnly latest,
+        long latestComputedTicks,
         StockHolderTargetSort sort,
         CancellationToken cancellationToken
     )
@@ -117,17 +120,26 @@ public class HolderTargetsReader
                 Unavailable =
                     "Shareholder targeting covers operating companies; this listing is a fund by its exchange-traded product listing or its Form N-PORT filings.",
             };
-        var overlap = await _signalsRepository
+        var overlapDate = await _signalsRepository
             .GetOverlap(stock.Id, null)
             .AsNoTracking()
             .Where(row => row.ReportDate <= latest)
-            .ToListAsync(cancellationToken);
-        var reportDate = overlap.Count > 0 ? overlap.Max(row => row.ReportDate) : latest;
-        var peerKeys = overlap
-            .Where(row => row.ReportDate == reportDate)
-            .OrderBy(row => row.Rank)
-            .Select(row => (Issuer: row.PeerEquityIssuerId, row.SharedHolders, row.Similarity))
-            .ToList();
+            .MaxAsync(row => (DateOnly?)row.ReportDate, cancellationToken);
+        var reportDate = overlapDate ?? latest;
+        var peerKeys = overlapDate is { } matchedDate ? (
+                await _signalsRepository
+                    .GetOverlap(stock.Id, null)
+                    .AsNoTracking()
+                    .Where(row => row.ReportDate == matchedDate)
+                    .OrderBy(row => row.Rank)
+                    .Select(row => new
+                    {
+                        row.PeerEquityIssuerId,
+                        row.SharedHolders,
+                        row.Similarity,
+                    })
+                    .ToListAsync(cancellationToken)
+            ).Select(row => (Issuer: row.PeerEquityIssuerId, row.SharedHolders, row.Similarity)).ToList() : [];
 
         string sectorName = null;
         var sectorFallback = peerKeys.Count == 0;
@@ -205,19 +217,19 @@ public class HolderTargetsReader
         var peerLabels = peers.ToDictionary(peer => peer.IssuerId, peer => peer.Ticker);
         var peerFunds = await Funds(peerLabels.Keys.ToList(), cancellationToken);
 
-        var quarter = HolderTenureCalculator.QuarterIndex(reportDate);
-        var holdersOfStock =
-            quarter == null
-                ? new HashSet<Guid>()
-                : (
-                    await _signalsRepository
-                        .GetHoldersOfIssuer(stock.Id, 1L << quarter.Value)
-                        .ToListAsync(cancellationToken)
-                ).ToHashSet();
-        var positions = await _holdingRepository
-            .Get13FListingValuesAt(peerLabels.Keys.ToList(), reportDate)
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        // Positive common-share 13F holders read inside the covering positions index instead of
+        // scanning the presence table's heap (~5,500 heap blocks per mega-cap).
+        var holdersOfStock = (
+            await _holdingRepository
+                .Get13FCommonShareHolderIdsAt(stock.Id, reportDate)
+                .ToListAsync(cancellationToken)
+        ).ToHashSet();
+        var positions = await LoadPeerListingValues(
+            peerLabels.Keys.ToList(),
+            reportDate,
+            latestComputedTicks,
+            cancellationToken
+        );
         var byHolder = positions
             .Where(row =>
                 row.Value > 0
@@ -239,17 +251,13 @@ public class HolderTargetsReader
             };
 
         var holderIds = byHolder.Select(group => group.Key).ToList();
-        var books = await _holderRepository
-            .GetQuarterlyMetrics(reportDate)
-            .AsNoTracking()
-            .Where(metrics => holderIds.Contains(metrics.InstitutionalHolderId))
-            .Select(metrics => new
-            {
-                metrics.InstitutionalHolderId,
-                metrics.EquityAum,
-                metrics.StyleBand,
-            })
-            .ToDictionaryAsync(metrics => metrics.InstitutionalHolderId, cancellationToken);
+        var books = await HolderQuarterlyMetricsCache.LoadQuarter(
+            _holderRepository,
+            _memoryCache,
+            holderIds,
+            reportDate,
+            cancellationToken
+        );
         // A book smaller than the peers it holds is incomplete; clamping its share to 100% would
         // rank it first, so it is left out.
         var scored = byHolder
@@ -333,6 +341,58 @@ public class HolderTargetsReader
                 .ToList(),
         };
     }
+
+    // Largest stocks share the same mega-cap overlap peers; caching each peer's aggregated quarter
+    // positions under the same intelligence generation avoids re-reading 60k rows per stock.
+    private async Task<List<HolderListingValue>> LoadPeerListingValues(
+        List<Guid> peerIds,
+        DateOnly reportDate,
+        long latestComputedTicks,
+        CancellationToken cancellationToken
+    )
+    {
+        var result = new List<HolderListingValue>();
+        var uncached = new List<Guid>();
+        foreach (var peerId in peerIds)
+        {
+            var key = PeerValuesCacheKey(peerId, reportDate, latestComputedTicks);
+            if (_memoryCache.TryGetValue(key, out List<HolderListingValue> cached))
+                result.AddRange(cached);
+            else
+                uncached.Add(peerId);
+        }
+        if (uncached.Count == 0)
+            return result;
+
+        var loaded = await _holdingRepository
+            .Get13FListingValuesAt(uncached, reportDate)
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        var byPeer = loaded
+            .GroupBy(row => row.EquityIssuerId)
+            .ToDictionary(group => group.Key, group => group.ToList());
+        foreach (var peerId in uncached)
+        {
+            var rows = byPeer.GetValueOrDefault(peerId) ?? [];
+            _memoryCache.Set(
+                PeerValuesCacheKey(peerId, reportDate, latestComputedTicks),
+                rows,
+                HolderSignalsReader.CacheDuration
+            );
+            result.AddRange(rows);
+        }
+        return result;
+    }
+
+    private static string PeerValuesCacheKey(
+        Guid peerIssuerId,
+        DateOnly reportDate,
+        long latestComputedTicks
+    ) =>
+        string.Create(
+            CultureInfo.InvariantCulture,
+            $"holdings:peer-values:{peerIssuerId}:{reportDate:O}:{latestComputedTicks}"
+        );
 
     private Task<FundSecurities> Funds(
         IReadOnlyCollection<Guid> issuerIds,
