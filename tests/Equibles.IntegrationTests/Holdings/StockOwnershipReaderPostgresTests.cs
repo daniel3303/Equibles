@@ -212,6 +212,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     [Fact]
     public async Task Read_ACachedReadKeepsTheSummaryAndTheFirstDefaultRows()
     {
+        var institutions = await DbContext
+            .Set<InstitutionalHolder>()
+            .Where(holder => holder.Cik == "315066" || holder.Cik == "35368")
+            .ToListAsync();
+        foreach (var institution in institutions)
+            institution.Cik = institution.Cik.PadLeft(10, '0');
+        await DbContext.SaveChangesAsync();
+
         var cache = new MemoryCache(new MemoryCacheOptions());
         var first = await Reader(cache).Read(_nvda, "NVDA");
         var second = await Reader(cache).Read(_nvda, "NVDA");
@@ -224,6 +232,9 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             .Should()
             .Equal(first.DefaultRows.Select(row => row.RowKey));
         second.Summary.Should().BeSameAs(first.Summary);
+        var fmr = second.DefaultRows.Single(row => row.Cik == "315066");
+        fmr.StoredHolderCik.Should().Be("0000315066");
+        fmr.Children.Single(row => row.Cik == "35368").StoredHolderCik.Should().Be("0000035368");
     }
 
     [Fact]

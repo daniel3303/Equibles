@@ -559,7 +559,7 @@ public class StockOwnershipReader
             UltimateAggregation.Assign(row, rollups);
 
         HashSet<(string, DateOnly)> filedOwn = null;
-        Dictionary<string, string> names = null;
+        Dictionary<string, (string Cik, string Name)> ultimateHolders = null;
         await parts.Run(
             "nesting",
             [
@@ -569,9 +569,9 @@ public class StockOwnershipReader
                         filedOwn = await reader.FiledOwn13F(rows, rollups, successors, token)
                 ),
                 ReadPart.OfHolders(
-                    "names",
+                    "ultimate-holders",
                     async (reader, token) =>
-                        names = await reader.UltimateNames(rollups, rows, token)
+                        ultimateHolders = await reader.UltimateHolders(rollups, rows, token)
                 ),
             ],
             cancellationToken
@@ -606,7 +606,7 @@ public class StockOwnershipReader
         var ultimate = UltimateAggregation.Build(
             rows,
             rollups,
-            cik => names.GetValueOrDefault(cik),
+            cik => ultimateHolders.TryGetValue(cik, out var holder) ? holder : null,
             percentUnavailable == null ? sharesOutstanding : null
         );
         var visible = StockOwnershipPrecedence.Visible(tops);
@@ -902,27 +902,33 @@ public class StockOwnershipReader
         return filed;
     }
 
-    private async Task<Dictionary<string, string>> UltimateNames(
+    private async Task<Dictionary<string, (string Cik, string Name)>> UltimateHolders(
         IReadOnlyDictionary<string, HolderRollup> rollups,
         IReadOnlyList<StockHolderRow> rows,
         CancellationToken cancellationToken
     )
     {
-        var present = rows.Select(row => row.Cik)
-            .OfType<string>()
+        var presentInstitutional = rows.Where(row =>
+                row.InstitutionalHolderId != null && row.Cik != null
+            )
+            .Select(row => row.Cik)
             .ToHashSet(StringComparer.Ordinal);
         var missing = rollups
             .Values.Select(rollup => rollup.UltimateCik)
-            .Where(cik => cik != null && !present.Contains(cik))
+            .Where(cik => cik != null && !presentInstitutional.Contains(cik))
             .Distinct()
             .ToList();
         if (missing.Count == 0)
             return [];
         var holders = await _holderRepository.GetByCiks(missing, cancellationToken);
-        return holders
-            .Where(holder => CikNormalizer.Canonicalize(holder.Cik) != null)
-            .GroupBy(holder => CikNormalizer.Canonicalize(holder.Cik))
-            .ToDictionary(group => group.Key, group => group.First().Name, StringComparer.Ordinal);
+        var resolved = new Dictionary<string, (string Cik, string Name)>(StringComparer.Ordinal);
+        foreach (var cik in missing)
+        {
+            var holder = InstitutionalHolderRepository.MatchRequestedCik(holders, cik);
+            if (holder != null)
+                resolved[cik] = (holder.Cik, holder.Name);
+        }
+        return resolved;
     }
 
     private sealed record CachedHolderList(ListVersion Version, StockOwnershipRead Read);

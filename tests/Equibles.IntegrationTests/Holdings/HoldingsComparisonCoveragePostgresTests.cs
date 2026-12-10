@@ -427,6 +427,98 @@ public class HoldingsComparisonCoveragePostgresTests(ParadeDbFixture fixture) : 
         result[current].Note.Should().Contain("Lapsed filer 107");
     }
 
+    [Fact]
+    public async Task History_ConfirmsFiledHoldersFromRollupsBeforeProbingPositionsAndDropsRevokedSuccessions()
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ROLL",
+            Name: "Rollup coverage subject"
+        );
+        EquityIssuer other = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "OTHR",
+            Name: "Other issuer"
+        );
+        var stable = new InstitutionalHolder { Cik = "10", Name = "Stable filer" };
+        var rotating = new InstitutionalHolder { Cik = "20", Name = "Rotating filer" };
+        var predecessor = new InstitutionalHolder { Cik = "30", Name = "Returned predecessor" };
+        var successor = new InstitutionalHolder { Cik = "40", Name = "Claimed successor" };
+        var prior = new DateOnly(2025, 9, 30);
+        var current = new DateOnly(2025, 12, 31);
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.AddRange(stock, other, stable, rotating, predecessor, successor);
+            seed.AddRange(
+                Holding(stock, stable, prior, 500),
+                Holding(stock, stable, current, 600),
+                Holding(other, rotating, prior, 100),
+                Holding(stock, rotating, current, 200),
+                // Predecessor held prior and later filed a 13F rollup for current without this stock,
+                // revoking the succession so it must read as a normal exit instead of continuing.
+                Holding(stock, predecessor, prior, 300),
+                Holding(stock, successor, current, 300),
+                new InstitutionalFiling
+                {
+                    InstitutionalHolderId = rotating.Id,
+                    ReportDate = prior,
+                    FilingDate = prior.AddDays(40),
+                    FilingType = FilingType.Form13F,
+                    PositionCount = 1,
+                    AccessionNumber = "acc-rot-prior",
+                },
+                new InstitutionalFiling
+                {
+                    InstitutionalHolderId = predecessor.Id,
+                    ReportDate = current,
+                    FilingDate = current.AddDays(40),
+                    FilingType = FilingType.Form13F,
+                    PositionCount = 1,
+                    AccessionNumber = "acc-pred-current",
+                },
+                new InstitutionalFiling
+                {
+                    InstitutionalHolderId = successor.Id,
+                    ReportDate = prior,
+                    FilingDate = prior.AddDays(40),
+                    FilingType = FilingType.Form13F,
+                    PositionCount = 1,
+                    AccessionNumber = "acc-succ-prior",
+                },
+                new HolderSuccession
+                {
+                    PredecessorHolderId = predecessor.Id,
+                    SuccessorHolderId = successor.Id,
+                    PredecessorLastReportDate = prior,
+                    SuccessorFirstReportDate = current,
+                    Basis = HolderSuccessionBasis.NoticeReportedBy,
+                    PredecessorGroupValue = 1_000_000,
+                    SuccessorGroupValue = 1_050_000,
+                    DerivationVersion = 1,
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+
+        var counter = new HoldingsReadCounter();
+        await using var db = fixture.CreateDbContext(options => options.AddInterceptors(counter));
+        var result = await HoldingsComparisonCoverage.History(
+            new InstitutionalHoldingRepository(db),
+            stock,
+            [prior, current],
+            []
+        );
+
+        var status = result[current];
+        status.MissingPreviousFilers.Should().BeEmpty("all filers are confirmed by 13F rollups");
+        status.MissingCurrentFilers.Should().BeEmpty();
+        status.Successions.Should().BeEmpty("predecessor filed current, revoking the succession");
+        counter
+            .Reads.Should()
+            .Be(
+                1,
+                "rollups confirm every missing-side filer so InstitutionalHolding is only read once"
+            );
+    }
+
     private static InstitutionalHolding Holding(
         EquityIssuer stock,
         InstitutionalHolder holder,
