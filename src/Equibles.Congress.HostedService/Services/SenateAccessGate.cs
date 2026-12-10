@@ -30,20 +30,12 @@ public class SenateAccessGate
     // Fails open: a lookup fault attempts the fetch rather than hiding a source that recovered.
     public virtual async Task ThrowIfHeld(CancellationToken ct)
     {
-        DateTime? deniedAt;
-        try
-        {
-            deniedAt = await FindRecentDenial(_errorRepository, ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not read the last Senate eFD denial; fetching anyway");
-            return;
-        }
+        var deniedAt = await TryFindRecentDenial(
+            _errorRepository,
+            _logger,
+            "Could not read the last Senate eFD denial; fetching anyway",
+            ct
+        );
 
         if (deniedAt is { } at)
             throw new SenateAccessDeniedException(
@@ -53,16 +45,30 @@ public class SenateAccessGate
             );
     }
 
-    private static Task<DateTime?> FindRecentDenial(
+    private static async Task<DateTime?> TryFindRecentDenial(
         ErrorRepository errorRepository,
+        ILogger logger,
+        string warningMessage,
         CancellationToken ct
     )
     {
-        var since = DateTime.UtcNow - HoldInterval;
-        return errorRepository
-            .GetBySource(ErrorSource.CongressScraper)
-            .Where(error => error.Context == ErrorContext && error.CreationTime > since)
-            .MaxAsync(error => (DateTime?)error.CreationTime, ct);
+        try
+        {
+            var since = DateTime.UtcNow - HoldInterval;
+            return await errorRepository
+                .GetBySource(ErrorSource.CongressScraper)
+                .Where(error => error.Context == ErrorContext && error.CreationTime > since)
+                .MaxAsync(error => (DateTime?)error.CreationTime, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "{Message}", warningMessage);
+            return null;
+        }
     }
 
     /// <summary>
@@ -89,22 +95,12 @@ public class SenateAccessGate
         {
             if (errorRepository != null)
             {
-                DateTime? deniedAt = null;
-                try
-                {
-                    deniedAt = await FindRecentDenial(errorRepository, ct);
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    logger.LogWarning(
-                        ex,
-                        "Could not read the last Senate eFD denial; recording anyway"
-                    );
-                }
+                var deniedAt = await TryFindRecentDenial(
+                    errorRepository,
+                    logger,
+                    "Could not read the last Senate eFD denial; recording anyway",
+                    ct
+                );
 
                 if (deniedAt is { } at)
                 {

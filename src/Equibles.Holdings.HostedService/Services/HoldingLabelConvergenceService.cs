@@ -773,7 +773,7 @@ public class HoldingLabelConvergenceService
         );
         await LockIssuer(dbContext, issuerId, cancellationToken);
         var identity = await LoadIdentity(dbContext, stockRepo, issuerId, ended, cancellationToken);
-        if (identity?.Fingerprint != plannedFingerprint)
+        if (identity == null || identity.Fingerprint != plannedFingerprint)
             return null;
         var applied = await ApplyMoves(
             dbContext,
