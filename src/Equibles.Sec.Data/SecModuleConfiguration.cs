@@ -32,6 +32,16 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasDatabaseName("IX_Document_PendingChunking")
                 .HasFilter("\"ChunkedAt\" IS NULL")
                 .IsCreatedConcurrently();
+            // The trading-arrangement reader seeks one report form's unread documents, newest
+            // first. Built concurrently because the scraper writes this table continuously.
+            b.HasIndex(e => new
+                {
+                    e.DocumentType,
+                    e.TradingPlansVersion,
+                    e.ReportingDate,
+                })
+                .HasDatabaseName("IX_Document_TradingPlansRead")
+                .IsCreatedConcurrently();
         });
 
         builder.Entity<Models.Chunks.Chunk>(b =>
