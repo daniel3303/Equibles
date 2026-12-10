@@ -149,6 +149,9 @@ public static class FinancialConceptAliases
             G("InterestExpenseNonoperating"),
             G("InterestExpenseOperating"),
             I("FinanceCosts"),
+            // Some IFRS filers present interest expense under this element instead of FinanceCosts;
+            // placed after FinanceCosts so filers tagging both keep their existing series.
+            I("InterestExpense"),
         ],
         // Banks report the income statement's gross interest-income line under the
         // operating tag while ALSO tagging the narrow investment-interest sub-item
@@ -190,8 +193,23 @@ public static class FinancialConceptAliases
             G("ComprehensiveIncomeNetOfTax"),
             G("ComprehensiveIncomeNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"),
         ],
-        ["eps-basic"] = [G("EarningsPerShareBasic"), I("BasicEarningsLossPerShare")],
-        ["eps-diluted"] = [G("EarningsPerShareDiluted"), I("DilutedEarningsLossPerShare")],
+        // Filers whose basic and diluted EPS are identical (no dilutive securities) may report
+        // only the combined element; placed after the split-out elements so filers tagging both
+        // keep their existing series.
+        ["eps-basic"] =
+        [
+            G("EarningsPerShareBasic"),
+            I("BasicEarningsLossPerShare"),
+            G("EarningsPerShareBasicAndDiluted"),
+            I("BasicAndDilutedEarningsLossPerShare"),
+        ],
+        ["eps-diluted"] =
+        [
+            G("EarningsPerShareDiluted"),
+            I("DilutedEarningsLossPerShare"),
+            G("EarningsPerShareBasicAndDiluted"),
+            I("BasicAndDilutedEarningsLossPerShare"),
+        ],
         // A registered fund's headline per-share figure; its shareholder reports tag no EPS.
         ["nav-per-share"] = [G("NetAssetValuePerShare")],
         ["weighted-average-shares-basic"] =

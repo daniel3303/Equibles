@@ -15,7 +15,10 @@ public class FinancialConceptAliasesIfrsTests
             { "pretax-income", "ProfitLossBeforeTax" },
             { "net-income", "ProfitLossAttributableToOwnersOfParent" },
             { "net-income", "ProfitLoss" },
+            { "eps-basic", "BasicAndDilutedEarningsLossPerShare" },
             { "eps-diluted", "DilutedEarningsLossPerShare" },
+            { "eps-diluted", "BasicAndDilutedEarningsLossPerShare" },
+            { "interest-expense", "InterestExpense" },
             { "cash", "CashAndCashEquivalents" },
             { "current-assets", "CurrentAssets" },
             { "total-assets", "Assets" },
@@ -118,6 +121,43 @@ public class FinancialConceptAliasesIfrsTests
             .Equal(
                 "PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities",
                 "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets"
+            );
+    }
+
+    [Fact]
+    public void InterestExpense_ReadsIfrsInterestExpenseOnlyAfterFinanceCosts()
+    {
+        FinancialConceptAliases.TryResolve("interest-expense", out var refs).Should().BeTrue();
+
+        refs.Where(reference => reference.Taxonomy == FactTaxonomy.IfrsFull)
+            .Select(reference => reference.Tag)
+            .Should()
+            .Equal("FinanceCosts", "InterestExpense");
+    }
+
+    [Fact]
+    public void EpsBasicAndDiluted_ReadCombinedElementsOnlyAfterSplitElements()
+    {
+        FinancialConceptAliases.TryResolve("eps-basic", out var basicRefs).Should().BeTrue();
+        FinancialConceptAliases.TryResolve("eps-diluted", out var dilutedRefs).Should().BeTrue();
+
+        basicRefs
+            .Select(reference => (reference.Taxonomy, reference.Tag))
+            .Should()
+            .Equal(
+                (FactTaxonomy.UsGaap, "EarningsPerShareBasic"),
+                (FactTaxonomy.IfrsFull, "BasicEarningsLossPerShare"),
+                (FactTaxonomy.UsGaap, "EarningsPerShareBasicAndDiluted"),
+                (FactTaxonomy.IfrsFull, "BasicAndDilutedEarningsLossPerShare")
+            );
+        dilutedRefs
+            .Select(reference => (reference.Taxonomy, reference.Tag))
+            .Should()
+            .Equal(
+                (FactTaxonomy.UsGaap, "EarningsPerShareDiluted"),
+                (FactTaxonomy.IfrsFull, "DilutedEarningsLossPerShare"),
+                (FactTaxonomy.UsGaap, "EarningsPerShareBasicAndDiluted"),
+                (FactTaxonomy.IfrsFull, "BasicAndDilutedEarningsLossPerShare")
             );
     }
 }
