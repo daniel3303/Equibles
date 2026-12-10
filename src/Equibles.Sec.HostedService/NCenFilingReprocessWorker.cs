@@ -25,6 +25,8 @@ public class NCenFilingReprocessWorker : BaseScraperWorker
     // Staggered behind the other SEC scrapers so deploy-time EDGAR bursts do not overlap.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(13);
 
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     public NCenFilingReprocessWorker(
         ILogger<NCenFilingReprocessWorker> logger,
         IServiceScopeFactory scopeFactory,

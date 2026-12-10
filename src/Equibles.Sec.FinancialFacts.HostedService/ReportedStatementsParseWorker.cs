@@ -31,6 +31,9 @@ public class ReportedStatementsParseWorker : BaseScraperWorker
     // Let live capture land bundles first after a deploy; this sweep has no external budget.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(12);
 
+    protected override bool UsesCycleGate => true;
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     internal static Expression<Func<Document, bool>> NeedsCurrentParser =>
         document =>
             document.ReportedStatementsParseVersion < Document.ReportedStatementsParserVersion

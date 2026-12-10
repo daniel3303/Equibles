@@ -33,6 +33,8 @@ public class NportFilingReprocessWorker : BaseScraperWorker
     // starting at the same time.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(5);
 
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     private readonly IConfiguration _configuration;
 
     public NportFilingReprocessWorker(

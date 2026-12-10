@@ -21,6 +21,7 @@ public class FtdScraperWorker : BaseScraperWorker
     // Staggered so the SEC scrapers don't drain the shared EDGAR request budget at
     // deploy time before the time-sensitive 13F real-time sweep (delay 0) runs.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(6);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public FtdScraperWorker(
         ILogger<FtdScraperWorker> logger,

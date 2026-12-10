@@ -12,6 +12,7 @@ public class CboeScraperWorker : BaseScraperWorker
     protected override string WorkerName => "CBOE scraper";
     protected override TimeSpan SleepInterval { get; }
     protected override ErrorSource ErrorSource => ErrorSource.CboeScraper;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public CboeScraperWorker(
         ILogger<CboeScraperWorker> logger,

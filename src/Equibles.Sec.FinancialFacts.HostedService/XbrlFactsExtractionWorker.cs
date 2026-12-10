@@ -40,6 +40,9 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // this sweep has no external budget to compete for.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(5);
 
+    protected override bool UsesCycleGate => true;
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     public XbrlFactsExtractionWorker(
         ILogger<XbrlFactsExtractionWorker> logger,
         IServiceScopeFactory scopeFactory,

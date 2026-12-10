@@ -19,6 +19,8 @@ public class EsefTaxonomyAnchorWorker(
     // Staggered after the report scraper, whose captures it reads.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(19);
 
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     protected override Task DoWork(CancellationToken stoppingToken) =>
         RunImport<EsefTaxonomyAnchorService>(stoppingToken);
 }

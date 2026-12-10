@@ -58,6 +58,7 @@ public class Holdings13FRealtimeWorker : BaseScraperWorker
     protected override string WorkerName => "13F real-time ingestion";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(6);
     protected override ErrorSource ErrorSource => ErrorSource.HoldingsScraper;
+    protected override bool PacedOnStartup => false;
 
     public Holdings13FRealtimeWorker(
         ILogger<Holdings13FRealtimeWorker> logger,

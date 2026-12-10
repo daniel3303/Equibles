@@ -20,6 +20,7 @@ public class EcbExchangeRateWorker : BaseScraperWorker
 
     // A brief ECB outage backs off and recovers silently; only one that outlasts three cycles writes its Errors row.
     protected override int ErrorReportThreshold => 3;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public EcbExchangeRateWorker(
         ILogger<EcbExchangeRateWorker> logger,

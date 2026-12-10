@@ -18,6 +18,7 @@ public class CanadianIndicatorWorker : BaseScraperWorker
     protected override TimeSpan SleepInterval => _sleepInterval;
     protected override ErrorSource ErrorSource => ErrorSource.FredScraper;
     protected override int ErrorReportThreshold => 3;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public CanadianIndicatorWorker(
         ILogger<CanadianIndicatorWorker> logger,

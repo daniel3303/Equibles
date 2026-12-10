@@ -13,6 +13,7 @@ public class CongressionalAnnualDisclosureScraperWorker : BaseScraperWorker
     // the bands current without hammering the Clerk and eFD endpoints.
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(24);
     protected override ErrorSource ErrorSource => ErrorSource.CongressScraper;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public CongressionalAnnualDisclosureScraperWorker(
         ILogger<CongressionalAnnualDisclosureScraperWorker> logger,

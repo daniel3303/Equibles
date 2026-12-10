@@ -16,6 +16,7 @@ public class FdaCatalystScraperWorker : BaseScraperWorker
     protected override string WorkerName => "FDA catalyst scraper";
     protected override TimeSpan SleepInterval { get; }
     protected override ErrorSource ErrorSource => ErrorSource.FdaCatalystScraper;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public FdaCatalystScraperWorker(
         ILogger<FdaCatalystScraperWorker> logger,

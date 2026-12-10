@@ -30,6 +30,7 @@ public class ReportedStatementsCaptureWorker : BaseScraperWorker
     // Start shortly after the other SEC sweeps have booted so they claim their initial watermark,
     // then this bulk capture drains aggressively alongside them.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(1);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public ReportedStatementsCaptureWorker(
         ILogger<ReportedStatementsCaptureWorker> logger,
