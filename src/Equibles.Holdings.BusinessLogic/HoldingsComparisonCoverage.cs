@@ -305,7 +305,9 @@ public static class HoldingsComparisonCoverage
         InstitutionalHoldingRepository repository,
         IReadOnlyList<DateOnly> ordered,
         IReadOnlyDictionary<DateOnly, HashSet<Guid>> holdersByDate,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Func<DateOnly[], CancellationToken, Task<List<QuarterFilingEvidence>>> readFilingEvidence =
+            null
     )
     {
         var pending = new List<HoldingsComparisonStatus>();
@@ -322,7 +324,7 @@ public static class HoldingsComparisonCoverage
                 )
             );
         }
-        return await Resolve(repository, pending, cancellationToken);
+        return await Resolve(repository, pending, cancellationToken, readFilingEvidence);
     }
 
     // Sums each side over filers with an observed 13F in both quarters. The combined view
@@ -461,7 +463,9 @@ public static class HoldingsComparisonCoverage
     private static async Task<Dictionary<DateOnly, HoldingsComparisonStatus>> Resolve(
         InstitutionalHoldingRepository repository,
         IReadOnlyList<HoldingsComparisonStatus> pending,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        Func<DateOnly[], CancellationToken, Task<List<QuarterFilingEvidence>>> readFilingEvidence =
+            null
     )
     {
         // Read evidence for every missing side in one command; per-quarter reads amplify
@@ -499,11 +503,13 @@ public static class HoldingsComparisonCoverage
             // One index-only read of the quarters' 13F rollups confirms almost every filer that
             // actually reported (avoiding hundreds of probes into the positions table) and lets
             // live-succession filtering run in memory instead of per-pair anti-joins.
-            foreach (
-                var row in await repository
-                    .Get13FFilingEvidence(filingDates)
-                    .ToListAsync(cancellationToken)
-            )
+            var evidence =
+                readFilingEvidence == null
+                    ? await repository
+                        .Get13FFilingEvidence(filingDates)
+                        .ToListAsync(cancellationToken)
+                    : await readFilingEvidence(filingDates, cancellationToken);
+            foreach (var row in evidence)
             {
                 var key = (row.ReportDate, row.InstitutionalHolderId);
                 filedAny.Add(key);

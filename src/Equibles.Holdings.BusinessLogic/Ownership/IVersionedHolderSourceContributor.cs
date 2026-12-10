@@ -28,7 +28,6 @@ internal interface IHolderSourceVersionWithRows
 {
     Task<(string Version, IReadOnlyList<StockHolderRow> Rows)> ReadVersionWithRows(
         StockOwnershipScope scope,
-        bool readRows,
         CancellationToken cancellationToken
     );
 }

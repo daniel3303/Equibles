@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
@@ -6,6 +7,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.TestSupport;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.Sec;
 
@@ -75,5 +77,52 @@ public class SharesOutstandingAsOfReaderTests(ParadeDbFixture fixture)
         counts[issuer.Id]
             .Should()
             .Be(new SharesOutstandingAsOf(2_520, AsOf, IsClassSum: true, IsForeignForm: false));
+    }
+
+    [Fact]
+    public async Task OwnershipShareVersionTracksTheCountAndItsClassEvidenceForOneStock()
+    {
+        var issuer = EquityIssuerSeed.Create(Ticker: "META");
+        var other = EquityIssuerSeed.Create(Ticker: "OTHR");
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        DbContext.AddRange(issuer, other, cover);
+        var count = CoverCount(issuer, cover, 2_180m, (ClassAxis, "us-gaap:CommonClassAMember"));
+        DbContext.Add(count);
+        await DbContext.SaveChangesAsync();
+
+        var provider = new SharesOutstandingProvider(
+            new FinancialFactRepository(DbContext),
+            new FinancialConceptRepository(DbContext),
+            new StockSplitRepository(DbContext)
+        );
+        var before = await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None);
+        DbContext.Add(CoverCount(other, cover, 340m));
+        await DbContext.SaveChangesAsync();
+        (await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None))
+            .Should()
+            .Be(before);
+
+        await DbContext
+            .Set<FinancialDimensionSetMember>()
+            .Where(member => member.DimensionSetKey == count.DimensionsKey)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(member => member.Axis, "dei:OtherAxis")
+            );
+        var changedClass = await provider.ReadOwnershipInputsVersion(
+            issuer,
+            CancellationToken.None
+        );
+        changedClass.Should().NotBe(before);
+
+        count.Form = DocumentType.TwentyF;
+        count.Value = 2_181m;
+        await DbContext.SaveChangesAsync();
+        (await provider.ReadOwnershipInputsVersion(issuer, CancellationToken.None))
+            .Should()
+            .NotBe(changedClass);
     }
 }
