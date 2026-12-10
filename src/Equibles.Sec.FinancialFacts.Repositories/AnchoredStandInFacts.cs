@@ -63,7 +63,8 @@ public static class AnchoredStandInFacts
         FinancialConceptAnchorRepository financialConceptAnchorRepository,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default,
-        IEnumerable<IStandInFactSource> sources = null
+        IEnumerable<IStandInFactSource> sources = null,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
     )
     {
         var stated = new List<FinancialFact>();
@@ -86,7 +87,8 @@ public static class AnchoredStandInFacts
                 financialConceptRepository,
                 financialConceptAnchorRepository,
                 issuerIds,
-                cancellationToken
+                cancellationToken,
+                financialConceptCalculationRepository
             )
             : [];
         var combinedConceptIds =
@@ -117,11 +119,52 @@ public static class AnchoredStandInFacts
         FinancialConceptRepository financialConceptRepository,
         FinancialConceptAnchorRepository financialConceptAnchorRepository,
         IReadOnlyCollection<Guid> issuerIds,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository
     )
     {
         if (issuerIds.Count == 0)
             return [];
+        var sums = await LoadTypeSums(
+            standIn,
+            financialFactRepository,
+            financialConceptRepository,
+            financialConceptAnchorRepository,
+            issuerIds,
+            cancellationToken
+        );
+        if (
+            financialConceptCalculationRepository == null
+            || standIn.Parts.CalculationParentIfrsTags.Count == 0
+        )
+            return sums;
+
+        // A calculation sum only fills a balance date the types leave empty.
+        var stated = sums.Select(f => (f.EquityIssuerId, f.PeriodEnd, f.Unit)).ToHashSet();
+        var calculated = await LoadCalculatedSums(
+            standIn,
+            financialFactRepository,
+            financialConceptRepository,
+            financialConceptAnchorRepository,
+            financialConceptCalculationRepository,
+            issuerIds,
+            cancellationToken
+        );
+        sums.AddRange(
+            calculated.Where(f => !stated.Contains((f.EquityIssuerId, f.PeriodEnd, f.Unit)))
+        );
+        return sums;
+    }
+
+    private static async Task<List<FinancialFact>> LoadTypeSums(
+        AnchoredStandIn standIn,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
         FinancialConceptAliases.TryResolve(standIn.Alias, out var family);
         var parts = standIn.Parts;
         var totalTags = family
@@ -196,6 +239,179 @@ public static class AnchoredStandInFacts
             ))
             .ToList();
         return parts.Sums(facts, tagById, anchoredDocuments, lines, totalTags, standIn.ConceptId);
+    }
+
+    // The sums of the balance-sheet blocks that tie out (ReportedParts.CalculatedSums): the blocks of current liabilities,
+    // the company lines in them and the lines anchored to debt, with the facts the rules read.
+    private static async Task<List<FinancialFact>> LoadCalculatedSums(
+        AnchoredStandIn standIn,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        FinancialConceptAnchorRepository financialConceptAnchorRepository,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        var issuers = issuerIds.ToList();
+        FinancialConceptAliases.TryResolve(standIn.Alias, out var family);
+        var parts = standIn.Parts;
+        var totalTags = family
+            .Where(r => r.Taxonomy == FactTaxonomy.IfrsFull)
+            .Select(r => r.Tag)
+            .ToList();
+        var debtTags = parts
+            .IfrsTags.Concat(parts.RefusingIfrsTags)
+            .Concat(totalTags)
+            .Concat(parts.CalculationDebtIfrsTags)
+            .Distinct()
+            .ToList();
+        var readTags = debtTags
+            .Concat(parts.CalculationParentIfrsTags)
+            .Concat(parts.CeilingIfrsTags)
+            .Concat(parts.ZeroRefusingIfrsTags)
+            .Distinct()
+            .ToList();
+        var ifrsConcepts = await financialConceptRepository
+            .GetAll()
+            .Where(c => c.Taxonomy == FactTaxonomy.IfrsFull && readTags.Contains(c.Tag))
+            .Select(c => new { c.Id, c.Tag })
+            .ToListAsync(cancellationToken);
+        var parentIds = ifrsConcepts
+            .Where(c => parts.CalculationParentIfrsTags.Contains(c.Tag))
+            .Select(c => c.Id)
+            .ToList();
+        var arcs = await financialConceptCalculationRepository
+            .GetAll()
+            .Where(c =>
+                issuers.Contains(c.Document.EquityIssuerId) && parentIds.Contains(c.ParentConceptId)
+            )
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        if (arcs.Count == 0)
+            return [];
+
+        var blocks = CalculationBlock.From(arcs);
+        var documentIds = arcs.Select(c => c.DocumentId).Distinct().ToList();
+        var blockConceptIds = arcs.SelectMany(c => new[] { c.ParentConceptId, c.ChildConceptId })
+            .Distinct()
+            .ToList();
+        var blockIfrs = await financialConceptRepository
+            .GetAll()
+            .Where(c => c.Taxonomy == FactTaxonomy.IfrsFull && blockConceptIds.Contains(c.Id))
+            .Select(c => new { c.Id, c.Tag })
+            .ToListAsync(cancellationToken);
+        var tagById = ifrsConcepts
+            .Concat(blockIfrs)
+            .GroupBy(c => c.Id)
+            .ToDictionary(g => g.Key, g => g.First().Tag);
+        var debtIfrsIds = ifrsConcepts
+            .Where(c => debtTags.Contains(c.Tag))
+            .Select(c => c.Id)
+            .ToList();
+        // A company line anchored to debt anywhere in a report is debt the block must hold (rule f).
+        var debtLineIds = await financialConceptAnchorRepository
+            .GetAll()
+            .Where(a => documentIds.Contains(a.DocumentId) && debtIfrsIds.Contains(a.IfrsConceptId))
+            .Select(a => a.FinancialConceptId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        var companyIds = blockConceptIds
+            .Where(id => !tagById.ContainsKey(id))
+            .Concat(debtLineIds)
+            .Distinct()
+            .ToList();
+        var anchors = await financialConceptAnchorRepository
+            .GetAll()
+            .Where(a =>
+                documentIds.Contains(a.DocumentId) && companyIds.Contains(a.FinancialConceptId)
+            )
+            .Select(a => new
+            {
+                a.DocumentId,
+                a.FinancialConceptId,
+                IfrsTag = a.IfrsConcept.Tag,
+                a.IfrsIsWider,
+                a.FinancialConcept.Tag,
+                a.FinancialConcept.Label,
+            })
+            .ToListAsync(cancellationToken);
+        var lines = anchors
+            .GroupBy(a => (a.DocumentId, a.FinancialConceptId))
+            .Select(g => new ReportedParts.AnchoredLine(
+                g.Key.DocumentId,
+                $"{g.First().Tag} {g.First().Label}",
+                g.Where(a => a.IfrsIsWider).Select(a => a.IfrsTag).ToHashSet(),
+                g.Where(a => !a.IfrsIsWider).Select(a => a.IfrsTag).ToHashSet(),
+                g.Key.FinancialConceptId
+            ))
+            .ToList();
+        // A block child no anchor names is a company line anchored nowhere: its name still counts for debt.
+        var anchoredLines = lines.Select(l => (l.DocumentId, l.ConceptId)).ToHashSet();
+        var unanchored = arcs.SelectMany(c =>
+                new[] { c.ParentConceptId, c.ChildConceptId }
+                    .Where(id => !tagById.ContainsKey(id))
+                    .Select(id => (c.DocumentId, ConceptId: id))
+            )
+            .Distinct()
+            .Where(line => !anchoredLines.Contains(line))
+            .ToList();
+        if (unanchored.Count > 0)
+        {
+            var unanchoredIds = unanchored.Select(line => line.ConceptId).Distinct().ToList();
+            var names = await financialConceptRepository
+                .GetAll()
+                .Where(c => unanchoredIds.Contains(c.Id))
+                .Select(c => new
+                {
+                    c.Id,
+                    c.Tag,
+                    c.Label,
+                })
+                .ToDictionaryAsync(c => c.Id, c => c.Tag + " " + c.Label, cancellationToken);
+            lines.AddRange(
+                unanchored.Select(line => new ReportedParts.AnchoredLine(
+                    line.DocumentId,
+                    names.GetValueOrDefault(line.ConceptId),
+                    new HashSet<string>(),
+                    new HashSet<string>(),
+                    line.ConceptId
+                ))
+            );
+        }
+
+        var readIds = tagById
+            .Where(pair => readTags.Contains(pair.Value))
+            .Select(pair => pair.Key)
+            .Concat(blockConceptIds)
+            .Concat(debtLineIds)
+            .Distinct()
+            .ToList();
+        var facts = await financialFactRepository
+            .GetConsolidatedByIssuerIds(issuerIds)
+            .Where(f => f.DocumentId != null && readIds.Contains(f.FinancialConceptId))
+            // Read only: a stand-in is a copy, and a reader of many issuers in one scope would hold every fact.
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        var factDocumentIds = facts.Select(f => f.DocumentId.Value).Distinct().ToList();
+        // Any anchor counts as the report storing them, as in the by-type sums.
+        var anchoredDocuments = (
+            await financialConceptAnchorRepository
+                .GetAll()
+                .Where(a => factDocumentIds.Contains(a.DocumentId))
+                .Select(a => a.DocumentId)
+                .Distinct()
+                .ToListAsync(cancellationToken)
+        ).ToHashSet();
+        return parts.CalculatedSums(
+            facts,
+            tagById,
+            anchoredDocuments,
+            blocks,
+            lines,
+            totalTags,
+            standIn.ConceptId
+        );
     }
 
     // The consolidated facts of the company lines each report anchors under the definition's wider IFRS tag and over
@@ -294,7 +510,8 @@ public static class AnchoredStandInFacts
         int fiscalYear,
         CancellationToken cancellationToken = default,
         DateOnly? balanceSheetDate = null,
-        IEnumerable<IStandInFactSource> sources = null
+        IEnumerable<IStandInFactSource> sources = null,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
     )
     {
         var history = await Load(
@@ -304,7 +521,8 @@ public static class AnchoredStandInFacts
             financialConceptAnchorRepository,
             [issuerId],
             cancellationToken,
-            sources
+            sources,
+            financialConceptCalculationRepository
         );
         if (history.StandIns.Count == 0 && history.CombinedConceptIds.Count == 0)
             return [.. statementFacts];

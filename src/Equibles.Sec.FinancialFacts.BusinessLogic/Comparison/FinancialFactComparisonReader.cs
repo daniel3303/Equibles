@@ -20,6 +20,7 @@ public class FinancialFactComparisonReader
     private readonly FinancialConceptResolver _concepts;
     private readonly INetIncomeFactsReader _netIncomeFactsReader;
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // The net income reader is optional: a host without one reads every issuer's filed net income. The anchor
@@ -30,10 +31,12 @@ public class FinancialFactComparisonReader
         FinancialConceptRepository financialConceptRepository,
         INetIncomeFactsReader netIncomeFactsReader = null,
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
-        IEnumerable<IStandInFactSource> standInSources = null
+        IEnumerable<IStandInFactSource> standInSources = null,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
     )
     {
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
+        _financialConceptCalculationRepository = financialConceptCalculationRepository;
         _standInSources = [.. standInSources ?? []];
         _financialFactRepository = financialFactRepository;
         _financialConceptRepository = financialConceptRepository;
@@ -137,7 +140,8 @@ public class FinancialFactComparisonReader
                     _financialFactRepository,
                     _financialConceptRepository,
                     stockIds,
-                    financialConceptAnchorRepository: _financialConceptAnchorRepository
+                    financialConceptAnchorRepository: _financialConceptAnchorRepository,
+                    financialConceptCalculationRepository: _financialConceptCalculationRepository
                 );
                 conceptPriority = depreciation.Priority;
                 facts = depreciation
@@ -189,7 +193,8 @@ public class FinancialFactComparisonReader
                     _financialConceptRepository,
                     _financialConceptAnchorRepository,
                     stockIds,
-                    sources: _standInSources
+                    sources: _standInSources,
+                    financialConceptCalculationRepository: _financialConceptCalculationRepository
                 );
                 var history = await _financialFactRepository
                     .GetConsolidatedByIssuerIds(stockIds)

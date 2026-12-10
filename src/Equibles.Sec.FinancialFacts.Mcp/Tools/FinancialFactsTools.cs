@@ -51,6 +51,7 @@ public class FinancialFactsTools
     private readonly FinancialConceptResolver _conceptResolver;
     private readonly FinancialFactComparisonReader _comparisonReader;
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // The document repository is optional: a host without the filings module has no stored
@@ -66,11 +67,13 @@ public class FinancialFactsTools
         ReleaseStatementFigureRepository releaseFigureRepository = null,
         INetIncomeFactsReader netIncomeFactsReader = null,
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
-        IEnumerable<IStandInFactSource> standInSources = null
+        IEnumerable<IStandInFactSource> standInSources = null,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
     )
     {
         _netIncomeFactsReader = netIncomeFactsReader;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
+        _financialConceptCalculationRepository = financialConceptCalculationRepository;
         _standInSources = [.. standInSources ?? []];
         _documentRepository = documentRepository;
         _releaseFigureRepository = releaseFigureRepository;
@@ -88,7 +91,8 @@ public class FinancialFactsTools
             financialConceptRepository,
             netIncomeFactsReader,
             financialConceptAnchorRepository,
-            _standInSources
+            _standInSources,
+            financialConceptCalculationRepository
         );
     }
 
@@ -197,7 +201,8 @@ public class FinancialFactsTools
                         _financialFactRepository,
                         _financialConceptRepository,
                         [stock.Id],
-                        financialConceptAnchorRepository: _financialConceptAnchorRepository
+                        financialConceptAnchorRepository: _financialConceptAnchorRepository,
+                        financialConceptCalculationRepository: _financialConceptCalculationRepository
                     );
                     (facts, conceptPriority) = (depreciation.Facts, depreciation.Priority);
                 }
@@ -235,7 +240,8 @@ public class FinancialFactsTools
                         _financialConceptRepository,
                         _financialConceptAnchorRepository,
                         [stock.Id],
-                        sources: _standInSources
+                        sources: _standInSources,
+                        financialConceptCalculationRepository: _financialConceptCalculationRepository
                     );
                     (facts, conceptPriority) = history.Fold(facts, conceptPriority);
                 }

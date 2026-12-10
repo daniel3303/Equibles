@@ -56,6 +56,7 @@ public class StockTabService
 
     // Optional: without it, capital expenditures read only the lines the alias names.
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
@@ -104,11 +105,13 @@ public class StockTabService
         StockSplitRepository stockSplitRepository = null,
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
         IEnumerable<IStandInFactSource> standInSources = null,
-        ReportedFinancialStatementRepository reportedStatementRepository = null
+        ReportedFinancialStatementRepository reportedStatementRepository = null,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
     )
     {
         _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
+        _financialConceptCalculationRepository = financialConceptCalculationRepository;
         _standInSources = [.. standInSources ?? []];
         _minSyncDate = workerOptions?.Value.MinSyncDate is { } floor
             ? DateOnly.FromDateTime(floor)
@@ -850,7 +853,8 @@ public class StockTabService
                 stock.Id,
                 facts,
                 fiscalYear,
-                financialConceptAnchorRepository: _financialConceptAnchorRepository
+                financialConceptAnchorRepository: _financialConceptAnchorRepository,
+                financialConceptCalculationRepository: _financialConceptCalculationRepository
             );
         // A line with an anchored stand-in reads it, labelled, where its own concepts state nothing, the figure
         // the MCP statement tool shows (AnchoredStandIn).
@@ -873,7 +877,8 @@ public class StockTabService
                 facts,
                 fiscalYear,
                 balanceSheetDate: balanceSheetDate,
-                sources: _standInSources
+                sources: _standInSources,
+                financialConceptCalculationRepository: _financialConceptCalculationRepository
             );
         // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
         // figure the fact series shows for the period (ContinuingOperationsEps).
