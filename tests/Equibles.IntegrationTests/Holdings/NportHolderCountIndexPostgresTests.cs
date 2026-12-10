@@ -85,7 +85,7 @@ public class NportHolderCountIndexPostgresTests(ParadeDbFixture fixture) : IAsyn
     }
 
     [Fact]
-    public async Task MigratedDatabase_CoversIsinPositionsAndKeepsLegacyIndexForExpandContract()
+    public async Task MigratedDatabase_CoversIsinPositionsAndDropsTheIsinOnlyIndex()
     {
         await using var db = fixture.CreateDbContext();
         var definition = await db
@@ -102,17 +102,17 @@ public class NportHolderCountIndexPostgresTests(ParadeDbFixture fixture) : IAsyn
             .Contain(
                 "(\"Isin\", \"NportFilingId\") INCLUDE (\"Id\", \"Balance\", \"Units\", \"ValueUsd\", \"PercentValue\", \"PayoffProfile\") WHERE (\"Isin\" IS NOT NULL)"
             );
-        // Expand/contract: the legacy ISIN index stays valid while containers roll over to this release.
-        var legacyValid = await db
+        // Contract step: the Isin-only index is gone once the covering index serves every ISIN read.
+        var legacyLeft = await db
             .Database.SqlQueryRaw<int>(
                 """
                 SELECT count(*)::int AS "Value"
                 FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid
-                WHERE c.relname = 'IX_NportHolding_IsinFiling' AND i.indisvalid
+                WHERE c.relname = 'IX_NportHolding_IsinFiling'
                 """
             )
             .SingleAsync();
-        legacyValid.Should().Be(1);
+        legacyLeft.Should().Be(0);
     }
 
     // The series-reports read must start from the series' filings and serve its latest-per-period
