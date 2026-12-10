@@ -133,13 +133,15 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
         var claimFloor = FtdImportService.FrontierOf(unread[0]);
         await using (var seed = FreshContext())
         {
-            seed.Add(Equibles.TestSupport.EquityIssuerSeed.Create(
-                Ticker: "NLFT",
-                Name: "Northern Lights Fund Trust",
-                Cik: "1314414",
-                SecondaryTickers: ["DUKH"],
-                ReferenceTickers: ["DUKH"]
-            ));
+            seed.Add(
+                Equibles.TestSupport.EquityIssuerSeed.Create(
+                    Ticker: "NLFT",
+                    Name: "Northern Lights Fund Trust",
+                    Cik: "1314414",
+                    SecondaryTickers: ["DUKH"],
+                    ReferenceTickers: ["DUKH"]
+                )
+            );
             seed.Add(new BackfillState { Name = existingClaimCursor, Floor = claimFloor });
             await seed.SaveChangesAsync();
         }
@@ -160,7 +162,8 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
             .BackfillListedCusipSettlementDates(CancellationToken.None);
 
         await using var verify = FreshContext();
-        var earlier = await verify.Set<FailToDeliverCusipSpan>()
+        var earlier = await verify
+            .Set<FailToDeliverCusipSpan>()
             .SingleAsync(span => span.Cusip == earlierCusip);
         earlier.LastSettledOn.Should().Be(new DateOnly(2021, 10, 8));
         (await verify.Set<EquityListingCusipEvidence>().CountAsync()).Should().Be(0);
@@ -175,10 +178,11 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
 
         var claim = await verify.Set<EquityListingCusipEvidence>().SingleAsync();
         claim.Cusip.Should().Be(currentCusip);
-        await bus.Received(1).Publish(
-            Arg.Is<StockCusipChanged>(change => change.ChangedCusips.Contains(currentCusip)),
-            Arg.Any<CancellationToken>()
-        );
+        await bus.Received(1)
+            .Publish(
+                Arg.Is<StockCusipChanged>(change => change.ChangedCusips.Contains(currentCusip)),
+                Arg.Any<CancellationToken>()
+            );
     }
 
     private async Task Seed()
