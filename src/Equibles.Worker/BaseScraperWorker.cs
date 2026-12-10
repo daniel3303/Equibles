@@ -179,157 +179,188 @@ public abstract class BaseScraperWorker : BackgroundService
             await DelayStartup(stoppingToken);
             if (SkipStartupCycleWhenFresh)
                 await SkipStartupCycleIfFresh(stoppingToken);
+            if (PacedOnStartup)
+                await PaceStartup(stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+        catch (ObjectDisposedException) when (stoppingToken.IsCancellationRequested)
         {
             return;
         }
 
         while (!stoppingToken.IsCancellationRequested)
         {
-            Logger.LogInformation("{Worker} running at: {Time}", WorkerName, DateTimeOffset.Now);
-            _retrySoonRequested = false;
-            _continuationRequested = false;
-            var faulted = false;
-
-            await PublishActivity(ScraperActivitySeverity.Info, "cycle started", stoppingToken);
-
-            try
+            TimeSpan interval;
+            var cycleSlot = WorkerCycleGate.NoOpPermit;
+            if (UsesCycleGate)
             {
-                await DoWork(stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                Logger.LogInformation("{Worker} cancelled", WorkerName);
-                await PublishActivity(
-                    ScraperActivitySeverity.Warn,
-                    "cancelled",
-                    CancellationToken.None
-                );
-                return;
-            }
-            catch (Exception ex) when (stoppingToken.IsCancellationRequested)
-            {
-                // Teardown can surface a non-cancellation fault (a disposed provider, a per-item
-                // catch that stands down for shutdown); the next run retries the work, so it
-                // never reaches the Errors page.
-                Logger.LogWarning(ex, "{Worker} cycle interrupted by shutdown", WorkerName);
-                await PublishActivity(
-                    ScraperActivitySeverity.Warn,
-                    "cancelled",
-                    CancellationToken.None
-                );
-                return;
-            }
-            catch (Exception ex)
-            {
-                // A faulted cycle backs off briefly and retries instead of sleeping the full
-                // SleepInterval — a transient outage (e.g. the DB bouncing during a deploy)
-                // must not park the worker for hours. ErrorReporter.Report is best-effort and
-                // never throws, so the backoff path below always runs.
-                faulted = true;
-                _consecutiveFailures++;
-
-                // A streak only lands in the Errors table once it reaches ErrorReportThreshold
-                // (default 1 → the first fault), and only once per streak. Below the threshold —
-                // a brief, self-healing blip on a worker that opts into a higher threshold — we
-                // log a warning and let the backoff retry, keeping transient restarts out of the
-                // Errors page operators watch for real defects. A clean cycle resets the streak.
-                // A cancellation must not consume the once-per-streak flag: ErrorReporter
-                // drops OperationCanceledException by type, so "reporting" it would write
-                // nothing yet still mask a later genuine fault in the same streak.
-                if (
-                    _consecutiveFailures >= ErrorReportThreshold
-                    && !_errorReportedForStreak
-                    && ex is not OperationCanceledException
-                )
+                try
                 {
-                    _errorReportedForStreak = true;
-                    Logger.LogCritical(ex, "Critical error in {Worker}", WorkerName);
-                    // ErrorReporter publishes its own ScraperActivity with the same
-                    // source + the error message, so the activity feed gets a row
-                    // without double-emitting here.
-                    await ErrorReporter.Report(ErrorSource, $"{WorkerName}.DoWork", ex);
+                    cycleSlot = await AcquireCycleGate(stoppingToken);
                 }
-                else
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
                 {
+                    return;
+                }
+                catch (ObjectDisposedException) when (stoppingToken.IsCancellationRequested)
+                {
+                    return;
+                }
+            }
+
+            using (cycleSlot)
+            {
+                Logger.LogInformation(
+                    "{Worker} running at: {Time}",
+                    WorkerName,
+                    DateTimeOffset.Now
+                );
+                _retrySoonRequested = false;
+                _continuationRequested = false;
+                var faulted = false;
+
+                await PublishActivity(ScraperActivitySeverity.Info, "cycle started", stoppingToken);
+
+                try
+                {
+                    await DoWork(stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    Logger.LogInformation("{Worker} cancelled", WorkerName);
+                    await PublishActivity(
+                        ScraperActivitySeverity.Warn,
+                        "cancelled",
+                        CancellationToken.None
+                    );
+                    return;
+                }
+                catch (Exception ex) when (stoppingToken.IsCancellationRequested)
+                {
+                    // Teardown can surface a non-cancellation fault (a disposed provider, a per-item
+                    // catch that stands down for shutdown); the next run retries the work, so it
+                    // never reaches the Errors page.
+                    Logger.LogWarning(ex, "{Worker} cycle interrupted by shutdown", WorkerName);
+                    await PublishActivity(
+                        ScraperActivitySeverity.Warn,
+                        "cancelled",
+                        CancellationToken.None
+                    );
+                    return;
+                }
+                catch (Exception ex)
+                {
+                    // A faulted cycle backs off briefly and retries instead of sleeping the full
+                    // SleepInterval — a transient outage (e.g. the DB bouncing during a deploy)
+                    // must not park the worker for hours. ErrorReporter.Report is best-effort and
+                    // never throws, so the backoff path below always runs.
+                    faulted = true;
+                    _consecutiveFailures++;
+
+                    // A streak only lands in the Errors table once it reaches ErrorReportThreshold
+                    // (default 1 → the first fault), and only once per streak. Below the threshold —
+                    // a brief, self-healing blip on a worker that opts into a higher threshold — we
+                    // log a warning and let the backoff retry, keeping transient restarts out of the
+                    // Errors page operators watch for real defects. A clean cycle resets the streak.
+                    // A cancellation must not consume the once-per-streak flag: ErrorReporter
+                    // drops OperationCanceledException by type, so "reporting" it would write
+                    // nothing yet still mask a later genuine fault in the same streak.
+                    if (
+                        _consecutiveFailures >= ErrorReportThreshold
+                        && !_errorReportedForStreak
+                        && ex is not OperationCanceledException
+                    )
+                    {
+                        _errorReportedForStreak = true;
+                        Logger.LogCritical(ex, "Critical error in {Worker}", WorkerName);
+                        // ErrorReporter publishes its own ScraperActivity with the same
+                        // source + the error message, so the activity feed gets a row
+                        // without double-emitting here.
+                        await ErrorReporter.Report(ErrorSource, $"{WorkerName}.DoWork", ex);
+                    }
+                    else
+                    {
+                        Logger.LogWarning(
+                            ex,
+                            "{Worker} cycle faulted ({Failures} in a row; reports at {Threshold})",
+                            WorkerName,
+                            _consecutiveFailures,
+                            ErrorReportThreshold
+                        );
+                    }
+                }
+
+                if (faulted)
+                {
+                    interval = ErrorBackoff();
                     Logger.LogWarning(
-                        ex,
-                        "{Worker} cycle faulted ({Failures} in a row; reports at {Threshold})",
+                        "{Worker} cycle failed ({Failures} in a row); backing off {Interval} before retry",
                         WorkerName,
                         _consecutiveFailures,
-                        ErrorReportThreshold
-                    );
-                }
-            }
-
-            TimeSpan interval;
-            if (faulted)
-            {
-                interval = ErrorBackoff();
-                Logger.LogWarning(
-                    "{Worker} cycle failed ({Failures} in a row); backing off {Interval} before retry",
-                    WorkerName,
-                    _consecutiveFailures,
-                    FormatInterval(interval)
-                );
-                await PublishActivity(
-                    ScraperActivitySeverity.Warn,
-                    $"cycle failed, retrying in {FormatInterval(interval)}",
-                    stoppingToken
-                );
-            }
-            else
-            {
-                // A clean cycle clears the failure streak, so the next fault starts
-                // again from the base ErrorBackoffInterval and a fresh report streak.
-                _consecutiveFailures = 0;
-                _errorReportedForStreak = false;
-                if (_retrySoonRequested)
-                {
-                    interval = NotReadyRetryInterval;
-                    Logger.LogInformation(
-                        "{Worker} not ready (dependency pending); retrying in {Interval}",
-                        WorkerName,
-                        interval
+                        FormatInterval(interval)
                     );
                     await PublishActivity(
                         ScraperActivitySeverity.Warn,
-                        $"not ready, retrying in {FormatInterval(interval)}",
-                        stoppingToken
-                    );
-                }
-                else if (_continuationRequested)
-                {
-                    interval = ContinuationInterval;
-                    Logger.LogInformation(
-                        "{Worker} has more work queued; continuing in {Interval}",
-                        WorkerName,
-                        interval
-                    );
-                    await PublishActivity(
-                        ScraperActivitySeverity.Info,
-                        $"more work queued, continuing in {FormatInterval(interval)}",
+                        $"cycle failed, retrying in {FormatInterval(interval)}",
                         stoppingToken
                     );
                 }
                 else
                 {
-                    interval = SleepInterval;
-                    if (SkipStartupCycleWhenFresh)
-                        await RecordCycleCompletion(stoppingToken);
-                    Logger.LogInformation(
-                        "{Worker} cycle complete. Sleeping for {Interval}",
-                        WorkerName,
-                        interval
-                    );
-                    await PublishActivity(
-                        ScraperActivitySeverity.Info,
-                        $"cycle complete, sleeping {FormatInterval(interval)}",
-                        stoppingToken
-                    );
+                    // A clean cycle clears the failure streak, so the next fault starts
+                    // again from the base ErrorBackoffInterval and a fresh report streak.
+                    _consecutiveFailures = 0;
+                    _errorReportedForStreak = false;
+                    if (_retrySoonRequested)
+                    {
+                        interval = NotReadyRetryInterval;
+                        Logger.LogInformation(
+                            "{Worker} not ready (dependency pending); retrying in {Interval}",
+                            WorkerName,
+                            interval
+                        );
+                        await PublishActivity(
+                            ScraperActivitySeverity.Warn,
+                            $"not ready, retrying in {FormatInterval(interval)}",
+                            stoppingToken
+                        );
+                    }
+                    else if (_continuationRequested)
+                    {
+                        interval = ContinuationInterval;
+                        Logger.LogInformation(
+                            "{Worker} has more work queued; continuing in {Interval}",
+                            WorkerName,
+                            interval
+                        );
+                        await PublishActivity(
+                            ScraperActivitySeverity.Info,
+                            $"more work queued, continuing in {FormatInterval(interval)}",
+                            stoppingToken
+                        );
+                    }
+                    else
+                    {
+                        interval = SleepInterval;
+                        if (SkipStartupCycleWhenFresh)
+                            await RecordCycleCompletion(stoppingToken);
+                        Logger.LogInformation(
+                            "{Worker} cycle complete. Sleeping for {Interval}",
+                            WorkerName,
+                            interval
+                        );
+                        await PublishActivity(
+                            ScraperActivitySeverity.Info,
+                            $"cycle complete, sleeping {FormatInterval(interval)}",
+                            stoppingToken
+                        );
+                    }
                 }
             }
+
             await WaitForNextCycle(interval, stoppingToken);
         }
     }
@@ -377,6 +408,57 @@ public abstract class BaseScraperWorker : BackgroundService
     /// <summary>Awaits <see cref="StartupDelay"/>; overridable so tests can gate it deterministically.</summary>
     protected virtual Task DelayStartup(CancellationToken stoppingToken) =>
         StartupDelay > TimeSpan.Zero ? Task.Delay(StartupDelay, stoppingToken) : Task.CompletedTask;
+
+    /// <summary>
+    /// Opt in for heavy database-scanning, backfill, reprocess, and local parse sweeps so slow
+    /// external crawlers do not occupy shared cycle slots while waiting on remote hosts.
+    /// </summary>
+    protected virtual bool UsesCycleGate => false;
+
+    /// <summary>
+    /// Smooths the initial burst after a host restart across all workers; latency-sensitive
+    /// real-time sweeps opt out so they start without queueing behind background workers.
+    /// </summary>
+    protected virtual bool PacedOnStartup => true;
+
+    protected virtual WorkerCycleGate ResolveCycleGate()
+    {
+        try
+        {
+            using var scope = ScopeFactory?.CreateScope();
+            return scope?.ServiceProvider?.GetService<WorkerCycleGate>();
+        }
+        catch (ObjectDisposedException)
+        {
+            return null;
+        }
+    }
+
+    protected ValueTask<IDisposable> AcquireCycleGate(CancellationToken cancellationToken)
+    {
+        var gate = ResolveCycleGate();
+        return gate is null
+            ? ValueTask.FromResult(WorkerCycleGate.NoOpPermit)
+            : gate.Acquire(cancellationToken);
+    }
+
+    protected bool TryAcquireCycleGate(out IDisposable permit)
+    {
+        var gate = ResolveCycleGate();
+        if (gate is null)
+        {
+            permit = WorkerCycleGate.NoOpPermit;
+            return true;
+        }
+
+        return gate.TryAcquire(out permit);
+    }
+
+    protected virtual Task PaceStartup(CancellationToken stoppingToken)
+    {
+        var gate = ResolveCycleGate();
+        return gate is null ? Task.CompletedTask : gate.PaceStartup(stoppingToken);
+    }
 
     protected virtual bool ValidateConfiguration() => true;
 

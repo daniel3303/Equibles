@@ -21,6 +21,8 @@ public class ChunkTickerConvergenceWorker : BaseScraperWorker
     // Behind the filing scraper and the EDGAR backfills, which start within 15 minutes.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(20);
 
+    protected override bool UsesCycleGate => true;
+
     public ChunkTickerConvergenceWorker(
         ILogger<ChunkTickerConvergenceWorker> logger,
         IServiceScopeFactory scopeFactory,

@@ -25,4 +25,18 @@ public class ServiceCollectionExtensionsTests
 
         services.Should().Contain(d => d.ServiceType == typeof(TickerMapService));
     }
+
+    [Fact]
+    public void AddWorkerServices_ResolvesSharedWorkerCycleGateSingleton()
+    {
+        var services = new ServiceCollection();
+        services.AddWorkerServices();
+
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+
+        var rootGate = provider.GetRequiredService<WorkerCycleGate>();
+        var scopedGate = scope.ServiceProvider.GetRequiredService<WorkerCycleGate>();
+        scopedGate.Should().BeSameAs(rootGate);
+    }
 }

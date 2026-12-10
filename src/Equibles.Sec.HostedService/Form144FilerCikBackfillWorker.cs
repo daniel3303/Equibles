@@ -32,6 +32,8 @@ public class Form144FilerCikBackfillWorker : BaseScraperWorker
     // together and split the request budget.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(9);
 
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     public Form144FilerCikBackfillWorker(
         ILogger<Form144FilerCikBackfillWorker> logger,
         IServiceScopeFactory scopeFactory,

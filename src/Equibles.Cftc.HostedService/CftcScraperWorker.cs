@@ -12,6 +12,7 @@ public class CftcScraperWorker : BaseScraperWorker
     protected override string WorkerName => "CFTC scraper";
     protected override TimeSpan SleepInterval { get; }
     protected override ErrorSource ErrorSource => ErrorSource.CftcScraper;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public CftcScraperWorker(
         ILogger<CftcScraperWorker> logger,

@@ -33,6 +33,8 @@ public class ReleaseStatementsWorker : BaseScraperWorker
     // Let the filing sweeps land the day's documents first after a deploy.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(5);
 
+    protected override bool UsesCycleGate => true;
+
     public ReleaseStatementsWorker(
         ILogger<ReleaseStatementsWorker> logger,
         IServiceScopeFactory scopeFactory,

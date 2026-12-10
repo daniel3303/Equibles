@@ -17,6 +17,7 @@ public class FredScraperWorker : BaseScraperWorker
     // An import aborts on a FRED outage page; a brief one backs off and recovers silently,
     // and only an outage that outlasts three cycles writes its single Errors row.
     protected override int ErrorReportThreshold => 3;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public FredScraperWorker(
         ILogger<FredScraperWorker> logger,

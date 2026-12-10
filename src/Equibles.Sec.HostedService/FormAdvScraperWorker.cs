@@ -20,6 +20,7 @@ public class FormAdvScraperWorker : BaseScraperWorker
     // Staggered behind the other SEC scrapers so they don't all drain the shared
     // EDGAR request budget at deploy time before the time-sensitive sweeps run.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(7);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public FormAdvScraperWorker(
         ILogger<FormAdvScraperWorker> logger,
