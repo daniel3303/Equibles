@@ -434,6 +434,23 @@ public static class FinancialConceptAliases
             ),
             I("IncreaseDecreaseInCashAndCashEquivalents"),
         ],
+
+        // ── Note disclosures (on no statement) ──────────────────────────────
+        // Contracted revenue not yet recognised. The consolidated total only: the amounts
+        // by expected timing carry a dimension, so they never reach a consolidated series.
+        ["remaining-performance-obligation"] =
+        [
+            G("RevenueRemainingPerformanceObligation"),
+            I("TransactionPriceAllocatedToRemainingPerformanceObligations"),
+        ],
+        // Cost of unvested awards not yet expensed. The total tag only: a filer that tags it
+        // per award type states no total, and one award type alone would understate it.
+        ["unrecognized-share-based-compensation"] =
+        [
+            G(
+                "EmployeeServiceShareBasedCompensationNonvestedAwardsTotalCompensationCostNotYetRecognized"
+            ),
+        ],
     };
 
     // Spelt-out synonyms normalise onto a canonical key so callers can use
@@ -475,6 +492,10 @@ public static class FinancialConceptAliases
         ["apic"] = "additional-paid-in-capital",
         ["nav"] = "nav-per-share",
         ["net-asset-value-per-share"] = "nav-per-share",
+        ["rpo"] = "remaining-performance-obligation",
+        ["remaining-performance-obligations"] = "remaining-performance-obligation",
+        ["unrecognized-stock-based-compensation"] = "unrecognized-share-based-compensation",
+        ["unrecognized-sbc"] = "unrecognized-share-based-compensation",
     };
 
     // Balance-sheet positions and share counts: each value is as of a date, so a series of
@@ -513,6 +534,8 @@ public static class FinancialConceptAliases
         "total-liabilities-and-equity",
         "shares-outstanding",
         "nav-per-share",
+        "remaining-performance-obligation",
+        "unrecognized-share-based-compensation",
     ];
 
     // Flows whose discrete quarters add up to the fiscal year, so a quarter a filer reports only
