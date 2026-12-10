@@ -6,21 +6,24 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// <summary>
 /// A period's depreciation and amortization is one figure, and a filer can tag it under several
 /// concepts at once: the total beside a slice of it (McDonald's FY2025: 2,199M under
-/// <c>DepreciationAndAmortization</c>, 457M under <c>DepreciationDepletionAndAmortization</c>), or
-/// beside the same charge with the other sign (AES FY2025: 1,457M against -1,457M). Those two
-/// concepts name one measure, so in a fiscal year where both state a figure the larger is the total
+/// <c>DepreciationAndAmortization</c>, 457M under <c>DepreciationDepletionAndAmortization</c>;
+/// Ero Copper FY2025: 115.71M under <c>AdjustmentsForDepreciationAndAmortisationExpense</c>, 1.54M
+/// under <c>DepreciationAndAmortisationExpense</c>), or beside the same charge with the other sign
+/// (AES FY2025: 1,457M against -1,457M; Sabesp FY2025: 2,208.76M against -2,208.76M). Those
+/// concepts name one measure, so in a fiscal year where two state a figure the larger is the total
 /// and the smaller a slice. <c>DepreciationAmortizationAndAccretionNet</c> is that charge plus
 /// accretion: a total below it is expected and stands (Entergy FY2025: 2,305.6M under 2,537.1M),
 /// while an accretion-net figure below a total is a slice too. A slice is left out of every period
 /// inside its fiscal year, so a year never reads one concept and its quarters another. A filer that
 /// tags no total gets the sum of its reported depreciation and amortization of intangible assets
-/// (Microsoft FY2026: 34,300M plus 4,700M), and an IFRS filer the sum of its depreciation and amortisation, both
-/// as expenses or both as cash-flow add-backs where it tags both kinds; a part alone is never the total. An IFRS
-/// filer that tags neither a total nor both parts
-/// gets its depreciation, amortisation and impairment line, labelled as including impairment
-/// (Wolters Kluwer FY2025: 477M, its only such charge). An IFRS filer that states the charge only in
-/// its own lines gets their sum (<see cref="ReportedDepreciationParts"/>; Zalaris FY2025: 70.28M in
-/// three lines), labelled as including impairment when it may (Legrand FY2025: 409.1M).
+/// (Microsoft FY2026: 34,300M plus 4,700M), and an IFRS filer the sum of its depreciation and
+/// amortisation from one pair of the same kind — both as cash-flow add-backs or both as expense
+/// lines, never one of each; a part alone is never the total. An IFRS filer that tags neither a
+/// total nor both parts gets its depreciation, amortisation and impairment line, labelled as
+/// including impairment (Wolters Kluwer FY2025: 477M, its only such charge). An IFRS filer that
+/// states the charge only in its own lines gets their sum (<see cref="ReportedDepreciationParts"/>;
+/// Zalaris FY2025: 70.28M in three lines), labelled as including impairment when it may (Legrand
+/// FY2025: 409.1M).
 /// </summary>
 public static class DepreciationTotal
 {
@@ -77,9 +80,18 @@ public static class DepreciationTotal
         DepletionTotal,
         PlainTotal,
         AccretionTotal,
+        IfrsExpenseTotal,
+        IfrsAddBackTotal,
         Depreciation,
         Amortization,
         WithImpairment,
+    }
+
+    private enum PartGroup
+    {
+        UsGaap,
+        IfrsAddBack,
+        IfrsExpense,
     }
 
     private static readonly Dictionary<string, Kind> KindByTag = new(StringComparer.Ordinal)
@@ -91,7 +103,13 @@ public static class DepreciationTotal
         ["AmortizationOfIntangibleAssets"] = Kind.Amortization,
     };
 
-    // The IFRS parts, each a cash-flow add-back or an expense line; a filing that tags both kinds pairs like with like.
+    private static readonly Dictionary<string, Kind> IfrsTotalByTag = new(StringComparer.Ordinal)
+    {
+        ["DepreciationAndAmortisationExpense"] = Kind.IfrsExpenseTotal,
+        ["AdjustmentsForDepreciationAndAmortisationExpense"] = Kind.IfrsAddBackTotal,
+    };
+
+    // The IFRS parts, each a cash-flow add-back or an expense line; a sum only pairs like with like.
     private static readonly (string Tag, Kind Kind, bool AddBack)[] IfrsParts =
     [
         ("AdjustmentsForDepreciationExpense", Kind.Depreciation, true),
@@ -99,6 +117,7 @@ public static class DepreciationTotal
         ("AdjustmentsForAmortisationExpense", Kind.Amortization, true),
         ("AdjustmentsForAmortizationExpense", Kind.Amortization, true),
         ("AmortisationExpense", Kind.Amortization, false),
+        ("AmortizationExpense", Kind.Amortization, false),
     ];
 
     // The statement line before the cash-flow add-back, as the alias ranks its own IFRS members.
@@ -139,9 +158,59 @@ public static class DepreciationTotal
     public static IReadOnlyList<FinancialConceptAliases.ConceptRef> SumPartRefs { get; } =
     [.. DepreciationPartRefs, .. AmortizationPartRefs];
 
-    /// <summary>True when <paramref name="states"/> holds a depreciation part and an amortization part.</summary>
+    private static readonly (
+        IReadOnlyList<FinancialConceptAliases.ConceptRef> Depreciation,
+        IReadOnlyList<FinancialConceptAliases.ConceptRef> Amortization
+    )[] PartGroups =
+    [
+        (
+            [new(FactTaxonomy.UsGaap, "Depreciation")],
+            [new(FactTaxonomy.UsGaap, "AmortizationOfIntangibleAssets")]
+        ),
+        (
+            [
+                .. IfrsParts
+                    .Where(part => part.Kind == Kind.Depreciation && part.AddBack)
+                    .Select(part => new FinancialConceptAliases.ConceptRef(
+                        FactTaxonomy.IfrsFull,
+                        part.Tag
+                    )),
+            ],
+            [
+                .. IfrsParts
+                    .Where(part => part.Kind == Kind.Amortization && part.AddBack)
+                    .Select(part => new FinancialConceptAliases.ConceptRef(
+                        FactTaxonomy.IfrsFull,
+                        part.Tag
+                    )),
+            ]
+        ),
+        (
+            [
+                .. IfrsParts
+                    .Where(part => part.Kind == Kind.Depreciation && !part.AddBack)
+                    .Select(part => new FinancialConceptAliases.ConceptRef(
+                        FactTaxonomy.IfrsFull,
+                        part.Tag
+                    )),
+            ],
+            [
+                .. IfrsParts
+                    .Where(part => part.Kind == Kind.Amortization && !part.AddBack)
+                    .Select(part => new FinancialConceptAliases.ConceptRef(
+                        FactTaxonomy.IfrsFull,
+                        part.Tag
+                    )),
+            ]
+        ),
+    ];
+
+    /// <summary>
+    /// True when <paramref name="states"/> holds a depreciation part and an amortization part of
+    /// the same kind (both US GAAP, both IFRS add-backs, or both IFRS expense lines).
+    /// </summary>
     public static bool StatesBothParts(Func<FinancialConceptAliases.ConceptRef, bool> states) =>
-        DepreciationPartRefs.Any(states) && AmortizationPartRefs.Any(states);
+        PartGroups.Any(group => group.Depreciation.Any(states) && group.Amortization.Any(states));
 
     /// <summary>The IFRS lines that include impairment, the statement line first.</summary>
     public static IReadOnlyList<FinancialConceptAliases.ConceptRef> ImpairmentPartRefs { get; } =
@@ -169,7 +238,7 @@ public static class DepreciationTotal
     {
         private readonly Dictionary<Guid, Kind> _kinds = [];
         private readonly Dictionary<Guid, int> _impairmentRank = [];
-        private readonly HashSet<Guid> _expenseParts = [];
+        private readonly Dictionary<Guid, PartGroup> _partGroup = [];
         private readonly Dictionary<Guid, int> _partRank = [];
 
         public Concepts(IEnumerable<(Guid Id, FactTaxonomy Taxonomy, string Tag)> concepts)
@@ -177,7 +246,19 @@ public static class DepreciationTotal
             foreach (var (id, taxonomy, tag) in concepts)
             {
                 if (taxonomy == FactTaxonomy.UsGaap && KindByTag.TryGetValue(tag, out var kind))
-                    _kinds.TryAdd(id, kind);
+                {
+                    if (_kinds.TryAdd(id, kind) && kind is Kind.Depreciation or Kind.Amortization)
+                    {
+                        _partGroup[id] = PartGroup.UsGaap;
+                    }
+                }
+                if (
+                    taxonomy == FactTaxonomy.IfrsFull
+                    && IfrsTotalByTag.TryGetValue(tag, out var ifrsTotal)
+                )
+                {
+                    _kinds.TryAdd(id, ifrsTotal);
+                }
                 var part = Array.FindIndex(IfrsParts, part => part.Tag == tag);
                 if (
                     taxonomy == FactTaxonomy.IfrsFull
@@ -186,8 +267,9 @@ public static class DepreciationTotal
                 )
                 {
                     _partRank[id] = part;
-                    if (!IfrsParts[part].AddBack)
-                        _expenseParts.Add(id);
+                    _partGroup[id] = IfrsParts[part].AddBack
+                        ? PartGroup.IfrsAddBack
+                        : PartGroup.IfrsExpense;
                 }
                 var rank = Array.IndexOf(ImpairmentTags, tag);
                 if (
@@ -195,7 +277,9 @@ public static class DepreciationTotal
                     && rank >= 0
                     && _kinds.TryAdd(id, Kind.WithImpairment)
                 )
+                {
                     _impairmentRank[id] = rank;
+                }
             }
         }
 
@@ -218,14 +302,20 @@ public static class DepreciationTotal
         internal bool IsAmortization(Guid conceptId) =>
             _kinds.TryGetValue(conceptId, out var kind) && kind == Kind.Amortization;
 
-        // An IFRS expense line rather than a cash-flow add-back; a US GAAP part is neither.
-        internal bool IsExpensePart(Guid conceptId) => _expenseParts.Contains(conceptId);
+        // Pairing stays within one kind: US GAAP parts, IFRS cash-flow add-backs, or IFRS expense lines.
+        internal int? PartGroupOf(Guid conceptId) =>
+            _partGroup.TryGetValue(conceptId, out var group) ? (int)group : null;
 
         internal int PartRankOf(Guid conceptId) => _partRank.GetValueOrDefault(conceptId);
 
         internal int? TotalOf(Guid conceptId) =>
             _kinds.TryGetValue(conceptId, out var kind)
-            && kind is Kind.DepletionTotal or Kind.PlainTotal or Kind.AccretionTotal
+            && kind
+                is Kind.DepletionTotal
+                    or Kind.PlainTotal
+                    or Kind.AccretionTotal
+                    or Kind.IfrsExpenseTotal
+                    or Kind.IfrsAddBackTotal
                 ? (int)kind
                 : null;
     }
@@ -431,8 +521,9 @@ public static class DepreciationTotal
             && item.Fact.Value > 0m
         );
 
-    // One pair per filing and exact period: an IFRS filing that tags both the expense lines and their add-backs pairs
-    // like with like, the add-backs first, so a sum never adds one charge's expense to the other's add-back by choice.
+    // One pair per filing and exact period: parts pair only within one kind (both US GAAP, both
+    // IFRS cash-flow add-backs, or both IFRS expense lines), add-backs first, and zero or negative
+    // facts are skipped before picking so an empty add-back never hides a positive expense pair.
     private static List<FinancialFact> Sums(
         IReadOnlyCollection<FinancialFact> parts,
         Concepts concepts
@@ -460,18 +551,23 @@ public static class DepreciationTotal
         Concepts concepts
     )
     {
-        var (depreciation, amortization) = depreciations
-            .SelectMany(d => amortizations.Select(a => (Depreciation: d, Amortization: a)))
-            .OrderBy(pair =>
-                concepts.IsExpensePart(pair.Depreciation.FinancialConceptId)
-                != concepts.IsExpensePart(pair.Amortization.FinancialConceptId)
+        var positiveDepreciations = depreciations.Where(d => d.Value > 0m).ToList();
+        var positiveAmortizations = amortizations.Where(a => a.Value > 0m).ToList();
+        var match = positiveDepreciations
+            .SelectMany(d =>
+                concepts.PartGroupOf(d.FinancialConceptId) is { } group
+                    ? positiveAmortizations
+                        .Where(a => concepts.PartGroupOf(a.FinancialConceptId) == group)
+                        .Select(a => (Depreciation: d, Amortization: a))
+                    : []
             )
-            .ThenBy(pair => concepts.PartRankOf(pair.Depreciation.FinancialConceptId))
+            .OrderBy(pair => concepts.PartRankOf(pair.Depreciation.FinancialConceptId))
             .ThenBy(pair => concepts.PartRankOf(pair.Amortization.FinancialConceptId))
             .ThenByDescending(pair => pair.Depreciation.FiledDate)
             .ThenByDescending(pair => pair.Amortization.FiledDate)
-            .First();
-        return Sum(depreciation, amortization);
+            .Cast<(FinancialFact Depreciation, FinancialFact Amortization)?>()
+            .FirstOrDefault();
+        return match is { } pair ? Sum(pair.Depreciation, pair.Amortization) : null;
     }
 
     // One figure per filing and exact period, the statement line's before the add-back's. A charge
