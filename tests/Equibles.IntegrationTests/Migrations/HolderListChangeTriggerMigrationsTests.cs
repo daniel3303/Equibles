@@ -20,39 +20,43 @@ public class HolderListChangeTriggerMigrationsTests(ParadeDbFixture fixture) : I
 
     public Task DisposeAsync() => Task.CompletedTask;
 
-    public static TheoryData<string, string, bool> BusyTables =>
+    public static TheoryData<string, bool> BusyMigrations =>
         new()
         {
-            { nameof(TrackInsiderHolderListChanges), "InsiderTransaction", true },
-            { nameof(TrackInsiderHolderListChanges), "InsiderTransaction", false },
-            { nameof(TrackHoldingHolderListChanges), "InstitutionalHolding", true },
-            { nameof(TrackHoldingHolderListChanges), "InstitutionalHolding", false },
+            { nameof(TrackInsiderHolderListChanges), true },
+            { nameof(TrackInsiderHolderListChanges), false },
+            { nameof(TrackHoldingHolderListChanges), true },
+            { nameof(TrackHoldingHolderListChanges), false },
         };
 
     [Theory]
-    [MemberData(nameof(BusyTables))]
+    [MemberData(nameof(BusyMigrations))]
     public async Task ABusyTableMakesTheMigrationGiveUpAfterItsLockTimeout(
         string migrationName,
-        string table,
         bool up
     )
     {
+        (Migration Migration, string LockTable) operation = migrationName switch
+        {
+            nameof(TrackInsiderHolderListChanges) => (
+                new TrackInsiderHolderListChanges(),
+                """LOCK TABLE "InsiderTransaction" IN ACCESS EXCLUSIVE MODE"""
+            ),
+            nameof(TrackHoldingHolderListChanges) => (
+                new TrackHoldingHolderListChanges(),
+                """LOCK TABLE "InstitutionalHolding" IN ACCESS EXCLUSIVE MODE"""
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(migrationName)),
+        };
         await using var writer = fixture.CreateDbContext();
         await using var write = await writer.Database.BeginTransactionAsync();
-        await writer.Database.ExecuteSqlRawAsync(
-            $"""LOCK TABLE "{table}" IN ACCESS EXCLUSIVE MODE"""
-        );
+        await writer.Database.ExecuteSqlRawAsync(operation.LockTable);
 
         // The migrator runs each migration's commands in one transaction, which SET LOCAL lasts for.
         await using var migrator = fixture.CreateDbContext();
-        Migration migration = migrationName switch
-        {
-            nameof(TrackInsiderHolderListChanges) => new TrackInsiderHolderListChanges(),
-            _ => new TrackHoldingHolderListChanges(),
-        };
         var commands = migrator
             .GetService<IMigrationsSqlGenerator>()
-            .Generate(up ? migration.UpOperations : migration.DownOperations);
+            .Generate(up ? operation.Migration.UpOperations : operation.Migration.DownOperations);
         await using var migrating = await migrator.Database.BeginTransactionAsync();
         var run = async () =>
         {
