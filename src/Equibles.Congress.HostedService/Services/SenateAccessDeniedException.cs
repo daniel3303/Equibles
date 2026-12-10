@@ -13,5 +13,11 @@ public class SenateAccessDeniedException : Exception
         Observed = observed;
     }
 
+    public SenateAccessDeniedException(string message, bool observed, Exception innerException)
+        : base(message, innerException)
+    {
+        Observed = observed;
+    }
+
     public bool Observed { get; }
 }
