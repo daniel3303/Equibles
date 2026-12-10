@@ -9,6 +9,10 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
     // and the plan test that proves the planner reads it.
     public const string ShareLinesByCusipIndex = "IX_NportHolding_ShareLinesByCusip";
 
+    // A foreign security's positions across fund reports, keyed on (Isin, NportFilingId) and
+    // carrying the columns fund-owner surfaces project so current-report lookups stay index-only.
+    public const string PositionsByIsinIndex = "IX_NportHolding_PositionsByIsin";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
         var docTypeConversion =
@@ -170,9 +174,29 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasFilter("\"Units\" = 'NS' AND \"Cusip\" IS NOT NULL")
                 .IsCreatedConcurrently();
             // Foreign securities carry no CUSIP, so a fund's position in them is found by ISIN.
+            // Retained while IX_NportHolding_PositionsByIsin rolls out; dropped in a follow-up
+            // contract release once the new index serves every ISIN read.
             b.HasIndex(h => h.Isin)
                 .HasDatabaseName("IX_NportHolding_IsinFiling")
                 .IncludeProperties(h => h.NportFilingId)
+                .IsCreatedConcurrently();
+            // Foreign securities carry no CUSIP, so their fund-owner reads filter by ISIN and narrow
+            // to each series' latest filing. Keying on (Isin, NportFilingId) puts the filing filter
+            // into the index condition instead of heap-filtering every historical line, and carrying
+            // the projected columns keeps the read inside the index; GetHoldingsByIsin emits a
+            // plain equality that proves the partial Isin IS NOT NULL predicate.
+            b.HasIndex(h => new { h.Isin, h.NportFilingId }, PositionsByIsinIndex)
+                .HasDatabaseName(PositionsByIsinIndex)
+                .IncludeProperties(h => new
+                {
+                    h.Id,
+                    h.Balance,
+                    h.Units,
+                    h.ValueUsd,
+                    h.PercentValue,
+                    h.PayoffProfile,
+                })
+                .HasFilter("\"Isin\" IS NOT NULL")
                 .IsCreatedConcurrently();
             // Identifier co-statements count distinct filings across history; cover their
             // grouping and count without fetching every matching holding from the heap.

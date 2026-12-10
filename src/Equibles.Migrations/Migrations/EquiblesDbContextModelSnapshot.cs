@@ -7941,6 +7941,13 @@ namespace Equibles.Migrations.Migrations
                         .HasFilter("\"AssetCategory\" = 'EC' AND \"Isin\" IS NOT NULL")
                         .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
+                    b.HasIndex(new[] { "Isin", "NportFilingId" }, "IX_NportHolding_PositionsByIsin")
+                        .HasDatabaseName("IX_NportHolding_PositionsByIsin")
+                        .HasFilter("\"Isin\" IS NOT NULL")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
+
+                    NpgsqlIndexBuilderExtensions.IncludeProperties(b.HasIndex(new[] { "Isin", "NportFilingId" }, "IX_NportHolding_PositionsByIsin"), new[] { "Id", "Balance", "Units", "ValueUsd", "PercentValue", "PayoffProfile" });
+
                     b.HasIndex(new[] { "Cusip", "NportFilingId" }, "IX_NportHolding_ShareLinesByCusip")
                         .HasDatabaseName("IX_NportHolding_ShareLinesByCusip")
                         .HasFilter("\"Units\" = 'NS' AND \"Cusip\" IS NOT NULL")
