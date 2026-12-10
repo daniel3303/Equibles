@@ -21,25 +21,61 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     private readonly InstitutionalHolderRepository _holderRepository;
     private readonly HoldingsCorpusCoverage _corpusCoverage;
     private readonly IMemoryCache _memoryCache;
+    private readonly HolderListChangeRepository _changeRepository;
 
     public Form13FContributor(
         InstitutionalHoldingRepository holdingRepository,
         InstitutionalHolderRepository holderRepository,
         HoldingsCorpusCoverage corpusCoverage = null,
-        IMemoryCache memoryCache = null
+        IMemoryCache memoryCache = null,
+        HolderListChangeRepository changeRepository = null
     )
     {
         _holdingRepository = holdingRepository;
         _holderRepository = holderRepository;
         _corpusCoverage = corpusCoverage ?? HoldingsCorpusCoverage.Default;
         _memoryCache = memoryCache;
+        _changeRepository = changeRepository;
+    }
+
+    public IEnumerable<string> ChangeKeys(StockOwnershipScope scope) =>
+        new[] { HolderListChangeKeys.Filings }.Concat(PositionKeys(scope));
+
+    // The lane's rows at every quarter it reads: one listing's stored labels when it reads only
+    // those, else the whole issuer's, so a fund trust's series keeps its key through its siblings'.
+    private static IEnumerable<string> PositionKeys(StockOwnershipScope scope)
+    {
+        if (scope.Anchor is not { } anchor)
+            return [];
+        var issuer = scope.Stock.Id;
+        var dates = FingerprintDates(anchor);
+        var keys = ListingLabels(scope, anchor) is { } labels
+            ? dates.SelectMany(date =>
+                labels.Select(label => HolderListChangeKeys.ListingPositionsAt(issuer, date, label))
+            )
+            : dates.Select(date => HolderListChangeKeys.PositionsAt(issuer, date));
+        return keys.Prepend(HolderListChangeKeys.Positions);
+    }
+
+    // The stored labels of one listing's rows, as the repository scopes them (an unlabelled row is
+    // the primary listing's), or null when the lane reads the whole issuer.
+    private static string[] ListingLabels(StockOwnershipScope scope, StockQuarterAnchor anchor)
+    {
+        if (!scope.ExactListing || anchor.IsCombined)
+            return null;
+        var presentation = scope.Stock.Presentation.Listing.Ticker;
+        return string.Equals(scope.ListedTicker, presentation, StringComparison.OrdinalIgnoreCase)
+            ? ["", presentation]
+            : [scope.ListedTicker];
     }
 
     /// <summary>
-    /// A content hash of what the lane reads in the 13F tables: the listing's rows in every quarter
-    /// it compares, every filer's 13F report and every withheld report in those quarters. The
-    /// filings' hash is the same for every stock, so it is reused while the filings table's
-    /// digest stands still. Holder names, books and successions are versioned by the reader.
+    /// What the lane reads in the 13F tables: the change digests of its rows in every quarter it
+    /// compares, which the triggers on InstitutionalHolding move with every committed write that
+    /// changes them, so the version reads none of them; a content hash of every withheld report
+    /// and of every filer's 13F report in those quarters. The filings' hash is the same for every
+    /// stock, so it is reused while the filings table's digest stands still. Holder names, books
+    /// and successions are versioned by the reader.
     /// </summary>
     public async Task<string> ReadVersion(
         StockOwnershipScope scope,
@@ -48,13 +84,22 @@ public class Form13FContributor : IVersionedHolderSourceContributor
     {
         if (scope.Anchor is not { } anchor)
             return "none";
+        var keys = PositionKeys(scope).ToList();
+        // The reader reads the digests with the others before any lane; a direct call reads its own.
+        var digests =
+            scope.ChangeDigests
+            ?? (
+                _changeRepository == null
+                    ? null
+                    : await _changeRepository.GetDigests(
+                        ChangeKeys(scope).ToList(),
+                        cancellationToken
+                    )
+            );
+        if (digests == null || !keys.Append(HolderListChangeKeys.Filings).All(digests.ContainsKey))
+            return null;
         var dates = FingerprintDates(anchor);
-        var fingerprint = await _holdingRepository.GetHolderListFingerprint(
-            scope.Stock,
-            scope.ExactListing ? scope.ListedTicker : null,
-            dates,
-            cancellationToken
-        );
+        var withheld = await _holdingRepository.GetWithheldBooksHash(dates, cancellationToken);
         var filings = await ChangeGatedMemo.Get(
             _memoryCache,
             "stock-ownership:filings:"
@@ -62,10 +107,13 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                     ",",
                     dates.Select(date => date.ToString("O", CultureInfo.InvariantCulture))
                 ),
-            ChangeGatedMemo.Digest(scope.ChangeDigests, HolderListChangeKeys.Filings),
+            ChangeGatedMemo.Digest(digests, HolderListChangeKeys.Filings),
             () => _holdingRepository.GetQuarterFilingsHash(dates, cancellationToken)
         );
-        return string.Create(CultureInfo.InvariantCulture, $"{fingerprint}/{filings}");
+        return string.Create(
+            CultureInfo.InvariantCulture,
+            $"{string.Join("|", keys.Select(key => digests[key]))}/{withheld}/{filings}"
+        );
     }
 
     // Every quarter the lane reads: the presented ones (the carried quarter too in the combined
