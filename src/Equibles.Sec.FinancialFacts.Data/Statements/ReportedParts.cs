@@ -238,7 +238,7 @@ public sealed record ReportedParts(
         // arcs decides the date, so no older report's arcs speak for it.
         var stating = consolidated
             .Where(f =>
-                IsDebt(f.DocumentId.Value, f.FinancialConceptId)
+                (f.DocumentId is { } document && IsDebt(document, f.FinancialConceptId))
                 || CeilingIfrsTags.Contains(TagOf(f.FinancialConceptId))
                 || CalculationParentIfrsTags.Contains(TagOf(f.FinancialConceptId))
             )
@@ -254,8 +254,11 @@ public sealed record ReportedParts(
                         anchoredDocuments.Contains(document) && arcDocuments.Contains(document),
                     figures
                 );
-                var report = newest.DocumentId.Value;
-                if (!anchoredDocuments.Contains(report) || !arcDocuments.Contains(report))
+                if (
+                    newest.DocumentId is not { } report
+                    || !anchoredDocuments.Contains(report)
+                    || !arcDocuments.Contains(report)
+                )
                     return null;
                 var key = Key(newest);
                 var atDate = consolidated.Where(f => Key(f) == key).ToList();
@@ -296,10 +299,7 @@ public sealed record ReportedParts(
     {
         var values = atDate
             .GroupBy(f => f.FinancialConceptId)
-            .ToDictionary(
-                g => g.Key,
-                g => (IReadOnlyCollection<decimal>)[.. g.Select(f => f.Value)]
-            );
+            .ToDictionary(g => g.Key, g => g.Select(f => f.Value).ToList());
         var statedDebt = values
             .Where(pair => pair.Value.Any(v => v != 0m) && isDebt(pair.Key))
             .Select(pair => pair.Key)
@@ -312,17 +312,12 @@ public sealed record ReportedParts(
             ZeroRefusingIfrsTags.Contains(tagOf(f.FinancialConceptId)) && f.Value != 0m
         );
         var sums = new List<(decimal Total, List<FinancialFact> Parts)>();
-        foreach (
-            var block in blocks.Where(block =>
-                CalculationParentIfrsTags.Contains(tagOf(block.ParentConceptId))
-            )
-        )
+        var tied = blocks
+            .Where(block => CalculationParentIfrsTags.Contains(tagOf(block.ParentConceptId)))
+            .Select(block => block.Tie(id => values.TryGetValue(id, out var own) ? own : []))
+            .Where(terms => terms != null);
+        foreach (var terms in tied)
         {
-            var terms = block.Tie(id =>
-                values.TryGetValue(id, out var own) ? own : (IReadOnlyCollection<decimal>)[]
-            );
-            if (terms == null)
-                continue;
             var parts = terms.Where(term => isDebt(term.ConceptId)).ToList();
             // A line named for debt that no anchor makes debt holds borrowings the parts leave out, even in a block
             // with no part of its own (Teleperformance: "other current financial liabilities including debts").

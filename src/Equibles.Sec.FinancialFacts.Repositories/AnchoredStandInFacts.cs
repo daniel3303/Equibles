@@ -409,7 +409,7 @@ public static class AnchoredStandInFacts
             // Read only: a stand-in is a copy, and a reader of many issuers in one scope would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);
-        var factDocumentIds = facts.Select(f => f.DocumentId.Value).Distinct().ToList();
+        var factDocumentIds = facts.Select(f => f.DocumentId).OfType<Guid>().Distinct().ToList();
         // Any anchor counts as the report storing them, as in the by-type sums.
         var anchoredDocuments = (
             await financialConceptAnchorRepository

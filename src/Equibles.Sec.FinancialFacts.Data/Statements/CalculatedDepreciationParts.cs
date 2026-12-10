@@ -292,10 +292,7 @@ public static class CalculatedDepreciationParts
             return null;
         var values = facts
             .GroupBy(f => f.FinancialConceptId)
-            .ToDictionary(
-                g => g.Key,
-                g => (IReadOnlyCollection<decimal>)[.. g.Select(f => f.Value)]
-            );
+            .ToDictionary(g => g.Key, g => g.Select(f => f.Value).ToList());
 
         Line LineOf(Guid conceptId) =>
             ifrsTagById.ContainsKey(conceptId)
@@ -346,14 +343,12 @@ public static class CalculatedDepreciationParts
         CalculationBlock block,
         IReadOnlyDictionary<Guid, string> ifrsTagById,
         Func<Guid, Line> lineOf,
-        Dictionary<Guid, IReadOnlyCollection<decimal>> values,
+        Dictionary<Guid, List<decimal>> values,
         Dictionary<Guid, FinancialFact> latest,
         List<StatedLine> stated
     )
     {
-        var terms = block.Tie(id =>
-            values.TryGetValue(id, out var own) ? own : (IReadOnlyCollection<decimal>)[]
-        );
+        var terms = block.Tie(id => values.TryGetValue(id, out var own) ? own : []);
         if (terms == null)
             return null;
 
