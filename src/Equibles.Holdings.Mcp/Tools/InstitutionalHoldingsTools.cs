@@ -2251,7 +2251,7 @@ public class InstitutionalHoldingsTools
                 .Select(r =>
                     (
                         r.Name,
-                        Page: (string)null,
+                        Page: string.Empty,
                         r.CurrentShares,
                         r.PreviousShares,
                         r.DeltaShares,
@@ -2263,7 +2263,7 @@ public class InstitutionalHoldingsTools
                 .Select(r =>
                     (
                         r.Name,
-                        Page: (string)null,
+                        Page: string.Empty,
                         r.CurrentShares,
                         r.PreviousShares,
                         r.DeltaShares,
