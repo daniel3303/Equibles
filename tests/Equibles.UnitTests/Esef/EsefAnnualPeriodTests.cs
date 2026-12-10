@@ -394,6 +394,89 @@ public class EsefAnnualPeriodTests
         EsefInlineXbrlParser.TryParse(html, out _).Should().Be(expected);
     }
 
+    // Some ESEF authoring tools bind the dimension namespace as the member's default namespace
+    // instead of through the xbrldi prefix; the member keeps its exact axis and member. An
+    // unprefixed member outside that namespace is no dimension, and an aliased or typed member
+    // the parser cannot read still refuses the report.
+    [Theory]
+    [InlineData(
+        "<explicitMember xmlns=\"http://xbrl.org/2006/xbrldi\" dimension=\"ifrs-full:ComponentsOfEquityAxis\">ifrs-full:IssuedCapitalMember</explicitMember>",
+        true,
+        "ifrs-full:ComponentsOfEquityAxis"
+    )]
+    [InlineData(
+        "<inherited><explicitMember dimension=\"ifrs-full:ComponentsOfEquityAxis\">ifrs-full:IssuedCapitalMember</explicitMember></inherited>",
+        true,
+        "ifrs-full:ComponentsOfEquityAxis"
+    )]
+    [InlineData(
+        "<explicitMember dimension=\"ifrs-full:ComponentsOfEquityAxis\">ifrs-full:IssuedCapitalMember</explicitMember>",
+        true,
+        null
+    )]
+    [InlineData(
+        "<inherited><explicitMember xmlns=\"https://example.org/other\" dimension=\"ifrs-full:ComponentsOfEquityAxis\">ifrs-full:IssuedCapitalMember</explicitMember></inherited>",
+        true,
+        null
+    )]
+    [InlineData(
+        "<d:explicitMember xmlns:d=\"http://xbrl.org/2006/xbrldi\" dimension=\"ifrs-full:ComponentsOfEquityAxis\">ifrs-full:IssuedCapitalMember</d:explicitMember>",
+        false,
+        null
+    )]
+    [InlineData(
+        "<typedMember xmlns=\"http://xbrl.org/2006/xbrldi\" dimension=\"ifrs-full:ComponentsOfEquityAxis\"><value xmlns=\"https://example.org/typed\">1</value></typedMember>",
+        false,
+        null
+    )]
+    public void TryParse_ReadsADimensionMemberThroughItsDefaultNamespace(
+        string member,
+        bool expected,
+        string axis
+    )
+    {
+        // "inherited" marks a scenario that binds the default namespace for its members.
+        var scenario = member.StartsWith("<inherited>")
+            ? member
+                .Replace("<inherited>", "<xbrli:scenario xmlns=\"http://xbrl.org/2006/xbrldi\">")
+                .Replace("</inherited>", "</xbrli:scenario>")
+            : $"<xbrli:scenario>{member}</xbrli:scenario>";
+        var html = AnnualInline()
+            .Replace(
+                "</ix:resources>",
+                $"""
+                <xbrli:context id="qualified"><xbrli:entity><xbrli:identifier scheme="http://standards.iso.org/iso/17442">{Lei}</xbrli:identifier></xbrli:entity>
+                  <xbrli:period><xbrli:instant>2025-12-31</xbrli:instant></xbrli:period>{scenario}</xbrli:context>
+                </ix:resources>
+                """
+            )
+            .Replace(
+                "</div>",
+                "<ix:nonFraction name=\"ifrs-full:IssuedCapital\" contextRef=\"qualified\" unitRef=\"dkk\" decimals=\"0\">50</ix:nonFraction></div>"
+            );
+
+        EsefInlineXbrlParser.TryParse(html, out var facts).Should().Be(expected);
+        if (!expected)
+            return;
+        var qualified = facts.Single(fact => fact.Tag == "IssuedCapital");
+        qualified.ConsolidatedLei.Should().BeNull();
+        if (axis == null)
+            qualified.Dimensions.Should().BeEmpty();
+        else
+            qualified
+                .Dimensions.Should()
+                .ContainSingle()
+                .Which.Should()
+                .BeEquivalentTo(
+                    new ParsedXbrlDimension
+                    {
+                        Axis = axis,
+                        Member = "ifrs-full:IssuedCapitalMember",
+                    }
+                );
+        EsefAnnualPeriod.IsProvenInline(html, Lei, End).Should().BeTrue();
+    }
+
     private static string WithRootAliases(string html) =>
         html.Replace(
             "xmlns:ix=",
