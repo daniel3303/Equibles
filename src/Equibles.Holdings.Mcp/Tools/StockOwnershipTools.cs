@@ -8,6 +8,7 @@ using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data.Models;
@@ -39,6 +40,7 @@ public class StockOwnershipTools
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly StockOwnershipReader _ownershipReader;
     private readonly StockBeneficialOwnershipReader _beneficialOwnershipReader;
+    private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
 
     public StockOwnershipTools(
@@ -46,12 +48,14 @@ public class StockOwnershipTools
         StockOwnershipReader ownershipReader,
         StockBeneficialOwnershipReader beneficialOwnershipReader,
         ErrorManager errorManager,
-        ILogger<StockOwnershipTools> logger
+        ILogger<StockOwnershipTools> logger,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         _commonStockRepository = commonStockRepository;
         _ownershipReader = ownershipReader;
         _beneficialOwnershipReader = beneficialOwnershipReader;
+        _institutionLinkBuilder = institutionLinkBuilder;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -118,10 +122,26 @@ public class StockOwnershipTools
                 )
                     return $"No holder disclosures (13F, 13D, 13G, Forms 3 to 5 or N-PORT) found for {label}.";
 
-                return view == "ultimate" ? RenderUltimate(read, label, maxResults, offset)
+                return view == "ultimate"
+                        ? RenderUltimate(read, label, maxResults, offset, _institutionLinkBuilder)
                     : view == "default" && source == "all"
-                        ? RenderDefault(read, label, typeFilter, maxResults, offset)
-                    : RenderFlat(read, label, source, typeFilter, maxResults, offset);
+                        ? RenderDefault(
+                            read,
+                            label,
+                            typeFilter,
+                            maxResults,
+                            offset,
+                            _institutionLinkBuilder
+                        )
+                    : RenderFlat(
+                        read,
+                        label,
+                        source,
+                        typeFilter,
+                        maxResults,
+                        offset,
+                        _institutionLinkBuilder
+                    );
             },
             "GetAllHolders",
             $"ticker: {ticker}, source: {source}, view: {view}, holderTypes: {string.Join(",", holderTypes ?? [])}, maxResults: {maxResults}, offset: {offset}"
@@ -160,7 +180,7 @@ public class StockOwnershipTools
                 var label = ListingLabel(stock, read.ListedTicker);
                 if (read.Summary.Institutional.Holders == 0 && read.DefaultRowCount == 0)
                     return $"No holder disclosures (13F, 13D, 13G, Forms 3 to 5 or N-PORT) found for {label}.";
-                return RenderSummary(read, label, view == "ultimate");
+                return RenderSummary(read, label, view == "ultimate", _institutionLinkBuilder);
             },
             "GetOwnershipSummary",
             $"ticker: {ticker}, view: {view}"
@@ -202,7 +222,13 @@ public class StockOwnershipTools
                 var page = blocks.Skip(offset).Take(maxResults).ToList();
                 if (page.Count == 0)
                     return McpOutput.PagedTruncationNote(0, blocks.Count, offset);
-                return RenderBeneficialOwnership(label, blocks.Count, page, offset);
+                return RenderBeneficialOwnership(
+                    label,
+                    blocks.Count,
+                    page,
+                    offset,
+                    _institutionLinkBuilder
+                );
             },
             "GetBeneficialOwnership",
             $"ticker: {ticker}, maxResults: {maxResults}, offset: {offset}"
@@ -214,7 +240,8 @@ public class StockOwnershipTools
         string label,
         IReadOnlySet<HolderEntityType> typeFilter,
         int maxResults,
-        int offset
+        int offset,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         IReadOnlyList<StockHolderRow> tops = read.DefaultRows;
@@ -233,20 +260,34 @@ public class StockOwnershipTools
                 ? McpOutput.PagedTruncationNote(0, total, offset)
                 : $"No holders of {label} with holder type {HolderBucketTokens.Describe(typeFilter)}.";
 
+        var withPage = page.Any(top =>
+            !string.IsNullOrEmpty(RowPage(top, institutionLinkBuilder))
+            || top.Children.Take(ChildrenShown)
+                .Any(child => !string.IsNullOrEmpty(RowPage(child, institutionLinkBuilder)))
+        );
         var result = Start(
             read,
             label,
-            $"{McpFormat.WholeNumber(total)} holders in the default view"
+            $"{McpFormat.WholeNumber(total)} holders in the default view",
+            withPage
         );
         var hidden = 0;
         for (var index = 0; index < page.Count; index++)
         {
             var top = page[index];
             var rank = McpFormat.Invariant(offset + index + 1, "0");
-            result.AppendLine(Row(rank, top, nested: false));
+            result.AppendLine(Row(rank, top, nested: false, withPage, institutionLinkBuilder));
             var shown = top.Children.Take(ChildrenShown).ToList();
             for (var child = 0; child < shown.Count; child++)
-                result.AppendLine(Row($"{rank}.{child + 1}", shown[child], nested: true));
+                result.AppendLine(
+                    Row(
+                        $"{rank}.{child + 1}",
+                        shown[child],
+                        nested: true,
+                        withPage,
+                        institutionLinkBuilder
+                    )
+                );
             hidden += Math.Max(0, top.ChildCount - shown.Count);
         }
         result.AppendLine();
@@ -265,7 +306,8 @@ public class StockOwnershipTools
         string source,
         IReadOnlySet<HolderEntityType> typeFilter,
         int maxResults,
-        int offset
+        int offset,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         var rows = read
@@ -281,14 +323,22 @@ public class StockOwnershipTools
                 ? McpOutput.PagedTruncationNote(0, rows.Count, offset)
                 : $"No {StockHolderSourceFilter.Label(source)} rows for {label}.";
 
+        var withPage = page.Any(row => !string.IsNullOrEmpty(RowPage(row, institutionLinkBuilder)));
         var result = Start(
             read,
             label,
-            $"{McpFormat.WholeNumber(rows.Count)} {StockHolderSourceFilter.Label(source)} rows, stale ones included"
+            $"{McpFormat.WholeNumber(rows.Count)} {StockHolderSourceFilter.Label(source)} rows, stale ones included",
+            withPage
         );
         for (var index = 0; index < page.Count; index++)
             result.AppendLine(
-                Row(McpFormat.Invariant(offset + index + 1, "0"), page[index], nested: false)
+                Row(
+                    McpFormat.Invariant(offset + index + 1, "0"),
+                    page[index],
+                    nested: false,
+                    withPage,
+                    institutionLinkBuilder
+                )
             );
         result.AppendLine();
         AppendRowNotes(result, read);
@@ -300,7 +350,8 @@ public class StockOwnershipTools
         StockOwnershipRead read,
         string label,
         int maxResults,
-        int offset
+        int offset,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         var groups = read.UltimateGroups;
@@ -309,11 +360,22 @@ public class StockOwnershipTools
             return offset > 0
                 ? McpOutput.PagedTruncationNote(0, groups.Count, offset)
                 : $"No summed holders of {label}.";
+        var withPage = page.Any(group =>
+            !string.IsNullOrEmpty(GroupPage(group, institutionLinkBuilder))
+            || (
+                !(group.Members is [var only] && only.Cik == group.UltimateCik)
+                && group
+                    .Members.Take(ChildrenShown)
+                    .Any(member => !string.IsNullOrEmpty(RowPage(member, institutionLinkBuilder)))
+            )
+        );
         var result = MarkdownTable.Start(
             $"## Holders of {label} by ultimate parent",
             Subtitle(read, $"{McpFormat.WholeNumber(groups.Count)} ultimate parents"),
-            "| # | Ultimate parent or member | CIK | Source | Shares | % Out | 13F shares | Holders | Linked by |",
+            "| # | Ultimate parent or member | CIK | Source | Shares | % Out | 13F shares | Holders | Linked by |"
+                + (withPage ? " Page |" : ""),
             "|---|---------------------------|-----|--------|--------|-------|------------|---------|-----------|"
+                + (withPage ? "------|" : "")
         );
         var hidden = 0;
         for (var index = 0; index < page.Count; index++)
@@ -324,6 +386,11 @@ public class StockOwnershipTools
                 $"| {rank} | {MarkdownTable.EscapeCell(group.Name, "—")} | {group.UltimateCik ?? "—"} | — | "
                     + $"{McpFormat.WholeNumber(group.Shares)} | {Percent(group.PercentOutstanding)} | "
                     + $"{McpFormat.WholeNumber(group.Form13FShares)} | {McpFormat.WholeNumber(group.Members.Count)} | — |"
+                    + (
+                        withPage
+                            ? $" {MarkdownTable.EscapeCell(GroupPage(group, institutionLinkBuilder), "—")} |"
+                            : ""
+                    )
             );
             // A parent holding alone through its own filing has nothing to list beneath it.
             if (group.Members is [var only] && only.Cik == group.UltimateCik)
@@ -337,6 +404,11 @@ public class StockOwnershipTools
                         + $"{McpFormat.WholeNumber(row.Shares)} | {Percent(row.PercentOutstanding)} | "
                         + $"{(row.Source == StockHolderSource.Form13F ? McpFormat.WholeNumber(row.Shares) : "—")} | — | "
                         + $"{LinkText(row.RollupBasis)} |"
+                        + (
+                            withPage
+                                ? $" {MarkdownTable.EscapeCell(RowPage(row, institutionLinkBuilder), "—")} |"
+                                : ""
+                        )
                 );
             }
             hidden += group.Members.Count - shown.Count;
@@ -353,7 +425,12 @@ public class StockOwnershipTools
         return result.ToString().TrimEnd();
     }
 
-    private static string RenderSummary(StockOwnershipRead read, string label, bool ultimate)
+    private static string RenderSummary(
+        StockOwnershipRead read,
+        string label,
+        bool ultimate,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
+    )
     {
         var summary = read.Summary;
         var result = MarkdownTable.Start(
@@ -408,16 +485,31 @@ public class StockOwnershipTools
 
         if (ultimate)
         {
+            var topGroups = read.UltimateGroups.Take(15).ToList();
+            var withPage = topGroups.Any(group =>
+                !string.IsNullOrEmpty(GroupPage(group, institutionLinkBuilder))
+            );
             result.AppendLine();
             result.AppendLine("### Largest ultimate parents");
             result.AppendLine();
-            result.AppendLine("| # | Ultimate parent | CIK | Shares | % Out | Holders |");
-            result.AppendLine("|---|-----------------|-----|--------|-------|---------|");
+            result.AppendLine(
+                "| # | Ultimate parent | CIK | Shares | % Out | Holders |"
+                    + (withPage ? " Page |" : "")
+            );
+            result.AppendLine(
+                "|---|-----------------|-----|--------|-------|---------|"
+                    + (withPage ? "------|" : "")
+            );
             var rank = 0;
-            foreach (var group in read.UltimateGroups.Take(15))
+            foreach (var group in topGroups)
                 result.AppendLine(
                     $"| {++rank} | {MarkdownTable.EscapeCell(group.Name, "—")} | {group.UltimateCik ?? "—"} | "
                         + $"{McpFormat.WholeNumber(group.Shares)} | {Percent(group.PercentOutstanding)} | {McpFormat.WholeNumber(group.Members.Count)} |"
+                        + (
+                            withPage
+                                ? $" {MarkdownTable.EscapeCell(GroupPage(group, institutionLinkBuilder), "—")} |"
+                                : ""
+                        )
                 );
         }
         return result.ToString().TrimEnd();
@@ -446,7 +538,8 @@ public class StockOwnershipTools
         string label,
         int total,
         List<BeneficialOwnershipBlock> page,
-        int offset
+        int offset,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         var result = new StringBuilder();
@@ -466,6 +559,12 @@ public class StockOwnershipTools
             result.AppendLine(
                 $"### {rank}. {MarkdownTable.EscapeCell(block.FilerName, "—")} (CIK {block.FilerCik ?? "—"})"
             );
+            var filerPage = institutionLinkBuilder?.BuildInstitutionUrl(
+                block.StoredFilerCik ?? block.FilerCik,
+                block.FilerName
+            );
+            if (!string.IsNullOrEmpty(filerPage))
+                result.AppendLine($"Page: {filerPage}");
             result.AppendLine(
                 $"{form}, event {FormatDate(block.EventDate)}, filed {FormatDate(block.FilingDate)}, accession {block.AccessionNumber ?? "—"}"
                     + $"{RuleText(block.Rules)}: {McpFormat.WholeNumber(block.Shares)} shares"
@@ -512,12 +611,19 @@ public class StockOwnershipTools
         return result.ToString().TrimEnd();
     }
 
-    private static StringBuilder Start(StockOwnershipRead read, string label, string count) =>
+    private static StringBuilder Start(
+        StockOwnershipRead read,
+        string label,
+        string count,
+        bool withPage
+    ) =>
         MarkdownTable.Start(
             $"## Holders of {label}",
             Subtitle(read, count),
-            "| # | Holder | ID | Source | As of | Shares | Change | % Out | Value | Type | Notes |",
+            "| # | Holder | ID | Source | As of | Shares | Change | % Out | Value | Type | Notes |"
+                + (withPage ? " Page |" : ""),
             "|---|--------|----|--------|-------|--------|--------|-------|-------|------|-------|"
+                + (withPage ? "------|" : "")
         );
 
     private static string Subtitle(StockOwnershipRead read, string count)
@@ -536,7 +642,13 @@ public class StockOwnershipTools
         return string.Join("; ", parts);
     }
 
-    private static string Row(string rank, StockHolderRow row, bool nested)
+    private static string Row(
+        string rank,
+        StockHolderRow row,
+        bool nested,
+        bool withPage,
+        IInstitutionLinkBuilder institutionLinkBuilder
+    )
     {
         var notes = new List<string>();
         if (!string.IsNullOrEmpty(row.Detail))
@@ -565,8 +677,32 @@ public class StockOwnershipTools
         return $"| {rank} | {(nested ? "↳ " : "")}{MarkdownTable.EscapeCell(row.Name, "—")} | {IdText(row.HolderKey)} | {SourceText(row.Source)} | "
             + $"{FormatDate(row.AsOf)} | {shares} | {change} | {Percent(row.PercentOutstanding)} | "
             + $"{(row.Value is { } value ? McpFormat.CompactUsd(value) : "—")} | {HolderBucketTokens.Label(row.EntityType)} | "
-            + $"{MarkdownTable.EscapeCell(string.Join("; ", notes), "—")} |";
+            + $"{MarkdownTable.EscapeCell(string.Join("; ", notes), "—")} |"
+            + (
+                withPage
+                    ? $" {MarkdownTable.EscapeCell(RowPage(row, institutionLinkBuilder), "—")} |"
+                    : ""
+            );
     }
+
+    private static string RowPage(
+        StockHolderRow row,
+        IInstitutionLinkBuilder institutionLinkBuilder
+    ) =>
+        institutionLinkBuilder == null || row.InstitutionalHolderId == null
+            ? null
+            : institutionLinkBuilder.BuildInstitutionUrl(row.StoredHolderCik ?? row.Cik, row.Name);
+
+    private static string GroupPage(
+        UltimateHolderGroup group,
+        IInstitutionLinkBuilder institutionLinkBuilder
+    ) =>
+        institutionLinkBuilder == null || string.IsNullOrWhiteSpace(group.StoredHolderCik)
+            ? null
+            : institutionLinkBuilder.BuildInstitutionUrl(
+                group.StoredHolderCik,
+                group.StoredHolderName
+            );
 
     private static void AppendRowNotes(StringBuilder result, StockOwnershipRead read)
     {
