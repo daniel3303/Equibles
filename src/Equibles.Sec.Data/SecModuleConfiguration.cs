@@ -173,13 +173,6 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 })
                 .HasFilter("\"Units\" = 'NS' AND \"Cusip\" IS NOT NULL")
                 .IsCreatedConcurrently();
-            // Foreign securities carry no CUSIP, so a fund's position in them is found by ISIN.
-            // Retained while IX_NportHolding_PositionsByIsin rolls out; dropped in a follow-up
-            // contract release once the new index serves every ISIN read.
-            b.HasIndex(h => h.Isin)
-                .HasDatabaseName("IX_NportHolding_IsinFiling")
-                .IncludeProperties(h => h.NportFilingId)
-                .IsCreatedConcurrently();
             // Foreign securities carry no CUSIP, so their fund-owner reads filter by ISIN and narrow
             // to each series' latest filing. Keying on (Isin, NportFilingId) puts the filing filter
             // into the index condition instead of heap-filtering every historical line, and carrying
