@@ -76,6 +76,7 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(row => row.EquityListingId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder.Entity<FailToDeliverCusipSpan>();
         builder.Entity<FailedFilingIngest>();
         builder.Entity<EsefOversizedReport>();
         builder.Entity<FormAdvAdviser>();
