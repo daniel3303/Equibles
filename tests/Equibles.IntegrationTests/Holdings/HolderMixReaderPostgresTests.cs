@@ -1,3 +1,4 @@
+using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.BusinessLogic.Intelligence.Models;
@@ -5,6 +6,9 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Equibles.IntegrationTests.Holdings;
 
@@ -171,6 +175,176 @@ public class HolderMixReaderPostgresTests(ParadeDbFixture fixture) : IAsyncLifet
         mix.Select(quarter => (quarter.ReportDate, ClientBase(quarter)))
             .Should()
             .Equal((Prior, "pooled"), (Current, "ind"));
+    }
+
+    [Fact]
+    public async Task Read_WithMemoryCache_ReusesFormAdvAndQuarterlyMetricsAcrossStocksAndPicksUpNewProfiles()
+    {
+        var earlier = new DateOnly(2025, 6, 30);
+        EquityIssuer firstStock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "MXA",
+            Name: "Mix Cached A"
+        );
+        EquityIssuer secondStock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "MXB",
+            Name: "Mix Cached B"
+        );
+        var adviser = new InstitutionalHolder { Cik = "50", Name = "Cached Adviser" };
+        var lateProfiled = new InstitutionalHolder { Cik = "51", Name = "Late Profiled Adviser" };
+        await using (var seed = fixture.CreateDbContext())
+        {
+            seed.AddRange(firstStock, secondStock, adviser, lateProfiled);
+            seed.AddRange(
+                new InstitutionalHolderProfile
+                {
+                    InstitutionalHolderId = adviser.Id,
+                    EntityType = HolderEntityType.RegisteredAdviser,
+                    AdviserCrd = 111,
+                },
+                new HolderIntelligenceQuarterState
+                {
+                    ReportDate = Current,
+                    ComputedAt = new DateTime(2026, 2, 20, 0, 0, 0, DateTimeKind.Utc),
+                    CalculationVersion = 1,
+                },
+                new HolderQuarterlyMetrics
+                {
+                    InstitutionalHolderId = adviser.Id,
+                    ReportDate = Current,
+                    StyleBand = HolderStyleBand.IndexLike,
+                    EquityAum = 200_000_000_000,
+                },
+                Roster(new DateOnly(2025, 12, 1)),
+                Version(
+                    new DateOnly(2025, 12, 1),
+                    (FormAdvClientType.PooledInvestmentVehicles, 900),
+                    (FormAdvClientType.Individuals, 100)
+                ),
+                new FormAdvAdviserVersion
+                {
+                    Crd = 222,
+                    Registration = FormAdvRegistration.Registered,
+                    ReportDate = new DateOnly(2025, 12, 1),
+                    LastSeenReportDate = new DateOnly(2025, 12, 1),
+                    ContentHash = "late-222",
+                    ClientTypes =
+                    [
+                        new FormAdvClientTypeAum
+                        {
+                            ClientType = FormAdvClientType.Individuals,
+                            RegulatoryAum = 900,
+                        },
+                    ],
+                },
+                Holding(firstStock, adviser, Prior, 100),
+                Holding(firstStock, adviser, Current, 150),
+                Holding(secondStock, adviser, Prior, 200),
+                Holding(secondStock, adviser, Current, 250),
+                Holding(secondStock, lateProfiled, Prior, 50),
+                Holding(secondStock, lateProfiled, Current, 50)
+            );
+            await seed.SaveChangesAsync();
+        }
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        await using (var db1 = fixture.CreateDbContext())
+        {
+            var mix1 = (
+                await new HolderMixReader(
+                    new(db1),
+                    new(db1),
+                    new(db1),
+                    new StockCombinedQuarterService(new(db1), new(db1)),
+                    HoldingsCorpusCoverage.Default,
+                    cache
+                ).Read(firstStock, [Prior, Current], [])
+            ).Single();
+            mix1.Dimensions[HolderMixDimension.ClientBase]
+                .Single(b => b.Shares > 0)
+                .Token.Should()
+                .Be("pooled");
+            mix1.Dimensions[HolderMixDimension.Style]
+                .Single(b => b.Shares > 0)
+                .Token.Should()
+                .Be("idx");
+        }
+
+        // Second stock reuses both Form ADV and quarterly-metrics caches without querying either table.
+        var tableCounter = new TableReadCounter("FormAdvAdviserVersion", "HolderQuarterlyMetrics");
+        await using (var db2 = fixture.CreateDbContext(o => o.AddInterceptors(tableCounter)))
+        {
+            var mix2 = (
+                await new HolderMixReader(
+                    new(db2),
+                    new(db2),
+                    new(db2),
+                    new StockCombinedQuarterService(new(db2), new(db2)),
+                    HoldingsCorpusCoverage.Default,
+                    cache
+                ).Read(secondStock, [Prior, Current], [])
+            ).Single();
+            mix2.Dimensions[HolderMixDimension.ClientBase]
+                .Single(b => b.Token == "pooled")
+                .Shares.Should()
+                .Be(250);
+            mix2.Dimensions[HolderMixDimension.Style]
+                .Single(b => b.Token == "idx")
+                .Shares.Should()
+                .Be(250);
+            tableCounter.Count("FormAdvAdviserVersion").Should().Be(0);
+            tableCounter.Count("HolderQuarterlyMetrics").Should().Be(0);
+        }
+
+        // Profiling a new adviser CRD after the cache warmed must still resolve its Form ADV facts.
+        await using (var update = fixture.CreateDbContext())
+        {
+            update.Add(
+                new InstitutionalHolderProfile
+                {
+                    InstitutionalHolderId = lateProfiled.Id,
+                    EntityType = HolderEntityType.RegisteredAdviser,
+                    AdviserCrd = 222,
+                }
+            );
+            await update.SaveChangesAsync();
+        }
+        await using (var db3 = fixture.CreateDbContext())
+        {
+            var mix3 = (
+                await new HolderMixReader(
+                    new(db3),
+                    new(db3),
+                    new(db3),
+                    new StockCombinedQuarterService(new(db3), new(db3)),
+                    HoldingsCorpusCoverage.Default,
+                    cache
+                ).Read(secondStock, [Prior, Current], [])
+            ).Single();
+            mix3.Dimensions[HolderMixDimension.ClientBase]
+                .Single(b => b.Token == "ind")
+                .Shares.Should()
+                .Be(50);
+        }
+    }
+
+    private sealed class TableReadCounter(params string[] tables) : DbCommandInterceptor
+    {
+        private readonly Dictionary<string, int> _counts = tables.ToDictionary(t => t, _ => 0);
+
+        public int Count(string table) => _counts[table];
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            foreach (var table in _counts.Keys.ToList())
+                if (command.CommandText.Contains(table, StringComparison.Ordinal))
+                    _counts[table]++;
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
     }
 
     private static FormAdvRosterImport Roster(DateOnly reportDate) =>

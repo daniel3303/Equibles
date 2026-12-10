@@ -8,6 +8,7 @@ using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Holdings.BusinessLogic;
+using Equibles.Holdings.BusinessLogic.Contracts;
 using Equibles.Holdings.BusinessLogic.Signals;
 using Equibles.Holdings.BusinessLogic.Signals.Models;
 using Equibles.Holdings.Data.Models;
@@ -34,6 +35,7 @@ public class HolderSignalsTools
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly HolderSignalsReader _signalsReader;
     private readonly HolderTargetsReader _targetsReader;
+    private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
 
     public HolderSignalsTools(
@@ -41,12 +43,14 @@ public class HolderSignalsTools
         HolderSignalsReader signalsReader,
         HolderTargetsReader targetsReader,
         ErrorManager errorManager,
-        ILogger<HolderSignalsTools> logger
+        ILogger<HolderSignalsTools> logger,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
     )
     {
         _commonStockRepository = commonStockRepository;
         _signalsReader = signalsReader;
         _targetsReader = targetsReader;
+        _institutionLinkBuilder = institutionLinkBuilder;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -74,7 +78,12 @@ public class HolderSignalsTools
                 var label = Label(stock, view.ListedTicker);
                 return view.Unavailable != null
                     ? $"{label}: {view.Unavailable}"
-                    : RenderSignals(label, view, Math.Clamp(maxPeers, 0, 20));
+                    : RenderSignals(
+                        label,
+                        view,
+                        Math.Clamp(maxPeers, 0, 20),
+                        _institutionLinkBuilder
+                    );
             },
             "GetOwnershipSignals",
             $"ticker: {ticker}, maxHolders: {maxHolders}, maxPeers: {maxPeers}"
@@ -115,14 +124,19 @@ public class HolderSignalsTools
                 var label = Label(stock, HolderSignalsReader.SignalsListing(stock, ticker));
                 return targets.Unavailable != null
                     ? $"{label}: {targets.Unavailable}"
-                    : RenderTargets(label, targets);
+                    : RenderTargets(label, targets, _institutionLinkBuilder);
             },
             "GetHolderTargets",
             $"ticker: {ticker}, sort: {sort}, maxResults: {maxResults}"
         );
     }
 
-    internal static string RenderSignals(string label, StockHolderSignalsView view, int maxPeers)
+    internal static string RenderSignals(
+        string label,
+        StockHolderSignalsView view,
+        int maxPeers,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
+    )
     {
         var current = view.Current;
         var previous = view.Previous;
@@ -273,17 +287,27 @@ public class HolderSignalsTools
 
         if (view.ConvictionHolders.Count > 0)
         {
+            var holders = view.ConvictionHolders.ToList();
+            var links = holders
+                .Select(holder =>
+                    institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name)
+                )
+                .ToList();
+            var withPage = links.Any(url => !string.IsNullOrEmpty(url));
             result.AppendLine();
             result.AppendLine(
                 $"Highest-conviction 13F holders ({FormatDate(current.ReportDate)}), by weight in their book"
             );
             result.AppendLine();
             result.AppendNumberedTable(
-                "| # | Holder | CIK | Type | Style | Weight | Value ($M) | 13F book ($M) |",
-                "|---|--------|-----|------|-------|--------|------------|---------------|",
-                view.ConvictionHolders.ToList(),
+                "| # | Holder | CIK | Type | Style | Weight | Value ($M) | 13F book ($M) |"
+                    + (withPage ? " Page |" : ""),
+                "|---|--------|-----|------|-------|--------|------------|---------------|"
+                    + (withPage ? "------|" : ""),
+                holders,
                 (rank, holder) =>
                     $"| {rank} | {MarkdownTable.EscapeCell(holder.Name)} | {holder.Cik} | {HolderBucketTokens.Label(holder.EntityType)} | {HolderBucketTokens.StyleLabel(holder.StyleBand)} | {Percent(holder.Weight)} | {Millions(holder.Value)} | {Millions(holder.EquityAum)} |"
+                    + (withPage ? $" {MarkdownTable.EscapeCell(links[rank - 1], "—")} |" : "")
             );
             result.AppendLine();
             result.AppendLine(
@@ -293,7 +317,11 @@ public class HolderSignalsTools
         return result.ToString();
     }
 
-    internal static string RenderTargets(string label, StockHolderTargets targets)
+    internal static string RenderTargets(
+        string label,
+        StockHolderTargets targets,
+        IInstitutionLinkBuilder institutionLinkBuilder = null
+    )
     {
         var result = new StringBuilder();
         var basis = targets.SectorFallback
@@ -312,12 +340,21 @@ public class HolderSignalsTools
         );
         result.AppendLine("Peers: " + string.Join(", ", targets.Peers.Select(peer => peer.Ticker)));
         result.AppendLine();
+        var rows = targets.Targets.ToList();
+        var links = rows.Select(target =>
+                institutionLinkBuilder?.BuildInstitutionUrl(target.Cik, target.Name)
+            )
+            .ToList();
+        var withPage = links.Any(url => !string.IsNullOrEmpty(url));
         result.AppendNumberedTable(
-            "| # | Holder | CIK | Type | Style | In peers ($M) | Peers' share of book | Peers held | Largest peer positions | 13F book ($M) |",
-            "|---|--------|-----|------|-------|---------------|----------------------|------------|------------------------|---------------|",
-            targets.Targets.ToList(),
+            "| # | Holder | CIK | Type | Style | In peers ($M) | Peers' share of book | Peers held | Largest peer positions | 13F book ($M) |"
+                + (withPage ? " Page |" : ""),
+            "|---|--------|-----|------|-------|---------------|----------------------|------------|------------------------|---------------|"
+                + (withPage ? "------|" : ""),
+            rows,
             (rank, target) =>
                 $"| {rank} | {MarkdownTable.EscapeCell(target.Name)} | {target.Cik} | {HolderBucketTokens.Label(target.EntityType)} | {HolderBucketTokens.StyleLabel(target.StyleBand)} | {Millions(target.PeerValue)} | {Percent(target.PeerWeight)} | {McpFormat.WholeNumber(target.PeersHeld)} | {string.Join(", ", target.TopPeers)} | {Millions(target.EquityAum)} |"
+                + (withPage ? $" {MarkdownTable.EscapeCell(links[rank - 1], "—")} |" : "")
         );
         if (targets.Targets.Count < targets.TotalTargets)
             result.AppendLine(

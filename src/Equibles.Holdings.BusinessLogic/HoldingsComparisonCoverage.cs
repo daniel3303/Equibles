@@ -93,13 +93,35 @@ public static class HoldingsComparisonCoverage
                 ? repository.Get13FHistoryByStock(stock)
                 : repository.Get13FHistoryByListing(stock, listedTicker);
         // This stock's rows only: the withheld books are market-wide, and most never held it.
-        var positions = await holdings
+        // Seek (EquityIssuerId, InstitutionalHolderId, ReportDate) inside the unique key first:
+        // grouping straight over the date range made Postgres skip-scan QuarterSlice across every
+        // quarter in history (~1,700 probes) even when only 2-4 withheld filers ever held the stock.
+        var matched = await holdings
             .Where(h =>
                 h.ReportDate >= from
                 && h.ReportDate < before
                 && holderIds.Contains(h.InstitutionalHolderId)
+                && h.ShareType == ShareType.Shares
+                && h.OptionType == null
             )
-            .AsActivityLegs()
+            .OrderBy(h => h.InstitutionalHolderId)
+            .ThenBy(h => h.ReportDate)
+            .Select(h => new { h.InstitutionalHolderId, h.ReportDate })
+            .ToListAsync(cancellationToken);
+        if (matched.Count == 0)
+            return [];
+        var matchedHolderIds = matched
+            .Select(row => row.InstitutionalHolderId)
+            .Distinct()
+            .ToArray();
+        var matchedDates = matched.Select(row => row.ReportDate).Distinct().ToArray();
+        var positions = await holdings
+            .Where(h =>
+                matchedDates.Contains(h.ReportDate)
+                && matchedHolderIds.Contains(h.InstitutionalHolderId)
+                && h.ShareType == ShareType.Shares
+                && h.OptionType == null
+            )
             .GroupBy(h => new
             {
                 h.ReportDate,
@@ -462,9 +484,42 @@ public static class HoldingsComparisonCoverage
             )
             .Distinct()
             .ToList();
-        var query = EvidenceQuery(repository, requested);
+        var filingDates = pending
+            .Where(p =>
+                p.ConsecutiveQuarters
+                && (p.MissingPreviousFilers.Count > 0 || p.MissingCurrentFilers.Count > 0)
+            )
+            .SelectMany(p => new[] { p.PreviousReportDate, p.ReportDate })
+            .Distinct()
+            .ToArray();
+        var filedAny = new HashSet<(DateOnly ReportDate, Guid HolderId)>();
+        var filedEvidence = new HashSet<(DateOnly ReportDate, Guid HolderId)>();
+        if (filingDates.Length > 0)
+        {
+            // One index-only read of the quarters' 13F rollups confirms almost every filer that
+            // actually reported (avoiding hundreds of probes into the positions table) and lets
+            // live-succession filtering run in memory instead of per-pair anti-joins.
+            foreach (
+                var row in await repository
+                    .Get13FFilingEvidence(filingDates)
+                    .ToListAsync(cancellationToken)
+            )
+            {
+                var key = (row.ReportDate, row.InstitutionalHolderId);
+                filedAny.Add(key);
+                if (row.HasFiledEvidence)
+                    filedEvidence.Add(key);
+            }
+        }
+        var remaining = requested
+            .Where(p => !filedEvidence.Contains((p.ReportDate, p.InstitutionalHolderId)))
+            .ToList();
+        var query = EvidenceQuery(repository, remaining);
         var observed = query == null ? [] : await query.ToListAsync(cancellationToken);
-        var byDate = observed.ToLookup(p => p.ReportDate, p => p.InstitutionalHolderId);
+        var byDate = requested
+            .Where(p => filedEvidence.Contains((p.ReportDate, p.InstitutionalHolderId)))
+            .Concat(observed)
+            .ToLookup(p => p.ReportDate, p => p.InstitutionalHolderId);
         var resolved = pending
             .Select(p =>
                 p with
@@ -478,7 +533,7 @@ public static class HoldingsComparisonCoverage
                 }
             )
             .ToList();
-        var successions = await Successions(repository, resolved, cancellationToken);
+        var successions = await Successions(repository, resolved, filedAny, cancellationToken);
         var confidential = await ConfidentialFilers(repository, resolved, cancellationToken);
         return resolved.ToDictionary(
             p => p.ReportDate,
@@ -521,10 +576,12 @@ public static class HoldingsComparisonCoverage
     }
 
     // The succession groups whose successors first filed in a compared quarter that still
-    // misses a filer; only such a quarter can hold a CIK change.
+    // misses a filer; only such a quarter can hold a CIK change. Predecessors that have since
+    // filed a 13F for the successor's first quarter are dropped against the quarters' rollups.
     private static async Task<ILookup<DateOnly, HoldingsSuccessionGroup>> Successions(
         InstitutionalHoldingRepository repository,
         IReadOnlyList<HoldingsComparisonStatus> resolved,
+        HashSet<(DateOnly ReportDate, Guid HolderId)> filedAny,
         CancellationToken cancellationToken
     )
     {
@@ -538,19 +595,21 @@ public static class HoldingsComparisonCoverage
             .ToArray();
         if (quarters.Length == 0)
             return Array.Empty<HoldingsSuccessionGroup>().ToLookup(group => group.ReportDate);
-        var pairs = await repository
-            .GetSuccessionsFirstReportedOn(quarters)
-            .Select(succession => new HoldingsSuccessionPair
-            {
-                PredecessorHolderId = succession.PredecessorHolderId,
-                PredecessorName = succession.PredecessorHolder.Name,
-                SuccessorHolderId = succession.SuccessorHolderId,
-                SuccessorName = succession.SuccessorHolder.Name,
-                SuccessorFirstReportDate = succession.SuccessorFirstReportDate,
-                PredecessorGroupValue = succession.PredecessorGroupValue,
-                SuccessorGroupValue = succession.SuccessorGroupValue,
-            })
-            .ToListAsync(cancellationToken);
+        var pairs = (
+            await repository
+                .GetRawSuccessionsFirstReportedOn(quarters)
+                .Select(succession => new HoldingsSuccessionPair
+                {
+                    PredecessorHolderId = succession.PredecessorHolderId,
+                    PredecessorName = succession.PredecessorHolder.Name,
+                    SuccessorHolderId = succession.SuccessorHolderId,
+                    SuccessorName = succession.SuccessorHolder.Name,
+                    SuccessorFirstReportDate = succession.SuccessorFirstReportDate,
+                    PredecessorGroupValue = succession.PredecessorGroupValue,
+                    SuccessorGroupValue = succession.SuccessorGroupValue,
+                })
+                .ToListAsync(cancellationToken)
+        ).Where(pair => !filedAny.Contains((pair.SuccessorFirstReportDate, pair.PredecessorHolderId))).ToList();
         return HoldingsSuccessionGroups.Build(pairs).ToLookup(group => group.ReportDate);
     }
 

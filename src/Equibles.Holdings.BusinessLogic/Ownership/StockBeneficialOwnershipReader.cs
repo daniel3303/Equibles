@@ -103,6 +103,7 @@ public class StockBeneficialOwnershipReader
                 {
                     FilerName = p.HolderName,
                     FilerCik = CikNormalizer.Canonicalize(p.HolderCik),
+                    StoredFilerCik = p.HolderCik,
                     FilingType = p.FilingType,
                     IsAmendment = p.IsAmendment,
                     EventDate = p.EventDate,

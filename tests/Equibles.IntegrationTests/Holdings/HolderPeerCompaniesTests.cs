@@ -164,6 +164,20 @@ public class HolderPeerCompaniesTests : IAsyncLifetime
         funds.IsFund(new HolderSecurityKey(_bank.Id, null)).Should().BeFalse();
         funds.IsFundIssuer(_namedLikeAFund.Id).Should().BeFalse("a name is never evidence");
         funds.IsFundIssuer(_nvidia.Id).Should().BeFalse();
+
+        // Scoped load seeks only the requested issuers' CIK spellings and must agree with full load.
+        var scoped = await FundSecurities.Load(
+            context.Set<EquityIssuer>(),
+            context.Set<FundSeries>(),
+            [_spy.Id, _closedEnd.Id, _trust.Id, _bank.Id, _nvidia.Id],
+            CancellationToken.None
+        );
+        scoped.IsFundIssuer(_spy.Id).Should().BeTrue();
+        scoped.IsFundIssuer(_closedEnd.Id).Should().BeTrue();
+        scoped.IsFundIssuer(_trust.Id).Should().BeTrue("zero-padded RegistrantCik must match");
+        scoped.IsFundIssuer(_bank.Id).Should().BeFalse();
+        scoped.IsFund(new HolderSecurityKey(_bank.Id, "AMJ")).Should().BeTrue();
+        scoped.IsFundIssuer(_nvidia.Id).Should().BeFalse();
     }
 
     [Fact]
@@ -241,26 +255,69 @@ public class HolderPeerCompaniesTests : IAsyncLifetime
         crowding.Select(row => row.Ticker).Should().Equal("NVDA");
     }
 
-    private static HolderSignalsReader SignalsReader(EquiblesFinancialDbContext context) =>
+    [Fact]
+    public async Task Read_ReusesCachedPeerPositionsAcrossStocksSharingAPeer()
+    {
+        // Thin Corp shares Alphabet as a peer with NVDA; a second read on the same cache must
+        // reuse Alphabet's aggregated positions without re-scanning InstitutionalHolding for it.
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.Add(Overlap(_thin, 1, _alphabet));
+            await seed.SaveChangesAsync();
+        }
+
+        using var sharedCache = new MemoryCache(new MemoryCacheOptions());
+        await using (var context1 = _fixture.CreateDbContext())
+        {
+            var nvdaTargets = await TargetsReader(context1, sharedCache).Read(_nvidia, "NVDA");
+            nvdaTargets.Targets.Should().ContainSingle(t => t.Name == "Both Classes Capital");
+        }
+
+        var holdingsReads = new HoldingsReadCounter();
+        await using var context2 = _fixture.CreateDbContext(o => o.AddInterceptors(holdingsReads));
+        var thinTargets = await TargetsReader(context2, sharedCache).Read(_thin, "THIN");
+
+        thinTargets
+            .Targets.Select(t => t.Name)
+            .Should()
+            .Contain(["Both Classes Capital", "Already Holds Capital"]);
+        holdingsReads
+            .Reads.Should()
+            .Be(
+                1,
+                "only the subject stock's own holder set hits InstitutionalHolding; Alphabet's rows come from cache"
+            );
+    }
+
+    private static HolderSignalsReader SignalsReader(
+        EquiblesFinancialDbContext context,
+        IMemoryCache cache = null
+    ) =>
         new(
             new HolderSignalsRepository(context),
             new InstitutionalHoldingRepository(context),
             new InstitutionalHolderRepository(context),
             new EquityIssuerRepository(context),
-            new MemoryCache(new MemoryCacheOptions())
+            cache ?? new MemoryCache(new MemoryCacheOptions())
         );
 
-    private static HolderTargetsReader TargetsReader(EquiblesFinancialDbContext context) =>
-        new(
+    private static HolderTargetsReader TargetsReader(
+        EquiblesFinancialDbContext context,
+        IMemoryCache cache = null
+    )
+    {
+        var shared = cache ?? new MemoryCache(new MemoryCacheOptions());
+        return new(
             new HolderSignalsRepository(context),
             new InstitutionalHoldingRepository(context),
             new InstitutionalHolderRepository(context),
             new SectorRepository(context),
-            SignalsReader(context),
+            SignalsReader(context, shared),
             new EquityIssuerRepository(context),
             new FundSeriesRepository(context),
-            new MemoryCache(new MemoryCacheOptions())
+            shared
         );
+    }
 
     private static FundSeries Series(Guid? issuerId, string registrantCik, string seriesId) =>
         new()
