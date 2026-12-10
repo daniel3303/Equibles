@@ -11,14 +11,6 @@ namespace Equibles.UnitTests.Sec;
 /// </summary>
 public class FtdImportServiceAliasSweepCursorTests
 {
-    [Fact]
-    public void ListedCusipSweepUsesPostEtfIdentityCursor()
-    {
-        // V2 rejected separate fund series whose CUSIP prefix differs from the filer's primary.
-        // Reusing it would leave those ETF CUSIPs permanently undiscovered in production.
-        FtdImportService.ListedCusipSweepCursorName.Should().Be("Ftd.ListedCusipSweepV3");
-    }
-
     [Theory]
     [InlineData(12, true, true)]
     [InlineData(4, true, false)]

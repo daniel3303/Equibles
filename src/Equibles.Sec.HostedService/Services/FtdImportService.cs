@@ -317,7 +317,7 @@ public class FtdImportService
     public async Task BackfillRetiredCusips(CancellationToken cancellationToken)
     {
         var fileNames = await NextSweepFiles(AliasSweepCursorName);
-        if (fileNames.Count == 0)
+        if (fileNames == null || fileNames.Count == 0)
         {
             return;
         }
@@ -455,6 +455,14 @@ public class FtdImportService
                 );
                 lastCompletedFile = fileName;
             }
+            catch (HttpRequestException ex) when (IsUnpublished(ex, fileName))
+            {
+                _logger.LogInformation(
+                    "Inactive-CUSIP sweep: archive file {File} is not published yet (404), retrying next cycle",
+                    fileName
+                );
+                break;
+            }
             catch (Exception ex) when (ex is HttpRequestException or InvalidDataException)
             {
                 // Stop at the gap and retry it next cycle. Evidence from completed newer files
@@ -507,34 +515,20 @@ public class FtdImportService
     public async Task<bool> BackfillListedTickerCusips(CancellationToken cancellationToken)
     {
         var fileNames = await NextSweepFiles(ListedCusipSweepCursorName);
-        if (fileNames.Count == 0)
-        {
+        if (fileNames == null || fileNames.Count == 0)
             return false;
-        }
 
         var primaryMap = await BuildTickerMap(cancellationToken);
         var secondaryMap = await BuildSecondaryTickerMap(primaryMap, cancellationToken);
         if (secondaryMap.Count == 0)
-        {
-            // Nothing to resolve against (fresh install, company sync not yet run). Do NOT
-            // advance: consuming the archive now would permanently skip these files' rows,
-            // and the frontier has no reset path. Wedging is already prevented per-file by
-            // the download catch below; this state clears itself once stocks exist.
             return false;
-        }
 
         var strippedAliases = BuildStrippedSecondaryAliases(secondaryMap, primaryMap);
-        // stockId → (listedTicker → cusips seen for it)
         var byStock = new Dictionary<Guid, Dictionary<string, HashSet<string>>>();
-        string lastCompletedFile = null;
-
-        foreach (var fileName in fileNames)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            try
+        var (lastCompletedFile, _) = await ReadListedCusipFiles(
+            fileNames,
+            records =>
             {
-                var records = await DownloadAndParse(fileName, cancellationToken);
                 foreach (var record in records)
                 {
                     if (string.IsNullOrEmpty(record.Cusip) || string.IsNullOrEmpty(record.Symbol))
@@ -566,6 +560,84 @@ public class FtdImportService
                     }
                     cusips.Add(record.Cusip);
                 }
+            },
+            cancellationToken
+        );
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var recorded = await RecordListedCusips(byStock, cancellationToken);
+        if (lastCompletedFile != null)
+            await AdvanceSweepFrontier(ListedCusipSweepCursorName, lastCompletedFile);
+        if (recorded > 0)
+            _logger.LogInformation(
+                "Listed-CUSIP sweep: recorded {Count} listing CUSIP(s) across {Files} FTD file(s)",
+                recorded,
+                fileNames.Count
+            );
+
+        return SweepHasBacklog(fileNames, lastCompletedFile);
+    }
+
+    /// <summary>
+    /// Dates existing claims from the full archive without consulting today's symbol map.
+    /// A recycled symbol can carry an earlier security no issuer has claimed.
+    /// </summary>
+    public async Task<bool> BackfillListedCusipSettlementDates(CancellationToken cancellationToken)
+    {
+        var fileNames = await NextSweepFiles(ListedCusipSettlementCursorName);
+        if (fileNames == null)
+            return false;
+        if (fileNames.Count == 0)
+        {
+            await DateListedCusipClaims(cancellationToken);
+            return false;
+        }
+
+        var spans = new Dictionary<(string Cusip, string Symbol), FailToDeliverCusipSpan>();
+        var (lastCompletedFile, reachedUnpublishedFile) = await ReadListedCusipFiles(
+            fileNames,
+            records =>
+            {
+                foreach (var record in records)
+                {
+                    if (string.IsNullOrEmpty(record.Cusip) || string.IsNullOrEmpty(record.Symbol))
+                        continue;
+                    WidenSpan(spans, record);
+                }
+            },
+            cancellationToken
+        );
+
+        // Persist observations before advancing the cursor, so a failed batch can be replayed.
+        await WidenSpans(spans.Values, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (lastCompletedFile != null)
+            await AdvanceSweepFrontier(ListedCusipSettlementCursorName, lastCompletedFile);
+
+        var backlog = SweepHasBacklog(fileNames, lastCompletedFile);
+        // A recent file that returned a transient error can already have settlement rows.
+        if (reachedUnpublishedFile || (!backlog && lastCompletedFile == fileNames[^1]))
+            await DateListedCusipClaims(cancellationToken);
+
+        return backlog;
+    }
+
+    private async Task<(string LastCompleted, bool Unpublished)> ReadListedCusipFiles(
+        IReadOnlyList<string> fileNames,
+        Action<List<FtdRecord>> collect,
+        CancellationToken cancellationToken
+    )
+    {
+        string lastCompletedFile = null;
+        var reachedUnpublishedFile = false;
+
+        foreach (var fileName in fileNames)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                collect(await DownloadAndParse(fileName, cancellationToken));
                 lastCompletedFile = fileName;
             }
             catch (HttpRequestException ex)
@@ -579,6 +651,15 @@ public class FtdImportService
                 );
                 lastCompletedFile = fileName;
             }
+            catch (HttpRequestException ex) when (IsUnpublished(ex, fileName))
+            {
+                reachedUnpublishedFile = true;
+                _logger.LogInformation(
+                    "Listed-CUSIP sweep: archive file {File} is not published yet (404), retrying next cycle",
+                    fileName
+                );
+                break;
+            }
             catch (Exception ex) when (ex is HttpRequestException or InvalidDataException)
             {
                 _logger.LogWarning(
@@ -590,20 +671,7 @@ public class FtdImportService
             }
         }
 
-        var recorded = await RecordListedCusips(byStock, cancellationToken);
-        if (lastCompletedFile != null)
-            await AdvanceSweepFrontier(ListedCusipSweepCursorName, lastCompletedFile);
-
-        if (recorded > 0)
-        {
-            _logger.LogInformation(
-                "Listed-CUSIP sweep: recorded {Count} listing CUSIP(s) across {Files} FTD file(s)",
-                recorded,
-                fileNames.Count
-            );
-        }
-
-        return SweepHasBacklog(fileNames, lastCompletedFile);
+        return (lastCompletedFile, reachedUnpublishedFile);
     }
 
     /// <summary>
@@ -614,7 +682,7 @@ public class FtdImportService
     public async Task<bool> BackfillListedRecords(CancellationToken cancellationToken)
     {
         var fileNames = await NextSweepFiles(ListedRecordSweepCursorName);
-        if (fileNames.Count == 0)
+        if (fileNames == null || fileNames.Count == 0)
             return false;
 
         var (tickerMap, exactOnlyTickers) = await BuildListedTickerMap(cancellationToken);
@@ -642,6 +710,14 @@ public class FtdImportService
                 );
                 lastCompletedFile = fileName;
             }
+            catch (HttpRequestException ex) when (IsUnpublished(ex, fileName))
+            {
+                _logger.LogInformation(
+                    "Listed-record FTD sweep: archive file {File} is not published yet (404), retrying next cycle",
+                    fileName
+                );
+                break;
+            }
             catch (Exception ex) when (ex is HttpRequestException or InvalidDataException)
             {
                 _logger.LogWarning(
@@ -658,6 +734,74 @@ public class FtdImportService
 
         return SweepHasBacklog(fileNames, lastCompletedFile);
     }
+
+    private static void WidenSpan(
+        Dictionary<(string Cusip, string Symbol), FailToDeliverCusipSpan> spans,
+        FtdRecord record
+    )
+    {
+        var cusip = record.Cusip.Trim().ToUpperInvariant();
+        var symbol = SpanSymbol(record.Symbol);
+        if (cusip.Length > 9 || symbol.Length is 0 or > 32)
+            return;
+        if (!spans.TryGetValue((cusip, symbol), out var span))
+        {
+            spans[(cusip, symbol)] = new FailToDeliverCusipSpan
+            {
+                Cusip = cusip,
+                Symbol = symbol,
+                FirstSettledOn = record.SettlementDate,
+                LastSettledOn = record.SettlementDate,
+            };
+            return;
+        }
+        if (record.SettlementDate < span.FirstSettledOn)
+            span.FirstSettledOn = record.SettlementDate;
+        if (record.SettlementDate > span.LastSettledOn)
+            span.LastSettledOn = record.SettlementDate;
+    }
+
+    /// <summary>The symbol as <see cref="FailToDeliverCusipSpan.Symbol"/> keys it: upper case,
+    /// A-Z and 0-9 only, matching the claim-side <c>regexp_replace</c> that dates claims.</summary>
+    internal static string SpanSymbol(string symbol) =>
+        string.Concat(
+            symbol.ToUpperInvariant().Where(c => c is (>= 'A' and <= 'Z') or (>= '0' and <= '9'))
+        );
+
+    private async Task WidenSpans(
+        IReadOnlyCollection<FailToDeliverCusipSpan> spans,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        await scope
+            .ServiceProvider.GetRequiredService<FailToDeliverCusipSpanRepository>()
+            .Widen(spans, cancellationToken);
+    }
+
+    private async Task DateListedCusipClaims(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        // Keep the spans used by the transfer's locked recheck stable until it commits.
+        await using var transaction = await scope
+            .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+            .BeginCusipIdentityWrite(cancellationToken);
+        var dated = await scope
+            .ServiceProvider.GetRequiredService<FailToDeliverCusipSpanRepository>()
+            .DateListedCusipClaims(cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
+        if (dated > 0)
+            _logger.LogInformation(
+                "Listed-CUSIP sweep: dated {Count} listed-CUSIP claim(s) from the fails archive",
+                dated
+            );
+    }
+
+    // SEC publishes each half-month file weeks after it closes, so a sweep that has caught up meets
+    // this 404 every cycle until the file appears: the archive's edge, not a failure.
+    private static bool IsUnpublished(HttpRequestException ex, string fileName) =>
+        ex.StatusCode == System.Net.HttpStatusCode.NotFound && IsRecentFtdFile(fileName);
 
     private async Task<int> RecordListedCusips(
         Dictionary<Guid, Dictionary<string, HashSet<string>>> byStock,
@@ -1251,9 +1395,7 @@ public class FtdImportService
             // sweeping from the start again would re-download years for nothing.
             var index = all.IndexOf(FileNameOf(state.Floor.Value));
             if (index < 0)
-            {
-                return [];
-            }
+                return null;
             startIndex = index + 1;
         }
 
@@ -1304,9 +1446,9 @@ public class FtdImportService
 
     private const string InactiveCusipSweepCursorName = "Ftd.InactiveCusipSweep";
 
-    // V3 deliberately replays the archive once: V2 required every listing to share the
-    // filer's primary six-digit CUSIP prefix, which is false for separate ETF fund series.
     internal const string ListedCusipSweepCursorName = "Ftd.ListedCusipSweepV3";
+
+    internal const string ListedCusipSettlementCursorName = "Ftd.ListedCusipSettlementSweep";
 
     // V2 replays the archive once more for secondary directory lines (second share classes,
     // preferreds), which the listed map first admitted after V1 completed.

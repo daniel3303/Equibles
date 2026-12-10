@@ -6,11 +6,18 @@ namespace Equibles.CommonStocks.BusinessLogic.Directory;
 /// <summary>
 /// Which listing presents a company. The first directory row seen sets it, and it moves off a line that cannot present
 /// the company: a withdrawn or unverified non-US line of a company with no CIK (the SEC sync owns the presentation of a
-/// company with one), or an extended-session line, which gives way to a regular line of its own share. A healthy line
-/// of a company with no CIK also gives way to a far busier line of its own market (<see cref="Busier"/>).
+/// company with one), an extended-session line, which gives way to a regular line of its own share, or a line quoted
+/// outside its market's currency (Eiffage's dollar line in Paris, Konami's yen line in London), which gives way to a
+/// line of its share quoted in its own market's currency, in the same country or the share's ISIN country. A healthy
+/// line of a company with no CIK also gives way to a far busier line of its own market (<see cref="Busier"/>).
 /// </summary>
 public static class EquityPresentationRule
 {
+    private static readonly IReadOnlyDictionary<string, string> EmptyCurrencies = new Dictionary<
+        string,
+        string
+    >(StringComparer.Ordinal);
+
     /// <summary>Only a line with a session with volume in this many days takes a company's presentation.</summary>
     public const int QuietDays = 14;
 
@@ -44,18 +51,37 @@ public static class EquityPresentationRule
                 IdentityState: EquityIdentityState.Verified
             };
 
-    /// <summary>Moves each company the rule gives a replacement line, and returns how many moved.</summary>
+    /// <summary>
+    /// Moves each company the rule gives a replacement line, keeping any healthy replaced line as the previous
+    /// presentation, and returns how many moved.
+    /// </summary>
     public static int Apply(
         IEnumerable<EquityIssuer> issuers,
-        IReadOnlyCollection<string> extendedSessionCodes
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies = null
     )
     {
         var moves = issuers
-            .Select(issuer => (Issuer: issuer, Line: Replacement(issuer, extendedSessionCodes)))
+            .Select(issuer =>
+                (Issuer: issuer, Line: Replacement(issuer, extendedSessionCodes, marketCurrencies))
+            )
             .Where(move => move.Line != null)
             .ToList();
         foreach (var (issuer, line) in moves)
+        {
+            var previous = Presented(issuer);
+            if (previous != null && IsHealthy(previous))
+                issuer.Presentation.PreviousListing = previous;
+            else if (
+                ReferenceEquals(issuer.Presentation.PreviousListing, line)
+                || (line.Id != Guid.Empty && issuer.Presentation.PreviousEquityListingId == line.Id)
+            )
+            {
+                issuer.Presentation.PreviousListing = null;
+                issuer.Presentation.PreviousEquityListingId = null;
+            }
             issuer.Presentation.Listing = line;
+        }
         return moves.Count;
     }
 
@@ -67,12 +93,16 @@ public static class EquityPresentationRule
         IEnumerable<EquityIssuer> issuers,
         IReadOnlyDictionary<Guid, EquityLineActivity> activity,
         IReadOnlyCollection<string> extendedSessionCodes,
-        DateOnly today
+        DateOnly today,
+        IReadOnlyDictionary<string, string> marketCurrencies = null
     )
     {
         var moves = issuers
             .Select(issuer =>
-                (Issuer: issuer, Line: Busier(issuer, activity, extendedSessionCodes, today))
+                (
+                    Issuer: issuer,
+                    Line: Busier(issuer, activity, extendedSessionCodes, today, marketCurrencies)
+                )
             )
             .Where(move => move.Line != null)
             .ToList();
@@ -88,15 +118,18 @@ public static class EquityPresentationRule
     /// The line of the presented line's own market that takes a company with no CIK from its healthy, regular-session
     /// presented line, or null to keep it: when the presented line traded under a tenth of the other line's volume over
     /// <see cref="VolumeDays"/> days, so a line with no volume in that window gives way to any traded line. Only a line
-    /// that itself traded within <see cref="QuietDays"/> days takes over, and the busiest wins.
+    /// that itself traded within <see cref="QuietDays"/> days takes over, and the busiest wins. A line quoted in its
+    /// market's currency moves only onto another line quoted in its market's currency.
     /// </summary>
     public static EquityListing Busier(
         EquityIssuer issuer,
         IReadOnlyDictionary<Guid, EquityLineActivity> activity,
         IReadOnlyCollection<string> extendedSessionCodes,
-        DateOnly today
+        DateOnly today,
+        IReadOnlyDictionary<string, string> marketCurrencies = null
     )
     {
+        marketCurrencies ??= EmptyCurrencies;
         var presented = Presented(issuer);
         if (
             issuer.Cik != null
@@ -107,11 +140,17 @@ public static class EquityPresentationRule
             return null;
         var since = today.AddDays(-QuietDays);
         var own = activity.GetValueOrDefault(presented.Id);
+        var presentedInMarketCurrency =
+            IsQuotedInMarketCurrency(presented, marketCurrencies) == true;
         return Lines(issuer)
             .Where(line =>
                 line.Listing.Id != presented.Id
                 && line.Listing.MarketCountryCode == presented.MarketCountryCode
                 && IsEligible(line.Security, line.Listing, extendedSessionCodes)
+                && (
+                    !presentedInMarketCurrency
+                    || IsQuotedInMarketCurrency(line.Listing, marketCurrencies) == true
+                )
                 && activity.TryGetValue(line.Listing.Id, out var other)
                 && other.LastTradedOn >= since
                 && own.Volume * BusierMargin < other.Volume
@@ -127,14 +166,17 @@ public static class EquityPresentationRule
     /// <summary>
     /// The listing that replaces the issuer's presented one, or null to keep it. Among several, the presented line's
     /// own share wins, then a line on its ISIN's own country's market, then one on another market that is home to the share
-    /// (<see cref="EquityHomeMarket"/>), then the earliest admitted, then MIC and ticker: the answer never moves with a
-    /// day's trading.
+    /// (<see cref="EquityHomeMarket"/>), then one quoted in its market's currency, then the earliest admitted, then MIC
+    /// and ticker: the answer never moves with a day's trading. <paramref name="marketCurrencies"/> maps each catalog
+    /// venue code to its market's currency.
     /// </summary>
     public static EquityListing Replacement(
         EquityIssuer issuer,
-        IReadOnlyCollection<string> extendedSessionCodes
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies = null
     )
     {
+        marketCurrencies ??= EmptyCurrencies;
         var lines = Lines(issuer);
         var presented = Presented(issuer);
         if (presented?.MarketCountryCode is null or "US")
@@ -154,6 +196,15 @@ public static class EquityPresentationRule
             extendedSessionCodes.Contains(presented.MarketIdentifierCode, StringComparer.Ordinal)
         )
             candidates = lines.Where(line => ReferenceEquals(line.Security, presentedSecurity));
+        else if (IsQuotedInMarketCurrency(presented, marketCurrencies) == false)
+            candidates = lines.Where(line =>
+                ReferenceEquals(line.Security, presentedSecurity)
+                && (
+                    line.Listing.MarketCountryCode == presented.MarketCountryCode
+                    || InIsinCountry(line.Security, line.Listing)
+                )
+                && IsQuotedInMarketCurrency(line.Listing, marketCurrencies) == true
+            );
         else
             return null;
         return candidates
@@ -162,16 +213,12 @@ public static class EquityPresentationRule
                 && IsEligible(line.Security, line.Listing, extendedSessionCodes)
             )
             .OrderByDescending(line => ReferenceEquals(line.Security, presentedSecurity))
-            .ThenByDescending(line =>
-                line.Security.Isin is { Length: >= 2 } isin
-                && string.Equals(
-                    isin[..2],
-                    line.Listing.MarketCountryCode,
-                    StringComparison.Ordinal
-                )
-            )
+            .ThenByDescending(line => InIsinCountry(line.Security, line.Listing))
             .ThenByDescending(line =>
                 EquityHomeMarket.IsHome(line.Security.Isin, line.Listing.MarketCountryCode)
+            )
+            .ThenByDescending(line =>
+                IsQuotedInMarketCurrency(line.Listing, marketCurrencies) == true
             )
             .ThenBy(line => line.Listing.ListedOn ?? DateOnly.MaxValue)
             .ThenBy(line => line.Listing.MarketIdentifierCode, StringComparer.Ordinal)
@@ -179,6 +226,22 @@ public static class EquityPresentationRule
             .Select(line => line.Listing)
             .FirstOrDefault();
     }
+
+    private static bool InIsinCountry(EquitySecurity security, EquityListing listing) =>
+        security.Isin is { Length: >= 2 } isin
+        && string.Equals(isin[..2], listing.MarketCountryCode, StringComparison.Ordinal);
+
+    // Whether the line trades in its market's currency; null when the catalog does not know its venue or it states no
+    // currency, which never moves a company.
+    private static bool? IsQuotedInMarketCurrency(
+        EquityListing listing,
+        IReadOnlyDictionary<string, string> marketCurrencies
+    ) =>
+        listing.MarketIdentifierCode != null
+        && listing.TradingCurrency != null
+        && marketCurrencies.TryGetValue(listing.MarketIdentifierCode, out var currency)
+            ? string.Equals(listing.TradingCurrency, currency, StringComparison.Ordinal)
+            : null;
 
     private static List<(EquitySecurity Security, EquityListing Listing)> Lines(
         EquityIssuer issuer
