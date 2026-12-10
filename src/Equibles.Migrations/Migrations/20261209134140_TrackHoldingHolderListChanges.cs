@@ -22,6 +22,16 @@ namespace Equibles.Migrations.Migrations
                 """
                 SET LOCAL lock_timeout = '5s';
 
+                -- Npgsql stores DateOnly bounds as PostgreSQL infinities. Match the reader's keys.
+                CREATE OR REPLACE FUNCTION "HolderListChange_HoldingReportDate"(report_date date)
+                RETURNS text LANGUAGE sql STABLE STRICT AS $$
+                    SELECT CASE report_date
+                        WHEN DATE 'infinity' THEN '9999-12-31'
+                        WHEN DATE '-infinity' THEN '0001-01-01'
+                        ELSE to_char(report_date, 'YYYY-MM-DD')
+                    END;
+                $$;
+
                 CREATE OR REPLACE FUNCTION "HolderListChange_HoldingRows"() RETURNS trigger
                 LANGUAGE plpgsql AS $$
                 BEGIN
@@ -33,8 +43,8 @@ namespace Equibles.Migrations.Migrations
                         SELECT DISTINCT keyed.key, 1
                         FROM new_rows AS n
                         CROSS JOIN LATERAL (VALUES
-                            ('holdings:' || n."EquityIssuerId" || ':' || to_char(n."ReportDate", 'YYYY-MM-DD')),
-                            ('holdings:' || n."EquityIssuerId" || ':' || to_char(n."ReportDate", 'YYYY-MM-DD')
+                            ('holdings:' || n."EquityIssuerId" || ':' || "HolderListChange_HoldingReportDate"(n."ReportDate")),
+                            ('holdings:' || n."EquityIssuerId" || ':' || "HolderListChange_HoldingReportDate"(n."ReportDate")
                                 || ':' || COALESCE(n."ListedTicker", ''))
                         ) AS keyed(key)
                         WHERE n."FilingType" = 0 AND n."ShareType" = 0 AND n."OptionType" IS NULL;
@@ -50,8 +60,8 @@ namespace Equibles.Migrations.Migrations
                                 n."FilingType" = 0 AND n."ShareType" = 0 AND n."OptionType" IS NULL)
                         ) AS touched(issuer, report_date, label, listed)
                         CROSS JOIN LATERAL (VALUES
-                            ('holdings:' || touched.issuer || ':' || to_char(touched.report_date, 'YYYY-MM-DD')),
-                            ('holdings:' || touched.issuer || ':' || to_char(touched.report_date, 'YYYY-MM-DD')
+                            ('holdings:' || touched.issuer || ':' || "HolderListChange_HoldingReportDate"(touched.report_date)),
+                            ('holdings:' || touched.issuer || ':' || "HolderListChange_HoldingReportDate"(touched.report_date)
                                 || ':' || COALESCE(touched.label, ''))
                         ) AS keyed(key)
                         WHERE touched.listed
@@ -66,8 +76,8 @@ namespace Equibles.Migrations.Migrations
                         SELECT DISTINCT keyed.key, 1
                         FROM old_rows AS o
                         CROSS JOIN LATERAL (VALUES
-                            ('holdings:' || o."EquityIssuerId" || ':' || to_char(o."ReportDate", 'YYYY-MM-DD')),
-                            ('holdings:' || o."EquityIssuerId" || ':' || to_char(o."ReportDate", 'YYYY-MM-DD')
+                            ('holdings:' || o."EquityIssuerId" || ':' || "HolderListChange_HoldingReportDate"(o."ReportDate")),
+                            ('holdings:' || o."EquityIssuerId" || ':' || "HolderListChange_HoldingReportDate"(o."ReportDate")
                                 || ':' || COALESCE(o."ListedTicker", ''))
                         ) AS keyed(key)
                         WHERE o."FilingType" = 0 AND o."ShareType" = 0 AND o."OptionType" IS NULL;
@@ -112,6 +122,7 @@ namespace Equibles.Migrations.Migrations
                 DROP TRIGGER IF EXISTS "HolderListChange_InstitutionalHoldingDelete" ON "InstitutionalHolding";
                 DROP TRIGGER IF EXISTS "HolderListChange_InstitutionalHoldingTruncate" ON "InstitutionalHolding";
                 DROP FUNCTION IF EXISTS "HolderListChange_HoldingRows"();
+                DROP FUNCTION IF EXISTS "HolderListChange_HoldingReportDate"(date);
                 DELETE FROM "HolderListChange" WHERE "Key" LIKE 'holdings%';
                 """
             );

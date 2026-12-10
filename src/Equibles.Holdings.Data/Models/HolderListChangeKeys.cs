@@ -58,8 +58,8 @@ public static class HolderListChangeKeys
     /// <summary>
     /// One issuer's 13F common-share rows at one report date: a statement on InstitutionalHolding
     /// moves the key of every issuer and date whose such rows it inserted or deleted, or changed in
-    /// a column the holder list reads. The trigger spells it as
-    /// <c>'holdings:' || "EquityIssuerId" || ':' || to_char("ReportDate", 'YYYY-MM-DD')</c>.
+    /// a column the holder list reads. The trigger uses the same date format and maps PostgreSQL
+    /// infinities back to the corresponding <see cref="DateOnly"/> bounds.
     /// </summary>
     public static string PositionsAt(Guid issuerId, DateOnly reportDate) =>
         "holdings:"

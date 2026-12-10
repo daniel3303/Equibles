@@ -78,6 +78,29 @@ public class HoldingHolderListChangeTests(ParadeDbFixture fixture) : IAsyncLifet
         moved.Should().Equal("LAND@06-30", "LAND@06-30/");
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnInsertAtADateOnlyBoundMovesTheReadersIssuerAndListingKeys(bool maximum)
+    {
+        var date = maximum ? DateOnly.MaxValue : DateOnly.MinValue;
+        var keys = new[]
+        {
+            HolderListChangeKeys.PositionsAt(_land.Id, date),
+            HolderListChangeKeys.ListingPositionsAt(_land.Id, date, SecondClass),
+        };
+        var before = await Digests(keys);
+        await using var write = fixture.CreateDbContext();
+        var row = Row(_land, _second, Q3, label: SecondClass);
+        row.ReportDate = date;
+        write.Add(row);
+        await write.SaveChangesAsync();
+
+        var after = await Digests(keys);
+        foreach (var key in keys)
+            after[key].Should().Be(before[key] + 1);
+    }
+
     [Fact]
     public async Task AnUpdateMovesTheKeysOfRowsChangedInAColumnTheListReadsAndNoneOtherwise()
     {
