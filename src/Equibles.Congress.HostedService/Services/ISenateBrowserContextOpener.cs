@@ -11,9 +11,10 @@ namespace Equibles.Congress.HostedService.Services;
 public interface ISenateBrowserContextOpener
 {
     /// <summary>
-    /// Opens a context, runs <paramref name="loadHome"/> in it and returns it with
-    /// the home page's answer, whatever that answer was. A context the opener does
-    /// not return is closed before this returns.
+    /// Opens a context, runs <paramref name="loadHome"/> in it—including accepting the
+    /// prohibition agreement, which throws an observed <see cref="SenateAccessDeniedException"/>
+    /// when refused so a routing opener can try another connection—and returns it with the
+    /// home page's answer. A context the opener does not return is closed before this returns.
     /// </summary>
     Task<SenateBrowserContext> Open(
         IBrowser browser,

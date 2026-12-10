@@ -6,6 +6,7 @@ using Equibles.Core.Configuration;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.Errors.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 
@@ -168,9 +169,9 @@ public class CongressionalAnnualDisclosureSyncService
         CancellationToken ct
     )
     {
+        await using var scope = _scopeFactory.CreateAsyncScope();
         try
         {
-            await using var scope = _scopeFactory.CreateAsyncScope();
             return await fetch(scope.ServiceProvider);
         }
         catch (OperationCanceledException)
@@ -183,7 +184,9 @@ public class CongressionalAnnualDisclosureSyncService
                 denial,
                 _errorReporter,
                 _logger,
-                "Senate annual report fetch"
+                "Senate annual report fetch",
+                scope.ServiceProvider.GetService<ErrorRepository>(),
+                ct
             );
             return new AnnualReportFetchResult();
         }

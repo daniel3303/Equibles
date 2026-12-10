@@ -2905,10 +2905,12 @@ public class HoldingsImportService
             cancellationToken
         );
         await ValidateCapturedCusipMapping(dbContext, sourceCusips, context, cancellationToken);
-        await PreserveStoredObservationKeys(
+        var writableKeys = safeHoldings.Select(BuildHoldingKey).ToHashSet(StringComparer.Ordinal);
+        var retiredDuplicates = await PreserveStoredObservationKeys(
             dbContext,
             identityRows.Values.ToList(),
             sourceCusips,
+            writableKeys,
             cancellationToken
         );
         foreach (var row in safeHoldings)
@@ -2916,6 +2918,18 @@ public class HoldingsImportService
             var identity = identityRows[BuildHoldingKey(row)];
             row.Cusip = identity.Cusip;
             row.ListedTicker = identity.ListedTicker;
+        }
+        if (retiredDuplicates.Count > 0)
+        {
+            var retired = await dbContext
+                .Set<InstitutionalHolding>()
+                .Where(h => retiredDuplicates.Contains(h.Id))
+                .ExecuteDeleteAsync(cancellationToken);
+            _logger.LogInformation(
+                "Retired {Count} superseded duplicate holding row(s) while replaying {Accession}",
+                retired,
+                accession
+            );
         }
         if (vacatedDates.Count > 0)
             await DeleteRowsOutsideReportPeriod(
@@ -3040,6 +3054,12 @@ public class HoldingsImportService
         // Stamped last: the snapshot rows carry the drain's lease, so they must not stay locked
         // behind the position upsert.
         await MarkVacatedQuartersDirty(dbContext, vacatedDates, cancellationToken);
+        if (retiredDuplicates.Count > 0 && filingType == FilingType.Form13F)
+            await HoldingsRollupRefresher.MarkAumSnapshotsDirty(
+                dbContext,
+                [reportDate],
+                cancellationToken
+            );
         await RecordCommitted(dbContext, accession, context, cancellationToken);
         if (transaction != null)
             await transaction.CommitAsync(cancellationToken);
@@ -3209,10 +3229,85 @@ public class HoldingsImportService
                 );
     }
 
-    private static async Task PreserveStoredObservationKeys(
+    private sealed record IssuerConvergenceIdentity(
+        string PresentationTicker,
+        bool PresentationIdentified,
+        HashSet<string> UsTickers,
+        HashSet<string> ClaimedTickers
+    );
+
+    private static async Task<IssuerConvergenceIdentity> LoadIssuerConvergenceIdentity(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        CancellationToken cancellationToken
+    )
+    {
+        var info = await dbContext
+            .Set<EquityIssuer>()
+            .Where(issuer => issuer.Id == issuerId)
+            .Select(issuer => new
+            {
+                PresentationTicker = issuer.Presentation != null
+                    ? issuer.Presentation.Listing.Ticker
+                    : null,
+                PresentationHasSecurityCusip = issuer.Presentation != null
+                    && issuer.Presentation.Listing.Security.Cusip != null,
+                PresentationHasListingEvidence = issuer.Presentation != null
+                    && dbContext
+                        .Set<EquityListingCusipEvidence>()
+                        .Any(evidence =>
+                            evidence.EquityIssuerId == issuer.Id
+                            && evidence.ListedTicker == issuer.Presentation.Listing.Ticker
+                        ),
+                UsTickers = issuer
+                    .Securities.SelectMany(security => security.Listings)
+                    .Where(listing => listing.MarketCountryCode == "US")
+                    .Select(listing => listing.Ticker)
+                    .ToList(),
+            })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (info == null)
+            return new IssuerConvergenceIdentity(null, false, [], []);
+
+        var stockRepo = new EquityIssuerRepository(dbContext);
+        var own = await CusipResolution.Load(
+            stockRepo,
+            stockRepo.GetAll().Where(stock => stock.Id == issuerId),
+            null,
+            cancellationToken
+        );
+        var cusips = own
+            .Listed.Select(claim => claim.Cusip)
+            .Concat(own.Aliases.Select(claim => claim.Cusip))
+            .Concat(own.Securities.Select(claim => claim.Cusip))
+            .ToList();
+        var claims =
+            cusips.Count == 0
+                ? new CusipResolution.Claims()
+                : await CusipResolution.Load(
+                    stockRepo,
+                    stockRepo.GetAll(),
+                    cusips,
+                    cancellationToken
+                );
+        var mapping = CusipResolution.Resolve(claims, []);
+        var claimedTickers = mapping
+            .Values.Where(target => target.CommonStockId == issuerId && target.ListedTicker != null)
+            .Select(target => target.ListedTicker)
+            .ToHashSet(StringComparer.Ordinal);
+        return new IssuerConvergenceIdentity(
+            info.PresentationTicker,
+            info.PresentationHasSecurityCusip || info.PresentationHasListingEvidence,
+            info.UsTickers.ToHashSet(StringComparer.Ordinal),
+            claimedTickers
+        );
+    }
+
+    private static async Task<List<Guid>> PreserveStoredObservationKeys(
         EquiblesFinancialDbContext dbContext,
         List<InstitutionalHolding> incoming,
         Dictionary<string, HashSet<string>> sourceCusips,
+        IReadOnlySet<string> writableKeys,
         CancellationToken cancellationToken
     )
     {
@@ -3268,29 +3363,89 @@ public class HoldingsImportService
         var retained = stored
             .GroupBy(row => ObservationKey(row, row.Cusip))
             .ToDictionary(group => group.Key, group => group.ToList());
+        var retiredDuplicates = new List<Guid>();
+        Dictionary<Guid, IssuerConvergenceIdentity> convergenceIdentities = null;
         foreach (var row in incoming)
         {
             if (row.Cusip == null)
                 continue;
-            var matches = sourceCusips[BuildHoldingKey(row)]
+            var holdingKey = BuildHoldingKey(row);
+            var matches = sourceCusips[holdingKey]
                 .SelectMany(cusip => retained.GetValueOrDefault(ObservationKey(row, cusip)) ?? [])
                 .DistinctBy(match => match.Id)
                 .ToList();
             if (matches.Count == 0)
                 continue;
-            if (matches.Count != 1)
-                throw new HoldingObservationConflictException(
-                    "The stored filing security has conflicting observation identities; replay was "
-                        + $"refused. {DescribeObservation(row)}; stored display tickers: "
-                        + string.Join(", ", matches.Select(DescribeTicker))
-                        + "."
-                );
-            row.ListedTicker = matches[0].ListedTicker;
-            row.Cusip = matches[0].Cusip;
+            if (matches.Count == 1)
+            {
+                row.ListedTicker = matches[0].ListedTicker;
+                row.Cusip = matches[0].Cusip;
+                continue;
+            }
+
+            InstitutionalHolding survivor = null;
+            var extras = new List<InstitutionalHolding>();
+            foreach (var match in matches)
+            {
+                if (match.ListedTicker == null)
+                    survivor = match;
+                else
+                    extras.Add(match);
+            }
+
+            if (
+                row.ListedTicker == null
+                && writableKeys.Contains(holdingKey)
+                && survivor != null
+                && extras.Count == matches.Count - 1
+            )
+            {
+                convergenceIdentities ??= [];
+                if (!convergenceIdentities.TryGetValue(row.EquityIssuerId, out var identity))
+                {
+                    identity = await LoadIssuerConvergenceIdentity(
+                        dbContext,
+                        row.EquityIssuerId,
+                        cancellationToken
+                    );
+                    convergenceIdentities[row.EquityIssuerId] = identity;
+                }
+
+                // Retire only rows that stored-label convergence itself could not collapse onto
+                // primary because the primary slot was already occupied by the sibling CUSIP leg.
+                if (
+                    extras.All(extra =>
+                        string.Equals(
+                            extra.ListedTicker,
+                            identity.PresentationTicker,
+                            StringComparison.Ordinal
+                        )
+                        || (
+                            identity.PresentationIdentified
+                            && identity.UsTickers.Contains(extra.ListedTicker)
+                            && !identity.ClaimedTickers.Contains(extra.ListedTicker)
+                        )
+                    )
+                )
+                {
+                    row.ListedTicker = survivor.ListedTicker;
+                    row.Cusip = survivor.Cusip;
+                    retiredDuplicates.AddRange(extras.Select(extra => extra.Id));
+                    continue;
+                }
+            }
+
+            throw new HoldingObservationConflictException(
+                "The stored filing security has conflicting observation identities; replay was "
+                    + $"refused. {DescribeObservation(row)}; stored display tickers: "
+                    + string.Join(", ", matches.Select(DescribeTicker))
+                    + "."
+            );
         }
         var collision = FindRetainedIdentityCollision(incoming);
         if (collision != null)
             throw collision;
+        return retiredDuplicates;
     }
 
     /// <summary>

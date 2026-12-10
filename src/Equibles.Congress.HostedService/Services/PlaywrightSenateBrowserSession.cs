@@ -94,7 +94,11 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
 
             _logger.LogDebug("Navigating to Senate eFD via Playwright Firefox");
 
-            _context = await _contextOpener.Open(_browser, HomeUrl, LoadHome);
+            _context = await _contextOpener.Open(
+                _browser,
+                HomeUrl,
+                context => LoadAndAcceptAgreement(context, ct)
+            );
             var response = _context.Home;
 
             // Akamai's geo and bot block answers the home page with 403 Access Denied.
@@ -109,45 +113,6 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
                 );
 
             _page = response.Frame.Page;
-
-            // Accept the prohibition agreement disclaimer. Ticking the box submits the
-            // agreement form by script (the page has no submit button), and eFD accepts it
-            // only by redirecting to the search page: Akamai may first answer the POST with
-            // a 200 challenge page that re-submits by script, and a search sent before the
-            // redirect lands is refused for want of the agreement. A page that never gets there
-            // is a denial.
-            var checkbox = _page.Locator("#agree_statement");
-            if (await checkbox.IsVisibleAsync())
-            {
-                await checkbox.CheckAsync();
-                try
-                {
-                    await _page.WaitForURLAsync(
-                        url => new Uri(url).AbsolutePath == SearchPath,
-                        new PageWaitForURLOptions
-                        {
-                            WaitUntil = WaitUntilState.NetworkIdle,
-                            Timeout = AgreementTimeoutMs,
-                        }
-                    );
-                }
-                catch (TimeoutException) when (ct.IsCancellationRequested)
-                {
-                    throw new OperationCanceledException(ct);
-                }
-                catch (TimeoutException ex)
-                {
-                    // Akamai holding the agreement POST is the same block as its 403 on the home
-                    // page, so it trips SenateAccessGate: one error a day instead of one per lane
-                    // per cycle.
-                    throw new SenateAccessDeniedException(
-                        $"Senate eFD did not accept the prohibition agreement; the page stayed on {_page.Url}",
-                        observed: true,
-                        ex
-                    );
-                }
-            }
-
             _authenticated = true;
             _logger.LogDebug("Senate eFD disclaimer accepted via Playwright Firefox");
         }
@@ -157,14 +122,52 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
         }
     }
 
-    private static async Task<IResponse> LoadHome(IBrowserContext context)
+    // Completes the prohibition agreement inside the opener callback so an edge that serves
+    // the home page yet holds the agreement POST fails before the opener commits to the route.
+    private async Task<IResponse> LoadAndAcceptAgreement(
+        IBrowserContext context,
+        CancellationToken ct
+    )
     {
         context.SetDefaultTimeout(BrowserFetchTimeoutMs);
         var page = await context.NewPageAsync();
-        return await page.GotoAsync(
+        var response = await page.GotoAsync(
             HomeUrl,
             new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle, Timeout = 30_000 }
         );
+        if (response?.Status != 200)
+            return response;
+
+        var checkbox = page.Locator("#agree_statement");
+        if (await checkbox.IsVisibleAsync())
+        {
+            await checkbox.CheckAsync();
+            try
+            {
+                await page.WaitForURLAsync(
+                    url => new Uri(url).AbsolutePath == SearchPath,
+                    new PageWaitForURLOptions
+                    {
+                        WaitUntil = WaitUntilState.NetworkIdle,
+                        Timeout = AgreementTimeoutMs,
+                    }
+                );
+            }
+            catch (TimeoutException) when (ct.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(ct);
+            }
+            catch (TimeoutException ex)
+            {
+                throw new SenateAccessDeniedException(
+                    $"Senate eFD did not accept the prohibition agreement; the page stayed on {page.Url}",
+                    observed: true,
+                    ex
+                );
+            }
+        }
+
+        return response;
     }
 
     public async Task<SenateFetchResult> Fetch(
