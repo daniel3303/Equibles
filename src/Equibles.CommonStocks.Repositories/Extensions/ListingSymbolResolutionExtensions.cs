@@ -128,15 +128,13 @@ public static class ListingSymbolResolutionExtensions
         string[] paddedKeys =
         [
             .. digits.All(char.IsAsciiDigit)
-                ? EquityMarketCatalog
-                    .All.Where(market =>
-                        market.NumericTickerWidth is { } width && digits.Length < width
-                    )
-                    .SelectMany(market =>
-                        market.MarketIdentifierCodes.Select(code =>
-                            $"{code}:{digits.PadLeft(market.NumericTickerWidth.Value, '0')}"
+                ? EquityMarketCatalog.All.SelectMany(market =>
+                    market.NumericTickerWidth is { } width && digits.Length < width
+                        ? market.MarketIdentifierCodes.Select(code =>
+                            $"{code}:{digits.PadLeft(width, '0')}"
                         )
-                    )
+                        : []
+                )
                 : [],
         ];
         string[] paddedTickers =
