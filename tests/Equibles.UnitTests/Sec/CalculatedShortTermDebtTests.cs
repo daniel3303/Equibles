@@ -275,6 +275,58 @@ public class CalculatedShortTermDebtTests
         sums.Should().BeEmpty();
     }
 
+    // Made up: a newer report restates Elior's current liabilities of 30 September 2025 without calculation arcs, so it
+    // decides that date and Elior's arcs no longer speak for it.
+    [Fact]
+    public void CalculatedSums_NewerReportWithoutArcsRestatesTheDate_GivesNoneForThatDate()
+    {
+        var elior = Elior();
+        var newer = Guid.NewGuid();
+        var restated = elior
+            .Facts.Where(f =>
+                f.FinancialConceptId == elior.Id("ifrs:CurrentLiabilities")
+                && f.PeriodEnd == new DateOnly(2025, 9, 30)
+            )
+            .Select(f =>
+            {
+                var copy = f.Restamped(f.FiscalYear, f.FiscalPeriod);
+                copy.DocumentId = newer;
+                copy.AccessionNumber = Constructed;
+                copy.FiledDate = new DateOnly(2026, 6, 1);
+                return copy;
+            })
+            .ToList();
+
+        var sums = Debt.Parts.CalculatedSums(
+            [.. elior.Facts, .. restated],
+            elior.IfrsTags,
+            new HashSet<Guid> { elior.DocumentId, newer },
+            elior.Blocks,
+            elior.DebtLines,
+            ["CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings"],
+            Debt.ConceptId
+        );
+
+        sums.Should().ContainSingle().Which.PeriodEnd.Should().Be(new DateOnly(2024, 9, 30));
+    }
+
+    // Made up: a second block of Elior's current liabilities, with no debt part, holds a line named for bank debt.
+    [Fact]
+    public void CalculatedSums_LineNamedForDebtInABlockWithNoPart_GivesNone()
+    {
+        var elior = Elior()
+            .Company("elior:OtherBankDebt", "Other bank debt", under: ["OtherCurrentLiabilities"])
+            .V("elior:OtherBankDebt", 1424, 1255)
+            .Block(
+                "CurrentLiabilitiesNote",
+                "ifrs:CurrentLiabilities",
+                ("ifrs:TradeAndOtherCurrentPayablesToTradeSuppliers", 1m),
+                ("elior:OtherBankDebt", 1m)
+            );
+
+        elior.DebtSums(Debt).Should().BeEmpty();
+    }
+
     // Made up: Elior's block whose lines no longer add up to current liabilities.
     [Fact]
     public void CalculatedSums_BlockThatDoesNotTie_GivesNone()

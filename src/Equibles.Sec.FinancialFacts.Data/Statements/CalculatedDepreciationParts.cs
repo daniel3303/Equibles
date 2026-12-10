@@ -161,12 +161,16 @@ public static class CalculatedDepreciationParts
     /// state the charge in another form (<paramref name="statingConceptIds"/>).</param>
     /// <param name="statingConceptIds">The concepts that state the charge whole: the alias and the lines that
     /// include impairment.</param>
+    /// <param name="statementLines">The company lines each report anchors under the expense, the impairment or the
+    /// wider add-backs outside its blocks: impairment stated only in a note still keeps a sum from reading as plain.
+    /// Their facts are in <paramref name="facts"/>.</param>
     public static List<FinancialFact> Sums(
         IReadOnlyCollection<CalculationBlock> blocks,
         IReadOnlyDictionary<Guid, string> ifrsTagById,
         IReadOnlyCollection<Line> lines,
         IReadOnlyCollection<FinancialFact> facts,
-        IReadOnlySet<Guid> statingConceptIds
+        IReadOnlySet<Guid> statingConceptIds,
+        IReadOnlyCollection<Line> statementLines = null
     )
     {
         var blocksByDocument = blocks.ToLookup(block => block.DocumentId);
@@ -181,13 +185,17 @@ public static class CalculatedDepreciationParts
         var lineByConcept = lines
             .GroupBy(line => (line.DocumentId, line.ConceptId))
             .ToDictionary(g => g.Key, g => g.First());
-        var statementLines = lines.Where(BearsOnASum).ToList();
-        var statementLineIds = statementLines.Select(line => line.ConceptId).ToHashSet();
+        var statedLines = lines
+            .Concat(statementLines ?? [])
+            .Where(BearsOnASum)
+            .DistinctBy(line => (line.DocumentId, line.ConceptId))
+            .ToList();
+        var statementLineIds = statedLines.Select(line => line.ConceptId).ToHashSet();
         var statementTags = ifrsTagById
             .Where(pair => StatementTags.Contains(pair.Value))
             .ToDictionary(pair => pair.Key, pair => pair.Value);
         var statement = new Statement(
-            statementLines,
+            statedLines,
             statementTags,
             dated
                 .Where(f =>
@@ -196,7 +204,7 @@ public static class CalculatedDepreciationParts
                 )
                 .ToList()
         );
-        var statementLookup = statementLines.ToLookup(line => line.DocumentId);
+        var statementLookup = statedLines.ToLookup(line => line.DocumentId);
         var statementFacts = statement.Facts.ToLookup(Key);
         var figures = DecidingReport.FiguresOf(facts.Where(IsConsolidatedDuration));
         var deciding = dated

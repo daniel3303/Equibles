@@ -453,10 +453,44 @@ public static class DepreciationTotalFacts
                 })
                 .ToListAsync(cancellationToken)
         ).Where(c => statingPairs.Contains((c.Taxonomy, c.Tag))).Select(c => c.Id).ToHashSet();
+        // The company lines anchored under the expense, the impairment or the wider add-backs anywhere in the reports:
+        // impairment a report states only in a note bears on whether a block's sum is plain.
+        var statementTagIds = ifrsConcepts
+            .Where(c => statementTags.Contains(c.Tag))
+            .Select(c => c.Id)
+            .ToList();
+        var statementAnchors = await financialConceptAnchorRepository
+            .GetAll()
+            .Where(a =>
+                issuers.Contains(a.Document.EquityIssuerId)
+                && statementTagIds.Contains(a.IfrsConceptId)
+            )
+            .Select(a => new
+            {
+                a.DocumentId,
+                a.FinancialConceptId,
+                IfrsTag = a.IfrsConcept.Tag,
+                a.IfrsIsWider,
+                a.FinancialConcept.Tag,
+                a.FinancialConcept.Label,
+            })
+            .ToListAsync(cancellationToken);
+        var statementLines = statementAnchors
+            .GroupBy(a => (a.DocumentId, a.FinancialConceptId))
+            .Select(g => new ReportedDepreciationParts.Line(
+                g.Key.DocumentId,
+                g.Key.FinancialConceptId,
+                $"{g.First().Tag} {g.First().Label}",
+                g.Where(a => a.IfrsIsWider).Select(a => a.IfrsTag).ToHashSet(),
+                g.Where(a => !a.IfrsIsWider).Select(a => a.IfrsTag).ToHashSet()
+            ))
+            .Where(ReportedDepreciationParts.BearsOnASum)
+            .ToList();
         var readIds = blockConceptIds
             .Concat(ifrsPartIds)
-            .Concat(ifrsConcepts.Where(c => statementTags.Contains(c.Tag)).Select(c => c.Id))
+            .Concat(statementTagIds)
             .Concat(statingIds)
+            .Concat(statementLines.Select(line => line.ConceptId))
             .Distinct()
             .ToList();
         var facts = await financialFactRepository
@@ -465,7 +499,14 @@ public static class DepreciationTotalFacts
             // Read only: a sum is a copy, and a reader of many issuers would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);
-        return CalculatedDepreciationParts.Sums(blocks, ifrsTagById, lines, facts, statingIds);
+        return CalculatedDepreciationParts.Sums(
+            blocks,
+            ifrsTagById,
+            lines,
+            facts,
+            statingIds,
+            statementLines
+        );
     }
 
     /// <summary>

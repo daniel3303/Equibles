@@ -862,6 +862,25 @@ public class CalculatedDepreciationPartsTests
         Year(sums, 2024).Value.Should().Be(42.3m * Million);
     }
 
+    // Made up: the UK filer also states 20M of property, plant and equipment impairment in a note line outside its
+    // blocks, more than the 14.7M its cash-flow block adds back beside the parts, so the parts may hold the rest.
+    [Fact]
+    public void Sums_ImpairmentStatedOutsideTheBlocksAboveTheAddBack_SumsIncludingImpairment()
+    {
+        var report = UkFiler()
+            .StatementLine(
+                "hil:ImpairmentOfPropertyPlantAndEquipment",
+                "Impairment of property, plant and equipment",
+                under: ["ImpairmentLossRecognisedInProfitOrLossPropertyPlantAndEquipment"]
+            )
+            .V("hil:ImpairmentOfPropertyPlantAndEquipment", 20, null);
+
+        var fy2025 = Year(report.DepreciationSums(), 2025);
+
+        fy2025.FinancialConceptId.Should().Be(DepreciationTotal.ImpairmentInclusiveSumConceptId);
+        fy2025.Value.Should().Be(57.4m * Million);
+    }
+
     // Both blocks tie: the income statement's line that includes impairment gives 598.2M ahead of the cash-flow block's
     // 584.6M, whose right-of-use line is named for impairment.
     [Fact]

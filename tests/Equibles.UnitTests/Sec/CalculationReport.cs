@@ -20,6 +20,7 @@ internal sealed class CalculationReport
         (string Child, decimal Weight)[] Children
     )> _blocks = [];
     private readonly List<ReportedDepreciationParts.Line> _lines = [];
+    private readonly List<ReportedDepreciationParts.Line> _statementLines = [];
     private readonly List<ReportedParts.AnchoredLine> _debtLines = [];
     private readonly List<FinancialFact> _facts = [];
     private readonly HashSet<Guid> _stating = [];
@@ -135,6 +136,21 @@ internal sealed class CalculationReport
         return this;
     }
 
+    /// <summary>A company line the report anchors outside its blocks, such as an impairment note line.</summary>
+    public CalculationReport StatementLine(string name, string label, string[] under)
+    {
+        _statementLines.Add(
+            new ReportedDepreciationParts.Line(
+                DocumentId,
+                Id(name),
+                name + " " + label,
+                under.ToHashSet(),
+                new HashSet<string>()
+            )
+        );
+        return this;
+    }
+
     /// <summary>The values of one concept, one per fiscal year newest first; null states none.</summary>
     public CalculationReport V(string name, params decimal?[] values)
     {
@@ -180,7 +196,8 @@ internal sealed class CalculationReport
             all.SelectMany(report => report.IfrsTags).DistinctBy(pair => pair.Key).ToDictionary(),
             [.. all.SelectMany(report => report.Lines)],
             [.. all.SelectMany(report => report.Facts)],
-            all.SelectMany(report => report.Stating).ToHashSet()
+            all.SelectMany(report => report.Stating).ToHashSet(),
+            [.. all.SelectMany(report => report._statementLines)]
         );
     }
 

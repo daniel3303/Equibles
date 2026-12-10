@@ -225,8 +225,14 @@ public sealed record ReportedParts(
                 : LineOf(documentId, id) is { } line
                     && line.Under.Concat(line.Over).Any(debtTags.Contains);
 
+        // Current liabilities count as stating the date too: a newer report that restates the balance sheet without
+        // arcs decides the date, so no older report's arcs speak for it.
         var stating = consolidated
-            .Where(f => IsDebt(f.DocumentId.Value, f.FinancialConceptId))
+            .Where(f =>
+                IsDebt(f.DocumentId.Value, f.FinancialConceptId)
+                || CeilingIfrsTags.Contains(TagOf(f.FinancialConceptId))
+                || CalculationParentIfrsTags.Contains(TagOf(f.FinancialConceptId))
+            )
             .ToList();
         var figures = DecidingReport.FiguresOf(consolidated);
         return stating
@@ -295,8 +301,21 @@ public sealed record ReportedParts(
             var terms = block.Tie(id =>
                 values.TryGetValue(id, out var own) ? own : (IReadOnlyCollection<decimal>)[]
             );
-            var parts = terms?.Where(term => isDebt(term.ConceptId)).ToList();
-            if (parts == null || parts.Count == 0)
+            if (terms == null)
+                continue;
+            var parts = terms.Where(term => isDebt(term.ConceptId)).ToList();
+            // A line named for debt that no anchor makes debt holds borrowings the parts leave out, even in a block
+            // with no part of its own (Teleperformance: "other current financial liabilities including debts").
+            if (
+                terms.Any(term =>
+                    !isDebt(term.ConceptId)
+                    && lineOf(term.ConceptId) is { } line
+                    && term.Value != 0m
+                    && IsDebtName(line.Name)
+                )
+            )
+                return null;
+            if (parts.Count == 0)
                 continue;
             var partIds = parts.Select(part => part.ConceptId).ToHashSet();
             var companyParts = parts.Where(part => lineOf(part.ConceptId) != null).ToList();
@@ -308,12 +327,6 @@ public sealed record ReportedParts(
                     return line.Under.Concat(line.Over).Any(LeaseLiabilityTags.Contains)
                         || line.Over.Any(tag => !debtTags.Contains(tag));
                 })
-                || terms.Any(term =>
-                    !partIds.Contains(term.ConceptId)
-                    && lineOf(term.ConceptId) is { } line
-                    && term.Value != 0m
-                    && IsDebtName(line.Name)
-                )
                 || parts.Any(part => part.Value < 0m || part.Weight < 0m)
                 || (total == 0m && zeroRefusing)
                 || statedDebt.Any(id => !partIds.Contains(id))
