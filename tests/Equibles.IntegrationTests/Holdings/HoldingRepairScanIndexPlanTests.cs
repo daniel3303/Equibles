@@ -232,6 +232,7 @@ public class HoldingRepairScanIndexPlanTests(ParadeDbFixture fixture) : IAsyncLi
                 if (!seeksOneOwner)
                 {
                     lines[j].Should().Contain("\"IX_InstitutionalHolding_QuarterSlice\"", plan);
+                    condition.Should().Contain("\"ReportDate\"", plan);
                 }
             }
         }
@@ -616,19 +617,34 @@ public class HoldingRepairScanIndexPlanTests(ParadeDbFixture fixture) : IAsyncLi
                 }
             }
         }
-        await context.SaveChangesAsync();
+        await using (var seed = await context.Database.BeginTransactionAsync())
+        {
+            // The test server defaults to asynchronous commit. Make the seed durable before
+            // VACUUM decides which pages can be served without reading the heap.
+            await context.Database.ExecuteSqlRawAsync("SET LOCAL synchronous_commit = on");
+            await context.SaveChangesAsync();
+            await seed.CommitAsync();
+        }
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
         await connection.OpenAsync();
-        // Testcontainers runs Postgres with synchronous_commit off, so the seed's commit record
-        // is still unflushed when VACUUM runs and its tuples cannot be hinted committed, which
-        // leaves every page not all-visible; the checkpoint flushes it first.
-        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
-            await checkpoint.ExecuteNonQueryAsync();
         await using var vacuum = new NpgsqlCommand(
-            "VACUUM (ANALYZE) \"InstitutionalHolding\";",
+            "VACUUM (ANALYZE, FREEZE, DISABLE_PAGE_SKIPPING) \"InstitutionalHolding\";",
             connection
         );
         await vacuum.ExecuteNonQueryAsync();
+        await using var visibility = new NpgsqlCommand(
+            """
+            SELECT relpages > 0 AND relallvisible = relpages FROM pg_class
+            WHERE oid = '"InstitutionalHolding"'::regclass
+            """,
+            connection
+        );
+        (await visibility.ExecuteScalarAsync())
+            .Should()
+            .Be(
+                true,
+                "missing visibility coverage can favor the filing-type scan even with a covering quarter index"
+            );
         // The rebuild joins the issuer tables too; without fresh statistics their row estimates
         // depend on whether autovacuum ran, which moved the chosen holdings index between runs.
         await using var analyze = new NpgsqlCommand(

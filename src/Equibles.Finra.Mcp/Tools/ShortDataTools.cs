@@ -4,6 +4,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
@@ -214,9 +215,13 @@ public class ShortDataTools
                     var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
                         ticker
                     );
-                    return venue == null
-                        ? venueError
-                        : await ReadListing(issuer, venue, maxResults, offset, startDate, endDate);
+                    if (venue == null)
+                    {
+                        // The miss is this call's final answer, so its outcome is marked here.
+                        AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
+                        return venueError;
+                    }
+                    return await ReadListing(issuer, venue, maxResults, offset, startDate, endDate);
                 }
 
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
@@ -343,7 +348,9 @@ public class ShortDataTools
                         ? NewestKeptNote(display.Count, total, "settlements")
                         : McpOutput.PagedTruncationNote(display.Count, total, offset)
                 );
-                if (total == 0 && _listingSource != null)
+                // Only a listing FINRA reports nothing for at all: a date range that holds no settlement of a listing with
+                // history must not read as short interest reported only abroad.
+                if (total == 0 && _listingSource != null && !await history.AnyAsync())
                 {
                     // A company listed outside the US too may have its short interest reported only there: point to those
                     // listings, from the listing registry.

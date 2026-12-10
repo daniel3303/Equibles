@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -145,19 +146,23 @@ public class InsiderTradingTools
                     var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
                         ticker
                     );
-                    return venue == null
-                        ? venueError
-                        : await ReadListing(
-                            issuer,
-                            venue,
-                            maxResults,
-                            fromDate,
-                            toDate,
-                            transactionType,
-                            insiderName,
-                            offset,
-                            monthlyTotals
-                        );
+                    if (venue == null)
+                    {
+                        // The miss is this call's final answer, so its outcome is marked here.
+                        AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
+                        return venueError;
+                    }
+                    return await ReadListing(
+                        issuer,
+                        venue,
+                        maxResults,
+                        fromDate,
+                        toDate,
+                        transactionType,
+                        insiderName,
+                        offset,
+                        monthlyTotals
+                    );
                 }
 
                 var (stock, stockError) =

@@ -5,6 +5,10 @@ namespace Equibles.InsiderTrading.Data;
 
 public class InsiderTradingModuleConfiguration : Equibles.Data.IFinancialModule
 {
+    // Each insider's actual-share filings at an issuer; named here for the migration that builds
+    // it and the plan test that proves the planner reads it.
+    public const string IssuerOwnerFilingsIndex = "IX_InsiderTransaction_IssuerOwnerFilings";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
         builder
@@ -104,6 +108,25 @@ public class InsiderTradingModuleConfiguration : Equibles.Data.IFinancialModule
                 t.IsRule10b5One,
                 t.RepeatOfAccessionNumber,
             });
+
+        // The holder list's insider lane groups an issuer's actual-share rows by insider and
+        // filing; with the accession and both dates inside, an issuer's whole history is read from
+        // the index instead of a heap page per row.
+        builder
+            .Entity<InsiderTransaction>()
+            .HasIndex(
+                t => new
+                {
+                    t.EquityIssuerId,
+                    t.InsiderOwnerId,
+                    t.TransactionDate,
+                },
+                IssuerOwnerFilingsIndex
+            )
+            .HasDatabaseName(IssuerOwnerFilingsIndex)
+            .IncludeProperties(t => new { t.FilingDate, t.AccessionNumber })
+            .HasFilter("\"SecurityKind\" = 1")
+            .IsCreatedConcurrently();
 
         // Carries every column a company's chart-marker read filters and returns (including the query
         // filter's FilingDate) for an index-only scan; named apart from the key-only index it replaces.

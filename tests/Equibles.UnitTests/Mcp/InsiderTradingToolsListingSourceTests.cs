@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
@@ -210,10 +211,12 @@ public class InsiderTradingToolsListingSourceTests
     public async Task UnknownVenueSymbol_AnswersTheListingMiss()
     {
         await using var db = NewDb();
+        var outcome = AnswerOutcome.Begin();
 
         var result = await Sut(db, Source()).GetInsiderTransactions("XTSE:NOPE");
 
         result.Should().StartWith("Listing 'XTSE:NOPE' not found.");
+        outcome.Read().Should().Be((AnswerOutcome.UnknownIdentifier, "XTSE:NOPE"));
     }
 
     private static async Task SeedApple(EquiblesFinancialDbContext db)
