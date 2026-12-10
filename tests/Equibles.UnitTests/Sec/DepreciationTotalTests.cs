@@ -23,16 +23,25 @@ public class DepreciationTotalTests
     private static readonly Guid Amortization = Guid.NewGuid();
     private static readonly Guid ImpairmentLine = Guid.NewGuid();
     private static readonly Guid ImpairmentAddBack = Guid.NewGuid();
+    private static readonly Guid IfrsExpenseTotal = Guid.NewGuid();
+    private static readonly Guid IfrsAddBackTotal = Guid.NewGuid();
     private static readonly Guid IfrsDepreciationAddBack = Guid.NewGuid();
     private static readonly Guid IfrsDepreciationExpense = Guid.NewGuid();
     private static readonly Guid IfrsAmortisationAddBack = Guid.NewGuid();
     private static readonly Guid IfrsAmortisationExpense = Guid.NewGuid();
+    private static readonly Guid IfrsAmortizationExpenseUs = Guid.NewGuid();
 
     private static readonly DepreciationTotal.Concepts Concepts = new([
         (DepletionTotal, FactTaxonomy.UsGaap, "DepreciationDepletionAndAmortization"),
         (AccretionTotal, FactTaxonomy.UsGaap, "DepreciationAmortizationAndAccretionNet"),
         (PlainTotal, FactTaxonomy.UsGaap, "DepreciationAndAmortization"),
         (RespelledPlainTotal, FactTaxonomy.UsGaap, "DepreciationAndAmortization"),
+        (IfrsExpenseTotal, FactTaxonomy.IfrsFull, "DepreciationAndAmortisationExpense"),
+        (
+            IfrsAddBackTotal,
+            FactTaxonomy.IfrsFull,
+            "AdjustmentsForDepreciationAndAmortisationExpense"
+        ),
         (Depreciation, FactTaxonomy.UsGaap, "Depreciation"),
         (Amortization, FactTaxonomy.UsGaap, "AmortizationOfIntangibleAssets"),
         (
@@ -49,15 +58,18 @@ public class DepreciationTotalTests
         (IfrsDepreciationExpense, FactTaxonomy.IfrsFull, "DepreciationExpense"),
         (IfrsAmortisationAddBack, FactTaxonomy.IfrsFull, "AdjustmentsForAmortisationExpense"),
         (IfrsAmortisationExpense, FactTaxonomy.IfrsFull, "AmortisationExpense"),
+        (IfrsAmortizationExpenseUs, FactTaxonomy.IfrsFull, "AmortizationExpense"),
     ]);
 
-    // The alias's own order: the depletion total, the accretion-net total, then the plain total.
+    // The alias's own order: US GAAP totals, then the IFRS expense total before the cash-flow add-back.
     private static readonly Dictionary<Guid, int> FamilyPriority = new()
     {
         [DepletionTotal] = 0,
         [AccretionTotal] = 1,
         [PlainTotal] = 2,
         [RespelledPlainTotal] = 2,
+        [IfrsExpenseTotal] = 3,
+        [IfrsAddBackTotal] = 4,
     };
 
     private const string Constructed = "0000000000-00-000000";
@@ -462,6 +474,195 @@ public class DepreciationTotalTests
         );
 
         facts.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Fold_IfrsExpenseSliceBesideLargerAddBackTotal_DropsTheSlice()
+    {
+        // Ero Copper FY2025: 1.54M on the income statement beside 115.71M on the cash-flow add-back.
+        var (facts, priority) = DepreciationTotal.Fold(
+            [
+                Fact(
+                    IfrsExpenseTotal,
+                    1.54m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-06"
+                ),
+                Fact(
+                    IfrsAddBackTotal,
+                    115.71m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-06"
+                ),
+            ],
+            [],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, IfrsExpenseTotal).Should().BeEmpty();
+        FinancialFactSeriesShaper.PickBestFact(facts, priority).Value.Should().Be(115_710_000m);
+    }
+
+    [Fact]
+    public void Fold_IfrsAddBackSmallerThanExpenseTotal_KeepsTheExpenseTotal()
+    {
+        // Bradesco FY2025: 7,063.27M expense total beside a smaller 2,445.48M cash-flow add-back.
+        var (facts, priority) = DepreciationTotal.Fold(
+            [
+                Fact(
+                    IfrsExpenseTotal,
+                    7_063.27m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-10"
+                ),
+                Fact(
+                    IfrsAddBackTotal,
+                    2_445.48m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-10"
+                ),
+            ],
+            [],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, IfrsAddBackTotal).Should().BeEmpty();
+        FinancialFactSeriesShaper.PickBestFact(facts, priority).Value.Should().Be(7_063_270_000m);
+    }
+
+    [Fact]
+    public void Fold_IfrsExpenseNegativeBesidePositiveAddBack_ReadsThePositiveAddBack()
+    {
+        // Sabesp FY2025: -2,208.76M expense beside +2,208.76M cash-flow add-back.
+        var (facts, priority) = DepreciationTotal.Fold(
+            [
+                Fact(
+                    IfrsExpenseTotal,
+                    -2_208.76m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-28"
+                ),
+                Fact(
+                    IfrsAddBackTotal,
+                    2_208.76m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-28"
+                ),
+            ],
+            [],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, IfrsExpenseTotal).Should().BeEmpty();
+        FinancialFactSeriesShaper.PickBestFact(facts, priority).Value.Should().Be(2_208_760_000m);
+    }
+
+    [Fact]
+    public void Fold_IfrsMixedAddBackAndExpenseParts_SumsNothing()
+    {
+        // Patria FY2025 tags its cash-flow depreciation add-back (46.35M) beside an income-statement
+        // amortisation expense (39.71M); mixing kinds can double-count amortisation already inside
+        // the add-back, and StatesBothParts refuses mixed kinds too.
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationAddBack,
+                    46.35m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-20"
+                ),
+                Fact(
+                    IfrsAmortisationExpense,
+                    39.71m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-03-20"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts.Should().BeEmpty();
+        DepreciationTotal
+            .StatesBothParts(part =>
+                part.Taxonomy == FactTaxonomy.IfrsFull
+                && part.Tag is "AdjustmentsForDepreciationExpense" or "AmortisationExpense"
+            )
+            .Should()
+            .BeFalse();
+        DepreciationTotal
+            .StatesBothParts(part =>
+                part.Taxonomy == FactTaxonomy.IfrsFull
+                && part.Tag is "DepreciationExpense" or "AmortizationExpense"
+            )
+            .Should()
+            .BeTrue();
+    }
+
+    [Fact]
+    public void Fold_ZeroAddBackBesidePositiveExpenseParts_SumsThePositiveExpenses()
+    {
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationAddBack,
+                    0m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsAmortisationAddBack,
+                    10m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsDepreciationExpense,
+                    60m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsAmortizationExpenseUs,
+                    15m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, DepreciationTotal.ConceptId).Should().Equal(75m);
     }
 
     [Fact]
