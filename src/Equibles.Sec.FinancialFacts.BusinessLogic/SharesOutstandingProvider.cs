@@ -758,8 +758,9 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         if (!FinancialConceptAliases.TryResolve("shares-outstanding", out var refs))
             return _financialConceptRepository.GetAll().Where(_ => false);
 
-        var selected =
-            taxonomy == null ? refs : refs.Where(reference => reference.Taxonomy == taxonomy.Value);
+        var selected = taxonomy is { } chosen
+            ? refs.Where(reference => reference.Taxonomy == chosen)
+            : refs;
         return _financialConceptRepository.GetMatching(
             selected.Select(reference => reference.Taxonomy).Distinct().ToList(),
             selected.Select(reference => reference.Tag).Distinct().ToList()

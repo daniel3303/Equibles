@@ -367,8 +367,8 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                         holder.Cik,
                         holder.Name,
                         holder.StateOrCountry,
-                        Date = (DateOnly?)metric.ReportDate,
-                        Amount = (long?)metric.EquityAum,
+                        Date = metric == null ? default(DateOnly?) : metric.ReportDate,
+                        Amount = metric == null ? default(long?) : metric.EquityAum,
                     }
             )
             .ToListAsync(cancellationToken);
