@@ -5077,6 +5077,57 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("SectorQuarterlySnapshot");
                 });
 
+            modelBuilder.Entity("Equibles.Holdings.Data.Models.Stock13FQuarterSummary", b =>
+                {
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly>("ReportDate")
+                        .HasColumnType("date");
+
+                    b.PrimitiveCollection<string[]>("Accessions")
+                        .HasColumnType("text[]");
+
+                    b.Property<DateTime?>("AttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.PrimitiveCollection<DateOnly[]>("FilingDates")
+                        .HasColumnType("date[]");
+
+                    b.PrimitiveCollection<Guid[]>("Holders")
+                        .HasColumnType("uuid[]");
+
+                    b.Property<bool>("IsOversized")
+                        .HasColumnType("boolean");
+
+                    b.PrimitiveCollection<string[]>("ListedTickers")
+                        .HasColumnType("text[]");
+
+                    b.Property<long>("PositionRevision")
+                        .HasColumnType("bigint");
+
+                    b.PrimitiveCollection<long[]>("Shares")
+                        .HasColumnType("bigint[]");
+
+                    b.Property<string>("TriggerGeneration")
+                        .HasColumnType("text");
+
+                    b.Property<long>("TruncateRevision")
+                        .HasColumnType("bigint");
+
+                    b.PrimitiveCollection<bool[]>("Unvalued")
+                        .HasColumnType("boolean[]");
+
+                    b.PrimitiveCollection<long[]>("Values")
+                        .HasColumnType("bigint[]");
+
+                    b.HasKey("EquityIssuerId", "ReportDate");
+
+                    b.HasIndex("ReportDate");
+
+                    b.ToTable("Stock13FQuarterSummary");
+                });
+
             modelBuilder.Entity("Equibles.Holdings.Data.Models.StockQuarterlyActivity", b =>
                 {
                     b.Property<Guid>("EquityIssuerId")

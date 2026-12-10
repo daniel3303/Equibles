@@ -15,3 +15,13 @@ public interface IHolderSourceContributor
         CancellationToken cancellationToken = default
     );
 }
+
+/// <summary>
+/// A lane whose entire input is covered by statement-level change triggers. When any trigger
+/// is absent the reader computes and hashes the lane normally, including on an older database.
+/// </summary>
+public interface IChangeTrackedHolderSourceContributor : IHolderSourceContributor
+{
+    string ChangeKey { get; }
+    IReadOnlyList<string> ChangeTriggers { get; }
+}

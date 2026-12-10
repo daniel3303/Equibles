@@ -32,6 +32,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<AumSnapshotRebuildWorker>();
         services.AddHostedService<FundScoringWorker>();
         services.AddHostedService<HolderListChangeWorker>();
+        services.AddHostedService<Stock13FQuarterSummaryWorker>();
 
         return services;
     }

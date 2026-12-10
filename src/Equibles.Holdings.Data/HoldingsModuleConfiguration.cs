@@ -606,6 +606,7 @@ public class HoldingsModuleConfiguration : Equibles.Data.IFinancialModule
         // key and ReportDate index as attributes on the entity; no Fluent config
         // is needed beyond registering it.
         builder.Entity<StockQuarterlyActivity>();
+        builder.Entity<Stock13FQuarterSummary>();
 
         // Combined-lane twin for the open filing window (carry-forward view); same
         // attribute-declared composite key and index. See the entity for why it is
