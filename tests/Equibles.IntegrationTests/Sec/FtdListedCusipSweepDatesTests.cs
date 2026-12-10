@@ -245,9 +245,7 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
         );
     }
 
-    private async Task<
-        Dictionary<Guid, (Guid Owner, DateOnly? First, DateOnly? Last)>
-    > Claims()
+    private async Task<Dictionary<Guid, (Guid Owner, DateOnly? First, DateOnly? Last)>> Claims()
     {
         await using var read = FreshContext();
         return await read.Set<EquityListingCusipEvidence>()

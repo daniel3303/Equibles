@@ -645,7 +645,11 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         await Seed(Doubt.EarlierListingDelisted);
         var earlierClaim = await SeedClaim(_sponsorId, FundTicker, EarlierSecurityCusip);
         if (earlierThrough != null)
-            await DateClaim(earlierClaim, new DateOnly(2017, 6, 15), DateOnly.Parse(earlierThrough));
+            await DateClaim(
+                earlierClaim,
+                new DateOnly(2017, 6, 15),
+                DateOnly.Parse(earlierThrough)
+            );
         await DateClaim(_claimId, DateOnly.Parse(fundFrom), new DateOnly(2026, 11, 13));
         var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);
 
@@ -1669,7 +1673,9 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
     {
         await using var seed = FreshContext();
         var listingId = await seed.Set<EquityListing>()
-            .Where(listing => listing.Ticker == ticker && listing.Security.EquityIssuerId == issuerId)
+            .Where(listing =>
+                listing.Ticker == ticker && listing.Security.EquityIssuerId == issuerId
+            )
             .Select(listing => listing.Id)
             .SingleAsync();
         seed.Set<EquityListingSymbolStart>()
