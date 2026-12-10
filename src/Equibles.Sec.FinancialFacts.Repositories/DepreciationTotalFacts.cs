@@ -193,7 +193,17 @@ public static class DepreciationTotalFacts
             .ToDictionary(c => c.Id, c => c.Tag);
 
         FinancialConceptAliases.TryResolve(DepreciationTotal.Alias, out var family);
-        var statingRefs = family.Concat(DepreciationTotal.ImpairmentPartRefs).ToList();
+        // An IFRS add-back part tagged beside the company's own lines is part of the charge outside them; an expense
+        // part only proves a sum plain (ReportedDepreciationParts.Statement).
+        var statingRefs = family
+            .Concat(
+                DepreciationTotal.SumPartRefs.Where(r =>
+                    r.Taxonomy == FactTaxonomy.IfrsFull
+                    && ReportedDepreciationParts.TreeTags.Contains(r.Tag)
+                )
+            )
+            .Concat(DepreciationTotal.ImpairmentPartRefs)
+            .ToList();
         var statingPairs = statingRefs.Select(r => (r.Taxonomy, r.Tag)).ToHashSet();
         var statingIds = (
             await financialConceptRepository

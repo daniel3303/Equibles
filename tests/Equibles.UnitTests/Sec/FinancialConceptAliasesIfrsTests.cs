@@ -75,7 +75,7 @@ public class FinancialConceptAliasesIfrsTests
     }
 
     [Fact]
-    public void DepreciationAndAmortization_ReadsTheIfrsTotalsBeforeItsParts()
+    public void DepreciationAndAmortization_ReadsOnlyTheIfrsTotals()
     {
         FinancialConceptAliases
             .TryResolve("depreciation-and-amortization", out var refs)
@@ -87,11 +87,7 @@ public class FinancialConceptAliasesIfrsTests
             .Should()
             .Equal(
                 "DepreciationAndAmortisationExpense",
-                "AdjustmentsForDepreciationAndAmortisationExpense",
-                "DepreciationExpense",
-                "AdjustmentsForDepreciationExpense",
-                "AdjustmentsForAmortisationExpense",
-                "AdjustmentsForAmortizationExpense"
+                "AdjustmentsForDepreciationAndAmortisationExpense"
             );
     }
 
