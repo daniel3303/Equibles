@@ -117,5 +117,13 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Ignore<CongressMemberTerm>();
         builder.Ignore<CongressLegislator>();
         builder.Entity<CongressMember>().Ignore(member => member.BioguideIdSource);
+
+        // Added by 20261209220213_AddEquityIssuerPreviousPresentation.
+        builder
+            .Entity<EquityIssuerPresentation>()
+            .Ignore(presentation => presentation.PreviousListing);
+        builder
+            .Entity<EquityIssuerPresentation>()
+            .Ignore(presentation => presentation.PreviousEquityListingId);
     }
 }
