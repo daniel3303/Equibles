@@ -1796,13 +1796,22 @@ public class FtdImportService
                 resolved.Cusip,
                 registrations.GetValueOrDefault(stock.Id, [])
             );
+            var renamedPredecessorTicker =
+                releasedSiblingTicker == null
+                    ? ResolveRenamedPredecessorTicker(
+                        stock,
+                        resolved.Cusip,
+                        registrations.GetValueOrDefault(stock.Id, [])
+                    )
+                    : null;
             if (
                 await stockManager.SetCusip(
                     stock,
                     resolved.Cusip,
                     displacedTicker,
                     releasedSiblingTicker,
-                    resolved.SettlementDate
+                    resolved.SettlementDate,
+                    renamedPredecessorTicker
                 )
             )
             {
@@ -1938,6 +1947,275 @@ public class FtdImportService
             )
             ? tickers[0]
             : null;
+    }
+
+    // A CUSIP-less presentation's CUSIP held by another security of the issuer names that
+    // security's ticker as a renamed predecessor only when the two never shared a 12(b) cover page,
+    // which distinct classes (a warrant, a note) registered together always do.
+    internal static string ResolveRenamedPredecessorTicker(
+        EquityIssuer stock,
+        string cusip,
+        IReadOnlyCollection<(string Symbol, string Accession)> registrations
+    )
+    {
+        if (stock.Presentation.Listing.Security.Cusip != null)
+            return null;
+        var holders = stock
+            .Securities.Where(security =>
+                security.Id != stock.Presentation.Listing.EquitySecurityId
+                && string.Equals(security.Cusip, cusip, StringComparison.OrdinalIgnoreCase)
+            )
+            .ToList();
+        if (holders.Count != 1)
+            return null;
+        var tickers = holders[0]
+            .Listings.Where(listing => listing.MarketCountryCode == "US")
+            .Select(listing => listing.Ticker.ToUpperInvariant())
+            .Distinct()
+            .ToList();
+        return
+            tickers.Count == 1
+            && !string.Equals(
+                tickers[0],
+                stock.Presentation.Listing.Ticker,
+                StringComparison.OrdinalIgnoreCase
+            )
+            && !CoverPageRegistration.RegisteredTogether(
+                registrations,
+                stock.Presentation.Listing.Ticker,
+                tickers[0]
+            )
+            ? tickers[0]
+            : null;
+    }
+
+    internal sealed record RenamedPredecessorCandidate(
+        Guid EquityIssuerId,
+        string PresentationTicker,
+        string Cusip,
+        List<SiblingListing> PredecessorListings
+    );
+
+    internal sealed record RenamedPredecessorHandover(
+        Guid EquityIssuerId,
+        string PresentationTicker,
+        string Cusip,
+        string PredecessorTicker,
+        DateOnly SettledOn
+    );
+
+    /// <summary>
+    /// Moves a CUSIP from a retired security to its issuer's CUSIP-less active presentation when the
+    /// stored fails spans show it last trading under the presentation ticker after that security
+    /// retired: a renamed share the live replay month no longer covers. Idempotent, since a moved
+    /// CUSIP leaves no candidate behind.
+    /// </summary>
+    public async Task<int> ReconcileRenamedPredecessorCusips(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            EquityIssuerRepository stockRepo =
+                scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+            var candidates = await RenamedPredecessorCandidates(stockRepo)
+                .ToListAsync(cancellationToken);
+            if (candidates.Count == 0)
+                return 0;
+
+            var cusips = candidates.Select(candidate => candidate.Cusip).Distinct().ToList();
+            var spans = await scope
+                .ServiceProvider.GetRequiredService<FailToDeliverCusipSpanRepository>()
+                .GetAll()
+                .Where(span => cusips.Contains(span.Cusip))
+                .ToListAsync(cancellationToken);
+            var issuerIds = candidates.Select(candidate => candidate.EquityIssuerId).ToList();
+            var registrations = await CoverPageRegistration.Load(
+                scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>(),
+                issuerIds,
+                cancellationToken
+            );
+            var handovers = await stockRepo.GetHandovers(issuerIds, cancellationToken);
+
+            var reconciled = 0;
+            foreach (
+                var handover in PlanRenamedPredecessorHandovers(
+                    candidates,
+                    spans,
+                    registrations,
+                    handovers
+                )
+            )
+            {
+                if (await HandOverRenamedPredecessorCusip(scope.ServiceProvider, handover))
+                    reconciled++;
+            }
+            return reconciled;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error handing CUSIPs from renamed predecessors to presentations");
+            await _errorReporter.Report(
+                ErrorSource.FtdScraper,
+                "FtdImport.ReconcileRenamedPredecessorCusips",
+                ex,
+                null
+            );
+            return 0;
+        }
+    }
+
+    // Each retired security holding a CUSIP its issuer's CUSIP-less, active US presentation lacks.
+    internal static IQueryable<RenamedPredecessorCandidate> RenamedPredecessorCandidates(
+        EquityIssuerRepository stockRepo
+    ) =>
+        stockRepo
+            .GetSecurities()
+            .Where(holder =>
+                holder.Cusip != null
+                && holder.Issuer.Presentation != null
+                && holder.Id != holder.Issuer.Presentation.Listing.EquitySecurityId
+                && holder.Issuer.Presentation.Listing.Security.Cusip == null
+                && holder.Issuer.Presentation.Listing.MarketCountryCode == "US"
+                && holder.Issuer.Presentation.Listing.Active
+                && holder.Issuer.Presentation.Listing.DelistedOn == null
+                && holder.Listings.Any()
+                && holder.Listings.All(listing => !listing.Active || listing.DelistedOn != null)
+            )
+            .Select(holder => new RenamedPredecessorCandidate(
+                holder.EquityIssuerId,
+                holder.Issuer.Presentation.Listing.Ticker,
+                holder.Cusip.ToUpper(),
+                holder
+                    .Listings.Where(listing => listing.MarketCountryCode == "US")
+                    .Select(listing => new SiblingListing(listing.Ticker, listing.DelistedOn))
+                    .ToList()
+            ));
+
+    /// <summary>
+    /// Plans each handover the stored spans prove: the issuer's only retired holder of the CUSIP has
+    /// one US ticker, never on a 12(b) cover page with the presentation's, and no symbol traded the
+    /// CUSIP after the presentation ticker's span, which ends on or after every dated retirement of
+    /// the holder and on or after the issuer's latest successor handover.
+    /// </summary>
+    internal static List<RenamedPredecessorHandover> PlanRenamedPredecessorHandovers(
+        IReadOnlyCollection<RenamedPredecessorCandidate> candidates,
+        IReadOnlyCollection<FailToDeliverCusipSpan> spans,
+        IReadOnlyDictionary<Guid, List<(string Symbol, string Accession)>> registrations,
+        IReadOnlyDictionary<Guid, DateOnly> handovers
+    )
+    {
+        var spansByCusip = spans.ToLookup(
+            span => span.Cusip.ToUpperInvariant(),
+            StringComparer.Ordinal
+        );
+        var plans = new List<RenamedPredecessorHandover>();
+        foreach (
+            var candidate in candidates
+                .GroupBy(candidate => (candidate.EquityIssuerId, candidate.Cusip))
+                .Where(group => group.Count() == 1)
+                .Select(group => group.Single())
+        )
+        {
+            var predecessorTickers = candidate
+                .PredecessorListings.Select(listing => listing.Ticker.ToUpperInvariant())
+                .Distinct()
+                .ToList();
+            if (
+                predecessorTickers.Count != 1
+                || string.Equals(
+                    predecessorTickers[0],
+                    candidate.PresentationTicker,
+                    StringComparison.OrdinalIgnoreCase
+                )
+                || CoverPageRegistration.RegisteredTogether(
+                    registrations.GetValueOrDefault(candidate.EquityIssuerId, []),
+                    candidate.PresentationTicker,
+                    predecessorTickers[0]
+                )
+            )
+                continue;
+
+            var presentationSymbol = SpanSymbol(candidate.PresentationTicker);
+            var cusipSpans = spansByCusip[candidate.Cusip].ToList();
+            var presentationSpan = cusipSpans.FirstOrDefault(span =>
+                span.Symbol == presentationSymbol
+            );
+            if (
+                presentationSpan == null
+                || cusipSpans.Any(span =>
+                    span.Symbol != presentationSymbol
+                    && span.LastSettledOn > presentationSpan.LastSettledOn
+                )
+            )
+                continue;
+            var settledOn = presentationSpan.LastSettledOn;
+            if (
+                candidate.PredecessorListings.Any(listing => listing.DelistedOn > settledOn)
+                || (
+                    handovers.TryGetValue(candidate.EquityIssuerId, out var handover)
+                    && settledOn < handover
+                )
+            )
+                continue;
+            plans.Add(
+                new RenamedPredecessorHandover(
+                    candidate.EquityIssuerId,
+                    candidate.PresentationTicker,
+                    candidate.Cusip,
+                    predecessorTickers[0],
+                    settledOn
+                )
+            );
+        }
+        return plans;
+    }
+
+    private async Task<bool> HandOverRenamedPredecessorCusip(
+        IServiceProvider services,
+        RenamedPredecessorHandover handover
+    )
+    {
+        EquityIssuerRepository stockRepo = services.GetRequiredService<EquityIssuerRepository>();
+        EquityIdentityManager stockManager = services.GetRequiredService<EquityIdentityManager>();
+        var stock = await stockRepo
+            .GetAll()
+            .SingleAsync(issuer => issuer.Id == handover.EquityIssuerId);
+        // The plan was made on the candidate snapshot; a presentation that moved since abstains.
+        var presentation = stock.Presentation?.Listing;
+        if (
+            presentation?.Ticker != handover.PresentationTicker
+            || presentation.Security.Cusip != null
+        )
+            return false;
+
+        if (
+            await stockManager.SetCusip(
+                stock,
+                handover.Cusip,
+                evidenceSettledOn: handover.SettledOn,
+                renamedPredecessorTicker: handover.PredecessorTicker
+            )
+        )
+        {
+            _logger.LogInformation(
+                "Moved CUSIP {Cusip} from retired {Predecessor} to its renamed presentation {Ticker}",
+                handover.Cusip,
+                handover.PredecessorTicker,
+                handover.PresentationTicker
+            );
+            return true;
+        }
+        _logger.LogWarning(
+            "CUSIP {Cusip} trades as {Ticker} after {Predecessor} retired, but the identity write refused the handover",
+            handover.Cusip,
+            handover.PresentationTicker,
+            handover.PredecessorTicker
+        );
+        return false;
     }
 
     /// <summary>
