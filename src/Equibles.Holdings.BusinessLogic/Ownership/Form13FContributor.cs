@@ -156,6 +156,7 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                     Source = StockHolderSource.Form13F,
                     Name = first.HolderName,
                     Cik = cik,
+                    StoredHolderCik = first.HolderCik,
                     InstitutionalHolderId = holder.Key,
                     Detail = ClassesHeld(holder.Select(p => p.ListedTicker), scope),
                     Shares = shares,
