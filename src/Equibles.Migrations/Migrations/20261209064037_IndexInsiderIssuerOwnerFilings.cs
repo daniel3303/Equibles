@@ -18,8 +18,9 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.Sql("SET lock_timeout = '5s';", suppressTransaction: true);
-            DropInvalidLeftover(migrationBuilder, IssuerOwnerFilings, "InsiderTransaction");
+            DropInvalidLeftover(migrationBuilder);
+            // Concurrent builds wait for older transactions. Let the migration's command timeout
+            // bound that wait without changing a session setting that can survive failed DDL.
             migrationBuilder.Sql(
                 $"CREATE INDEX CONCURRENTLY IF NOT EXISTS \"{IssuerOwnerFilings}\" ON \"InsiderTransaction\" "
                     + "(\"EquityIssuerId\", \"InsiderOwnerId\", \"TransactionDate\") "
@@ -27,42 +28,64 @@ namespace Equibles.Migrations.Migrations
                     + "WHERE \"SecurityKind\" = 1;",
                 suppressTransaction: true
             );
-            migrationBuilder.Sql("RESET lock_timeout;", suppressTransaction: true);
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.Sql("SET lock_timeout = '5s';", suppressTransaction: true);
             migrationBuilder.Sql(
                 $"DROP INDEX CONCURRENTLY IF EXISTS \"{IssuerOwnerFilings}\";",
                 suppressTransaction: true
             );
-            migrationBuilder.Sql("RESET lock_timeout;", suppressTransaction: true);
         }
 
         // An interrupted CONCURRENTLY build leaves an invalid index that IF NOT EXISTS would keep.
         // Renaming it aside takes only SHARE UPDATE EXCLUSIVE, where a plain DROP would queue every
-        // reader and writer of the table behind an ACCESS EXCLUSIVE lock. A build still running
-        // under that name is also invalid, so the migration refuses instead of discarding it. The
-        // aside name is cut to fit PostgreSQL's 63-character identifier limit.
-        private static void DropInvalidLeftover(
-            MigrationBuilder migrationBuilder,
-            string name,
-            string table
-        )
+        // reader and writer behind an ACCESS EXCLUSIVE lock. A retry may find both names, but
+        // only an invalid index left by this migration is eligible for cleanup.
+        private static void DropInvalidLeftover(MigrationBuilder migrationBuilder)
         {
-            var aside = name[..Math.Min(name.Length, 59)] + "_inv";
+            var aside = IssuerOwnerFilings + "_inv";
             migrationBuilder.Sql(
-                "DO $$ BEGIN "
-                    + "IF EXISTS (SELECT 1 FROM pg_stat_progress_create_index p "
-                    + $"WHERE p.index_relid = to_regclass('\"{name}\"')) THEN "
-                    + $"RAISE EXCEPTION '{name} is still being built; migrate once the build finishes'; END IF; "
-                    + "IF EXISTS (SELECT 1 FROM pg_index i "
-                    + $"WHERE i.indexrelid = to_regclass('\"{name}\"') "
-                    + $"AND i.indrelid = to_regclass('\"{table}\"') "
-                    + "AND NOT i.indisvalid) THEN "
-                    + $"EXECUTE 'ALTER INDEX \"{name}\" RENAME TO \"{aside}\"'; END IF; END $$;",
+                $$"""
+                DO $$ BEGIN
+                    IF EXISTS (
+                        SELECT FROM pg_stat_progress_create_index
+                        WHERE index_relid IN (
+                            to_regclass('"{{IssuerOwnerFilings}}"'), to_regclass('"{{aside}}"')
+                        )
+                    ) THEN
+                        RAISE EXCEPTION '{{IssuerOwnerFilings}} is still being built; migrate once the build finishes';
+                    END IF;
+                    IF to_regclass('"{{aside}}"') IS NOT NULL AND NOT EXISTS (
+                        SELECT FROM pg_index
+                        WHERE indexrelid = to_regclass('"{{aside}}"')
+                            AND indrelid = '"InsiderTransaction"'::regclass
+                            AND NOT indisvalid
+                    ) THEN
+                        RAISE EXCEPTION 'Unexpected relation under the reserved index name {{aside}}';
+                    END IF;
+                END $$;
+                """,
+                suppressTransaction: true
+            );
+            migrationBuilder.Sql(
+                $"DROP INDEX CONCURRENTLY IF EXISTS \"{aside}\";",
+                suppressTransaction: true
+            );
+            migrationBuilder.Sql(
+                $$"""
+                DO $$ BEGIN
+                    IF EXISTS (
+                        SELECT FROM pg_index
+                        WHERE indexrelid = to_regclass('"{{IssuerOwnerFilings}}"')
+                            AND indrelid = '"InsiderTransaction"'::regclass
+                            AND NOT indisvalid
+                    ) THEN
+                        ALTER INDEX "{{IssuerOwnerFilings}}" RENAME TO "{{aside}}";
+                    END IF;
+                END $$;
+                """,
                 suppressTransaction: true
             );
             migrationBuilder.Sql(

@@ -23,8 +23,9 @@ namespace Equibles.Migrations.Migrations
                 SET LOCAL lock_timeout = '5s';
 
                 -- Npgsql stores DateOnly bounds as PostgreSQL infinities. Match the reader's keys.
+                -- ReportDate is NOT NULL, so let Postgres inline this CASE into each trigger query.
                 CREATE OR REPLACE FUNCTION "HolderListChange_HoldingReportDate"(report_date date)
-                RETURNS text LANGUAGE sql STABLE STRICT AS $$
+                RETURNS text LANGUAGE sql STABLE AS $$
                     SELECT CASE report_date
                         WHEN DATE 'infinity' THEN '9999-12-31'
                         WHEN DATE '-infinity' THEN '0001-01-01'

@@ -4,6 +4,7 @@ using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace Equibles.Holdings.Repositories;
 
@@ -169,15 +170,15 @@ public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbCon
     }
 
     /// <summary>
-    /// Runs <paramref name="read"/> on this context in a REPEATABLE READ, READ ONLY transaction
-    /// that sees exactly the exported snapshot <paramref name="snapshotId"/>, and ends it when the
-    /// read returns, so the connection is held for the read's own statements only. The exporting
-    /// transaction must still be open.
+    /// Tries to rent a connection and import <paramref name="snapshotId"/> within the admission
+    /// budget. A failure before admission returns false without starting <paramref name="read"/>.
+    /// Once admitted, the read and its errors belong to the caller's transaction attempt.
     /// </summary>
-    public async Task<T> ReadInImportedSnapshot<T>(
+    public async Task<bool> TryReadInImportedSnapshot(
         string snapshotId,
-        Func<CancellationToken, Task<T>> read,
-        CancellationToken cancellationToken = default
+        Func<CancellationToken, Task> read,
+        CancellationToken admissionToken,
+        CancellationToken cancellationToken
     )
     {
         if (snapshotId == null || !SnapshotIdPattern().IsMatch(snapshotId))
@@ -188,22 +189,29 @@ public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbCon
             );
         var importSnapshot =
             "SET TRANSACTION SNAPSHOT '" + snapshotId + "'; SET TRANSACTION READ ONLY";
-        var strategy = DbContext.Database.CreateExecutionStrategy();
-        return await strategy.ExecuteAsync(
-            async operationCancellationToken =>
-            {
-                await using var transaction = await DbContext.Database.BeginTransactionAsync(
-                    IsolationLevel.RepeatableRead,
-                    operationCancellationToken
-                );
-                // Before any query: a transaction takes its snapshot at its first statement.
-                await DbContext.Database.ExecuteSqlRawAsync(
-                    importSnapshot,
-                    operationCancellationToken
-                );
-                return await read(operationCancellationToken);
-            },
-            cancellationToken
-        );
+        var admitted = false;
+        try
+        {
+            admissionToken.ThrowIfCancellationRequested();
+            await using var transaction = await DbContext.Database.BeginTransactionAsync(
+                IsolationLevel.RepeatableRead,
+                admissionToken
+            );
+            // Import before the first query. A fork cannot retry on its own once its work starts.
+            await DbContext.Database.ExecuteSqlRawAsync(importSnapshot, admissionToken);
+            admissionToken.ThrowIfCancellationRequested();
+            cancellationToken.ThrowIfCancellationRequested();
+            admitted = true;
+            await read(cancellationToken);
+            return true;
+        }
+        catch (Exception error)
+            when (!admitted
+                && error is (NpgsqlException or TimeoutException or OperationCanceledException)
+            )
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return false;
+        }
     }
 }

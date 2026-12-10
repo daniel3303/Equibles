@@ -1056,12 +1056,12 @@ public class StockOwnershipReader
         ) => new() { Name = name, Run = (reader, _, _, token) => read(reader, token) };
     }
 
-    // Runs a read's parts phase by phase. While a slot is free, forks each take parts from the
-    // phase's queue, one imported-snapshot transaction per part, so every part sees the read's one
-    // snapshot and a fork holds its connection only for that part's statements. The read's own
-    // context takes parts from the same queue meanwhile, and any a fork hands back after.
+    // Forks hold one imported snapshot per phase. They claim work only after admission, while
+    // the request runs the same queue on its own connection and takes any untouched parts back.
     private sealed class ReadParts
     {
+        private static readonly TimeSpan ForkAdmissionBudget = TimeSpan.FromMilliseconds(40);
+
         // Each part's newest time, process-wide, so the costliest parts are taken first.
         private static readonly ConcurrentDictionary<string, long> LastCost = new(
             StringComparer.Ordinal
@@ -1073,6 +1073,7 @@ public class StockOwnershipReader
         private readonly LaneTimings _timings;
         private readonly Guid _stockId;
         private string _snapshotId;
+        private volatile bool _forkAdmissionFailed;
 
         public ReadParts(
             StockOwnershipReader reader,
@@ -1093,7 +1094,10 @@ public class StockOwnershipReader
         public string ListingIdentity { get; }
 
         private bool CanFork =>
-            _snapshotOwner != null && _reader._scopeFactory != null && _reader._readSlots != null;
+            !_forkAdmissionFailed
+            && _snapshotOwner != null
+            && _reader._scopeFactory != null
+            && _reader._readSlots != null;
 
         public async Task Run(
             string phase,
@@ -1109,38 +1113,51 @@ public class StockOwnershipReader
             );
             var handedBack = new ConcurrentBag<ReadPart>();
             var forks = new List<Task>();
-            while (CanFork && forks.Count < parts.Count - 1 && _reader._readSlots.TryTake())
-            {
-                var slotHeld = true;
-                try
-                {
-                    _snapshotId ??= await _snapshotOwner.ExportSnapshot(cancellationToken);
-                    forks.Add(
-                        Task.Run(
-                            () => Fork(queue, handedBack, cancellationToken),
-                            CancellationToken.None
-                        )
-                    );
-                    slotHeld = false;
-                }
-                finally
-                {
-                    if (slotHeld)
-                        _reader._readSlots.Return();
-                }
-            }
-            var forked = Task.WhenAll(forks);
+            using var stopForks = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken
+            );
+            using var admission = CancellationTokenSource.CreateLinkedTokenSource(stopForks.Token);
             try
             {
+                while (CanFork && forks.Count < parts.Count - 1 && _reader._readSlots.TryTake())
+                {
+                    var slotHeld = true;
+                    try
+                    {
+                        _snapshotId ??= await _snapshotOwner.ExportSnapshot(cancellationToken);
+                        if (forks.Count == 0)
+                            admission.CancelAfter(ForkAdmissionBudget);
+                        forks.Add(
+                            Task.Run(
+                                () => Fork(queue, handedBack, admission.Token, stopForks.Token),
+                                CancellationToken.None
+                            )
+                        );
+                        slotHeld = false;
+                    }
+                    finally
+                    {
+                        if (slotHeld)
+                            _reader._readSlots.Return();
+                    }
+                }
                 while (queue.TryDequeue(out var part))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
                     await RunPart(part, _reader, _scope, cancellationToken);
+                }
+                await Task.WhenAll(forks);
             }
-            finally
+            catch
             {
-                // Forks read in this transaction's exported snapshot, so it outlives them.
-                await forked.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                // The exporting transaction must outlive the forks, even if the request fails.
+                await stopForks
+                    .CancelAsync()
+                    .ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                await Task.WhenAll(forks).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                throw;
             }
-            await forked;
+            cancellationToken.ThrowIfCancellationRequested();
             foreach (var part in handedBack)
                 await RunPart(part, _reader, _scope, cancellationToken);
             _timings.Phase(phase, Stopwatch.GetElapsedTime(started), forks.Count);
@@ -1149,6 +1166,7 @@ public class StockOwnershipReader
         private async Task Fork(
             ConcurrentQueue<ReadPart> queue,
             ConcurrentBag<ReadPart> handedBack,
+            CancellationToken admissionToken,
             CancellationToken cancellationToken
         )
         {
@@ -1158,50 +1176,58 @@ public class StockOwnershipReader
                 var reader = services.ServiceProvider.GetService<StockOwnershipReader>();
                 var changes = services.ServiceProvider.GetService<HolderListChangeRepository>();
                 var issuers = services.ServiceProvider.GetService<EquityIssuerRepository>();
-                StockOwnershipScope scope = null;
-                var stockMoved = false;
-                while (queue.TryDequeue(out var part))
-                {
-                    var lane = part.Lane == null ? null : reader?.LaneLike(part.Lane);
-                    if (
-                        reader == null
-                        || changes == null
-                        || (part.Lane != null && lane == null)
-                        || (part.NeedsStock && (issuers == null || stockMoved))
-                    )
+                if (reader == null || changes == null || queue.IsEmpty)
+                    return;
+
+                var started = Stopwatch.GetTimestamp();
+                var admitted = await changes.TryReadInImportedSnapshot(
+                    _snapshotId,
+                    async token =>
                     {
-                        handedBack.Add(part);
-                        continue;
-                    }
-                    var ran = await changes.ReadInImportedSnapshot(
-                        _snapshotId,
-                        async token =>
+                        StockOwnershipScope scope = null;
+                        var stockMoved = false;
+                        while (queue.TryDequeue(out var part))
                         {
+                            token.ThrowIfCancellationRequested();
+                            if (
+                                (part.Lane != null && reader.LaneLike(part.Lane) == null)
+                                || (part.NeedsStock && (issuers == null || stockMoved))
+                            )
+                            {
+                                handedBack.Add(part);
+                                continue;
+                            }
                             if (part.NeedsStock && scope == null)
                             {
+                                // GetByIds includes presentation and the security/listing graph.
                                 var stock = await issuers
                                     .GetByIds([_stockId])
+                                    .AsSingleQuery()
                                     .FirstOrDefaultAsync(token);
-                                // The request loaded its issuer before this snapshot began; a
-                                // listing changed since would make the read's parts disagree.
+                                // The request loaded its issuer before this snapshot started.
                                 if (
                                     stock == null
                                     || StockOwnershipReader.ListingIdentity(stock)
                                         != ListingIdentity
                                 )
-                                    return false;
+                                {
+                                    stockMoved = true;
+                                    handedBack.Add(part);
+                                    continue;
+                                }
                                 scope = _scope.On(stock);
                             }
                             await RunPart(part, reader, part.NeedsStock ? scope : _scope, token);
-                            return true;
-                        },
-                        cancellationToken
-                    );
-                    if (!ran)
-                    {
-                        stockMoved = true;
-                        handedBack.Add(part);
-                    }
+                        }
+                    },
+                    admissionToken,
+                    cancellationToken
+                );
+                if (!admitted)
+                {
+                    // A saturated pool should not spend a new admission budget in later phases.
+                    _forkAdmissionFailed = true;
+                    _timings.Add("forkAdmissionFallback", Stopwatch.GetElapsedTime(started));
                 }
             }
             finally
