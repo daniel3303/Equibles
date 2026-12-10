@@ -16,7 +16,8 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
     // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
     // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
-    // Form D insert; AddEquityIssuerPreviousPresentation's column is written by every presentation insert.
+    // Form D insert; AddEquityIssuerPreviousPresentation's column is written by every presentation insert;
+    // AddInsiderTradingPlans' Document columns are written by every document insert.
     // The FTD sweep reads and writes its claim dates and span table on the same historical schema.
     protected override string PostMigrationSql =>
         "ALTER TABLE \"CashDividend\" ADD COLUMN \"PriceAdjustmentUnservedTime\" timestamp with time zone NULL;"
@@ -42,7 +43,9 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "ALTER TABLE \"EquityListingCusipEvidence\" ADD COLUMN \"LastSettledOn\" date NULL;"
         + "CREATE TABLE \"FailToDeliverCusipSpan\" (\"Cusip\" character varying(9) NOT NULL, "
         + "\"Symbol\" character varying(32) NOT NULL, \"FirstSettledOn\" date NOT NULL, \"LastSettledOn\" date NOT NULL, "
-        + "PRIMARY KEY (\"Cusip\", \"Symbol\"))";
+        + "PRIMARY KEY (\"Cusip\", \"Symbol\"));"
+        + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0";
 }
 
 [CollectionDefinition(Name)]

@@ -46,6 +46,17 @@ public static class InsiderTradingQueryOrderExtensions
             .ThenBy(f => f.Id);
     }
 
+    public static IOrderedQueryable<InsiderTradingPlan> OrderNewestFirst(
+        this IQueryable<InsiderTradingPlan> query
+    )
+    {
+        return query
+            .OrderByDescending(p => p.FilingDate)
+            .ThenBy(p => p.InsiderName)
+            .ThenBy(p => p.Action)
+            .ThenBy(p => p.Id);
+    }
+
     public static IOrderedQueryable<InsiderOwner> OrderDiscoveryMatches(
         this IQueryable<InsiderOwner> query
     )
