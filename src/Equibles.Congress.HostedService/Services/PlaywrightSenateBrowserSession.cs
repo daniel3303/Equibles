@@ -29,6 +29,9 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
     private IPage _page;
     private bool _authenticated;
 
+    // How long eFD may take to accept the prohibition agreement; tests shorten it.
+    internal int AgreementTimeoutMs { get; init; } = BrowserFetchTimeoutMs;
+
     // JavaScript executed in the browser context to make HTTP requests.
     // Reuses the browser's TLS fingerprint and session cookies to bypass Akamai bot detection.
     // For POST requests, extracts the CSRF token from cookies and includes it in headers and form data.
@@ -111,7 +114,8 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
             // agreement form by script (the page has no submit button), and eFD accepts it
             // only by redirecting to the search page: Akamai may first answer the POST with
             // a 200 challenge page that re-submits by script, and a search sent before the
-            // redirect lands is refused for want of the agreement.
+            // redirect lands is refused for want of the agreement. A page that never gets there
+            // is a denial.
             var checkbox = _page.Locator("#agree_statement");
             if (await checkbox.IsVisibleAsync())
             {
@@ -123,14 +127,22 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
                         new PageWaitForURLOptions
                         {
                             WaitUntil = WaitUntilState.NetworkIdle,
-                            Timeout = BrowserFetchTimeoutMs,
+                            Timeout = AgreementTimeoutMs,
                         }
                     );
                 }
+                catch (TimeoutException) when (ct.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(ct);
+                }
                 catch (TimeoutException ex)
                 {
-                    throw new HttpRequestException(
+                    // Akamai holding the agreement POST is the same block as its 403 on the home
+                    // page, so it trips SenateAccessGate: one error a day instead of one per lane
+                    // per cycle.
+                    throw new SenateAccessDeniedException(
                         $"Senate eFD did not accept the prohibition agreement; the page stayed on {_page.Url}",
+                        observed: true,
                         ex
                     );
                 }
