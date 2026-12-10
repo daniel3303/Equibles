@@ -55,6 +55,9 @@ public static class HolderListChangeKeys
     /// </summary>
     public const string Positions = "holdings";
 
+    /// <summary>Prefix of the catalog revision emitted by the digest read for the position triggers.</summary>
+    public const string PositionTriggerGeneration = "holdings:trigger-generation:";
+
     /// <summary>
     /// One issuer's 13F common-share rows at one report date: a statement on InstitutionalHolding
     /// moves the key of every issuer and date whose such rows it inserted or deleted, or changed in

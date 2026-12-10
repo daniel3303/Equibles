@@ -7,7 +7,6 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Caching.Memory;
 
 namespace Equibles.Holdings.BusinessLogic.Ownership;
 
@@ -33,18 +32,18 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
     private readonly FundSeriesRepository _fundSeriesRepository;
     private readonly IHolderRollupReader _rollupReader;
     private readonly HolderListChangeRepository _changeRepository;
-    private readonly IMemoryCache _memoryCache;
+    private readonly HolderSourceRowsMemo _rowMemo;
 
     public FundContributor(
         NportFilingRepository nportRepository,
         FundSeriesRepository fundSeriesRepository,
         IHolderRollupReader rollupReader,
         HolderListChangeRepository changeRepository = null,
-        IMemoryCache memoryCache = null
+        HolderSourceRowsMemo rowMemo = null
     )
     {
         _changeRepository = changeRepository;
-        _memoryCache = memoryCache;
+        _rowMemo = rowMemo;
         _nportRepository = nportRepository;
         _fundSeriesRepository = fundSeriesRepository;
         _rollupReader = rollupReader;
@@ -108,15 +107,11 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
             VersionHash.OfScalars(scope.SplitsFor(scope.ListedTicker)),
             .. cusips,
         ]);
-        var memo = await ChangeGatedMemo.Get(
-            _memoryCache,
+        var memo = await HolderSourceRowsMemo.Read(
+            _rowMemo,
             $"stock-ownership:funds:{scope.Stock.Id:N}:{scope.ListedTicker}",
             gate,
-            async () =>
-            {
-                var rows = await ReadRows(scope, cusips, cancellationToken);
-                return (Rows: rows, Version: VersionHash.OfRows(rows));
-            }
+            () => ReadRows(scope, cusips, cancellationToken)
         );
         // A 13F or insider revision can rebuild the list while this fund book is unchanged.
         // ReadComplete makes a private copy before decorating these rows.

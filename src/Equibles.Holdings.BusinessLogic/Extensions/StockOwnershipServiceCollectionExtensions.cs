@@ -31,6 +31,7 @@ public static class StockOwnershipServiceCollectionExtensions
         services.TryAddScoped<ISharesOutstandingProvider, SharesOutstandingProvider>();
         services.TryAddScoped<IHolderRollupReader, HolderRollupReader>();
         services.TryAddScoped<StockOwnershipReader>();
+        services.TryAddSingleton<HolderSourceRowsMemo>();
         services.TryAddSingleton(_ => new HolderListReadSlots(HolderListReadSlots.DefaultCapacity));
         services.TryAddScoped<StockBeneficialOwnershipReader>();
         services.TryAddScoped<HolderBeneficialOwnershipReader>();

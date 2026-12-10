@@ -15,6 +15,9 @@ public class Stock13FQuarterSummary
     public DateOnly ReportDate { get; set; }
     public long PositionRevision { get; set; }
     public long TruncateRevision { get; set; }
+    public string TriggerGeneration { get; set; }
+    public DateTime? AttemptedAt { get; set; }
+    public bool IsOversized { get; set; }
     public Guid[] Holders { get; set; }
     public string[] ListedTickers { get; set; }
     public long[] Shares { get; set; }

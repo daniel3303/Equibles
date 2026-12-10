@@ -17,11 +17,15 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.Holdings.Repositories;
+using Equibles.Holdings.Repositories.Models;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
@@ -72,6 +76,416 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         // The holdings worker's beat that lets the change log vouch for a cached read.
         await using var beat = Fixture.CreateDbContext();
         await new HolderListChangeRepository(beat).Heartbeat();
+    }
+
+    [Fact]
+    public async Task ExactEtfReadNeverLoadsItsTrustsQuarterBook()
+    {
+        await using var write = Fixture.CreateDbContext();
+        var trust = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "IVV",
+            Name: "Fund Trust",
+            SecondaryTickers: ["AAXJ"]
+        );
+        foreach (var security in trust.Securities)
+            security.SecurityType = EquitySecurityKind.ExchangeTradedFund;
+        write.Add(trust);
+        var holder = await write.Set<InstitutionalHolder>().SingleAsync(h => h.Cik == "315066");
+        foreach (var date in new[] { Q1, Q2 })
+        {
+            var sibling = Position(trust, holder, date, 1_000_000, "sibling");
+            var requested = Position(trust, holder, date, 250, "requested");
+            requested.ListedTicker = "AAXJ";
+            write.AddRange(sibling, requested);
+        }
+        await PublishBooks(write, trust.Id, Q1, Q2);
+        var books = new Stock13FQuarterSummaryRepository(write);
+        (await books.ReadCurrent(trust.Id, [Q1, Q2], CancellationToken.None)).Should().HaveCount(2);
+
+        var statements = new StatementCapture();
+        await using var read = Fixture.CreateDbContext(options =>
+            options.AddInterceptors(statements)
+        );
+        var answer = await Reader(context: read, withQuarterBooks: true)
+            .Read(trust, "AAXJ", complete: true);
+        answer.ExactListing.Should().BeTrue();
+        answer
+            .Rows.Should()
+            .ContainSingle(row => row.Source == StockHolderSource.Form13F)
+            .Which.Shares.Should()
+            .Be(250);
+        statements
+            .Texts.Should()
+            .Contain(sql =>
+                sql.Contains("FROM \"InstitutionalHolding\"", StringComparison.Ordinal)
+                && sql.Contains("\"ListedTicker\" =", StringComparison.Ordinal)
+                && sql.Contains("\"Shares\"", StringComparison.Ordinal)
+            );
+        statements
+            .Texts.Should()
+            .NotContain(sql =>
+                sql.Contains("FROM \"Stock13FQuarterSummary\"", StringComparison.Ordinal)
+            );
+    }
+
+    [Theory]
+    [InlineData("missing trigger")]
+    [InlineData("stale revision")]
+    [InlineData("missing book")]
+    [InlineData("malformed book")]
+    [InlineData("old schema")]
+    public async Task QuarterBookReadUsesTheStoredValueOnlyWhileTheBookIsUsable(string failure)
+    {
+        await using var write = Fixture.CreateDbContext();
+        await PublishBooks(write, _nvda.Id, Q1, Q2);
+        var holder = await write.Set<InstitutionalHolder>().SingleAsync(h => h.Cik == "315066");
+        var books = write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2);
+        var book = await books.AsNoTracking().SingleAsync();
+        const int markedShares = 1_314_159;
+        book.Shares[Array.IndexOf(book.Holders, holder.Id)] = markedShares;
+        await books.ExecuteUpdateAsync(setters =>
+            setters.SetProperty(row => row.Shares, book.Shares)
+        );
+        async Task<long> ReadShares()
+        {
+            await using var read = Fixture.CreateDbContext();
+            var answer = await Reader(context: read, withQuarterBooks: true)
+                .Read(_nvda, "NVDA", complete: true);
+            return answer
+                .Rows.Single(row =>
+                    row.Source == StockHolderSource.Form13F
+                    && row.InstitutionalHolderId == holder.Id
+                )
+                .Shares;
+        }
+
+        (await ReadShares()).Should().Be(markedShares);
+        const string disable = """
+            ALTER TABLE "InstitutionalHolding" DISABLE TRIGGER "HolderListChange_InstitutionalHoldingUpdate"
+            """;
+        const string enable = """
+            ALTER TABLE "InstitutionalHolding" ENABLE ALWAYS TRIGGER "HolderListChange_InstitutionalHoldingUpdate"
+            """;
+        try
+        {
+            switch (failure)
+            {
+                case "missing trigger":
+                    await write.Database.ExecuteSqlRawAsync(disable);
+                    break;
+                case "stale revision":
+                    await books.ExecuteUpdateAsync(setters =>
+                        setters.SetProperty(
+                            row => row.PositionRevision,
+                            row => row.PositionRevision - 1
+                        )
+                    );
+                    break;
+                case "missing book":
+                    await books.ExecuteDeleteAsync();
+                    break;
+                case "malformed book":
+                    var rejected = await Assert.ThrowsAsync<PostgresException>(() =>
+                        books.ExecuteUpdateAsync(setters =>
+                            setters.SetProperty(row => row.Shares, new long[] { 1 })
+                        )
+                    );
+                    rejected.SqlState.Should().Be(PostgresErrorCodes.CheckViolation);
+                    // An older writer can still leave malformed arrays, but has no generation to certify them.
+                    await books.ExecuteUpdateAsync(setters =>
+                        setters
+                            .SetProperty(row => row.Shares, new long[] { 1 })
+                            .SetProperty(row => row.TriggerGeneration, (string)null)
+                    );
+                    break;
+                case "old schema":
+                    await write.Database.ExecuteSqlRawAsync(
+                        """ALTER TABLE "Stock13FQuarterSummary" RENAME TO "Unpublished13FBook" """
+                    );
+                    break;
+            }
+            (await ReadShares()).Should().Be(1_200_000);
+        }
+        finally
+        {
+            if (failure == "missing trigger")
+                await write.Database.ExecuteSqlRawAsync(enable);
+            if (failure == "old schema")
+                await write.Database.ExecuteSqlRawAsync(
+                    """ALTER TABLE "Unpublished13FBook" RENAME TO "Stock13FQuarterSummary" """
+                );
+        }
+    }
+
+    [Fact]
+    public async Task APositionWrittenWithATriggerDisabledInvalidatesTheBookAndTheCachedList()
+    {
+        await using var write = Fixture.CreateDbContext();
+        await PublishBooks(write, _nvda.Id, Q1, Q2);
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        var reader = Reader(cache: cache, withQuarterBooks: true);
+        var holder = await write.Set<InstitutionalHolder>().SingleAsync(h => h.Cik == "315066");
+        long Shares(StockOwnershipRead answer) =>
+            answer
+                .DefaultRows.Single(row =>
+                    row.Source == StockHolderSource.Form13F
+                    && row.InstitutionalHolderId == holder.Id
+                )
+                .Shares;
+        Shares(await reader.Read(_nvda, "NVDA")).Should().Be(1_200_000);
+        var changes = write
+            .Set<HolderListChange>()
+            .Where(row => row.Key == HolderListChangeKeys.PositionsAt(_nvda.Id, Q2));
+        var before = await changes.SumAsync(row => row.Weight);
+
+        await using (var transaction = await write.Database.BeginTransactionAsync())
+        {
+            await write.Database.ExecuteSqlRawAsync(
+                """ALTER TABLE "InstitutionalHolding" DISABLE TRIGGER "HolderListChange_InstitutionalHoldingUpdate" """
+            );
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h =>
+                    h.EquityIssuerId == _nvda.Id
+                    && h.InstitutionalHolderId == holder.Id
+                    && h.ReportDate == Q2
+                    && h.FilingType == FilingType.Form13F
+                )
+                .ExecuteUpdateAsync(setters => setters.SetProperty(h => h.Shares, 654_321L));
+            await write.Database.ExecuteSqlRawAsync(
+                """ALTER TABLE "InstitutionalHolding" ENABLE ALWAYS TRIGGER "HolderListChange_InstitutionalHoldingUpdate" """
+            );
+            await transaction.CommitAsync();
+        }
+
+        (await changes.SumAsync(row => row.Weight)).Should().Be(before);
+        Shares(await reader.Read(_nvda, "NVDA")).Should().Be(654_321);
+        Shares(await reader.Read(_nvda, "NVDA", complete: true)).Should().Be(654_321);
+    }
+
+    [Fact]
+    public async Task SharesMemoSkipsTheRealProviderWorkAndRecomputesAfterACoverPageCorrection()
+    {
+        await using var write = Fixture.CreateDbContext();
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        var fact = new FinancialFact
+        {
+            FinancialConceptId = cover.Id,
+            EquityIssuerId = _nvda.Id,
+            Unit = "shares",
+            Value = SharesOutstanding,
+            PeriodStart = Q2,
+            PeriodEnd = Q2,
+            FiledDate = Q2.AddDays(20),
+            Form = DocumentType.TenQ,
+            AccessionNumber = "shares-cover",
+        };
+        write.AddRange(cover, fact);
+        await write.SaveChangesAsync();
+
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        async Task<(StockOwnershipRead Answer, int FactCommands)> Read()
+        {
+            var statements = new StatementCapture();
+            await using var context = Fixture.CreateDbContext(options =>
+                options.AddInterceptors(statements)
+            );
+            var provider = new SharesOutstandingProvider(
+                new FinancialFactRepository(context),
+                new FinancialConceptRepository(context),
+                new StockSplitRepository(context)
+            );
+            var today = DateOnly.FromDateTime(DateTime.UtcNow);
+            var answer = await Reader(
+                    context: context,
+                    today: today,
+                    cache: cache,
+                    shareProvider: provider
+                )
+                .Read(_nvda, "NVDA");
+            return (
+                answer,
+                statements.Texts.Count(sql =>
+                    sql.Contains("\"FinancialFact\"", StringComparison.Ordinal)
+                )
+            );
+        }
+
+        var first = await Read();
+        first.Answer.Summary.SharesOutstanding.Should().Be(SharesOutstanding);
+        first.FactCommands.Should().BeGreaterThan(1);
+        var repeat = await Read();
+        repeat.Answer.Complete.Should().BeFalse();
+        repeat.Answer.Summary.SharesOutstanding.Should().Be(SharesOutstanding);
+        repeat.FactCommands.Should().Be(1);
+
+        fact.Value = 20_000_000;
+        await write.SaveChangesAsync();
+        var corrected = await Read();
+        corrected.Answer.Summary.SharesOutstanding.Should().Be(20_000_000);
+        corrected.FactCommands.Should().BeGreaterThan(1);
+        var after = await Read();
+        after.Answer.Complete.Should().BeFalse();
+        after.Answer.Summary.SharesOutstanding.Should().Be(20_000_000);
+        after.FactCommands.Should().Be(1);
+        _output.WriteLine(
+            $"Financial-fact statements cold/repeat/corrected/repeat: {first.FactCommands}/{repeat.FactCommands}/{corrected.FactCommands}/{after.FactCommands}"
+        );
+    }
+
+    [Fact]
+    public async Task QuarterBookWorkerBoundsProbesAndMakesProgressDuringLargeIssuerWrites()
+    {
+        await using var write = Fixture.CreateDbContext();
+        int[] counts = [18_000, 7_600, 6_800, 4_800, 128, 128, 128, 128, 128, 128];
+        var issuers = counts
+            .Select(
+                (_, index) =>
+                    Equibles.TestSupport.EquityIssuerSeed.Create(
+                        Ticker: "BOOK" + index,
+                        Name: "Book " + index
+                    )
+            )
+            .ToArray();
+        var ids = issuers.Select(stock => stock.Id).ToArray();
+        write.AddRange(issuers);
+        write.Add(new AumQuarterlySnapshot { ReportDate = Q2, StockCount = issuers.Length });
+        write.AddRange(
+            issuers.Select(
+                (stock, index) =>
+                    new StockQuarterlyActivity
+                    {
+                        EquityIssuerId = stock.Id,
+                        ReportDate = Q2,
+                        CurrentFilerCount = counts[index],
+                    }
+            )
+        );
+        await write.SaveChangesAsync();
+        // A large trust can have several listed series from the same filer. Keep the fixture's
+        // normal per-filer/series key. The synthetic rows have no previous observations to
+        // reconcile, so skip that replay guard for the seed only. Keep the position journal on.
+        await using (var seedTransaction = await write.Database.BeginTransactionAsync())
+        {
+            await write.Database.ExecuteSqlRawAsync(
+                """
+                ALTER TABLE "InstitutionalHolding" DISABLE TRIGGER equity_holding_observation_identity;
+                INSERT INTO "InstitutionalHolder" ("Id", "Cik", "Name", "ConfidentialTreatmentRequested", "CreationTime")
+                SELECT md5('quarter-book-filer:' || n)::uuid, (2500000000 + n)::text,
+                    'Replay ' || n, false, now()
+                FROM generate_series(1, 8000) n;
+
+                WITH records AS MATERIALIZED (
+                    SELECT jsonb_populate_record(NULL::"InstitutionalHolding", to_jsonb(seed) ||
+                        jsonb_build_object('Id', gen_random_uuid(), 'EquityIssuerId', stock.issuer,
+                            'InstitutionalHolderId', md5('quarter-book-filer:' || (1 + ((line.n - 1) % 8000)))::uuid,
+                            'ListedTicker', CASE WHEN line.n > 8000 THEN 'SERIES-' || ((line.n - 1) / 8000) END,
+                            'Cusip', lpad(line.n::text, 9, '0'), 'AccessionNumber', 'wave-' || line.n)) AS holding
+                    FROM unnest({0}::uuid[], {1}::int[]) AS stock(issuer, size)
+                    CROSS JOIN LATERAL generate_series(1, stock.size) AS line(n)
+                    CROSS JOIN (
+                        SELECT * FROM "InstitutionalHolding"
+                        WHERE "EquityIssuerId" = {2} AND "FilingType" = 0 AND "ReportDate" = {3} LIMIT 1
+                    ) seed
+                )
+                INSERT INTO "InstitutionalHolding" SELECT (holding).* FROM records;
+                ALTER TABLE "InstitutionalHolding" ENABLE TRIGGER equity_holding_observation_identity;
+                """,
+                ids,
+                counts,
+                _nvda.Id,
+                Q2
+            );
+            await seedTransaction.CommitAsync();
+        }
+        await write.Database.ExecuteSqlRawAsync("""ANALYZE "InstitutionalHolding" """);
+        var books = new Stock13FQuarterSummaryRepository(write);
+        var observations = new List<string>();
+        async Task<Stock13FQuarterSummaryBatch> Batch(string phase)
+        {
+            var started = Stopwatch.GetTimestamp();
+            var result = await books.RefreshBatch(CancellationToken.None);
+            observations.Add(
+                $"{phase} {Stopwatch.GetElapsedTime(started).TotalMilliseconds:F1} ms: "
+                    + $"{result.BooksProbed} probes, {result.PositionLines} lines, {result.Published} published, {result.Oversized} oversized, {result.Retired} retired"
+            );
+            result.BooksProbed.Should().BeLessThanOrEqualTo(4);
+            result.PositionLines.Should().BeLessThanOrEqualTo(64_004);
+            return result;
+        }
+
+        // A second worker gives up before reading positions while the first holds the lease.
+        await using (var other = Fixture.CreateDbContext())
+        await using (var transaction = await other.Database.BeginTransactionAsync())
+        {
+            await other.Database.ExecuteSqlRawAsync(
+                "SELECT pg_advisory_xact_lock(1734918431, 20261210)"
+            );
+            (await Batch("busy lock")).PositionLines.Should().Be(0);
+        }
+
+        var initial = await Batch("initial");
+        initial.Oversized.Should().Be(1);
+        initial.Published.Should().Be(3);
+        initial.PositionLines.Should().Be(16_001 + 7_600 + 6_800 + 4_800);
+        (await books.ReadCurrent(ids[0], [Q2], CancellationToken.None)).Should().BeEmpty();
+
+        var large = ids[..4];
+        async Task InvalidateLarge()
+        {
+            await write
+                .Set<InstitutionalHolding>()
+                .Where(h => large.Contains(h.EquityIssuerId) && h.Cusip == "000000001")
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(h => h.Shares, h => h.Shares + 1)
+                );
+        }
+
+        await InvalidateLarge();
+        var second = await Batch("burst 1");
+        second.Published.Should().Be(4);
+        second.PositionLines.Should().Be(512);
+        await InvalidateLarge();
+        var third = await Batch("burst 2");
+        third.Published.Should().Be(2);
+        third.PositionLines.Should().Be(256);
+        (await Batch("idle")).PositionLines.Should().Be(0);
+        (
+            await write
+                .Set<Stock13FQuarterSummary>()
+                .CountAsync(s => ids.Contains(s.EquityIssuerId) && !s.IsOversized)
+        )
+            .Should()
+            .Be(9);
+        _output.WriteLine(string.Join(Environment.NewLine, observations));
+    }
+
+    private static async Task PublishBooks(
+        EquiblesFinancialDbContext db,
+        Guid issuerId,
+        params DateOnly[] dates
+    )
+    {
+        foreach (var date in dates)
+        {
+            db.Add(new AumQuarterlySnapshot { ReportDate = date, StockCount = 1 });
+            db.Add(
+                new StockQuarterlyActivity
+                {
+                    EquityIssuerId = issuerId,
+                    ReportDate = date,
+                    CurrentFilerCount = 3,
+                }
+            );
+        }
+        await db.SaveChangesAsync();
+        await new Stock13FQuarterSummaryRepository(db).RefreshBatch(CancellationToken.None);
     }
 
     [Theory]
@@ -134,8 +548,8 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         );
         await write.SaveChangesAsync();
         var snapshots = new Stock13FQuarterSummaryRepository(write);
-        (await snapshots.RefreshBatch(CancellationToken.None)).Should().Be(3);
-        (await snapshots.RefreshBatch(CancellationToken.None)).Should().Be(0);
+        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(3);
+        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(0);
 
         var today = openQuarter ? Q2.AddDays(15) : Today;
         var source = await Reader(today: today, withQuarterBooks: false)
@@ -184,7 +598,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         var fallback = await Reader(today: today, withQuarterBooks: true)
             .Read(_nvda, "NVDA", complete: true);
         fallback.Should().BeEquivalentTo(fresh, options => options.WithStrictOrdering());
-        (await snapshots.RefreshBatch(CancellationToken.None)).Should().Be(1);
+        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(0);
+        await write
+            .Set<Stock13FQuarterSummary>()
+            .Where(s => s.EquityIssuerId == _nvda.Id && s.ReportDate == Q2)
+            .ExecuteUpdateAsync(setters =>
+                setters.SetProperty(s => s.AttemptedAt, DateTime.UtcNow.AddMinutes(-3))
+            );
+        (await snapshots.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
         var rebuilt = await Reader(today: today, withQuarterBooks: true)
             .Read(_nvda, "NVDA", complete: true);
         rebuilt.Should().BeEquivalentTo(fresh, options => options.WithStrictOrdering());
@@ -204,21 +625,45 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         try
         {
             using var cache = new MemoryCache(new MemoryCacheOptions());
+            using var storage = new MemoryCache(new MemoryCacheOptions { SizeLimit = 32 });
+            using var rowMemo = new HolderSourceRowsMemo(storage);
+            var statements = new StatementCapture();
+            await using var read = Fixture.CreateDbContext(options =>
+                options.AddInterceptors(statements)
+            );
             var lane = new TrackedLane();
-            var reader = Reader(cache: cache, lanes: [lane]);
+            var reader = Reader(cache: cache, lanes: [lane], context: read, rowMemo: rowMemo);
+            System.Linq.Expressions.Expression<Func<string, bool>> loadsFundRows = sql =>
+                sql.Contains("FROM \"NportHolding\"", StringComparison.Ordinal);
+
             await reader.Read(_nvda, "NVDA", complete: false);
+            statements.Texts.Should().Contain(loadsFundRows);
+            statements.Texts.Clear();
             await reader.Read(_nvda, "NVDA", complete: false);
+            statements.Texts.Should().NotContain(loadsFundRows);
             lane.Reads.Should().Be(1);
+
+            // N-PORT and the tracked source share the same limited row store across listings.
+            await reader.Read(_other, "OTHR", complete: false);
+            storage.Count.Should().BeInRange(3, 4);
+            storage.Compact(1);
+            statements.Texts.Clear();
+            var fromSource = await reader.Read(_nvda, "NVDA", complete: false);
+            fromSource.Complete.Should().BeFalse();
+            statements.Texts.Should().Contain(loadsFundRows);
+            lane.Reads.Should().Be(3);
+            await reader.Read(_nvda, "NVDA", complete: false);
+            lane.Reads.Should().Be(3);
 
             await write.Set<StockQuarterlyActivity>().ExecuteDeleteAsync();
             await reader.Read(_nvda, "NVDA", complete: false);
-            lane.Reads.Should().Be(2);
+            lane.Reads.Should().Be(4);
 
             await write.Database.ExecuteSqlRawAsync(
                 """ALTER TABLE "StockQuarterlyActivity" DISABLE TRIGGER "OwnershipLaneChange_Test" """
             );
             await reader.Read(_nvda, "NVDA", complete: false);
-            lane.Reads.Should().Be(3);
+            lane.Reads.Should().Be(5);
         }
         finally
         {
@@ -2044,7 +2489,9 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         Func<long> sharesOutstanding = null,
         bool withChangeLog = true,
         ILogger<StockOwnershipReader> logger = null,
-        bool withQuarterBooks = false
+        bool withQuarterBooks = false,
+        HolderSourceRowsMemo rowMemo = null,
+        ISharesOutstandingProvider shareProvider = null
     )
     {
         var db = context ?? DbContext;
@@ -2077,7 +2524,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
                     new FundSeriesRepository(db),
                     rollupReader,
                     changes,
-                    memory
+                    rowMemo
                 ),
                 .. (lanes ?? []),
             ],
@@ -2087,11 +2534,12 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             new StockCombinedQuarterService(holdingRepository, new StockSplitRepository(db)),
             rollupReader,
             memory,
-            shares,
+            shareProvider ?? shares,
             new FixedTime(today ?? Today),
             purposeSource,
             changes,
-            logger
+            logger,
+            rowMemo: rowMemo
         );
     }
 

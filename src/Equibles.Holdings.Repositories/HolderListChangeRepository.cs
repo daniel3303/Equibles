@@ -55,12 +55,20 @@ public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbCon
                 SELECT 'trigger:' || t.tgname, 1::bigint
                 FROM pg_trigger AS t
                 WHERE t.tgname = ANY({4}) AND NOT t.tgisinternal AND t.tgenabled IN ('O', 'A')
-                """,
+                UNION ALL
+                SELECT {5} || g.generation, 1::bigint
+                FROM (SELECT
+                """
+                    + Stock13FQuarterSummaryRepository.PositionTriggerGeneration
+                    + """
+                     AS generation) g WHERE g.generation IS NOT NULL
+                    """,
                 wanted,
                 TriggerPattern,
                 HolderListChangeKeys.Writer,
                 (long)HolderListChangeKeys.WriterLeaseSeconds,
-                laneTriggers?.Distinct(StringComparer.Ordinal).ToArray() ?? Array.Empty<string>()
+                laneTriggers?.Distinct(StringComparer.Ordinal).ToArray() ?? Array.Empty<string>(),
+                HolderListChangeKeys.PositionTriggerGeneration
             )
             .ToListAsync(cancellationToken);
         var installed = rows.Where(row => row.Key == "").Sum(row => row.Weight);

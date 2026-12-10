@@ -5088,11 +5088,17 @@ namespace Equibles.Migrations.Migrations
                     b.PrimitiveCollection<string[]>("Accessions")
                         .HasColumnType("text[]");
 
+                    b.Property<DateTime?>("AttemptedAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.PrimitiveCollection<DateOnly[]>("FilingDates")
                         .HasColumnType("date[]");
 
                     b.PrimitiveCollection<Guid[]>("Holders")
                         .HasColumnType("uuid[]");
+
+                    b.Property<bool>("IsOversized")
+                        .HasColumnType("boolean");
 
                     b.PrimitiveCollection<string[]>("ListedTickers")
                         .HasColumnType("text[]");
@@ -5102,6 +5108,9 @@ namespace Equibles.Migrations.Migrations
 
                     b.PrimitiveCollection<long[]>("Shares")
                         .HasColumnType("bigint[]");
+
+                    b.Property<string>("TriggerGeneration")
+                        .HasColumnType("text");
 
                     b.Property<long>("TruncateRevision")
                         .HasColumnType("bigint");

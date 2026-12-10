@@ -68,6 +68,7 @@ public class StockOwnershipReader
     private readonly ISharesOutstandingProvider _sharesOutstandingProvider;
     private readonly HolderListChangeRepository _changeRepository;
     private readonly IMemoryCache _memoryCache;
+    private readonly HolderSourceRowsMemo _rowMemo;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<StockOwnershipReader> _logger;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -87,7 +88,8 @@ public class StockOwnershipReader
         HolderListChangeRepository changeRepository = null,
         ILogger<StockOwnershipReader> logger = null,
         IServiceScopeFactory scopeFactory = null,
-        HolderListReadSlots readSlots = null
+        HolderListReadSlots readSlots = null,
+        HolderSourceRowsMemo rowMemo = null
     )
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -99,6 +101,7 @@ public class StockOwnershipReader
         _combinedQuarterService = combinedQuarterService;
         _rollupReader = rollupReader;
         _memoryCache = memoryCache;
+        _rowMemo = rowMemo;
         _sharesOutstandingProvider = sharesOutstandingProvider;
         _changeRepository = changeRepository;
         _logger = logger ?? NullLogger<StockOwnershipReader>.Instance;
@@ -341,14 +344,7 @@ public class StockOwnershipReader
                 && tracked.ChangeTriggers.All(trigger => digests.ContainsKey("trigger:" + trigger))
                     ? scopeVersion + "/" + ChangeGatedMemo.Digest(digests, tracked.ChangeKey)
                     : null;
-            if (
-                ChangeGatedMemo.TryGet<(IReadOnlyList<StockHolderRow> Rows, string Version)>(
-                    _memoryCache,
-                    memoKey,
-                    gate,
-                    out var cachedLane
-                )
-            )
+            if (_rowMemo != null && _rowMemo.TryGet(memoKey, gate, out var cachedLane))
             {
                 prefetched.Rows[lane] = cachedLane.Rows;
                 values[name] = cachedLane.Version;
@@ -367,15 +363,11 @@ public class StockOwnershipReader
                             return;
                         }
 
-                        var memo = await ChangeGatedMemo.Get(
-                            _memoryCache,
+                        var memo = await HolderSourceRowsMemo.Read(
+                            _rowMemo,
                             memoKey,
                             gate,
-                            async () =>
-                            {
-                                var rows = await own.Read(partScope, token);
-                                return (Rows: rows, Version: VersionHash.OfRows(rows));
-                            }
+                            () => own.Read(partScope, token)
                         );
                         prefetched.Rows[lane] = memo.Rows;
                         values[name] = memo.Version;

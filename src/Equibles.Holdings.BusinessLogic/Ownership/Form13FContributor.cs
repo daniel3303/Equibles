@@ -99,7 +99,14 @@ public class Form13FContributor : IVersionedHolderSourceContributor
                         cancellationToken
                     )
             );
-        if (digests == null || !keys.Append(HolderListChangeKeys.Filings).All(digests.ContainsKey))
+        // A re-enabled trigger can have missed writes without moving any journal key.
+        var triggerGeneration = digests?.Keys.FirstOrDefault(key =>
+            key.StartsWith(HolderListChangeKeys.PositionTriggerGeneration, StringComparison.Ordinal)
+        );
+        if (
+            triggerGeneration == null
+            || !keys.Append(HolderListChangeKeys.Filings).All(digests.ContainsKey)
+        )
             return null;
         var dates = FingerprintDates(anchor);
         var withheld = await _holdingRepository.GetWithheldBooksHash(dates, cancellationToken);
@@ -115,7 +122,7 @@ public class Form13FContributor : IVersionedHolderSourceContributor
         );
         return string.Create(
             CultureInfo.InvariantCulture,
-            $"{string.Join("|", keys.Select(key => digests[key]))}/{withheld}/{filings}"
+            $"{triggerGeneration}/{string.Join("|", keys.Select(key => digests[key]))}/{withheld}/{filings}"
         );
     }
 
@@ -277,7 +284,8 @@ public class Form13FContributor : IVersionedHolderSourceContributor
         CancellationToken cancellationToken
     )
     {
-        if (_quarterSummaries == null)
+        // Exact listings already have a series index. An issuer book may include every sibling.
+        if (_quarterSummaries == null || scope.ExactListing)
             return null;
 
         var presented = anchor.IsCombined
@@ -293,24 +301,11 @@ public class Form13FContributor : IVersionedHolderSourceContributor
         if (summaries.Count != needed.Length)
             return null;
 
-        bool InListing(Stock13FQuarterSummary summary, int index)
-        {
-            if (!scope.ExactListing)
-                return true;
-            var label = summary.ListedTickers[index];
-            return scope.IsPrimaryListing
-                ? label == null || label == scope.PrimaryTicker
-                : label == scope.ListedTicker;
-        }
-
         static IEnumerable<int> Lines(Stock13FQuarterSummary summary) =>
             Enumerable.Range(0, summary.Holders.Length);
 
         var current = summaries.Single(summary => summary.ReportDate == anchor.ReportDate);
-        var lines = Lines(current)
-            .Where(index => anchor.IsCombined || InListing(current, index))
-            .Select(index => (Book: current, Index: index))
-            .ToList();
+        var lines = Lines(current).Select(index => (Book: current, Index: index)).ToList();
         if (anchor.IsCombined)
         {
             var previous = summaries.Single(summary =>
@@ -373,6 +368,8 @@ public class Form13FContributor : IVersionedHolderSourceContributor
             )
             .ToListAsync(cancellationToken);
         var holders = identities.ToLookup(holder => holder.Id);
+        if (holderIds.Any(id => !holders.Contains(id)))
+            return null;
         var positions = lines
             .Select(line =>
             {
@@ -403,7 +400,6 @@ public class Form13FContributor : IVersionedHolderSourceContributor
             .Where(summary => dates.Contains(summary.ReportDate))
             .SelectMany(summary =>
                 Lines(summary)
-                    .Where(index => InListing(summary, index))
                     .GroupBy(index =>
                         (HolderId: summary.Holders[index], Ticker: summary.ListedTickers[index])
                     )
