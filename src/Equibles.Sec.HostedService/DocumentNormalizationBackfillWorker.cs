@@ -29,7 +29,6 @@ public class DocumentNormalizationBackfillWorker : BaseScraperWorker
 
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(10);
 
-
     public DocumentNormalizationBackfillWorker(
         ILogger<DocumentNormalizationBackfillWorker> logger,
         IServiceScopeFactory scopeFactory,
