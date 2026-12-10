@@ -760,6 +760,12 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid>("EquityIssuerId")
                         .HasColumnType("uuid");
 
+                    b.Property<DateOnly?>("FirstSettledOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly?>("LastSettledOn")
+                        .HasColumnType("date");
+
                     b.Property<string>("ListedTicker")
                         .IsRequired()
                         .HasMaxLength(32)
@@ -6631,6 +6637,27 @@ namespace Equibles.Migrations.Migrations
                         .IsUnique();
 
                     b.ToTable("FailToDeliver");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.FailToDeliverCusipSpan", b =>
+                {
+                    b.Property<string>("Cusip")
+                        .HasMaxLength(9)
+                        .HasColumnType("character varying(9)");
+
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateOnly>("FirstSettledOn")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("LastSettledOn")
+                        .HasColumnType("date");
+
+                    b.HasKey("Cusip", "Symbol");
+
+                    b.ToTable("FailToDeliverCusipSpan");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.FailedFilingIngest", b =>

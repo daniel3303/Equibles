@@ -14,9 +14,9 @@ public class FtdImportServiceAliasSweepCursorTests
     [Fact]
     public void ListedCusipSweepUsesPostEtfIdentityCursor()
     {
-        // V2 rejected separate fund series whose CUSIP prefix differs from the filer's primary.
-        // Reusing it would leave those ETF CUSIPs permanently undiscovered in production.
-        FtdImportService.ListedCusipSweepCursorName.Should().Be("Ftd.ListedCusipSweepV3");
+        // V3 read and dropped each row's settlement date. Reusing it would leave every existing
+        // claim undated, so no recycled symbol could ever be told apart by its dates.
+        FtdImportService.ListedCusipSweepCursorName.Should().Be("Ftd.ListedCusipSweepV4");
     }
 
     [Theory]

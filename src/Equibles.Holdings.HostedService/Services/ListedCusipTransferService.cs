@@ -25,8 +25,9 @@ namespace Equibles.Holdings.HostedService.Services;
 /// A claim moves only on stored facts, never a name or a ticker shape: the earlier issuer's
 /// listing of the symbol is retired, is not its presentation, was never reference listed and
 /// carries no delisting date (a listing that never was the security's market, not a fund that
-/// closed and gave up its symbol); exactly one other issuer lists the exact symbol live, as a
-/// reference listing that is not its presentation and holds no CUSIP of its
+/// closed and gave up its symbol), unless the claim's dates prove it as below; exactly one other
+/// issuer lists the exact symbol live, as a reference listing that is not its presentation
+/// (again unless the dates prove it) and holds no CUSIP of its
 /// own; exactly one SEC fund series carries the symbol and belongs to that issuer; and the
 /// claim's CUSIP carries an issuer number
 /// (<see cref="Equibles.CommonStocks.Data.Helpers.CusipIdentity"/>) that issuer holds.
@@ -47,13 +48,28 @@ namespace Equibles.Holdings.HostedService.Services;
 /// its closed fund and its successor could be either's.
 /// </para>
 /// <para>
+/// A listing the earlier issuer once traded the symbol under (its presentation, a reference
+/// listing, or one with a delisting date), or a symbol the listing issuer presents, leaves the
+/// claim's owner in doubt: the claim may be the earlier holder's own security. Only the claim's
+/// settlement dates (<see cref="EquityListingCusipEvidence.FirstSettledOn"/>) settle it: the claim
+/// moves when its first date falls after every stretch stored facts give the earlier holder, that
+/// is after the delisting date, after the last date of each claim the earlier issuer holds for the
+/// symbol under another issuer number, and on or after the listing issuer's recorded symbol start.
+/// A claim without dates or a recorded boundary stays, as does a claim that overlaps the earlier stretch; a CUSIP of
+/// another number on the earlier issuer's own listing of the symbol has no dates, so it always
+/// leaves the stretch undated. Every other proof below still applies.
+/// </para>
+/// <para>
 /// An ended fund's own claim goes home. Where an ended series carried the symbol, a claim whose
 /// earlier issuer's listing is as above moves to the issuer whose fund that series was, its
 /// fund-directory owner or the one issuer holding the CIK that filed its last annual report,
 /// when that issuer's listing of the symbol was its product (reference listed once, or given a
 /// delisting date), none of its listings of the symbol trades or holds a CUSIP, and none of its
-/// live series carries the symbol. The issuer number proves the claim as below; a claim two
-/// issuers prove moves to neither.
+/// live series carries the symbol. A claim whose dates fall wholly within the series' life
+/// (<see cref="EndedFundSeries.EndOf"/>) traded under the symbol only while the ended fund did,
+/// so it goes home from an issuer that lists the symbol live, or from a listing held in doubt, and
+/// to a listing still held live after its fund ended. The issuer number proves the claim as below;
+/// a claim two issuers prove moves to neither.
 /// </para>
 /// <para>
 /// The issuer number is what keeps a recycled symbol out. The earlier issuer can hold two claims
@@ -125,45 +141,77 @@ public class ListedCusipTransferService
         dbContext.Database.SqlQuery<ListedCusipTransferCandidate>(
             $"""
             WITH own AS MATERIALIZED (
-                SELECT e."Id", e."EquityIssuerId", e."ListedTicker", e."Cusip"
+                SELECT e."Id", e."EquityIssuerId", e."ListedTicker", e."Cusip", e."FirstSettledOn",
+                       e."LastSettledOn", upper(left(e."Cusip", 6)) AS "IssuerNumber",
+                       guard."Live", guard."HeldBack",
+                       e."FirstSettledOn" <= e."LastSettledOn"
+                       AND e."FirstSettledOn" > coalesce(guard."DelistedOn", '-infinity'::date)
+                       AND (earlier."Securities" = 0
+                            OR (earlier."Dated" AND e."FirstSettledOn" > earlier."Through")) AS "After",
+                       (guard."DelistedOn" IS NOT NULL OR earlier."Through" IS NOT NULL) AS "HasEarlierEnd"
                 FROM "EquityListingCusipEvidence" AS e
+                CROSS JOIN LATERAL (
+                    SELECT count(*) AS "Listings", bool_or(l."Active") AS "Live",
+                           bool_or(l."WasReferenceListed" OR l."IsReferenceListed"
+                                   OR l."DelistedOn" IS NOT NULL
+                                   OR EXISTS (
+                                       SELECT 1 FROM "EquityIssuerPresentation" AS p
+                                       WHERE p."EquityListingId" = l."Id")) AS "HeldBack",
+                           max(l."DelistedOn") AS "DelistedOn"
+                    FROM "EquityListing" AS l
+                    JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
+                    WHERE l."MarketCountryCode" = 'US' AND l."Ticker" = e."ListedTicker"
+                      AND s."EquityIssuerId" = e."EquityIssuerId"
+                ) AS guard
+                CROSS JOIN LATERAL (
+                    SELECT count(*) AS "Securities",
+                           coalesce(bool_and(prior."Through" IS NOT NULL), true) AS "Dated",
+                           max(prior."Through") AS "Through"
+                    FROM (
+                        SELECT o."LastSettledOn" AS "Through"
+                        FROM "EquityListingCusipEvidence" AS o
+                        WHERE o."EquityIssuerId" = e."EquityIssuerId"
+                          AND o."ListedTicker" = e."ListedTicker"
+                          AND upper(left(o."Cusip", 6)) <> upper(left(e."Cusip", 6))
+                        UNION ALL
+                        SELECT NULL::date
+                        FROM "EquityListing" AS l
+                        JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
+                        WHERE l."MarketCountryCode" = 'US' AND l."Ticker" = e."ListedTicker"
+                          AND s."EquityIssuerId" = e."EquityIssuerId"
+                          AND upper(left(s."Cusip", 6)) <> upper(left(e."Cusip", 6))
+                    ) AS prior
+                ) AS earlier
                 WHERE ({listedTicker}::text IS NULL OR e."ListedTicker" = {listedTicker}::text)
-                  AND EXISTS (
-                      SELECT 1 FROM "EquityListing" AS l
-                      JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
-                      WHERE l."MarketCountryCode" = 'US' AND l."Ticker" = e."ListedTicker"
-                        AND s."EquityIssuerId" = e."EquityIssuerId")
-                  AND NOT EXISTS (
-                      SELECT 1 FROM "EquityListing" AS l
-                      JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
-                      WHERE l."MarketCountryCode" = 'US' AND l."Ticker" = e."ListedTicker"
-                        AND s."EquityIssuerId" = e."EquityIssuerId"
-                        AND (l."Active" OR l."WasReferenceListed" OR l."IsReferenceListed"
-                             OR l."DelistedOn" IS NOT NULL
-                             OR EXISTS (
-                                 SELECT 1 FROM "EquityIssuerPresentation" AS p
-                                 WHERE p."EquityListingId" = l."Id")))
+                  AND guard."Listings" > 0
             ), live AS MATERIALIZED (
                 SELECT own."Id", own."EquityIssuerId", own."ListedTicker", own."Cusip",
-                       upper(left(own."Cusip", 6)) AS "IssuerNumber",
-                       lister."ToIssuerId", nullif(ltrim(issuer."Cik", '0'), '') AS "ToCik"
+                       own."IssuerNumber", lister."ToIssuerId",
+                       nullif(ltrim(issuer."Cik", '0'), '') AS "ToCik"
                 FROM own
                 JOIN LATERAL (
                     SELECT min(s."EquityIssuerId"::text)::uuid AS "ToIssuerId",
                            count(DISTINCT s."EquityIssuerId") AS "Issuers",
                            bool_and(l."IsReferenceListed") AS "Reference",
-                           bool_or(p."EquityListingId" = l."Id") AS "Presentation",
-                           bool_or(s."Cusip" IS NOT NULL) AS "OwnCusip"
+                           coalesce(bool_or(p."EquityListingId" = l."Id"), false) AS "Presentation",
+                           bool_or(s."Cusip" IS NOT NULL) AS "OwnCusip",
+                           max(start."StartsOn") AS "SymbolStart"
                     FROM "EquityListing" AS l
                     JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
                     LEFT JOIN "EquityIssuerPresentation" AS p
                       ON p."EquityIssuerId" = s."EquityIssuerId"
+                    LEFT JOIN "EquityListingSymbolStart" AS start
+                      ON start."EquityListingId" = l."Id" AND start."Ticker" = l."Ticker"
                     WHERE l."MarketCountryCode" = 'US' AND l."Ticker" = own."ListedTicker"
                       AND l."Active" AND s."EquityIssuerId" <> own."EquityIssuerId"
-                ) AS lister ON lister."Issuers" = 1 AND lister."Reference"
-                    AND NOT coalesce(lister."Presentation", false) AND NOT lister."OwnCusip"
+                ) AS lister ON lister."Issuers" = 1 AND lister."Reference" AND NOT lister."OwnCusip"
                 JOIN "EquityIssuer" AS issuer ON issuer."Id" = lister."ToIssuerId"
-                WHERE length(own."Cusip") >= 6
+                WHERE length(own."Cusip") >= 6 AND NOT own."Live"
+                  AND ((NOT own."HeldBack" AND NOT lister."Presentation")
+                       OR (own."After"
+                           AND (own."HasEarlierEnd" OR lister."SymbolStart" IS NOT NULL)
+                           AND own."FirstSettledOn"
+                               >= coalesce(lister."SymbolStart", '-infinity'::date)))
             ), fund AS MATERIALIZED (
                 SELECT live."Id", live."EquityIssuerId", live."ListedTicker", live."Cusip",
                        live."IssuerNumber", live."ToIssuerId", live."ToCik"
@@ -207,14 +255,21 @@ public class ListedCusipTransferService
                       false)
             ), home AS MATERIALIZED (
                 SELECT own."Id", own."EquityIssuerId", own."ListedTicker", own."Cusip",
-                       upper(left(own."Cusip", 6)) AS "IssuerNumber",
-                       issuer."Id" AS "ToIssuerId", nullif(ltrim(issuer."Cik", '0'), '') AS "ToCik"
+                       own."IssuerNumber", issuer."Id" AS "ToIssuerId",
+                       nullif(ltrim(issuer."Cik", '0'), '') AS "ToCik"
                 FROM own
-                JOIN unnest({ended.HomeTickers}::text[], {ended.HomeIssuerIds}::uuid[])
-                     AS ended(ticker, issuer)
+                JOIN unnest(
+                         {ended.HomeTickers}::text[], {ended.HomeIssuerIds}::uuid[],
+                         {ended.HomeEnds}::date[])
+                     AS ended(ticker, issuer, ends)
                   ON ended.ticker = own."ListedTicker" AND ended.issuer <> own."EquityIssuerId"
                 JOIN "EquityIssuer" AS issuer ON issuer."Id" = ended.issuer
+                CROSS JOIN LATERAL (
+                    SELECT coalesce(own."FirstSettledOn" <= own."LastSettledOn"
+                                    AND own."LastSettledOn" <= ended.ends, false) AS "During"
+                ) AS dated
                 WHERE length(own."Cusip") >= 6
+                  AND (dated."During" OR (NOT own."Live" AND NOT own."HeldBack"))
                   AND EXISTS (
                       SELECT 1 FROM "EquityListing" AS l
                       JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
@@ -226,7 +281,7 @@ public class ListedCusipTransferService
                       JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
                       WHERE l."MarketCountryCode" = 'US' AND l."Ticker" = own."ListedTicker"
                         AND s."EquityIssuerId" = issuer."Id"
-                        AND (l."Active" OR s."Cusip" IS NOT NULL))
+                        AND (s."Cusip" IS NOT NULL OR (l."Active" AND NOT dated."During")))
             ), destined AS MATERIALIZED (
                 SELECT fund."Id", fund."EquityIssuerId", fund."ListedTicker", fund."Cusip",
                        fund."IssuerNumber", fund."ToIssuerId", fund."ToCik"
@@ -368,14 +423,15 @@ public class ListedCusipTransferService
     /// <summary>
     /// The ended series (<see cref="EndedFundSeries"/>) and, for each symbol one of them carried,
     /// the issuer whose fund it was: the owner of its fund-directory row, or the one issuer holding
-    /// the CIK that filed its annual report. A symbol a live series of that issuer still carries
-    /// has no home there. Read once per pass, so a fund's re-read under the locks answers as the
-    /// pass did.
+    /// the CIK that filed its annual report, with the last day of that fund's life. A symbol a live
+    /// series of that issuer still carries has no home there. Read once per pass, so a fund's
+    /// re-read under the locks answers as the pass did.
     /// </summary>
     internal sealed record EndedFunds(
         string[] SeriesIds,
         string[] HomeTickers,
-        Guid[] HomeIssuerIds
+        Guid[] HomeIssuerIds,
+        DateOnly[] HomeEnds
     );
 
     internal static async Task<EndedFunds> LoadEndedFunds(
@@ -388,7 +444,8 @@ public class ListedCusipTransferService
         return new EndedFunds(
             [.. ended.Keys],
             [.. homes.Select(home => home.Ticker)],
-            [.. homes.Select(home => home.IssuerId)]
+            [.. homes.Select(home => home.IssuerId)],
+            [.. homes.Select(home => EndedFundSeries.EndOf(home.LastReport))]
         );
     }
 
