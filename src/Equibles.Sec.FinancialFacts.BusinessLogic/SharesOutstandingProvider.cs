@@ -71,17 +71,23 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     private readonly FinancialFactRepository _financialFactRepository;
     private readonly FinancialConceptRepository _financialConceptRepository;
     private readonly StockSplitRepository _stockSplitRepository;
+    private readonly TimeProvider _timeProvider;
 
     public SharesOutstandingProvider(
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
-        StockSplitRepository stockSplitRepository
+        StockSplitRepository stockSplitRepository,
+        TimeProvider timeProvider = null
     )
     {
         _financialFactRepository = financialFactRepository;
         _financialConceptRepository = financialConceptRepository;
         _stockSplitRepository = stockSplitRepository;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
+
+    /// <summary>The UTC day this provider uses to decide which stock splits are effective.</summary>
+    public DateOnly CurrentUtcDay() => DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
 
     // The current entity share count together with the filing that stated it. AsOf is the
     // instant the count was stated for (the fact's PeriodEnd), which trails the filed date —
@@ -267,7 +273,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         CancellationToken cancellationToken
     )
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var today = CurrentUtcDay();
         var splits = await _stockSplitRepository
             .GetEffectiveByStock(stock.Id, today)
             .Where(split =>
