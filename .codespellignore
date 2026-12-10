@@ -59,3 +59,7 @@ sie
 # "MONE" — the MiFID II price-notation code for a monetary price, as the
 # Deutsche Börse post-trade feed states it.
 mone
+
+# "ZAR" — the ISO 4217 code for the South African rand, listed in the ESEF currency-code
+# guard (EsefInlineNamespaces). codespell suggests "CZAR".
+zar
