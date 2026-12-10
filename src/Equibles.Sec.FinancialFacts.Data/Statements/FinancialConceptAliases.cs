@@ -339,13 +339,9 @@ public static class FinancialConceptAliases
             // plain income-statement element instead of the DD&A variants.
             G("DepreciationAndAmortization"),
             I("DepreciationAndAmortisationExpense"),
-            // The cash-flow add-back of the same total, for IFRS filers that tag it only there; ahead of the
-            // depreciation-only and amortisation-only lines, which are parts of it.
+            // The cash-flow add-back of the same total, for IFRS filers that tag it only there. The depreciation-only
+            // and amortisation-only lines are parts of it, never members: DepreciationTotal sums them.
             I("AdjustmentsForDepreciationAndAmortisationExpense"),
-            I("DepreciationExpense"),
-            I("AdjustmentsForDepreciationExpense"),
-            I("AdjustmentsForAmortisationExpense"),
-            I("AdjustmentsForAmortizationExpense"),
         ],
         ["share-based-compensation"] =
         [

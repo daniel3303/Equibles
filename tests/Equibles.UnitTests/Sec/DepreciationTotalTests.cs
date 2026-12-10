@@ -23,6 +23,10 @@ public class DepreciationTotalTests
     private static readonly Guid Amortization = Guid.NewGuid();
     private static readonly Guid ImpairmentLine = Guid.NewGuid();
     private static readonly Guid ImpairmentAddBack = Guid.NewGuid();
+    private static readonly Guid IfrsDepreciationAddBack = Guid.NewGuid();
+    private static readonly Guid IfrsDepreciationExpense = Guid.NewGuid();
+    private static readonly Guid IfrsAmortisationAddBack = Guid.NewGuid();
+    private static readonly Guid IfrsAmortisationExpense = Guid.NewGuid();
 
     private static readonly DepreciationTotal.Concepts Concepts = new([
         (DepletionTotal, FactTaxonomy.UsGaap, "DepreciationDepletionAndAmortization"),
@@ -41,6 +45,10 @@ public class DepreciationTotalTests
             FactTaxonomy.IfrsFull,
             "AdjustmentsForDepreciationAndAmortisationExpenseAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss"
         ),
+        (IfrsDepreciationAddBack, FactTaxonomy.IfrsFull, "AdjustmentsForDepreciationExpense"),
+        (IfrsDepreciationExpense, FactTaxonomy.IfrsFull, "DepreciationExpense"),
+        (IfrsAmortisationAddBack, FactTaxonomy.IfrsFull, "AdjustmentsForAmortisationExpense"),
+        (IfrsAmortisationExpense, FactTaxonomy.IfrsFull, "AmortisationExpense"),
     ]);
 
     // The alias's own order: the depletion total, the accretion-net total, then the plain total.
@@ -346,6 +354,114 @@ public class DepreciationTotalTests
 
         facts.Should().BeEmpty();
         priority.Should().NotContainKey(DepreciationTotal.ConceptId);
+    }
+
+    private const string SpotifyAnnual = "0001628280-26-006874";
+    private const string WppAnnual = "0001628280-26-019643";
+
+    [Fact]
+    public void Fold_IfrsAddBacksOfBothParts_SumsThem()
+    {
+        // Spotify's 20-F FY2025 adds back 79M of depreciation and 23M of amortisation and tags no total.
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationAddBack,
+                    79m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    SpotifyAnnual,
+                    "2026-02-10"
+                ),
+                Fact(
+                    IfrsAmortisationAddBack,
+                    23m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    SpotifyAnnual,
+                    "2026-02-10"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, DepreciationTotal.ConceptId).Should().Equal(102m);
+        facts.Should().OnlyContain(fact => DepreciationTotal.IsSum(fact));
+    }
+
+    [Fact]
+    public void Fold_IfrsExpensesBesideTheirAddBacks_PairsLikeWithLike()
+    {
+        // Constructed: one filing tags both parts as expenses and as add-backs, the add-backs higher
+        // (capitalised depreciation). The sum adds the add-backs, never one part's expense to the
+        // other's add-back.
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationExpense,
+                    600m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsDepreciationAddBack,
+                    680m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsAmortisationExpense,
+                    8m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+                Fact(
+                    IfrsAmortisationAddBack,
+                    9m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    Constructed,
+                    "2026-04-01"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        Millions(facts, DepreciationTotal.ConceptId).Should().Equal(689m);
+    }
+
+    [Fact]
+    public void Fold_IfrsDepreciationAlone_ReadsNothing()
+    {
+        // WPP's 20-F FY2025 adds back 142M of depreciation beside no amortisation part and no total:
+        // one part is no total, so the year has no figure.
+        var (facts, _) = DepreciationTotal.Fold(
+            [],
+            [
+                Fact(
+                    IfrsDepreciationAddBack,
+                    142m,
+                    "2025-01-01",
+                    "2025-12-31",
+                    WppAnnual,
+                    "2026-03-18"
+                ),
+            ],
+            Concepts,
+            FamilyPriority
+        );
+
+        facts.Should().BeEmpty();
     }
 
     [Fact]

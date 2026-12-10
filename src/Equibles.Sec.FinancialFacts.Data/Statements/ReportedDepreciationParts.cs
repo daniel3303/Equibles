@@ -210,8 +210,8 @@ public static class ReportedDepreciationParts
     /// <item>no line of the report is anchored over an add-back without being a part (Safran FY2025 bundles
     /// provisions with depreciation in one line), and no part is anchored over a concept another part sits under;</item>
     /// <item>at least two parts state a charge, none is negative, and no two state the same amount;</item>
-    /// <item>the report states no figure of the alias or of the IFRS lines that include impairment
-    /// (<paramref name="statingFacts"/>), and no part is named for something other than depreciation;</item>
+    /// <item>the report states no figure of the alias, of an IFRS add-back part of it or of the IFRS lines that include
+    /// impairment (<paramref name="statingFacts"/>), and no part is named for something other than depreciation;</item>
     /// <item>no newer report restates a year the report states with other parts and another total: the company changed
     /// what it adds back, so the years only the older report states are on a basis it left (Zalaris's FY2024 report
     /// adds back 49.6M of contract-cost amortisation for FY2024, its FY2025 report restates FY2024 without it, so
