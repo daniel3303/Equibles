@@ -83,6 +83,7 @@ public partial class InlineXbrlParser
     private const string NumeratorLocalName = "xbrli:unitnumerator";
     private const string DenominatorLocalName = "xbrli:unitdenominator";
     private const string ExplicitMemberLocalName = "xbrldi:explicitmember";
+    private const string DimensionsNamespace = "http://xbrl.org/2006/xbrldi";
 
     // Whitespace glyphs filers insert around figures; named because they are
     // visually indistinguishable from a regular space in source.
@@ -705,7 +706,7 @@ public partial class InlineXbrlParser
     private static List<ParsedXbrlDimension> ExtractDimensions(IElement contextElement)
     {
         var dimensions = new List<ParsedXbrlDimension>();
-        foreach (var member in FindByLocalName(contextElement, ExplicitMemberLocalName))
+        foreach (var member in contextElement.QuerySelectorAll("*").Where(IsExplicitMember))
         {
             var axis = member.GetAttribute("dimension");
             var memberValue = member.TextContent?.Trim();
@@ -714,6 +715,30 @@ public partial class InlineXbrlParser
             dimensions.Add(new ParsedXbrlDimension { Axis = axis, Member = memberValue });
         }
         return dimensions;
+    }
+
+    // Some ESEF authoring tools bind the dimension namespace as the member's default
+    // namespace (on the member or an enclosing scenario) instead of the xbrldi prefix.
+    private static bool IsExplicitMember(IElement element) =>
+        string.Equals(
+            element.LocalName,
+            ExplicitMemberLocalName,
+            StringComparison.OrdinalIgnoreCase
+        )
+        || (
+            string.Equals(element.LocalName, "explicitmember", StringComparison.OrdinalIgnoreCase)
+            && ResolveDefaultNamespace(element) == DimensionsNamespace
+        );
+
+    private static string ResolveDefaultNamespace(IElement element)
+    {
+        for (var current = element; current != null; current = current.ParentElement)
+        {
+            var value = current.GetAttribute("xmlns");
+            if (value != null)
+                return value;
+        }
+        return null;
     }
 
     private static Dictionary<string, string> BuildUnitMap(IDocument document)
