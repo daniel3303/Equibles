@@ -7,7 +7,6 @@ using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Caching.Memory;
 
 namespace Equibles.Holdings.BusinessLogic.Ownership;
 
@@ -33,18 +32,18 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
     private readonly FundSeriesRepository _fundSeriesRepository;
     private readonly IHolderRollupReader _rollupReader;
     private readonly HolderListChangeRepository _changeRepository;
-    private readonly IMemoryCache _memoryCache;
+    private readonly HolderSourceRowsMemo _rowMemo;
 
     public FundContributor(
         NportFilingRepository nportRepository,
         FundSeriesRepository fundSeriesRepository,
         IHolderRollupReader rollupReader,
         HolderListChangeRepository changeRepository = null,
-        IMemoryCache memoryCache = null
+        HolderSourceRowsMemo rowMemo = null
     )
     {
         _changeRepository = changeRepository;
-        _memoryCache = memoryCache;
+        _rowMemo = rowMemo;
         _nportRepository = nportRepository;
         _fundSeriesRepository = fundSeriesRepository;
         _rollupReader = rollupReader;
@@ -59,20 +58,18 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
     public async Task<string> ReadVersion(
         StockOwnershipScope scope,
         CancellationToken cancellationToken = default
-    ) => (await ReadVersionWithRows(scope, false, cancellationToken)).Version;
+    ) => (await ReadVersionWithRows(scope, cancellationToken)).Version;
 
     Task<(
         string Version,
         IReadOnlyList<StockHolderRow> Rows
     )> IHolderSourceVersionWithRows.ReadVersionWithRows(
         StockOwnershipScope scope,
-        bool readRows,
         CancellationToken cancellationToken
-    ) => ReadVersionWithRows(scope, readRows, cancellationToken);
+    ) => ReadVersionWithRows(scope, cancellationToken);
 
     private async Task<(string Version, IReadOnlyList<StockHolderRow> Rows)> ReadVersionWithRows(
         StockOwnershipScope scope,
-        bool readRows,
         CancellationToken cancellationToken
     )
     {
@@ -110,20 +107,15 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
             VersionHash.OfScalars(scope.SplitsFor(scope.ListedTicker)),
             .. cusips,
         ]);
-        IReadOnlyList<StockHolderRow> rows = null;
-        var version = await ChangeGatedMemo.Get(
-            _memoryCache,
+        var memo = await HolderSourceRowsMemo.Read(
+            _rowMemo,
             $"stock-ownership:funds:{scope.Stock.Id:N}:{scope.ListedTicker}",
             gate,
-            async () =>
-            {
-                rows = await ReadRows(scope, cancellationToken);
-                return VersionHash.OfRows(rows);
-            }
+            () => ReadRows(scope, cusips, cancellationToken)
         );
-        if (readRows && rows == null)
-            rows = await ReadRows(scope, cancellationToken);
-        return (version, rows);
+        // A 13F or insider revision can rebuild the list while this fund book is unchanged.
+        // ReadComplete makes a private copy before decorating these rows.
+        return (memo.Version, memo.Rows);
     }
 
     public async Task<IReadOnlyList<StockHolderRow>> Read(
@@ -131,26 +123,21 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
         CancellationToken cancellationToken = default
     )
     {
-        if (
-            !await _nportRepository.HasCusipIdentity(
-                scope.Stock,
-                scope.ListedTicker,
-                cancellationToken
-            )
-        )
-            return [];
-        return await ReadRows(scope, cancellationToken);
+        var cusips = await _nportRepository
+            .GetCusipIdentity(scope.Stock, scope.ListedTicker)
+            .ToListAsync(cancellationToken);
+        return cusips.Count == 0 ? [] : await ReadRows(scope, cusips, cancellationToken);
     }
 
     private async Task<IReadOnlyList<StockHolderRow>> ReadRows(
         StockOwnershipScope scope,
+        IReadOnlyCollection<string> cusips,
         CancellationToken cancellationToken
     )
     {
-        var stock = scope.Stock;
         var floor = scope.Today.AddDays(-CurrentReportDays);
         var lines = await _nportRepository
-            .GetHoldingsByListingCusip(stock, scope.ListedTicker)
+            .GetHoldingsByCusips(cusips)
             .Where(h => h.Units == SharesUnit && h.PayoffProfile != "Short")
             .Join(
                 _fundSeriesRepository
@@ -191,7 +178,7 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
                 group => group.Key,
                 group => group.Max(line => line.LatestReportPeriodDate)
             );
-        var priors = await PriorBalances(scope, latestPeriods, cancellationToken);
+        var priors = await PriorBalances(cusips, latestPeriods, cancellationToken);
         var links = await _rollupReader.GetFundSeriesLinks(seriesIds, cancellationToken);
 
         return lines
@@ -268,7 +255,7 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
     private async Task<
         Dictionary<string, (decimal Balance, DateOnly ReportPeriodDate)>
     > PriorBalances(
-        StockOwnershipScope scope,
+        IReadOnlyCollection<string> cusips,
         IReadOnlyDictionary<string, DateOnly> latestPeriods,
         CancellationToken cancellationToken
     )
@@ -277,14 +264,16 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
             return [];
         var seriesIds = latestPeriods.Keys.ToList();
         var floor = latestPeriods.Values.Min().AddDays(-PriorReportDays);
+        var ceiling = latestPeriods.Values.Max();
         var lines = await _nportRepository
-            .GetHoldingsByListingCusip(scope.Stock, scope.ListedTicker)
+            .GetHoldingsByCusips(cusips)
             .Where(h =>
                 h.Units == SharesUnit
                 && h.PayoffProfile != "Short"
                 && h.NportFiling.SeriesId != null
                 && seriesIds.Contains(h.NportFiling.SeriesId)
                 && h.NportFiling.ReportPeriodDate >= floor
+                && h.NportFiling.ReportPeriodDate < ceiling
             )
             .AsNoTracking()
             .Select(h => new

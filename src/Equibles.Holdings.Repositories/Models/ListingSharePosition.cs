@@ -20,4 +20,7 @@ public sealed class ListingSharePosition
     public string HolderCik { get; init; }
     public string HolderName { get; init; }
     public string HolderStateOrCountry { get; init; }
+
+    /// <summary>Live portfolio denominator when the summary path has already read it.</summary>
+    public long EquityAum { get; init; }
 }

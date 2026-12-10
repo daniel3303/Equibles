@@ -28,6 +28,23 @@ internal static class ChangeGatedMemo
         return string.Join("/", parts);
     }
 
+    public static bool TryGet<T>(IMemoryCache cache, string key, string digest, out T value)
+    {
+        if (
+            cache != null
+            && digest != null
+            && cache.TryGetValue(key, out Entry<T> entry)
+            && entry.Digest == digest
+        )
+        {
+            value = entry.Value;
+            return true;
+        }
+
+        value = default;
+        return false;
+    }
+
     /// <summary>
     /// The value stored under <paramref name="digest"/>, or a fresh one stored under it. The caller
     /// reads the digests before this runs, so a write committing meanwhile leaves a newer value under
@@ -42,8 +59,8 @@ internal static class ChangeGatedMemo
     {
         if (cache == null || digest == null)
             return await compute();
-        if (cache.TryGetValue(key, out Entry<T> entry) && entry.Digest == digest)
-            return entry.Value;
+        if (TryGet<T>(cache, key, digest, out var cached))
+            return cached;
         var value = await compute();
         cache.Set(key, new Entry<T>(digest, value), Lifetime);
         return value;

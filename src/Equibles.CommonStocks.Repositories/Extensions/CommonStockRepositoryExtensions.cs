@@ -266,15 +266,16 @@ public static class CommonStockRepositoryExtensions
         var literal = normalized;
         var folded = TickerNormalizer.NormalizeDashListed(normalized) ?? literal;
 
-        async Task<List<EquityIssuer>> FindOwners(string listedTicker)
+        // Keep the index-led two-owner bound, but load those owners and their listings in the
+        // same statement. A second round trip both cost latency and raced a presentation change.
+        Task<List<EquityIssuer>> FindOwners(string listedTicker)
         {
-            var ownerIds = await repository.GetUsTickerOwnerIds(listedTicker).Take(2).ToListAsync();
-            return ownerIds.Count == 0
-                ? []
-                : await repository
-                    .GetCurrentUsDirectory()
-                    .Where(candidate => ownerIds.Contains(candidate.Id))
-                    .ToListAsync();
+            var ownerIds = repository.GetUsTickerOwnerIds(listedTicker).Take(2);
+            return repository
+                .GetCurrentUsDirectory()
+                .Where(candidate => ownerIds.Contains(candidate.Id))
+                .AsSingleQuery()
+                .ToListAsync();
         }
 
         var authoritativeOwners = await FindOwners(literal);

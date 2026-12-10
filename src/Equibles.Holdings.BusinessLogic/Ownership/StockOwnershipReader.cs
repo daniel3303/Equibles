@@ -68,6 +68,7 @@ public class StockOwnershipReader
     private readonly ISharesOutstandingProvider _sharesOutstandingProvider;
     private readonly HolderListChangeRepository _changeRepository;
     private readonly IMemoryCache _memoryCache;
+    private readonly HolderSourceRowsMemo _rowMemo;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<StockOwnershipReader> _logger;
     private readonly IServiceScopeFactory _scopeFactory;
@@ -87,7 +88,8 @@ public class StockOwnershipReader
         HolderListChangeRepository changeRepository = null,
         ILogger<StockOwnershipReader> logger = null,
         IServiceScopeFactory scopeFactory = null,
-        HolderListReadSlots readSlots = null
+        HolderListReadSlots readSlots = null,
+        HolderSourceRowsMemo rowMemo = null
     )
     {
         _timeProvider = timeProvider ?? TimeProvider.System;
@@ -99,6 +101,7 @@ public class StockOwnershipReader
         _combinedQuarterService = combinedQuarterService;
         _rollupReader = rollupReader;
         _memoryCache = memoryCache;
+        _rowMemo = rowMemo;
         _sharesOutstandingProvider = sharesOutstandingProvider;
         _changeRepository = changeRepository;
         _logger = logger ?? NullLogger<StockOwnershipReader>.Instance;
@@ -240,14 +243,17 @@ public class StockOwnershipReader
     {
         var prefetched = new Prefetched();
         var versionedLanes = _contributors.OfType<IVersionedHolderSourceContributor>().ToList();
+        var trackedLanes = _contributors.OfType<IChangeTrackedHolderSourceContributor>().ToList();
+        var triggerNames = trackedLanes.SelectMany(lane => lane.ChangeTriggers).ToArray();
         var keys = HolderLevelKeys
             .Concat(GateKeys)
             .Concat(versionedLanes.SelectMany(lane => lane.ChangeKeys(scope)))
+            .Concat(trackedLanes.Select(lane => lane.ChangeKey))
             .Distinct(StringComparer.Ordinal)
             .ToList();
         var digests = await timings.Time(
             "changes",
-            () => _changeRepository.GetDigests(keys, cancellationToken)
+            () => _changeRepository.GetDigests(keys, cancellationToken, triggerNames)
         );
         if (digests == null)
             return (null, prefetched);
@@ -258,6 +264,7 @@ public class StockOwnershipReader
             ["listings"] = parts.ListingIdentity,
             ["splits"] = VersionHash.OfScalars(scope.Splits),
         };
+        var scopeVersion = VersionHash.Of([values["today"], values["listings"], values["splits"]]);
         foreach (var key in HolderLevelKeys)
             values[key] = digests[key].ToString(CultureInfo.InvariantCulture);
 
@@ -306,7 +313,6 @@ public class StockOwnershipReader
                         {
                             var (version, rows) = await prefetch.ReadVersionWithRows(
                                 partScope,
-                                readRows,
                                 token
                             );
                             values[name] = version;
@@ -322,26 +328,53 @@ public class StockOwnershipReader
                 )
             )
         );
-        work.AddRange(
-            _contributors
-                .Where(lane =>
-                    lane is not IHolderSourceVersionWithRows
-                    && (readRows || lane is not IVersionedHolderSourceContributor)
-                )
-                .Select(lane =>
-                    ReadPart.OfLane(
-                        lane,
-                        "",
-                        async (own, partScope, token) =>
+        foreach (
+            var lane in _contributors.Where(lane =>
+                lane is not IHolderSourceVersionWithRows
+                && (readRows || lane is not IVersionedHolderSourceContributor)
+            )
+        )
+        {
+            var name = lane.GetType().FullName;
+            var memoKey = $"stock-ownership:lane:{name}:{scope.Stock.Id:N}:{scope.ListedTicker}";
+            // A hit needs no fork. Use the rows only while every writer and all of the lane's
+            // database, listing, date and split inputs are accounted for.
+            var gate =
+                lane is IChangeTrackedHolderSourceContributor tracked
+                && tracked.ChangeTriggers.All(trigger => digests.ContainsKey("trigger:" + trigger))
+                    ? scopeVersion + "/" + ChangeGatedMemo.Digest(digests, tracked.ChangeKey)
+                    : null;
+            if (_rowMemo != null && _rowMemo.TryGet(memoKey, gate, out var cachedLane))
+            {
+                prefetched.Rows[lane] = cachedLane.Rows;
+                values[name] = cachedLane.Version;
+                continue;
+            }
+
+            work.Add(
+                ReadPart.OfLane(
+                    lane,
+                    "",
+                    async (own, partScope, token) =>
+                    {
+                        if (lane is IVersionedHolderSourceContributor)
                         {
-                            var rows = await own.Read(partScope, token);
-                            prefetched.Rows[lane] = rows;
-                            if (lane is not IVersionedHolderSourceContributor)
-                                values[lane.GetType().FullName] = VersionHash.OfRows(rows);
+                            prefetched.Rows[lane] = await own.Read(partScope, token);
+                            return;
                         }
-                    )
+
+                        var memo = await HolderSourceRowsMemo.Read(
+                            _rowMemo,
+                            memoKey,
+                            gate,
+                            () => own.Read(partScope, token)
+                        );
+                        prefetched.Rows[lane] = memo.Rows;
+                        values[name] = memo.Version;
+                    }
                 )
-        );
+            );
+        }
         await parts.Run("version", work, cancellationToken);
 
         await timings.Time(
@@ -380,11 +413,41 @@ public class StockOwnershipReader
             "shares",
             async (reader, scope, token) =>
             {
-                var shares = await reader.SharesOutstanding(scope, token);
-                var multiClass =
-                    !scope.ExactListing && await reader.IsMultiClass(scope.Stock, token);
-                prefetched.SharesOutstanding = shares;
-                prefetched.MultiClass = multiClass;
+                async Task<((long? Shares, string Unavailable) Shares, bool MultiClass)> Read()
+                {
+                    var shares = await reader.SharesOutstanding(scope, token);
+                    var multiClass =
+                        !scope.ExactListing && await reader.IsMultiClass(scope.Stock, token);
+                    return (shares, multiClass);
+                }
+
+                // The dependency projection and the expensive count share the imported snapshot.
+                // Keep one memo per issuer, with live split/listing inputs in its version.
+                // The provider uses UTC for effective splits. With a different scope day,
+                // read the provider directly since the scope's split set cannot version it.
+                var utcDay = DateOnly.FromDateTime(DateTime.UtcNow);
+                string gate = null;
+                if (
+                    !scope.ExactListing
+                    && scope.Today == utcDay
+                    && scope.ChangeDigests != null
+                    && reader._sharesOutstandingProvider is SharesOutstandingProvider provider
+                )
+                {
+                    var inputs = await provider.ReadOwnershipInputsVersion(scope.Stock, token);
+                    gate = VersionHash.Of([
+                        inputs,
+                        ListingIdentity(scope.Stock),
+                        VersionHash.OfScalars(scope.Splits),
+                        utcDay.ToString("O", CultureInfo.InvariantCulture),
+                    ]);
+                }
+                (prefetched.SharesOutstanding, prefetched.MultiClass) = await ChangeGatedMemo.Get(
+                    reader._memoryCache,
+                    $"stock-ownership:shares:{scope.Stock.Id:N}",
+                    gate,
+                    Read
+                );
             }
         );
 
@@ -452,7 +515,13 @@ public class StockOwnershipReader
         await parts.Run("lanes", work, cancellationToken);
 
         // Lanes keep their registration order, which the arrangement's ties follow.
-        var rows = _contributors.SelectMany(lane => prefetched.Rows[lane]).ToList();
+        var rows = _contributors
+            .SelectMany(lane =>
+                lane is IHolderSourceVersionWithRows or IChangeTrackedHolderSourceContributor
+                    ? prefetched.Rows[lane].Select(row => row.WithFirstChildren(0))
+                    : prefetched.Rows[lane]
+            )
+            .ToList();
         // Rows read in the version already carry the purposes it hashed.
         await ReadPurposes(
             unread
