@@ -75,6 +75,10 @@ public class FtdScraperWorker : BaseScraperWorker
         // because a fully delisted issuer never reappears in a live replay month.
         await ftdService.ReconcileRetiredSiblingCusips(stoppingToken);
 
+        // A CUSIP-less presentation whose retired predecessor ticker still holds the CUSIP takes it
+        // once stored fails spans show it trading under the new ticker after the retirement.
+        await ftdService.ReconcileRenamedPredecessorCusips(stoppingToken);
+
         // A CUSIP held by one class while the fails file shows it trading as a co-registered
         // sibling moves to that sibling; bounded to one six-month read a week.
         await ftdService.ReconcileSiblingCusipsFromArchive(stoppingToken);
