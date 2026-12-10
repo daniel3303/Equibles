@@ -85,7 +85,7 @@ public class NportHolderCountIndexPostgresTests(ParadeDbFixture fixture) : IAsyn
     }
 
     [Fact]
-    public async Task MigratedDatabase_CoversIsinPositionsAndKeepsLegacyIndexForExpandContract()
+    public async Task MigratedDatabase_CoversIsinPositionsAndDropsTheIsinOnlyIndex()
     {
         await using var db = fixture.CreateDbContext();
         var definition = await db

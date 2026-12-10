@@ -26,6 +26,11 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // An interrupted Up leaves the index invalid, which IF NOT EXISTS below would keep.
+            migrationBuilder.Sql(
+                $"DROP INDEX CONCURRENTLY IF EXISTS \"{IsinFiling}\";",
+                suppressTransaction: true
+            );
             migrationBuilder.Sql(
                 $"CREATE INDEX CONCURRENTLY IF NOT EXISTS \"{IsinFiling}\" ON \"NportHolding\" "
                     + "(\"Isin\") INCLUDE (\"NportFilingId\");",
