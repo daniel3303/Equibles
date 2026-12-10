@@ -18,6 +18,7 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.Sql("SET lock_timeout = '5s';", suppressTransaction: true);
             DropInvalidLeftover(migrationBuilder, IssuerOwnerFilings, "InsiderTransaction");
             migrationBuilder.Sql(
                 $"CREATE INDEX CONCURRENTLY IF NOT EXISTS \"{IssuerOwnerFilings}\" ON \"InsiderTransaction\" "
@@ -26,15 +27,18 @@ namespace Equibles.Migrations.Migrations
                     + "WHERE \"SecurityKind\" = 1;",
                 suppressTransaction: true
             );
+            migrationBuilder.Sql("RESET lock_timeout;", suppressTransaction: true);
         }
 
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.Sql("SET lock_timeout = '5s';", suppressTransaction: true);
             migrationBuilder.Sql(
                 $"DROP INDEX CONCURRENTLY IF EXISTS \"{IssuerOwnerFilings}\";",
                 suppressTransaction: true
             );
+            migrationBuilder.Sql("RESET lock_timeout;", suppressTransaction: true);
         }
 
         // An interrupted CONCURRENTLY build leaves an invalid index that IF NOT EXISTS would keep.

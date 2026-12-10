@@ -85,7 +85,7 @@ public sealed class StockOwnershipScope
         ListingId(listedTicker) is { } listingId
         && ShareCountSplitScope.HasUnresolvedBasis(Splits, listingId, asOf);
 
-    private Guid? ListingId(string listedTicker)
+    internal Guid? ListingId(string listedTicker)
     {
         var ticker = listedTicker ?? PrimaryTicker;
         if (string.Equals(ticker, PrimaryTicker, StringComparison.OrdinalIgnoreCase))

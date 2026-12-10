@@ -96,31 +96,19 @@ public class HolderListIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifetime
         }
     }
 
-    // The fingerprint's own reads: the stock's rows from the positions index and the compared
-    // quarters' filings from the filings index, neither visiting its table.
+    // The 13F version's one read of a shared table: the compared quarters' filings, from the
+    // filings index without visiting the table.
     [Fact]
-    public async Task HolderListFingerprint_ReadsEachPartInsideItsIndex()
+    public async Task QuarterFilingsHash_ReadsInsideTheFilingsIndex()
     {
-        var stock = await Seed();
+        await Seed();
         var capture = new CommandCapture();
         await using var context = fixture.CreateDbContext(options =>
             options.AddInterceptors(capture)
         );
-        var issuer = await LoadIssuer(context, stock);
 
-        var repository = new InstitutionalHoldingRepository(context);
-        await repository.GetHolderListFingerprint(issuer, null, [Q2, Q3]);
-        await repository.GetQuarterFilingsHash([Q2, Q3]);
+        await new InstitutionalHoldingRepository(context).GetQuarterFilingsHash([Q2, Q3]);
 
-        var positions = capture.Commands.Single(c =>
-            c.Text.Contains("FROM \"InstitutionalHolding\"")
-        );
-        positions.Text.Should().Contain("\"FilingType\" = 0").And.Contain("\"OptionType\" IS NULL");
-        (await Explain(positions))
-            .Should()
-            .Contain(
-                $"Index Only Scan using \"{HoldingsModuleConfiguration.StockQuarterPositionsIndex}\""
-            );
         var filings = capture.Commands.Single(c => c.Text.Contains("FROM \"InstitutionalFiling\""));
         filings.Text.Should().Contain("\"FilingType\" = 0");
         (await Explain(filings))

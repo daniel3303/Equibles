@@ -9,31 +9,47 @@ using Xunit;
 namespace Equibles.IntegrationTests.Migrations;
 
 /// <summary>
-/// The insider change triggers are installed and dropped on tables the filing processor writes all
+/// The holder list's change triggers are installed and dropped on tables the importers write all
 /// day. Queued behind a long write, the migration's lock would hold every write of that table
 /// behind it, so each direction gives up after its lock timeout and the deploy can be run again.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class TrackInsiderHolderListChangesMigrationTests(ParadeDbFixture fixture) : IAsyncLifetime
+public class HolderListChangeTriggerMigrationsTests(ParadeDbFixture fixture) : IAsyncLifetime
 {
     public Task InitializeAsync() => fixture.ResetAsync();
 
     public Task DisposeAsync() => Task.CompletedTask;
 
+    public static TheoryData<string, string, bool> BusyTables =>
+        new()
+        {
+            { nameof(TrackInsiderHolderListChanges), "InsiderTransaction", true },
+            { nameof(TrackInsiderHolderListChanges), "InsiderTransaction", false },
+            { nameof(TrackHoldingHolderListChanges), "InstitutionalHolding", true },
+            { nameof(TrackHoldingHolderListChanges), "InstitutionalHolding", false },
+        };
+
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ABusyInsiderTableMakesTheMigrationGiveUpAfterItsLockTimeout(bool up)
+    [MemberData(nameof(BusyTables))]
+    public async Task ABusyTableMakesTheMigrationGiveUpAfterItsLockTimeout(
+        string migrationName,
+        string table,
+        bool up
+    )
     {
         await using var writer = fixture.CreateDbContext();
         await using var write = await writer.Database.BeginTransactionAsync();
         await writer.Database.ExecuteSqlRawAsync(
-            """LOCK TABLE "InsiderTransaction" IN ACCESS EXCLUSIVE MODE"""
+            $"""LOCK TABLE "{table}" IN ACCESS EXCLUSIVE MODE"""
         );
 
         // The migrator runs each migration's commands in one transaction, which SET LOCAL lasts for.
         await using var migrator = fixture.CreateDbContext();
-        var migration = new TrackInsiderHolderListChanges();
+        Migration migration = migrationName switch
+        {
+            nameof(TrackInsiderHolderListChanges) => new TrackInsiderHolderListChanges(),
+            _ => new TrackHoldingHolderListChanges(),
+        };
         var commands = migrator
             .GetService<IMigrationsSqlGenerator>()
             .Generate(up ? migration.UpOperations : migration.DownOperations);

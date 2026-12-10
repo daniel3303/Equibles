@@ -197,7 +197,9 @@ public class InsiderHolderListChangeTests(ParadeDbFixture fixture) : IAsyncLifet
     }
 
     // The tickers of the issuers whose key the write moved, in order.
-    private async Task<List<string>> Moved(Func<Equibles.Data.EquiblesFinancialDbContext, Task> write)
+    private async Task<List<string>> Moved(
+        Func<Equibles.Data.EquiblesFinancialDbContext, Task> write
+    )
     {
         var issuers = new[] { _land, _sea, _quiet };
         var before = await Digests(issuers);
@@ -222,7 +224,11 @@ public class InsiderHolderListChangeTests(ParadeDbFixture fixture) : IAsyncLifet
         return digests;
     }
 
-    private static InsiderTransaction Row(EquityIssuer issuer, InsiderOwner owner, string accession) =>
+    private static InsiderTransaction Row(
+        EquityIssuer issuer,
+        InsiderOwner owner,
+        string accession
+    ) =>
         new()
         {
             EquityIssuerId = issuer.Id,

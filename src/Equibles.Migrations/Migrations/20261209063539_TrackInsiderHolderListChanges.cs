@@ -57,16 +57,20 @@ namespace Equibles.Migrations.Migrations
                 BEGIN
                     -- A new owner has no rows yet, and a deleted one cascades to its rows, whose
                     -- own trigger fires; a changed owner moves every issuer it reported at.
-                    INSERT INTO "HolderListChange" ("Key", "Weight")
-                    SELECT DISTINCT 'insider:' || t."EquityIssuerId", 1
-                    FROM "InsiderTransaction" AS t
-                    WHERE t."InsiderOwnerId" IN (
+                    WITH changed AS (
                         SELECT touched.owner
                         FROM old_rows AS o
                         FULL JOIN new_rows AS n ON n."Id" = o."Id"
                         CROSS JOIN LATERAL (VALUES (o."Id"), (n."Id")) AS touched(owner)
                         WHERE o IS DISTINCT FROM n AND touched.owner IS NOT NULL
-                    );
+                    )
+                    INSERT INTO "HolderListChange" ("Key", "Weight")
+                    SELECT DISTINCT 'insider:' || t."EquityIssuerId", 1
+                    FROM "InsiderTransaction" AS t
+                    WHERE t."InsiderOwnerId" IN (SELECT owner FROM changed)
+                    UNION ALL
+                    -- A first filing that commits concurrently may be invisible to this trigger.
+                    SELECT 'insider:owners', 1 WHERE EXISTS (SELECT 1 FROM changed);
                     RETURN NULL;
                 END
                 $$;

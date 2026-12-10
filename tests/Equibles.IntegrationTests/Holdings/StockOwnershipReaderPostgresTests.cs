@@ -226,6 +226,69 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         second.Summary.Should().BeSameAs(first.Summary);
     }
 
+    [Fact]
+    public async Task Read_FundWritesRebuildOnlyWhenTheListingFundRowsChange()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var token = timeout.Token;
+        var reader = Reader(cache);
+        var first = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+
+        IdlessFund("31001", "Unrelated Income Fund", 4_000m, cusip: "037833100");
+        await DbContext.SaveChangesAsync(token);
+        var afterUnrelatedWrite = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+        afterUnrelatedWrite.Complete.Should().BeFalse();
+        afterUnrelatedWrite.Summary.Should().BeSameAs(first.Summary);
+
+        var prior = await DbContext
+            .Set<NportHolding>()
+            .SingleAsync(
+                row =>
+                    row.Cusip == NvdaCusip
+                    && row.NportFiling.ReportPeriodDate == new DateOnly(2026, 4, 30),
+                token
+            );
+        prior.Balance += 500m;
+        await DbContext.SaveChangesAsync(token);
+        var afterPriorWrite = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+        afterPriorWrite.Complete.Should().BeTrue();
+        afterPriorWrite
+            .Rows.Single(row => row.Source == StockHolderSource.Fund)
+            .ChangeShares.Should()
+            .Be(9_500);
+    }
+
+    [Fact]
+    public async Task Read_OwnerUpdateInvalidatesAFirstFilingItCouldNotSee()
+    {
+        using var cache = new MemoryCache(new MemoryCacheOptions());
+        using var timeout = new CancellationTokenSource(TimeSpan.FromMinutes(1));
+        var token = timeout.Token;
+        var owner = Owner("1900888", "New Director");
+        await DbContext.SaveChangesAsync(token);
+        await using var ownerWriter = Fixture.CreateDbContext();
+        await using var update = await ownerWriter.Database.BeginTransactionAsync(token);
+        await ownerWriter
+            .Set<InsiderOwner>()
+            .Where(row => row.Id == owner.Id)
+            .ExecuteUpdateAsync(set => set.SetProperty(row => row.Name, "Renamed Director"), token);
+
+        // The owner trigger has run, and the foreign key permits this filing to commit while
+        // the name update is still open. The first read sees the filing with the old name.
+        Form4(owner, Today.AddDays(-7), 12_500, "first-owner-filing");
+        await DbContext.SaveChangesAsync(token);
+        await using var readDb = Fixture.CreateDbContext();
+        var reader = Reader(cache, context: readDb);
+        var first = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+        first.Rows.Should().Contain(row => row.Name == "New Director");
+
+        await update.CommitAsync(token);
+        var second = await reader.Read(_nvda, "NVDA", cancellationToken: token);
+        second.Complete.Should().BeTrue();
+        second.Rows.Should().Contain(row => row.Name == "Renamed Director");
+    }
+
     // A quarter waiting for its snapshot rebuild no longer turns the cache off: the 13F lane's
     // inputs key the read, so it is served from the cache until one of them changes.
     [Fact]
@@ -1383,8 +1446,15 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
     }
 
     private static List<(string, string, long, long?, decimal?)> Shape(StockOwnershipRead read) =>
-        read.Rows.Select(row =>
-                (row.Source.ToString(), row.Name, row.Shares, row.ChangeShares, row.PercentOutstanding)
+        read
+            .Rows.Select(row =>
+                (
+                    row.Source.ToString(),
+                    row.Name,
+                    row.Shares,
+                    row.ChangeShares,
+                    row.PercentOutstanding
+                )
             )
             .ToList();
 
@@ -1484,7 +1554,10 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
                 return;
             if (Interlocked.Increment(ref _arrived) == Meeting)
                 _met.TrySetResult();
-            var first = await Task.WhenAny(_met.Task, Task.Delay(TimeSpan.FromSeconds(10), cancellationToken));
+            var first = await Task.WhenAny(
+                _met.Task,
+                Task.Delay(TimeSpan.FromSeconds(10), cancellationToken)
+            );
             if (first != _met.Task)
                 Met = false;
         }
@@ -1561,12 +1634,13 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             [
                 new Form13FContributor(holdingRepository, holderRepository, memoryCache: memory),
                 new Schedule13DGContributor(holdingRepository),
-                new InsiderContributor(new InsiderTransactionRepository(db)),
+                new InsiderContributor(new InsiderTransactionRepository(db), memoryCache: memory),
                 new FundContributor(
                     new NportFilingRepository(db),
                     new FundSeriesRepository(db),
                     rollupReader,
-                    changes
+                    changes,
+                    memory
                 ),
                 .. (lanes ?? []),
             ],
@@ -1923,7 +1997,12 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             );
     }
 
-    private void IdlessFund(string registrantCik, string name, decimal balance)
+    private void IdlessFund(
+        string registrantCik,
+        string name,
+        decimal balance,
+        string cusip = NvdaCusip
+    )
     {
         var period = Q3;
         var filing = new NportFiling
@@ -1943,7 +2022,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             {
                 NportFilingId = filing.Id,
                 Name = "NVIDIA Corp",
-                Cusip = NvdaCusip,
+                Cusip = cusip,
                 Balance = balance,
                 Units = FundContributor.SharesUnit,
                 ValueUsd = balance * 100,

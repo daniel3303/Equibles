@@ -21,3 +21,14 @@ public interface IVersionedHolderSourceContributor : IHolderSourceContributor
         CancellationToken cancellationToken = default
     );
 }
+
+// A content version may have to read the rows. Return them to the reader so a rebuild
+// can use the same rows without another query.
+internal interface IHolderSourceVersionWithRows
+{
+    Task<(string Version, IReadOnlyList<StockHolderRow> Rows)> ReadVersionWithRows(
+        StockOwnershipScope scope,
+        bool readRows,
+        CancellationToken cancellationToken
+    );
+}

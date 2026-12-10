@@ -300,15 +300,34 @@ public class StockOwnershipReader
                     lane,
                     ".version",
                     async (own, partScope, token) =>
-                        values[lane.GetType().FullName] = await (
-                            (IVersionedHolderSourceContributor)own
-                        ).ReadVersion(partScope, token)
+                    {
+                        var name = lane.GetType().FullName;
+                        if (own is IHolderSourceVersionWithRows prefetch)
+                        {
+                            var (version, rows) = await prefetch.ReadVersionWithRows(
+                                partScope,
+                                readRows,
+                                token
+                            );
+                            values[name] = version;
+                            if (rows != null)
+                                prefetched.Rows[lane] = rows;
+                            return;
+                        }
+                        values[name] = await ((IVersionedHolderSourceContributor)own).ReadVersion(
+                            partScope,
+                            token
+                        );
+                    }
                 )
             )
         );
         work.AddRange(
             _contributors
-                .Where(lane => readRows || lane is not IVersionedHolderSourceContributor)
+                .Where(lane =>
+                    lane is not IHolderSourceVersionWithRows
+                    && (readRows || lane is not IVersionedHolderSourceContributor)
+                )
                 .Select(lane =>
                     ReadPart.OfLane(
                         lane,
@@ -362,7 +381,8 @@ public class StockOwnershipReader
             async (reader, scope, token) =>
             {
                 var shares = await reader.SharesOutstanding(scope, token);
-                var multiClass = !scope.ExactListing && await reader.IsMultiClass(scope.Stock, token);
+                var multiClass =
+                    !scope.ExactListing && await reader.IsMultiClass(scope.Stock, token);
                 prefetched.SharesOutstanding = shares;
                 prefetched.MultiClass = multiClass;
             }
@@ -550,7 +570,8 @@ public class StockOwnershipReader
                 ),
                 ReadPart.OfHolders(
                     "names",
-                    async (reader, token) => names = await reader.UltimateNames(rollups, rows, token)
+                    async (reader, token) =>
+                        names = await reader.UltimateNames(rollups, rows, token)
                 ),
             ],
             cancellationToken
@@ -572,9 +593,10 @@ public class StockOwnershipReader
             {
                 SharesOutstanding = sharesOutstanding,
                 PercentUnavailableReason = percentUnavailable,
-                InsidersNotSummedReason = prefetched.MultiClass == true
-                    ? "the issuer has more than one class of common stock and Forms 3, 4 and 5 report one issuer-wide balance across them"
-                    : null,
+                InsidersNotSummedReason =
+                    prefetched.MultiClass == true
+                        ? "the issuer has more than one class of common stock and Forms 3, 4 and 5 report one issuer-wide balance across them"
+                        : null,
                 InstitutionalAsOf = scope.Anchor?.ReportDate,
                 InstitutionalCombined = scope.Anchor?.IsCombined == true,
                 MixHolder = id => mixHolders.GetValueOrDefault(id),
@@ -1025,12 +1047,7 @@ public class StockOwnershipReader
         public static ReadPart OfHolders(
             string name,
             Func<StockOwnershipReader, CancellationToken, Task> read
-        ) =>
-            new()
-            {
-                Name = name,
-                Run = (reader, _, _, token) => read(reader, token),
-            };
+        ) => new() { Name = name, Run = (reader, _, _, token) => read(reader, token) };
     }
 
     // Runs a read's parts phase by phase. While a slot is free, forks each take parts from the

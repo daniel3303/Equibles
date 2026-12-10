@@ -14,7 +14,7 @@ public class HolderListChange
 {
     public long Id { get; set; }
 
-    [Required, MaxLength(64)]
+    [Required, MaxLength(128)]
     public string Key { get; set; }
 
     public long Weight { get; set; }

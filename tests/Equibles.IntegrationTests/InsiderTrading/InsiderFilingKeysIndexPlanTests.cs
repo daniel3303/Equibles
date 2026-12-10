@@ -69,7 +69,11 @@ public class InsiderFilingKeysIndexPlanTests(ParadeDbFixture fixture) : IAsyncLi
             .ToList();
         var owners = Enumerable
             .Range(0, Owners)
-            .Select(index => new InsiderOwner { OwnerCik = $"00000009{index:D2}", Name = $"Insider {index}" })
+            .Select(index => new InsiderOwner
+            {
+                OwnerCik = $"00000009{index:D2}",
+                Name = $"Insider {index}",
+            })
             .ToList();
         await using (var seed = fixture.CreateDbContext())
         {
@@ -84,8 +88,22 @@ public class InsiderFilingKeysIndexPlanTests(ParadeDbFixture fixture) : IAsyncLi
                         var accession = $"{issuer.Cik}-{ownerIndex:D2}-{filing:D3}";
                         var date = Newest.AddDays(-30 * filing);
                         seed.AddRange(
-                            Row(issuer, owner, date, accession, 0, InsiderSecurityKind.NonDerivative),
-                            Row(issuer, owner, date, accession, 1, InsiderSecurityKind.NonDerivative),
+                            Row(
+                                issuer,
+                                owner,
+                                date,
+                                accession,
+                                0,
+                                InsiderSecurityKind.NonDerivative
+                            ),
+                            Row(
+                                issuer,
+                                owner,
+                                date,
+                                accession,
+                                1,
+                                InsiderSecurityKind.NonDerivative
+                            ),
                             Row(issuer, owner, date, accession, 2, InsiderSecurityKind.Derivative)
                         );
                     }

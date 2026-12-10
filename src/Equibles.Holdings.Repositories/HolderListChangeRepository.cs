@@ -183,7 +183,9 @@ public partial class HolderListChangeRepository(EquiblesFinancialDbContext dbCon
         if (snapshotId == null || !SnapshotIdPattern().IsMatch(snapshotId))
             throw new ArgumentException("Not an exported snapshot id.", nameof(snapshotId));
         if (DbContext.Database.CurrentTransaction != null)
-            throw new InvalidOperationException("A snapshot is imported only by a new transaction.");
+            throw new InvalidOperationException(
+                "A snapshot is imported only by a new transaction."
+            );
         var importSnapshot =
             "SET TRANSACTION SNAPSHOT '" + snapshotId + "'; SET TRANSACTION READ ONLY";
         var strategy = DbContext.Database.CreateExecutionStrategy();
