@@ -225,7 +225,7 @@ public class NportPositionsByIsinIndexPlanTests(ParadeDbFixture fixture) : IAsyn
     }
 
     // Real planner settings — no enable_seqscan = off — so the test proves IX_NportHolding_PositionsByIsin
-    // actually wins on cost over both IX_NportHolding_IsinFiling and sequential/bitmap scans.
+    // actually wins on cost over sequential and bitmap scans.
     private async Task<string> Explain(CapturedCommand command)
     {
         await using var connection = new NpgsqlConnection(fixture.ConnectionString);
