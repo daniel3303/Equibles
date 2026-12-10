@@ -135,7 +135,7 @@ public class RagSearchToolsListingSourceTests
                 startDate: new DateTime(2026, 1, 1),
                 endDate: new DateTime(2026, 6, 30),
                 query: " financial statements ",
-                regime: " sedar-plus "
+                regime: " register-a "
             );
 
         result.Should().Be("register XCNQ:HBFG");
@@ -151,7 +151,7 @@ public class RagSearchToolsListingSourceTests
                     && q.StartDate == new DateOnly(2026, 1, 1)
                     && q.EndDate == new DateOnly(2026, 6, 30)
                     && q.Query == "financial statements"
-                    && q.Regime == "sedar-plus"
+                    && q.Regime == "register-a"
                     && q.RecordedLineNotice == null
                 ),
                 Arg.Any<CancellationToken>()
@@ -213,7 +213,7 @@ public class RagSearchToolsListingSourceTests
         await SeedVenue(db, "HBFG", "CA", "XCNQ", "Happy Belly Food Group Inc.");
 
         var queryResult = await Sut(db).ListFilings("XCNQ:HBFG", query: "financial");
-        var regimeResult = await Sut(db).ListFilings("XCNQ:HBFG", regime: "sedar-plus");
+        var regimeResult = await Sut(db).ListFilings("XCNQ:HBFG", regime: "register-a");
 
         queryResult.Should().Contain("query filters filing registers outside the US");
         regimeResult.Should().Contain("regime filters filing registers outside the US");
