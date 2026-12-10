@@ -46,7 +46,8 @@
 - Follow only the supplied official product URL whose ISIN and MIC match the directory record.
 - For a share, read issuer code from the product's `custom.instrument` record after matching ISIN, MIC, ticker, product key, and source type; unrelated global settings are not identity evidence.
 - Retain the exact instrument JSON and source URL; Euronext's broad `STOCK` type does not establish ordinary-share or receipt form.
-- An exchange-traded fund, commodity or note, read from each market's product list (`euronext-etp`), keys its issuer on the fund's own LEI from FIRDS, never on Euronext's issuer code, which names the sponsor every one of its funds shares; a row FIRDS states no LEI for is refused.
+- An exchange-traded fund, commodity or note, read from each market's product list (`euronext-etp`), keys its issuer on the product issuer's own LEI from FIRDS, never on Euronext's issuer code, which names the sponsor every one of its funds shares; a row FIRDS states no LEI for is refused.
+- A market's product list is read only where the catalog stores the venues its lines trade on (Milan's ETFplus, `ETFP`, is a stored Milan segment); FIRDS keeps product rows only on catalog venues, so when the catalog's stored venues change, the importer reads each stored full set once more for the venues that hold no product row, and a newly stored venue's lines are admitted on the next directory pass.
 
 ## Native quotation basis
 
@@ -60,6 +61,7 @@
 - Match existing issuers by exact source identifier, LEI, ISIN, a current U.S. security CUSIP explicitly connected through GLEIF's complete ISIN-to-LEI relationship set, or the CUSIP issuer number a security with an active listing shares (jurisdictions ANNA assigns to CUSIP Global Services, never US/CA); never match names or old CUSIP aliases.
 - The issuer number joins a venue's temporary counter or rights line to its company; an issuer number already split across two issuers refuses the row, so existing splits are merged before the rule ships.
 - Conflicting owners, legal identifiers, venue symbols, or quotation units reject the identity write atomically; a failed import discards its tracked graph.
+- A line a directory quotes in another unit than the stored one is another line: the stored line ends, a successor opens in the stated unit, and prices in two units never share one history. A line bound by its own source listing identifier still refuses a unit conflict.
 - Securities remain distinct by ISIN or an explicitly supplied source security identifier; a shared issuer never merges an ADR with its underlying share, and the source's broad `STOCK` type remains unclassified.
 - Sources without public ISINs must supply both `SourceSecurityIdentifier` and `SourceListingIdentifier`; missing ISINs never match other missing ISINs, and ticker/name similarity never joins issuers.
 - `EquitySecuritySourceIdentifier` and `EquityListingSourceIdentifier` retain exact source bindings and immutable evidence. A later valid ISIN may enrich the same security, or replace it under the same issuer number as described below; other conflicting bindings fail atomically.

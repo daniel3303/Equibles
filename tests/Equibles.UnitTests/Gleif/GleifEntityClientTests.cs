@@ -433,6 +433,118 @@ public class GleifEntityClientTests
         handler.Requests.Should().BeEmpty();
     }
 
+    // iShares Core MSCI World UCITS ETF is run by BlackRock's Irish management company and sits in iShares III plc.
+    [Fact]
+    public async Task GetFundManager_ReadsTheFundsManagementCompany()
+    {
+        var handler = new ReplyHandler([
+            (HttpStatusCode.OK, await Fixture("ishares-world-fund-manager.json")),
+        ]);
+        using var http = new HttpClient(handler);
+
+        var manager = await Client(http).GetFundManager("549300QS4Q1IT6XCA514");
+
+        manager.LegalEntityIdentifier.Should().Be("5493004330BCAPB3GT42");
+        manager.LegalName.Should().Be("BLACKROCK ASSET MANAGEMENT IRELAND LIMITED");
+        handler
+            .Requests.Should()
+            .Equal(
+                new Uri(
+                    "https://api.gleif.org/api/v1/lei-records/549300QS4Q1IT6XCA514/fund-manager"
+                )
+            );
+    }
+
+    [Fact]
+    public async Task GetUmbrellaFund_ReadsTheSubFundsUmbrella()
+    {
+        using var http = new HttpClient(
+            new ReplyHandler([
+                (HttpStatusCode.OK, await Fixture("ishares-world-umbrella-fund.json")),
+            ])
+        );
+
+        var umbrella = await Client(http).GetUmbrellaFund("549300QS4Q1IT6XCA514");
+
+        umbrella.LegalEntityIdentifier.Should().Be("549300PZLRJB7M8H1057");
+        umbrella.Category.Should().Be("FUND");
+    }
+
+    [Fact]
+    public async Task GetFundManager_ReadsNotFoundAsNoManager()
+    {
+        using var http = new HttpClient(
+            new ReplyHandler([
+                (HttpStatusCode.NotFound, await Fixture("alphabet-ultimate-parent-404.json")),
+            ])
+        );
+
+        (await Client(http).GetFundManager("5493006MHB84DD0ZWV18")).Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetFundManager_RefusesAFundNamedAsItsOwnManager()
+    {
+        using var http = new HttpClient(
+            new ReplyHandler([
+                (HttpStatusCode.OK, await Fixture("ishares-world-fund-manager.json")),
+            ])
+        );
+
+        var manager = () => Client(http).GetFundManager("5493004330BCAPB3GT42");
+
+        await manager.Should().ThrowAsync<InvalidDataException>();
+    }
+
+    // GLEIF relates BlackRock's share to BlackRock, Inc., and Bassett Furniture's to no one, although FIRDS files the
+    // latter under the LEIs of the firms that had it admitted to two trading venues.
+    [Fact]
+    public async Task GetIsinIssuer_ReadsTheOneEntityGleifRelatesTheIsinTo_OrNone()
+    {
+        var handler = new ReplyHandler([
+            (HttpStatusCode.OK, await Fixture("blackrock-isin-issuer.json")),
+            (HttpStatusCode.OK, await Fixture("bassett-isin-issuer.json")),
+        ]);
+        using var http = new HttpClient(handler);
+
+        var blackRock = await Client(http).GetIsinIssuer("US09290D1019");
+        var bassett = await Client(http).GetIsinIssuer("US0702031040");
+
+        blackRock.LegalEntityIdentifier.Should().Be("529900VBK42Y5HHRMD23");
+        bassett.Should().BeNull();
+        handler
+            .Requests[0]
+            .Should()
+            .Be(new Uri("https://api.gleif.org/api/v1/lei-records?filter%5Bisin%5D=US09290D1019"));
+    }
+
+    [Fact]
+    public async Task GetIsinIssuer_NamesNoIssuer_WhenGleifRelatesSeveral()
+    {
+        var body = JsonNode.Parse(await Fixture("blackrock-isin-issuer.json"));
+        var records = body["data"].AsArray();
+        records.Add(records[0].DeepClone());
+        using var http = new HttpClient(
+            new ReplyHandler([(HttpStatusCode.OK, body.ToJsonString())])
+        );
+
+        var issuer = await Client(http).GetIsinIssuer("US09290D1019");
+
+        issuer.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetIsinIssuer_RefusesAMalformedIsin_WithoutARequest()
+    {
+        var handler = new ReplyHandler([]);
+        using var http = new HttpClient(handler);
+
+        var issuer = () => Client(http).GetIsinIssuer("US09290D1018");
+
+        await issuer.Should().ThrowAsync<ArgumentException>();
+        handler.Requests.Should().BeEmpty();
+    }
+
     // Serves each queued status and body in order.
     private sealed class ReplyHandler(IEnumerable<(HttpStatusCode Status, string Body)> replies)
         : HttpMessageHandler

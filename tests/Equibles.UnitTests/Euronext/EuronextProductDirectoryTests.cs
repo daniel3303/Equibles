@@ -19,6 +19,7 @@ public class EuronextProductDirectoryTests
     [InlineData("Amsterdam", "amsterdam")]
     [InlineData("Brussels", "brussels")]
     [InlineData("Oslo", "oslo")]
+    [InlineData("Milan", "milan")]
     public async Task ProductGateway_CoversExactlyTheMarketsOwnProductVenues(
         string fixture,
         string slug
@@ -164,13 +165,13 @@ public class EuronextProductDirectoryTests
     }
 
     // Only a venue another read market's list covers makes a row that market's line; a row on one of this market's
-    // share-only venues (MLXB) or on a venue whose market's list is not read (Milan's ETFP) is no list's line.
+    // share-only venues (MLXB) or on a venue whose market's list is not read (Lisbon's XLIS) is no list's line.
     [Fact]
     public async Task Capture_CountsARowOnAVenueNoReadListCoversApartFromSiblingRows()
     {
         var root = JsonNode.Parse(await Fixture("Brussels", "etfs.json"));
         Relink(root["aaData"][3], "NL0009272749-XAMS", "NL0009272749-MLXB");
-        Relink(root["aaData"][4], "NL0010731816-XAMS", "NL0010731816-ETFP");
+        Relink(root["aaData"][4], "NL0010731816-XAMS", "NL0010731816-XLIS");
         var handler = new EuronextDirectoryTestHandler([
             await Fixture("Brussels", "directory.html"),
             root.ToJsonString(),
@@ -224,6 +225,6 @@ public class EuronextProductDirectoryTests
             .All.Where(market => !market.ListsProducts)
             .Select(market => market.Slug)
             .Should()
-            .BeEquivalentTo("dublin", "lisbon", "milan");
+            .BeEquivalentTo("dublin", "lisbon");
     }
 }

@@ -28,6 +28,26 @@ public class DelayedTradeFileCaptureRepository(EquiblesFinancialDbContext dbCont
                 cancellationToken
             );
 
+    // Whether the venue served this file of the window with prints of the session: a later answer that the file is
+    // missing is then a failed read, never a session in which nothing traded.
+    public Task<bool> HasServedFileOfSession(
+        string marketCode,
+        string sourceUrl,
+        DelayedTradeWindow window,
+        DateOnly sessionDate,
+        CancellationToken cancellationToken = default
+    ) =>
+        GetByMarket(marketCode)
+            .AnyAsync(
+                row =>
+                    row.SourceUrl == sourceUrl
+                    && row.Window == window
+                    && row.Outcome == DelayedTradeFetchOutcome.Served
+                    && row.SessionDate == sessionDate
+                    && row.Rows > 0,
+                cancellationToken
+            );
+
     // The parts of one session a venue publishing many parts has already read intraday, by source URL with the
     // hash each was read with (null for a part the venue no longer served, or one given up on after maxAttempts
     // failed reads): the persisted cursor of the incremental read. A session's parts are fetched from a day before

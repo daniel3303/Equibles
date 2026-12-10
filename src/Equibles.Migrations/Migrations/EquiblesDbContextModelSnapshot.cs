@@ -486,10 +486,15 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid>("EquityListingId")
                         .HasColumnType("uuid");
 
+                    b.Property<Guid?>("PreviousEquityListingId")
+                        .HasColumnType("uuid");
+
                     b.HasKey("EquityIssuerId");
 
                     b.HasIndex("EquityListingId")
                         .IsUnique();
+
+                    b.HasIndex("PreviousEquityListingId");
 
                     b.ToTable("EquityIssuerPresentation");
                 });
@@ -1982,6 +1987,9 @@ namespace Equibles.Migrations.Migrations
                         .HasColumnType("character varying(500)");
 
                     b.Property<int>("UnmatchedCount")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("UnreadFileCount")
                         .HasColumnType("integer");
 
                     b.HasKey("Dataset", "PartitionDate", "ScopeKey");
@@ -8673,9 +8681,16 @@ namespace Equibles.Migrations.Migrations
                         .OnDelete(DeleteBehavior.Restrict)
                         .IsRequired();
 
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "PreviousListing")
+                        .WithMany()
+                        .HasForeignKey("PreviousEquityListingId")
+                        .OnDelete(DeleteBehavior.SetNull);
+
                     b.Navigation("Issuer");
 
                     b.Navigation("Listing");
+
+                    b.Navigation("PreviousListing");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityIssuerSourceIdentifier", b =>

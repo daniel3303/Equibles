@@ -121,11 +121,8 @@ public class EuronextDirectoryClient(HttpClient httpClient)
         CancellationToken cancellationToken
     )
     {
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromMinutes(2));
-        var token = timeout.Token;
         using var directoryRequest = new HttpRequestMessage(HttpMethod.Get, directoryUrl);
-        var directoryHtml = await Read(directoryRequest, token);
+        var directoryHtml = await ReadWithinBudget(directoryRequest, cancellationToken);
         var gateway = readGateway(directoryHtml);
         var rows = new List<TRow>();
         var identities = new HashSet<(string Isin, string Mic)>();
@@ -147,7 +144,7 @@ public class EuronextDirectoryClient(HttpClient httpClient)
                     }
                 ),
             };
-            var body = await Read(request, token);
+            var body = await ReadWithinBudget(request, cancellationToken);
             capturedBytes += Encoding.UTF8.GetByteCount(body);
             if (capturedBytes > MaxSnapshotBytes)
                 throw new InvalidDataException(
@@ -188,11 +185,23 @@ public class EuronextDirectoryClient(HttpClient httpClient)
     )
     {
         var source = EuronextDirectoryParser.ValidateProductUrl(listing);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-        timeout.CancelAfter(TimeSpan.FromSeconds(30));
         using var request = new HttpRequestMessage(HttpMethod.Get, source);
-        var html = await Read(request, timeout.Token);
+        var html = await ReadWithinBudget(request, cancellationToken);
         return EuronextDirectoryParser.ReadInstrumentIdentity(listing, html);
+    }
+
+    // Each request has its own budget: a market's list runs from a handful of pages to dozens, so one budget for
+    // the whole list would refuse the longest on a slow day.
+    private static readonly TimeSpan RequestBudget = TimeSpan.FromSeconds(30);
+
+    private async Task<string> ReadWithinBudget(
+        HttpRequestMessage request,
+        CancellationToken cancellationToken
+    )
+    {
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        timeout.CancelAfter(RequestBudget);
+        return await Read(request, timeout.Token);
     }
 
     private async Task<string> Read(HttpRequestMessage request, CancellationToken cancellationToken)
