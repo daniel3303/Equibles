@@ -90,14 +90,17 @@ public class RagSearchToolsVenueListingTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task SearchDocuments_VenueDateWindowWithoutDocuments_FindsNothing()
+    public async Task SearchDocuments_VenueDateWindowWithoutDocuments_SaysDocumentsExistWithoutTheFilters()
     {
         await SeedIssuers();
 
         var result = await Sut()
             .SearchDocuments("revenue", "XPAR:AIR", startDate: new DateTime(2026, 6, 1));
 
-        result.Should().Be("No relevant financial documents found.");
+        result
+            .Should()
+            .StartWith("No filings match the given filters for XPAR:AIR — ")
+            .And.EndWith("document(s) exist without them. Relax documentTypes/startDate/endDate.");
     }
 
     [Fact]

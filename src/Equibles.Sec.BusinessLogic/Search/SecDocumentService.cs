@@ -149,12 +149,28 @@ public class SecDocumentService : ISecDocumentService
             .CountAsync();
     }
 
-    private IQueryable<Document> BuildDocumentsQuery(
+    public async Task<SearchScopeCount> CountSearchScope(
         string ticker,
         DateTime? startDate,
         DateTime? endDate,
-        DocumentType documentType,
-        string itemNumber
+        IReadOnlyCollection<DocumentType> documentTypes
+    )
+    {
+        var scoped = FilerInWindow(ticker, startDate, endDate);
+        if (documentTypes is { Count: > 0 })
+            scoped = scoped.Where(d => documentTypes.Contains(d.DocumentType));
+        var matching = await scoped
+            .GroupBy(_ => 1)
+            .Select(g => new { Total = g.Count(), Unindexed = g.Count(d => d.ChunkedAt == null) })
+            .FirstOrDefaultAsync();
+        var unfiltered = await FilerInWindow(ticker, null, null).CountAsync();
+        return new SearchScopeCount(matching?.Total ?? 0, matching?.Unindexed ?? 0, unfiltered);
+    }
+
+    private IQueryable<Document> FilerInWindow(
+        string ticker,
+        DateTime? startDate,
+        DateTime? endDate
     )
     {
         var query = string.IsNullOrWhiteSpace(ticker)
@@ -172,6 +188,19 @@ public class SecDocumentService : ISecDocumentService
             var endDateOnly = DateOnly.FromDateTime(endDate.Value);
             query = query.Where(d => d.ReportingDate <= endDateOnly);
         }
+
+        return query;
+    }
+
+    private IQueryable<Document> BuildDocumentsQuery(
+        string ticker,
+        DateTime? startDate,
+        DateTime? endDate,
+        DocumentType documentType,
+        string itemNumber
+    )
+    {
+        var query = FilerInWindow(ticker, startDate, endDate);
 
         if (documentType != null)
         {

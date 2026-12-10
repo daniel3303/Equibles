@@ -14,7 +14,37 @@ namespace Equibles.Sec.Mcp.Tools;
 // two tools can never drift on folding, counting, or rendering.
 internal static class DocumentKeywordScan
 {
+    // Exact mode is a literal per-line substring; callers often send a keyword bag, an OR list or a
+    // table figure with its currency sign, none of which a single filing line holds verbatim.
+    internal const string NoMatchGuidance =
+        "searchMode \"exact\" matches one literal, case-insensitive substring within a single line: no keyword "
+        + "bags, no '|' OR syntax, and normalized tables omit '$'. Retry with a shorter 1–2 word literal term, "
+        + "or use searchMode \"semantic\" for multi-word or conceptual queries.";
+
     internal static async Task<string> Run(
+        DocumentRepository documentRepository,
+        IFileManager fileManager,
+        Guid documentId,
+        string keyword,
+        int maxResults,
+        IDocumentExcerptLinkBuilder linkBuilder = null,
+        int maxExcerptChars = 0
+    ) =>
+        (
+            await Scan(
+                documentRepository,
+                fileManager,
+                documentId,
+                keyword,
+                maxResults,
+                linkBuilder,
+                maxExcerptChars
+            )
+        ).Text;
+
+    // Run's reply plus whether the document was readable and held no matching line, so a caller
+    // can add a fallback to a genuine miss without reading the reply text.
+    internal static async Task<KeywordScanResult> Scan(
         DocumentRepository documentRepository,
         IFileManager fileManager,
         Guid documentId,
@@ -30,7 +60,7 @@ internal static class DocumentKeywordScan
             documentId
         );
         if (error != null)
-            return error;
+            return new KeywordScanResult(error, false);
 
         maxResults = McpLimit.Clamp(maxResults);
 
@@ -47,12 +77,12 @@ internal static class DocumentKeywordScan
             )
             .ToList();
 
+        // A populated filing that lacks the phrase is not missing data, so the miss is not marked.
         if (allMatches.Count == 0)
-        {
-            AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
-            AnswerOutcome.MarkQuery(keyword);
-            return $"No matches found for \"{keyword}\" in {DocumentTextFormat.Header(document)}.";
-        }
+            return new KeywordScanResult(
+                $"No matches found for \"{keyword}\" in {DocumentTextFormat.Header(document)}. {NoMatchGuidance}",
+                true
+            );
 
         // Count BEFORE truncating: presenting the capped count as the total makes
         // the caller state "the filing mentions X exactly N times" and stop early.
@@ -80,8 +110,17 @@ internal static class DocumentKeywordScan
                 $"_Lines longer than {McpFormat.WholeNumber(maxExcerptChars)} characters are cut around the match (…) — raise maxExcerptChars or use ReadDocumentLines for the full text._"
             );
 
-        return result.ToString();
+        return new KeywordScanResult(result.ToString(), false);
     }
+
+    // A multi-word, OR-joined or currency-signed query is the kind exact mode misses although the
+    // filing discusses it; a single plain word is literal by intent and gets no semantic substitute.
+    internal static bool WarrantsSemanticRescue(string query) =>
+        !string.IsNullOrWhiteSpace(query)
+        && (
+            query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries).Length >= 2
+            || query.IndexOfAny(['|', ';', '$']) >= 0
+        );
 
     internal static async Task<(Document Document, string[] Lines, string Error)> LoadDocumentLines(
         DocumentRepository documentRepository,

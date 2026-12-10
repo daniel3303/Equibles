@@ -6,6 +6,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Core.Calendars;
 using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data;
@@ -38,6 +39,10 @@ public class StockPriceTools
 
     // The longest exchange closure a venue day change may span (Lunar New Year, Golden Week).
     private const int VenueMaxSessionGapDays = 12;
+
+    // The widest window a weekend plus a holiday leaves without a session; an empty window wider than
+    // this inside a listing's stored history is a gap in the data.
+    private const int MaxSessionlessDays = 4;
 
     private readonly EquityDailyStockPriceRepository _priceRepository;
     private readonly EquityIssuerRepository _commonStockRepository;
@@ -128,36 +133,41 @@ public class StockPriceTools
                     return rangeError;
 
                 maxResults = McpLimit.Clamp(maxResults);
-                var holdNote = ClampToRelease(await GetHold(), ref end);
+                var hold = await GetHold();
+                var requestedEnd = end;
+                var holdNote = ClampToRelease(hold, ref end);
 
                 var rangeQuery = Traded(listing, start, end);
-                if (barInterval != PriceBarInterval.Daily)
+                var total = await rangeQuery.CountAsync();
+                if (total == 0)
                     return WithHoldNote(
-                        await RenderAggregated(
-                            listing,
-                            rangeQuery,
-                            barInterval,
-                            start,
-                            end,
-                            maxResults,
-                            holdNote
+                        WithAutoResolveNote(
+                            await DescribeEmptyRange(listing, hold, start, requestedEnd),
+                            listing
                         ),
                         holdNote
                     );
-                var total = await rangeQuery.CountAsync();
+                if (barInterval != PriceBarInterval.Daily)
+                    return WithHoldNote(
+                        WithAutoResolveNote(
+                            await RenderAggregated(
+                                listing,
+                                rangeQuery,
+                                barInterval,
+                                start,
+                                end,
+                                maxResults,
+                                holdNote
+                            ),
+                            listing
+                        ),
+                        holdNote
+                    );
 
                 var records = await rangeQuery
                     .OrderByDescending(p => p.Date)
                     .Take(maxResults)
                     .ToListAsync();
-
-                if (records.Count == 0)
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
-                if (records.Count == 0)
-                    return WithHoldNote(
-                        $"No price data found for {listing.Symbol} in the specified date range.",
-                        holdNote
-                    );
 
                 // The provider-adjusted series is replaced in full after captured splits and cash
                 // dividends. A differing column is useful evidence, but the provider response does
@@ -205,7 +215,7 @@ public class StockPriceTools
                         holdNote
                     )
                 );
-                return WithHoldNote(result.ToString(), holdNote);
+                return WithHoldNote(WithAutoResolveNote(result.ToString(), listing), holdNote);
             },
             "GetStockPrices",
             $"ticker: {ticker}"
@@ -312,19 +322,33 @@ public class StockPriceTools
                 var placeholderByTicker = new Dictionary<string, string>();
                 // A bare ticker listed only outside the US is named in one note with its MIC:TICKER spellings.
                 var venueSpellings = new List<string>();
+                // A bare ticker answered by its sole listing outside the US, and one a retired US listing held.
+                var autoResolved = new List<string>();
+                var retiredUs = new List<string>();
                 var hold = await GetHold();
 
                 foreach (var ticker in tickerList)
                 {
                     var lookup = dottedSpelling.GetValueOrDefault(ticker) ?? ticker;
-                    var (listing, _, usMiss) = await ResolveTickerOrUsMiss(lookup);
+                    var (listing, usError, usMiss) = await ResolveTickerOrUsMiss(lookup);
+                    var abroad = usMiss ? await ResolveBareTickerAbroad(lookup, usError) : null;
+                    if (abroad?.Listing != null)
+                    {
+                        listing = abroad.Listing;
+                        autoResolved.Add(
+                            $"{MarkdownTable.EscapeCell(ticker)} → {listing.Symbol} ({MarkdownTable.EscapeCell(listing.Stock.Name)})"
+                        );
+                    }
                     if (listing == null)
                     {
                         AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
                         placeholderByTicker[ticker] = "Not found";
-                        var (venues, more) = usMiss
-                            ? await _commonStockRepository.FindVenuesForBareTicker(lookup)
-                            : ([], false);
+                        if (abroad?.RetiredNote != null)
+                            retiredUs.Add(
+                                $"{MarkdownTable.EscapeCell(ticker)} → {MarkdownTable.EscapeCell(abroad.RetiredNote.TrimEnd('.'))}"
+                            );
+                        var venues = abroad?.Venues ?? [];
+                        var more = abroad?.More ?? false;
                         if (venues.Count > 0)
                             venueSpellings.Add(
                                 $"{MarkdownTable.EscapeCell(ticker)} → "
@@ -612,6 +636,24 @@ public class StockPriceTools
                         "Note: an \"Invalid ticker\" row is not a listing symbol (1-32 ASCII letters, digits, dots, or dashes; MIC:TICKER outside the US). Index symbols such as ^GSPC are not listings."
                     );
                 }
+                if (autoResolved.Count > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        "Note: bare ticker(s) with no US listing resolved to their sole covered listing outside the US: "
+                            + string.Join("; ", autoResolved)
+                            + ". Pass the MIC:TICKER spelling to target that exchange directly."
+                    );
+                }
+                if (retiredUs.Count > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        "Note: these \"Not found\" tickers no longer trade in the US under that symbol: "
+                            + string.Join("; ", retiredUs)
+                            + "."
+                    );
+                }
                 if (venueSpellings.Count > 0)
                 {
                     result.AppendLine();
@@ -767,6 +809,8 @@ public class StockPriceTools
                     notes.Add(
                         $"_Values that reach back across the {split:yyyy-MM-dd} split are left out: stored prices on its two sides may sit on different bases._"
                     );
+                if (AutoResolveNote(listing) is { } autoNote)
+                    notes.Add(autoNote);
                 return RenderIndicatorTable(
                     ListingTitle(listing),
                     results,
@@ -1305,13 +1349,100 @@ public class StockPriceTools
 
     // Resolves a ticker to its exact listing, folding BRK.B to the stored BRK-B, so a secondary listing
     // never falls through to the filer's primary bars; MIC:TICKER, or MC.PA after a US miss, names a venue.
-    // A bare ticker no US issuer owns is answered with the MIC:TICKER spellings that read it abroad.
+    // A bare ticker no US issuer owns reads its one listing abroad, or is refused naming the candidates.
     private async Task<(PricedListing Listing, string Error)> ResolveTicker(string ticker)
     {
         var (listing, error, usMiss) = await ResolveTickerOrUsMiss(ticker);
-        return usMiss
-            ? (null, await _commonStockRepository.NameVenueSpellingsAfterUsMiss(ticker, error))
-            : (listing, error);
+        if (!usMiss)
+            return (listing, error);
+        var abroad = await ResolveBareTickerAbroad(ticker, error);
+        return (abroad.Listing, abroad.Error);
+    }
+
+    // A bare ticker no current US issuer owns. A retired US listing that carried it is never handed to a
+    // listing abroad (FL stays Foot Locker's, not a Canadian FL), so the reply names that listing first.
+    // Otherwise one verified listing abroad answers it, recorded as auto-resolved, and several are named.
+    private async Task<BareTickerResolution> ResolveBareTickerAbroad(string ticker, string usError)
+    {
+        var retired = await _commonStockRepository.DescribeRetiredUsTicker(ticker);
+        var (venues, more) = await _commonStockRepository.FindVenuesForBareTicker(ticker);
+        if (retired.AnyRetired)
+        {
+            var error = $"{usError} {retired.Note}";
+            if (venues.Count > 0)
+                error +=
+                    $" Outside the US '{ticker.Trim()}' is listed as "
+                    + string.Join(
+                        ", ",
+                        venues.Select(venue => $"{venue.Symbol} ({venue.IssuerName})")
+                    )
+                    + (more ? ", among others" : "")
+                    + "; pass MIC:TICKER if you meant that listing.";
+            return new BareTickerResolution(null, error, retired.Note, venues, more);
+        }
+
+        if (venues.Count == 1 && !more)
+        {
+            var (stock, venue, _) = await _commonStockRepository.ResolveListing(venues[0].Symbol);
+            if (venue != null)
+                return new BareTickerResolution(
+                    new PricedListing(stock, venue.Ticker, venue, ticker.Trim()),
+                    null,
+                    null,
+                    venues,
+                    false
+                );
+        }
+
+        return new BareTickerResolution(
+            null,
+            ListingSymbolResolutionExtensions.NameVenueSpellings(usError, ticker, venues, more),
+            null,
+            venues,
+            more
+        );
+    }
+
+    // Says a bare ticker read a listing abroad, so the caller sees the exchange and unit it got.
+    private static string AutoResolveNote(PricedListing listing) =>
+        listing.AutoResolvedFrom == null
+            ? null
+            : $"_Note: '{listing.AutoResolvedFrom}' has no US listing; resolved to {listing.Symbol} ({listing.Stock.Name}), quoted in {QuoteUnit(listing.Venue)}. Pass {listing.Symbol} directly to target this exchange._";
+
+    private static string WithAutoResolveNote(string output, PricedListing listing) =>
+        AutoResolveNote(listing) is { } note
+            ? $"{output.TrimEnd()}{Environment.NewLine}{Environment.NewLine}{note}{Environment.NewLine}"
+            : output;
+
+    // Why a resolved listing's range holds no traded bar. A range after the newest settled bar, or a short
+    // one between stored sessions (a weekend, a holiday), is not missing data; a listing with no stored bars,
+    // a range before its history, or a long empty gap is.
+    private async Task<string> DescribeEmptyRange(
+        PricedListing listing,
+        DailyBarHold hold,
+        DateOnly start,
+        DateOnly end
+    )
+    {
+        var span = await Released(Traded(listing), hold)
+            .GroupBy(_ => 1)
+            .Select(g => new { First = g.Min(p => p.Date), Last = g.Max(p => p.Date) })
+            .FirstOrDefaultAsync();
+        if (span == null)
+        {
+            AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
+            return $"No price data found for {listing.Symbol} in the specified date range.";
+        }
+        if (start > span.Last)
+            return $"No settled daily bar found for {listing.Symbol} from {start:yyyy-MM-dd} to {end:yyyy-MM-dd} — the latest settled close is {span.Last:yyyy-MM-dd}. Today's session settles shortly after market close; use a live quote or intraday price tool, where this server offers one, for current-session pricing.";
+        if (end < span.First)
+        {
+            AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
+            return $"No price data found for {listing.Symbol} from {start:yyyy-MM-dd} to {end:yyyy-MM-dd} — stored daily history runs from {span.First:yyyy-MM-dd} to {span.Last:yyyy-MM-dd}.";
+        }
+        if (end.DayNumber - start.DayNumber > MaxSessionlessDays)
+            AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
+        return $"No traded price data found for {listing.Symbol} from {start:yyyy-MM-dd} to {end:yyyy-MM-dd} (stored daily history runs {span.First:yyyy-MM-dd} to {span.Last:yyyy-MM-dd}; weekends and market holidays have no bars).";
     }
 
     // UsMiss is true only when no US issuer owns a bare ticker, the one miss a venue spelling may answer instead.
@@ -1749,11 +1880,27 @@ public class StockPriceTools
         EquityDailyStockPrice Previous
     );
 
-    // The exact series a price tool reads: a US filer's listed symbol, or one venue listing.
-    private sealed record PricedListing(EquityIssuer Stock, string PriceTicker, EquityListing Venue)
+    // The exact series a price tool reads: a US filer's listed symbol, or one venue listing. AutoResolvedFrom
+    // is the bare ticker a caller typed when it read the venue listing because no US listing carries it.
+    private sealed record PricedListing(
+        EquityIssuer Stock,
+        string PriceTicker,
+        EquityListing Venue,
+        string AutoResolvedFrom = null
+    )
     {
         public string Symbol => Venue == null ? PriceTicker : EquityListingSymbol.Display(Venue);
     }
+
+    // Listing is set when a bare ticker read its sole listing abroad; otherwise Error is the reply, RetiredNote
+    // names a retired US listing that held the ticker, and Venues are the listings abroad that use it.
+    private sealed record BareTickerResolution(
+        PricedListing Listing,
+        string Error,
+        string RetiredNote,
+        IReadOnlyList<BareTickerVenue> Venues,
+        bool More
+    );
 
     // Placeholder row for a ticker with no price to show (unknown symbol or no data),
     // keeping the em-dash columns identical across the per-ticker fallback branches.

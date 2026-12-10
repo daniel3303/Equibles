@@ -20,16 +20,23 @@ public static class ListingSymbolResolutionExtensions
     /// A bare ticker resolves as <see cref="CommonStockRepositoryExtensions.ResolveByTicker"/> with no
     /// venue, and <c>MIC:TICKER</c> names one active, verified venue listing.
     /// </summary>
-    public static async Task<(
+    public static Task<(EquityIssuer Stock, EquityListing Venue, string Error)> ResolveListing(
+        this EquityIssuerRepository repository,
+        string symbol
+    ) => repository.ResolveListing(symbol, crossExchangeHint: true);
+
+    // crossExchangeHint is off only while FindVenuesForBareTicker verifies its own spellings, which would
+    // otherwise look the same bare ticker up again from inside its own lookup.
+    private static async Task<(
         EquityIssuer Stock,
         EquityListing Venue,
         string Error
-    )> ResolveListing(this EquityIssuerRepository repository, string symbol)
+    )> ResolveListing(this EquityIssuerRepository repository, string symbol, bool crossExchangeHint)
     {
         if (EquityListingSymbol.TryParse(symbol, out var code, out var ticker))
         {
             var typed = symbol.Trim();
-            var exact = await repository.FindVenueListing(typed, [code], ticker);
+            var found = await repository.FindVenueListing(typed, [code], ticker);
             // A caller often writes a market's operating code (XMIL) or its main segment for a share stored
             // under another segment, so a code nobody claims the ticker on reads the market's other regular
             // lines. A refused claim on the typed code, or an extended-session code, never falls through.
@@ -38,9 +45,11 @@ public static class ListingSymbolResolutionExtensions
                 market == null || market.IsExtendedSession(code)
                     ? []
                     : market.RegularLineCodes.Where(other => other != code).ToArray();
-            if (exact.Claimed || siblings.Length == 0)
-                return (exact.Stock, exact.Venue, exact.Error);
-            return await repository.ResolveVenueListing(typed, siblings, ticker);
+            if (!found.Claimed && siblings.Length > 0)
+                found = await repository.FindVenueListing(typed, siblings, ticker);
+            if (found.Claimed || !crossExchangeHint)
+                return (found.Stock, found.Venue, found.Error);
+            return (null, null, await repository.NameOtherExchanges(typed, ticker, found.Error));
         }
 
         var (stock, error) = await repository.ResolveByTicker(symbol);
@@ -111,32 +120,101 @@ public static class ListingSymbolResolutionExtensions
                 .Where(spelling => spelling != null)
                 .Distinct(StringComparer.Ordinal),
         ];
-        var candidates = await repository
+        var typedSpelling = spellings[0];
+        var listedSpelling = spellings[^1];
+        // A numeric market pads its codes to a fixed width (Hong Kong's 700 is stored 00700); a padded spelling
+        // counts only on a market of that width, so it is matched with its venue code.
+        var digits = symbol.Trim();
+        string[] paddedKeys =
+        [
+            .. digits.All(char.IsAsciiDigit)
+                ? EquityMarketCatalog.All.SelectMany(market =>
+                    market.NumericTickerWidth is { } width && digits.Length < width
+                        ? market.MarketIdentifierCodes.Select(code =>
+                            $"{code}:{digits.PadLeft(width, '0')}"
+                        )
+                        : []
+                )
+                : [],
+        ];
+        string[] paddedTickers =
+        [
+            .. paddedKeys
+                .Select(key => key[(key.IndexOf(':') + 1)..])
+                .Distinct(StringComparer.Ordinal),
+        ];
+        var paddedKeySet = paddedKeys.ToHashSet(StringComparer.Ordinal);
+        var spellingSet = spellings.ToHashSet(StringComparer.Ordinal);
+        string[] lookupTickers =
+        [
+            .. spellings.Concat(paddedTickers).Distinct(StringComparer.Ordinal),
+        ];
+        // Two separate indexed queries avoid an OR-with-EXISTS plan that scans EquityListing,
+        // and filtering padded venue codes in memory avoids concatenating columns in SQL.
+        var byTicker = await repository
             .GetAll()
             .SelectMany(issuer =>
                 issuer.Securities.SelectMany(security =>
-                    security.Listings.Select(listing => new
-                    {
-                        Listing = listing,
-                        IssuerName = issuer.Name,
-                        Main = issuer.Presentation.EquityListingId == listing.Id,
-                    })
+                    security
+                        .Listings.Where(listing =>
+                            listing.Active
+                            && listing.MarketCountryCode != "US"
+                            && listing.IdentityState == EquityIdentityState.Verified
+                            && lookupTickers.Contains(listing.Ticker)
+                        )
+                        .Select(listing => new
+                        {
+                            Listing = listing,
+                            IssuerName = issuer.Name,
+                            Main = issuer.Presentation.EquityListingId == listing.Id,
+                        })
                 )
-            )
-            .Where(candidate =>
-                candidate.Listing.Active
-                && candidate.Listing.MarketCountryCode != "US"
-                && candidate.Listing.IdentityState == EquityIdentityState.Verified
-                && spellings.Contains(candidate.Listing.Ticker)
             )
             .OrderByDescending(candidate => candidate.Main)
             .ThenBy(candidate => candidate.Listing.MarketIdentifierCode)
             .Take(MaxVenueCandidates)
             .ToListAsync();
+        var byAlias = await repository
+            .GetAll()
+            .SelectMany(issuer =>
+                issuer.Securities.SelectMany(security =>
+                    security
+                        .Listings.Where(listing =>
+                            listing.Active
+                            && listing.MarketCountryCode != "US"
+                            && listing.IdentityState == EquityIdentityState.Verified
+                            && listing.TickerAliases.Any(alias =>
+                                alias.Ticker == typedSpelling || alias.Ticker == listedSpelling
+                            )
+                        )
+                        .Select(listing => new
+                        {
+                            Listing = listing,
+                            IssuerName = issuer.Name,
+                            Main = issuer.Presentation.EquityListingId == listing.Id,
+                        })
+                )
+            )
+            .OrderByDescending(candidate => candidate.Main)
+            .ThenBy(candidate => candidate.Listing.MarketIdentifierCode)
+            .Take(MaxVenueCandidates)
+            .ToListAsync();
+        var candidates = byTicker
+            .Where(candidate =>
+                spellingSet.Contains(candidate.Listing.Ticker)
+                || paddedKeySet.Contains(
+                    $"{candidate.Listing.MarketIdentifierCode}:{candidate.Listing.Ticker}"
+                )
+            )
+            .Concat(byAlias)
+            .OrderByDescending(candidate => candidate.Main)
+            .ThenBy(candidate => candidate.Listing.MarketIdentifierCode)
+            .ToList();
 
         // An after-hours line repeats its share's ticker, and a spelling whose own read lands elsewhere would miss. The
         // reader's filter runs before the cap, so a served listing past unserved ones is still named.
         var venues = new List<BareTickerVenue>();
+        var seen = new HashSet<Guid>();
         var more = false;
         foreach (
             var candidate in candidates.Where(candidate =>
@@ -146,6 +224,8 @@ public static class ListingSymbolResolutionExtensions
             )
         )
         {
+            if (seen.Contains(candidate.Listing.Id))
+                continue;
             var served = covers == null || await covers(candidate.Listing);
             if (!served)
                 continue;
@@ -155,8 +235,8 @@ public static class ListingSymbolResolutionExtensions
                 break;
             }
             var spelling = EquityListingSymbol.Display(candidate.Listing);
-            var (_, venue, _) = await repository.ResolveListing(spelling);
-            if (venue?.Id == candidate.Listing.Id)
+            var (_, venue, _) = await repository.ResolveListing(spelling, crossExchangeHint: false);
+            if (venue?.Id == candidate.Listing.Id && seen.Add(candidate.Listing.Id))
                 venues.Add(new BareTickerVenue(spelling, candidate.IssuerName, candidate.Listing));
         }
         return (venues, more);
@@ -178,6 +258,35 @@ public static class ListingSymbolResolutionExtensions
                 + string.Join(", ", venues.Select(venue => $"{venue.Symbol} ({venue.IssuerName})"))
                 + (more ? ", among others" : "")
                 + ". Pass the MIC:TICKER spelling of the one you mean.";
+
+    // A MIC:TICKER nobody holds on that exchange often names a listing on another one (XMIL:SAP for Xetra's SAP)
+    // or a US share; the reply keeps its "not found" opening and adds where the bare ticker is listed.
+    private static async Task<string> NameOtherExchanges(
+        this EquityIssuerRepository repository,
+        string symbol,
+        string ticker,
+        string reply
+    )
+    {
+        var (us, _) = await repository.ResolveByTicker(ticker);
+        var (venues, more) = await repository.FindVenuesForBareTicker(ticker);
+        if (us == null && venues.Count == 0)
+            return reply;
+
+        var listed = new List<string>();
+        if (us != null)
+            listed.Add($"in the US as {ticker.Trim().ToUpperInvariant()} ({us.Name})");
+        if (venues.Count > 0)
+            listed.Add(
+                (us != null ? "outside the US as " : "as ")
+                    + string.Join(
+                        ", ",
+                        venues.Select(venue => $"{venue.Symbol} ({venue.IssuerName})")
+                    )
+                    + (more ? ", among others" : "")
+            );
+        return $"{VenueNotFoundOpening(symbol)} '{ticker.Trim()}' is listed {string.Join(", and ", listed)}. Pass that spelling to read it.";
+    }
 
     /// <summary>
     /// <see cref="CommonStockRepositoryExtensions.ResolveByTickerIncludingDelisted"/> that also accepts
@@ -304,6 +413,8 @@ public static class ListingSymbolResolutionExtensions
     }
 
     private static string VenueNotFound(string symbol) =>
-        $"Listing '{symbol}' not found. Use a bare ticker for a US listing, or MIC:TICKER "
+        $"{VenueNotFoundOpening(symbol)} Use a bare ticker for a US listing, or MIC:TICKER "
         + "(for example XPAR:AIR or XLON:BP) for a listing on another exchange.";
+
+    private static string VenueNotFoundOpening(string symbol) => $"Listing '{symbol}' not found.";
 }
