@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Xml;
 using System.Xml.Linq;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
@@ -5,8 +6,8 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 
 /// <summary>
-/// Reads the filer's own taxonomy files of an ESEF report package (its schemas, label and definition linkbases),
-/// keyed by their path inside the package. A locator resolves through the package schemas' element ids, an absolute
+/// Reads the filer's own taxonomy files of an ESEF report package (its schemas, label, definition and calculation
+/// linkbases), keyed by their path inside the package. A locator resolves through the package schemas' element ids, an absolute
 /// extension address through the package catalog first; an IFRS locator resolves by the IFRS taxonomy's element id
 /// convention (<c>ifrs-full_</c> and the name), since the IFRS schema itself is never in the package.
 /// </summary>
@@ -14,6 +15,11 @@ public static class EsefExtensionTaxonomyParser
 {
     public const string WiderNarrowerArcrole =
         "http://www.esma.europa.eu/xbrl/esef/arcrole/wider-narrower";
+    private static readonly string[] SummationItemArcroles =
+    [
+        "http://www.xbrl.org/2003/arcrole/summation-item",
+        "https://xbrl.org/2023/arcrole/summation-item",
+    ];
     private const string StandardLabelRole = "http://www.xbrl.org/2003/role/label";
     private const string IfrsIdPrefix = "ifrs-full_";
     private const string IfrsHost = "xbrl.ifrs.org";
@@ -39,6 +45,7 @@ public static class EsefExtensionTaxonomyParser
         {
             Labels = Labels(documents, resolve),
             Anchors = Anchors(documents, resolve),
+            Calculations = Calculations(documents, resolve),
         };
     }
 
@@ -119,6 +126,74 @@ public static class EsefExtensionTaxonomyParser
             .DistinctBy(anchor =>
                 (anchor.Namespace, anchor.Name, anchor.IfrsName, anchor.IfrsIsWider)
             )
+            .ToList();
+    }
+
+    // A prohibiting arc removes the arcs it names in any file of the package; a pair stated with two different
+    // weights is ambiguous and dropped rather than guessed.
+    private static List<EsefCalculationArc> Calculations(
+        List<(string Path, XDocument Document)> documents,
+        Func<string, string, Concept> resolve
+    )
+    {
+        var stated = new List<(string Role, Concept Parent, Concept Child, decimal Weight)>();
+        var prohibited = new HashSet<(string Role, Concept Parent, Concept Child)>();
+        foreach (var (path, linkbase) in documents)
+        {
+            foreach (var link in linkbase.Root.Descendants(Link + "calculationLink"))
+            {
+                var role = (string)link.Attribute(XLink + "role") ?? "";
+                var locators = Locators(link, path, resolve);
+                foreach (
+                    var arc in link.Elements(Link + "calculationArc")
+                        .Where(arc =>
+                            SummationItemArcroles.Contains((string)arc.Attribute(XLink + "arcrole"))
+                        )
+                )
+                {
+                    var isProhibited = (string)arc.Attribute("use") == "prohibited";
+                    var weight = 0m;
+                    if (
+                        !isProhibited
+                        && !decimal.TryParse(
+                            (string)arc.Attribute("weight"),
+                            NumberStyles.Float,
+                            CultureInfo.InvariantCulture,
+                            out weight
+                        )
+                    )
+                        continue;
+                    var children = locators[(string)arc.Attribute(XLink + "to") ?? ""].ToList();
+                    foreach (var parent in locators[(string)arc.Attribute(XLink + "from") ?? ""])
+                    {
+                        foreach (var child in children)
+                        {
+                            if (isProhibited)
+                                prohibited.Add((role, parent, child));
+                            else
+                                stated.Add((role, parent, child, weight));
+                        }
+                    }
+                }
+            }
+        }
+        return stated
+            .Where(arc => !prohibited.Contains((arc.Role, arc.Parent, arc.Child)))
+            .Distinct()
+            .GroupBy(arc => (arc.Role, arc.Parent, arc.Child))
+            .Where(group => group.Count() == 1)
+            .Select(group => group.Single())
+            .Select(arc => new EsefCalculationArc
+            {
+                Role = arc.Role,
+                ParentNamespace = arc.Parent.Namespace,
+                ParentName = arc.Parent.Name,
+                ParentIsIfrs = arc.Parent.IsIfrs,
+                ChildNamespace = arc.Child.Namespace,
+                ChildName = arc.Child.Name,
+                ChildIsIfrs = arc.Child.IsIfrs,
+                Weight = arc.Weight,
+            })
             .ToList();
     }
 

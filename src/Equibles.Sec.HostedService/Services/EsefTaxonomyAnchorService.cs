@@ -17,7 +17,8 @@ namespace Equibles.Sec.HostedService.Services;
 /// <summary>
 /// Reads the package taxonomy of each filings.xbrl.org ESEF report that holds consolidated facts in the filer's own
 /// concepts, and stores what it states about them: their standard labels, and the ESMA anchors that say which IFRS
-/// concept each one is a part of, or holds (<see cref="FinancialConceptAnchor"/>). A cycle reads a bounded batch,
+/// concept each one is a part of, or holds (<see cref="FinancialConceptAnchor"/>), and the summation arcs of the
+/// report's calculation linkbase (<see cref="FinancialConceptCalculation"/>). A cycle reads a bounded batch,
 /// newest reports first; a failed read backs off and retries a few times.
 /// </summary>
 [Service]
@@ -26,19 +27,24 @@ public class EsefTaxonomyAnchorService(
     FinancialFactRepository facts,
     FinancialConceptRepository concepts,
     FinancialConceptAnchorRepository anchors,
+    FinancialConceptCalculationRepository calculations,
     EsefTaxonomyReadRepository reads,
     XbrlFilingsClient client,
     TimeProvider clock,
     ILogger<EsefTaxonomyAnchorService> logger
 ) : IImporter
 {
-    /// <summary>Bump to read every report's taxonomy again after a change to what is stored.</summary>
-    public const int Version = 1;
+    /// <summary>
+    /// Bump to read every report's taxonomy again after a change to what is stored. Version 2 adds the calculation
+    /// arcs.
+    /// </summary>
+    public const int Version = 2;
 
-    public const int BatchSize = 40;
+    public const int BatchSize = 100;
     public const int MaxAttempts = 4;
     private const int IndexPageSize = 100;
     private const int LabelMaxLength = 512;
+    private const int RoleMaxLength = 512;
     private const string Origin = "https://filings.xbrl.org/";
 
     public async Task Import(CancellationToken cancellationToken)
@@ -220,9 +226,27 @@ public class EsefTaxonomyAnchorService(
             )
             .Where(group => group.Count() == 1)
             .ToDictionary(group => group.Key, group => group.Single(), StringComparer.Ordinal);
+        var arcEnds = taxonomy
+            .Calculations.SelectMany(arc =>
+                new[]
+                {
+                    (
+                        Namespace: arc.ParentNamespace,
+                        Name: arc.ParentName,
+                        IsIfrs: arc.ParentIsIfrs
+                    ),
+                    (Namespace: arc.ChildNamespace, Name: arc.ChildName, IsIfrs: arc.ChildIsIfrs),
+                }
+            )
+            .ToList();
         var declared = taxonomy
-            .Anchors.Select(anchor => (anchor.Namespace, anchor.Name))
-            .Concat(taxonomy.Labels.Select(label => (label.Namespace, label.Name)))
+            .Anchors.Select(anchor => (Namespace: anchor.Namespace, Name: anchor.Name))
+            .Concat(taxonomy.Labels.Select(label => (Namespace: label.Namespace, Name: label.Name)))
+            .Concat(
+                arcEnds
+                    .Where(end => !end.IsIfrs)
+                    .Select(end => (Namespace: end.Namespace, Name: end.Name))
+            )
             .Distinct()
             .GroupBy(concept => concept.Name, StringComparer.Ordinal)
             .Where(group => group.Count() == 1)
@@ -232,7 +256,20 @@ public class EsefTaxonomyAnchorService(
             declared.Contains(name) && byName.TryGetValue(name, out var concept) ? concept : null;
 
         var stated = taxonomy.Anchors.Where(anchor => Own(anchor.Name) != null).ToList();
-        var ifrsNames = stated.Select(anchor => anchor.IfrsName).Distinct().ToList();
+        // An arc with an unresolved end is skipped, so it creates no IFRS concept either.
+        var arcs = taxonomy
+            .Calculations.Where(arc =>
+                arc.Role.Length <= RoleMaxLength
+                && (arc.ParentIsIfrs || Own(arc.ParentName) != null)
+                && (arc.ChildIsIfrs || Own(arc.ChildName) != null)
+            )
+            .ToList();
+        var ifrsNames = stated
+            .Select(anchor => anchor.IfrsName)
+            .Concat(arcs.Where(arc => arc.ParentIsIfrs).Select(arc => arc.ParentName))
+            .Concat(arcs.Where(arc => arc.ChildIsIfrs).Select(arc => arc.ChildName))
+            .Distinct()
+            .ToList();
         var ifrs = await concepts
             .GetAll()
             .Where(concept =>
@@ -243,6 +280,7 @@ public class EsefTaxonomyAnchorService(
             ifrs[name] = concepts.Add(
                 new FinancialConcept { Taxonomy = FactTaxonomy.IfrsFull, Tag = name }
             );
+        FinancialConcept End(string name, bool isIfrs) => isIfrs ? ifrs[name] : Own(name);
 
         anchors.Delete(await anchors.GetByDocumentId(documentId).ToListAsync(cancellationToken));
         anchors.AddRange(
@@ -252,6 +290,19 @@ public class EsefTaxonomyAnchorService(
                 FinancialConceptId = Own(anchor.Name).Id,
                 IfrsConceptId = ifrs[anchor.IfrsName].Id,
                 IfrsIsWider = anchor.IfrsIsWider,
+            })
+        );
+        calculations.Delete(
+            await calculations.GetByDocumentId(documentId).ToListAsync(cancellationToken)
+        );
+        calculations.AddRange(
+            arcs.Select(arc => new FinancialConceptCalculation
+            {
+                DocumentId = documentId,
+                Role = arc.Role,
+                ParentConceptId = End(arc.ParentName, arc.ParentIsIfrs).Id,
+                ChildConceptId = End(arc.ChildName, arc.ChildIsIfrs).Id,
+                Weight = arc.Weight,
             })
         );
         foreach (var label in taxonomy.Labels)

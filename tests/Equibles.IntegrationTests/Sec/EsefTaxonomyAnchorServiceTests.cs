@@ -72,6 +72,100 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
         read.Failure.Should().BeNull();
     }
 
+    // The report's calculation linkbase states a filer line and an IFRS line under the investing total, and a line of
+    // the filer's the report holds no fact for, which is skipped with the IFRS concept only it needed.
+    [Fact]
+    public async Task Import_CalculationArcs_AreStoredWithTheirConceptsResolved()
+    {
+        var (document, capex) = await Seed();
+        var existing = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.IfrsFull,
+            Tag = "CashFlowsFromUsedInInvestingActivities",
+        };
+        DbContext.Add(existing);
+        await DbContext.SaveChangesAsync();
+
+        await Service().Import(CancellationToken.None);
+
+        DbContext.ChangeTracker.Clear();
+        var stored = await DbContext
+            .Set<FinancialConceptCalculation>()
+            .Where(calculation => calculation.DocumentId == document.Id)
+            .Select(calculation => new
+            {
+                calculation.Role,
+                Parent = calculation.ParentConcept.Tag,
+                ParentId = calculation.ParentConceptId,
+                Child = calculation.ChildConcept.Tag,
+                calculation.ChildConceptId,
+                calculation.Weight,
+            })
+            .ToListAsync();
+        stored
+            .Select(arc => (arc.Role, arc.Parent, arc.Child, arc.Weight))
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    (
+                        "http://www.legrandgroup.com/role/CashFlows",
+                        "CashFlowsFromUsedInInvestingActivities",
+                        "legrand:AcquisitionActifsImmobilises",
+                        -1m
+                    ),
+                    (
+                        "http://www.legrandgroup.com/role/CashFlows",
+                        "CashFlowsFromUsedInInvestingActivities",
+                        "PurchaseOfIntangibleAssetsClassifiedAsInvestingActivities",
+                        1m
+                    ),
+                }
+            );
+        stored.Should().OnlyContain(arc => arc.ParentId == existing.Id);
+        stored.Should().Contain(arc => arc.ChildConceptId == capex.Id);
+        (
+            await DbContext
+                .Set<FinancialConcept>()
+                .CountAsync(concept => concept.Tag == "CashFlowsFromUsedInInvestingActivities")
+        )
+            .Should()
+            .Be(1);
+        (await DbContext.Set<FinancialConcept>().AnyAsync(concept => concept.Tag == "ProfitLoss"))
+            .Should()
+            .BeFalse();
+        (await DbContext.Set<EsefTaxonomyRead>().SingleAsync(row => row.DocumentId == document.Id))
+            .Version.Should()
+            .Be(2);
+    }
+
+    // A report last read before the calculation arcs were stored is read again, and its rows are replaced, not added to.
+    [Fact]
+    public async Task Import_ReportReadAtVersionOne_IsReadAgainAndItsArcsReplaced()
+    {
+        var (document, _) = await Seed();
+        var handler = new FilingsHost(Package());
+        await Service(handler).Import(CancellationToken.None);
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<FinancialConceptCalculation>().ToListAsync()).ForEach(arc =>
+            arc.Weight = 99m
+        );
+        (await DbContext.Set<EsefTaxonomyRead>().SingleAsync()).Version = 1;
+        await DbContext.SaveChangesAsync();
+        var requests = handler.Requests;
+
+        await Service(handler).Import(CancellationToken.None);
+
+        handler.Requests.Should().BeGreaterThan(requests);
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<FinancialConceptCalculation>().Select(arc => arc.Weight).ToListAsync())
+            .Should()
+            .BeEquivalentTo(new[] { -1m, 1m });
+        (await DbContext.Set<EsefTaxonomyRead>().SingleAsync(row => row.DocumentId == document.Id))
+            .Version.Should()
+            .Be(2);
+    }
+
     // A read report is not read again at the same version, so a cycle makes no further requests.
     [Fact]
     public async Task Import_ReportAlreadyRead_IsNotReadAgain()
@@ -194,6 +288,7 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
             new FinancialFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new FinancialConceptAnchorRepository(DbContext),
+            new FinancialConceptCalculationRepository(DbContext),
             new EsefTaxonomyReadRepository(DbContext),
             client,
             TimeProvider.System,
@@ -228,9 +323,29 @@ public class EsefTaxonomyAnchorServiceTests : ParadeDbMcpTestBase
                     .Open();
                 entry.Write(System.IO.File.ReadAllBytes(file));
             }
+            using var calculation = zip.CreateEntry(
+                    "Legrand-2025-12-31-1-FR/www.legrandgroup.com/Legrand-2025-12-31_cal.xml"
+                )
+                .Open();
+            calculation.Write(Encoding.UTF8.GetBytes(CalculationLinkbase));
         }
         return output.ToArray();
     }
+
+    private const string CalculationLinkbase = """
+        <link:linkbase xmlns:link="http://www.xbrl.org/2003/linkbase" xmlns:xlink="http://www.w3.org/1999/xlink">
+          <link:calculationLink xlink:type="extended" xlink:role="http://www.legrandgroup.com/role/CashFlows">
+            <link:loc xlink:type="locator" xlink:label="investing" xlink:href="https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs/full_ifrs-cor_2024-03-27.xsd#ifrs-full_CashFlowsFromUsedInInvestingActivities"/>
+            <link:loc xlink:type="locator" xlink:label="intangibles" xlink:href="https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs/full_ifrs-cor_2024-03-27.xsd#ifrs-full_PurchaseOfIntangibleAssetsClassifiedAsInvestingActivities"/>
+            <link:loc xlink:type="locator" xlink:label="capex" xlink:href="Legrand-2025-12-31.xsd#Legrand_AcquisitionActifsImmobilises"/>
+            <link:loc xlink:type="locator" xlink:label="reserves" xlink:href="Legrand-2025-12-31.xsd#Legrand_Reserves"/>
+            <link:loc xlink:type="locator" xlink:label="profit" xlink:href="https://xbrl.ifrs.org/taxonomy/2024-03-27/full_ifrs/full_ifrs-cor_2024-03-27.xsd#ifrs-full_ProfitLoss"/>
+            <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="investing" xlink:to="capex" weight="-1"/>
+            <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="investing" xlink:to="intangibles" weight="1"/>
+            <link:calculationArc xlink:type="arc" xlink:arcrole="http://www.xbrl.org/2003/arcrole/summation-item" xlink:from="profit" xlink:to="reserves" weight="1"/>
+          </link:calculationLink>
+        </link:linkbase>
+        """;
 
     private sealed class NoPace : Equibles.Integrations.Common.RateLimiter.IRateLimiter
     {

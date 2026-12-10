@@ -5,7 +5,8 @@ using Equibles.Worker;
 
 namespace Equibles.Sec.HostedService;
 
-// Reads the labels and ESMA anchors of ESEF reports' own concepts; a cycle is a small batch of ranged package reads.
+// Reads the labels, ESMA anchors and calculation arcs of ESEF reports' own concepts; a cycle is a small batch of
+// ranged package reads.
 public class EsefTaxonomyAnchorWorker(
     ILogger<EsefTaxonomyAnchorWorker> logger,
     IServiceScopeFactory scopeFactory,

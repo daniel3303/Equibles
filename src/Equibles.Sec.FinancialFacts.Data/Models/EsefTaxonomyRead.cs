@@ -6,7 +6,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 
 /// <summary>
 /// The anchor lane's record of one ESEF report: the version that last read its package taxonomy (labels and
-/// <see cref="FinancialConceptAnchor"/> rows), and the failed tries since.
+/// <see cref="FinancialConceptAnchor"/> and <see cref="FinancialConceptCalculation"/> rows), and the failed tries since.
 /// </summary>
 [Index(nameof(Version))]
 public class EsefTaxonomyRead

@@ -193,9 +193,14 @@ public partial class XbrlFilingsClient(
     // Room for a local header's name and extra field, which may differ from the directory's copy.
     private const int LocalHeaderAllowance = 4_096;
 
+    // A run of adjacent taxonomy files is one request while the bytes between two files stay within the gap and the
+    // run within the length.
+    private const int MaxRunGap = 1_000_000;
+    private const int MaxRunLength = 8_000_000;
+
     // A report package's own taxonomy files (schemas, linkbases and its catalog), keyed by their path in the package
-    // and read by byte range: one read for the end of the file and its directory, then one per file, so the report
-    // the package also holds is never downloaded. A host that answers without a byte range is refused.
+    // and read by byte range: one read for the end of the file and its directory, then one per run of adjacent files,
+    // so the report the package also holds is never downloaded. A host that answers without a byte range is refused.
     public async Task<IReadOnlyDictionary<string, byte[]>> GetPackageTaxonomy(
         Uri packageUrl,
         CancellationToken cancellationToken = default
@@ -233,7 +238,6 @@ public partial class XbrlFilingsClient(
             throw new SameOriginSizeException(
                 "The report package taxonomy exceeds the capture limit."
             );
-        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
         foreach (var entry in entries)
         {
             // A directory is the package's own claim about itself; an entry it places past the end is refused.
@@ -244,37 +248,105 @@ public partial class XbrlFilingsClient(
                 throw new InvalidDataException(
                     "A report package entry lies past the end of the file."
                 );
-            var span = Math.Min(
-                ReportPackageDirectory.LocalHeaderLength
-                    + LocalHeaderAllowance
-                    + (long)entry.Compressed,
-                total - entry.LocalOffset
-            );
-            var read = (
-                await ReadRange(packageUrl, entry.LocalOffset, (int)span, cancellationToken)
+        }
+        var files = new Dictionary<string, byte[]>(StringComparer.Ordinal);
+        foreach (var run in Runs(entries, total))
+        {
+            var runStart = run[0].LocalOffset;
+            var runEnd = run.Max(entry => EntryEnd(entry, total));
+            var block = (
+                await ReadRange(packageUrl, runStart, (int)(runEnd - runStart), cancellationToken)
             ).Bytes;
-            var start = ReportPackageDirectory.DataStart(read);
-            if (start < 0 || start + (long)entry.Compressed > read.Length)
+            foreach (var entry in run)
             {
-                if (start < 0)
-                    throw new InvalidDataException("A report package entry was read short.");
-                read = (
-                    await ReadRange(
-                        packageUrl,
-                        entry.LocalOffset,
-                        checked(start + (int)entry.Compressed),
-                        cancellationToken
-                    )
-                ).Bytes;
-                if (start + (long)entry.Compressed > read.Length)
-                    throw new InvalidDataException("A report package entry was read short.");
+                var local = (int)(entry.LocalOffset - runStart);
+                var header = block[
+                    local..Math.Min(block.Length, local + ReportPackageDirectory.LocalHeaderLength)
+                ];
+                var start = ReportPackageDirectory.DataStart(header);
+                byte[] data;
+                // A local extra field longer than the allowance pushes the data past the run's read.
+                if (start < 0 || local + start + (long)entry.Compressed > block.Length)
+                    data = await ReadEntry(packageUrl, entry, total, cancellationToken);
+                else
+                    data = block.AsSpan(local + start, (int)entry.Compressed).ToArray();
+                files[entry.Name] = ReportPackageDirectory.Inflate(entry, data);
             }
-            files[entry.Name] = ReportPackageDirectory.Inflate(
-                entry,
-                read.AsSpan(start, (int)entry.Compressed)
-            );
         }
         return files;
+    }
+
+    // Where an entry's read ends: its local header, the allowance for the header's name and extra field, and the data.
+    private static long EntryEnd(ReportPackageEntry entry, long total) =>
+        Math.Min(
+            entry.LocalOffset
+                + ReportPackageDirectory.LocalHeaderLength
+                + LocalHeaderAllowance
+                + (long)entry.Compressed,
+            total
+        );
+
+    // Entries in file order, grouped while the next one begins within the gap of the last one's end and the run stays
+    // within its size: one host request is worth more than the few bytes read between neighbours.
+    private static List<List<ReportPackageEntry>> Runs(List<ReportPackageEntry> entries, long total)
+    {
+        var runs = new List<List<ReportPackageEntry>>();
+        var end = 0L;
+        foreach (var entry in entries.OrderBy(entry => entry.LocalOffset))
+        {
+            var entryEnd = EntryEnd(entry, total);
+            if (
+                runs.Count > 0
+                && entry.LocalOffset - end <= MaxRunGap
+                && Math.Max(end, entryEnd) - runs[^1][0].LocalOffset <= MaxRunLength
+            )
+            {
+                runs[^1].Add(entry);
+                end = Math.Max(end, entryEnd);
+            }
+            else
+            {
+                runs.Add([entry]);
+                end = entryEnd;
+            }
+        }
+        return runs;
+    }
+
+    // One entry read on its own, for one a run's read did not reach the end of.
+    private async Task<byte[]> ReadEntry(
+        Uri packageUrl,
+        ReportPackageEntry entry,
+        long total,
+        CancellationToken cancellationToken
+    )
+    {
+        var span = Math.Min(
+            ReportPackageDirectory.LocalHeaderLength
+                + LocalHeaderAllowance
+                + (long)entry.Compressed,
+            total - entry.LocalOffset
+        );
+        var read = (
+            await ReadRange(packageUrl, entry.LocalOffset, (int)span, cancellationToken)
+        ).Bytes;
+        var start = ReportPackageDirectory.DataStart(read);
+        if (start < 0 || start + (long)entry.Compressed > read.Length)
+        {
+            if (start < 0)
+                throw new InvalidDataException("A report package entry was read short.");
+            read = (
+                await ReadRange(
+                    packageUrl,
+                    entry.LocalOffset,
+                    checked(start + (int)entry.Compressed),
+                    cancellationToken
+                )
+            ).Bytes;
+            if (start + (long)entry.Compressed > read.Length)
+                throw new InvalidDataException("A report package entry was read short.");
+        }
+        return read.AsSpan(start, (int)entry.Compressed).ToArray();
     }
 
     // A partial answer must state the file's length and the range asked for, clamped to the end of the file.

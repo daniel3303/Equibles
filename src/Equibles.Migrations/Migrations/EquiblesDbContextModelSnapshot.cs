@@ -19,7 +19,7 @@ namespace Equibles.Migrations.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "10.0.14")
+                .HasAnnotation("ProductVersion", "10.0.16")
                 .HasAnnotation("Proxies:ChangeTracking", false)
                 .HasAnnotation("Proxies:CheckEquality", false)
                 .HasAnnotation("Proxies:LazyLoading", true)
@@ -8342,6 +8342,40 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("FinancialConceptAnchor");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialConceptCalculation", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ChildConceptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<Guid>("ParentConceptId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Role")
+                        .IsRequired()
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<decimal>("Weight")
+                        .HasColumnType("numeric");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ChildConceptId");
+
+                    b.HasIndex("ParentConceptId");
+
+                    b.HasIndex("DocumentId", "Role", "ParentConceptId", "ChildConceptId")
+                        .IsUnique();
+
+                    b.ToTable("FinancialConceptCalculation");
+                });
+
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialDimensionSet", b =>
                 {
                     b.Property<string>("Key")
@@ -9931,6 +9965,33 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("FinancialConcept");
 
                     b.Navigation("IfrsConcept");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialConceptCalculation", b =>
+                {
+                    b.HasOne("Equibles.Sec.FinancialFacts.Data.Models.FinancialConcept", "ChildConcept")
+                        .WithMany()
+                        .HasForeignKey("ChildConceptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("Equibles.Sec.FinancialFacts.Data.Models.FinancialConcept", "ParentConcept")
+                        .WithMany()
+                        .HasForeignKey("ParentConceptId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("ChildConcept");
+
+                    b.Navigation("Document");
+
+                    b.Navigation("ParentConcept");
                 });
 
             modelBuilder.Entity("Equibles.Sec.FinancialFacts.Data.Models.FinancialDimensionSetMember", b =>

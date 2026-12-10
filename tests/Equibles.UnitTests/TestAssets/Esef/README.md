@@ -125,3 +125,7 @@
 - Uncompressed fixture: 21,005,544 bytes, SHA-256 `2bb4af182eeda8fe3a780df4c7904c921cc1beee885813005b7002414f6cdf20`.
 - The `application/x.ixbrl-viewer+json` script contains 9,215,347 characters of viewer data, pushing the report above the unchanged 16 Mi-character conversion limit.
 - Tests compare every parsed Inline XBRL fact before and after retrieval compaction and verify the complete report body remains readable.
+
+## Schneider Electric FY2025 calculation linkbase
+
+- `schneider-2025-calculation/` holds the unchanged `969500A1YF1XUYYXS284-2025-12-31_cal.xml` and `969500A1YF1XUYYXS284-2025-12-31.xsd` of Schneider Electric's FY2025 ESEF package (`969500A1YF1XUYYXS284-2025-12-31-fr`, filings.xbrl.org), at their package paths. The linkbase states its summation-item arcs with the Calculations 1.1 arcrole and mixes filer and IFRS concepts, so it exercises the calculation read of the package taxonomy parser.
