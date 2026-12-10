@@ -11,14 +11,6 @@ namespace Equibles.UnitTests.Sec;
 /// </summary>
 public class FtdImportServiceAliasSweepCursorTests
 {
-    [Fact]
-    public void ListedCusipSweepUsesPostEtfIdentityCursor()
-    {
-        // V3 read and dropped each row's settlement date. Reusing it would leave every existing
-        // claim undated, so no recycled symbol could ever be told apart by its dates.
-        FtdImportService.ListedCusipSweepCursorName.Should().Be("Ftd.ListedCusipSweepV4");
-    }
-
     [Theory]
     [InlineData(12, true, true)]
     [InlineData(4, true, false)]

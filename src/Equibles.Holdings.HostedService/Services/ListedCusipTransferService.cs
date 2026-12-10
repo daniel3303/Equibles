@@ -68,8 +68,8 @@ namespace Equibles.Holdings.HostedService.Services;
 /// live series carries the symbol. A claim whose dates fall wholly within the series' life
 /// (<see cref="EndedFundSeries.EndOf"/>) traded under the symbol only while the ended fund did,
 /// so it goes home from an issuer that lists the symbol live, or from a listing held in doubt, and
-/// to a listing still held live after its fund ended. The issuer number proves the claim as below;
-/// a claim two issuers prove moves to neither.
+/// to a listing still held live after its fund ended. A guarded source requires disjoint dates
+/// from every competing issuer number under the symbol. A claim two issuers prove moves to neither.
 /// </para>
 /// <para>
 /// The issuer number is what keeps a recycled symbol out. The earlier issuer can hold two claims
@@ -146,9 +146,11 @@ public class ListedCusipTransferService
                        guard."Live", guard."HeldBack",
                        e."FirstSettledOn" <= e."LastSettledOn"
                        AND e."FirstSettledOn" > coalesce(guard."DelistedOn", '-infinity'::date)
-                       AND (earlier."Securities" = 0
-                            OR (earlier."Dated" AND e."FirstSettledOn" > earlier."Through")) AS "After",
-                       (guard."DelistedOn" IS NOT NULL OR earlier."Through" IS NOT NULL) AS "HasEarlierEnd"
+                       AND (peers."Securities" = 0
+                            OR (peers."Dated" AND e."FirstSettledOn" > peers."Through")) AS "After",
+                       (guard."DelistedOn" IS NOT NULL OR peers."Through" IS NOT NULL) AS "HasEarlierEnd",
+                       (peers."Securities" = 0
+                        OR (peers."Dated" AND e."LastSettledOn" < peers."From")) AS "BeforePeers"
                 FROM "EquityListingCusipEvidence" AS e
                 CROSS JOIN LATERAL (
                     SELECT count(*) AS "Listings", bool_or(l."Active") AS "Live",
@@ -165,23 +167,23 @@ public class ListedCusipTransferService
                 ) AS guard
                 CROSS JOIN LATERAL (
                     SELECT count(*) AS "Securities",
-                           coalesce(bool_and(prior."Through" IS NOT NULL), true) AS "Dated",
-                           max(prior."Through") AS "Through"
+                           coalesce(bool_and(coalesce(peer."From" <= peer."Through", false)), true) AS "Dated",
+                           min(peer."From") AS "From", max(peer."Through") AS "Through"
                     FROM (
-                        SELECT o."LastSettledOn" AS "Through"
+                        SELECT o."FirstSettledOn" AS "From", o."LastSettledOn" AS "Through"
                         FROM "EquityListingCusipEvidence" AS o
                         WHERE o."EquityIssuerId" = e."EquityIssuerId"
                           AND o."ListedTicker" = e."ListedTicker"
                           AND upper(left(o."Cusip", 6)) <> upper(left(e."Cusip", 6))
                         UNION ALL
-                        SELECT NULL::date
+                        SELECT NULL::date, NULL::date
                         FROM "EquityListing" AS l
                         JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"
                         WHERE l."MarketCountryCode" = 'US' AND l."Ticker" = e."ListedTicker"
                           AND s."EquityIssuerId" = e."EquityIssuerId"
                           AND upper(left(s."Cusip", 6)) <> upper(left(e."Cusip", 6))
-                    ) AS prior
-                ) AS earlier
+                    ) AS peer
+                ) AS peers
                 WHERE ({listedTicker}::text IS NULL OR e."ListedTicker" = {listedTicker}::text)
                   AND guard."Listings" > 0
             ), live AS MATERIALIZED (
@@ -269,7 +271,8 @@ public class ListedCusipTransferService
                                     AND own."LastSettledOn" <= ended.ends, false) AS "During"
                 ) AS dated
                 WHERE length(own."Cusip") >= 6
-                  AND (dated."During" OR (NOT own."Live" AND NOT own."HeldBack"))
+                  AND ((dated."During" AND own."BeforePeers")
+                       OR (NOT own."Live" AND NOT own."HeldBack"))
                   AND EXISTS (
                       SELECT 1 FROM "EquityListing" AS l
                       JOIN "EquitySecurity" AS s ON s."Id" = l."EquitySecurityId"

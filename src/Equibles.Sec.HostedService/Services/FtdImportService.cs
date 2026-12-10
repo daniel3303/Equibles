@@ -317,7 +317,7 @@ public class FtdImportService
     public async Task BackfillRetiredCusips(CancellationToken cancellationToken)
     {
         var fileNames = await NextSweepFiles(AliasSweepCursorName);
-        if (fileNames.Count == 0)
+        if (fileNames == null || fileNames.Count == 0)
         {
             return;
         }
@@ -511,54 +511,28 @@ public class FtdImportService
     /// the alias sweep's cursor has already consumed the archive on long-running deployments,
     /// and these rows were never collected on that pass.
     /// </para>
-    /// <para>
-    /// Every symbol+CUSIP row also widens its <see cref="FailToDeliverCusipSpan"/>, and once the
-    /// pass has read the archive through, the spans date every claim, so the holdings lane can
-    /// tell which security used a recycled symbol when.
-    /// </para>
     /// </summary>
     public async Task<bool> BackfillListedTickerCusips(CancellationToken cancellationToken)
     {
         var fileNames = await NextSweepFiles(ListedCusipSweepCursorName);
-        if (fileNames.Count == 0)
-        {
-            // Read through: claims recorded since the last cycle take their dates now.
-            await DateListedCusipClaims(cancellationToken);
+        if (fileNames == null || fileNames.Count == 0)
             return false;
-        }
 
         var primaryMap = await BuildTickerMap(cancellationToken);
         var secondaryMap = await BuildSecondaryTickerMap(primaryMap, cancellationToken);
         if (secondaryMap.Count == 0)
-        {
-            // Nothing to resolve against (fresh install, company sync not yet run). Do NOT
-            // advance: consuming the archive now would permanently skip these files' rows,
-            // and the frontier has no reset path. Wedging is already prevented per-file by
-            // the download catch below; this state clears itself once stocks exist.
             return false;
-        }
 
         var strippedAliases = BuildStrippedSecondaryAliases(secondaryMap, primaryMap);
-        // stockId → (listedTicker → cusips seen for it)
         var byStock = new Dictionary<Guid, Dictionary<string, HashSet<string>>>();
-        var spans = new Dictionary<(string Cusip, string Symbol), FailToDeliverCusipSpan>();
-        string lastCompletedFile = null;
-        var reachedUnpublishedFile = false;
-
-        foreach (var fileName in fileNames)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-
-            try
+        var (lastCompletedFile, _) = await ReadListedCusipFiles(
+            fileNames,
+            records =>
             {
-                var records = await DownloadAndParse(fileName, cancellationToken);
                 foreach (var record in records)
                 {
                     if (string.IsNullOrEmpty(record.Cusip) || string.IsNullOrEmpty(record.Symbol))
                         continue;
-                    // Before any filter: a claim's owner may have moved since it was recorded, or
-                    // its symbol may now be someone's primary, and its dates still come from here.
-                    WidenSpan(spans, record);
                     // A primary symbol is the alias sweep's business, and letting it
                     // through here would record the primary's own CUSIP as a listing.
                     if (primaryMap.ContainsKey(record.Symbol))
@@ -586,6 +560,84 @@ public class FtdImportService
                     }
                     cusips.Add(record.Cusip);
                 }
+            },
+            cancellationToken
+        );
+
+        cancellationToken.ThrowIfCancellationRequested();
+        var recorded = await RecordListedCusips(byStock, cancellationToken);
+        if (lastCompletedFile != null)
+            await AdvanceSweepFrontier(ListedCusipSweepCursorName, lastCompletedFile);
+        if (recorded > 0)
+            _logger.LogInformation(
+                "Listed-CUSIP sweep: recorded {Count} listing CUSIP(s) across {Files} FTD file(s)",
+                recorded,
+                fileNames.Count
+            );
+
+        return SweepHasBacklog(fileNames, lastCompletedFile);
+    }
+
+    /// <summary>
+    /// Dates existing claims from the full archive without consulting today's symbol map.
+    /// A recycled symbol can carry an earlier security no issuer has claimed.
+    /// </summary>
+    public async Task<bool> BackfillListedCusipSettlementDates(CancellationToken cancellationToken)
+    {
+        var fileNames = await NextSweepFiles(ListedCusipSettlementCursorName);
+        if (fileNames == null)
+            return false;
+        if (fileNames.Count == 0)
+        {
+            await DateListedCusipClaims(cancellationToken);
+            return false;
+        }
+
+        var spans = new Dictionary<(string Cusip, string Symbol), FailToDeliverCusipSpan>();
+        var (lastCompletedFile, reachedUnpublishedFile) = await ReadListedCusipFiles(
+            fileNames,
+            records =>
+            {
+                foreach (var record in records)
+                {
+                    if (string.IsNullOrEmpty(record.Cusip) || string.IsNullOrEmpty(record.Symbol))
+                        continue;
+                    WidenSpan(spans, record);
+                }
+            },
+            cancellationToken
+        );
+
+        // Persist observations before advancing the cursor, so a failed batch can be replayed.
+        await WidenSpans(spans.Values, cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        if (lastCompletedFile != null)
+            await AdvanceSweepFrontier(ListedCusipSettlementCursorName, lastCompletedFile);
+
+        var backlog = SweepHasBacklog(fileNames, lastCompletedFile);
+        // A recent file that returned a transient error can already have settlement rows.
+        if (reachedUnpublishedFile || (!backlog && lastCompletedFile == fileNames[^1]))
+            await DateListedCusipClaims(cancellationToken);
+
+        return backlog;
+    }
+
+    private async Task<(string LastCompleted, bool Unpublished)> ReadListedCusipFiles(
+        IReadOnlyList<string> fileNames,
+        Action<List<FtdRecord>> collect,
+        CancellationToken cancellationToken
+    )
+    {
+        string lastCompletedFile = null;
+        var reachedUnpublishedFile = false;
+
+        foreach (var fileName in fileNames)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            try
+            {
+                collect(await DownloadAndParse(fileName, cancellationToken));
                 lastCompletedFile = fileName;
             }
             catch (HttpRequestException ex)
@@ -619,29 +671,7 @@ public class FtdImportService
             }
         }
 
-        var recorded = await RecordListedCusips(byStock, cancellationToken);
-        // Widen before advancing: a crash in between re-reads these files, and widening is idempotent.
-        await WidenSpans(spans.Values, cancellationToken);
-        if (lastCompletedFile != null)
-            await AdvanceSweepFrontier(ListedCusipSweepCursorName, lastCompletedFile);
-        // Only a clean batch or an unpublished file proves the archive has been read through.
-        // A recent file that returned an error can already have settlement rows.
-        if (
-            fileNames.Count < AliasSweepFilesPerCycle
-            && (reachedUnpublishedFile || lastCompletedFile == fileNames[^1])
-        )
-            await DateListedCusipClaims(cancellationToken);
-
-        if (recorded > 0)
-        {
-            _logger.LogInformation(
-                "Listed-CUSIP sweep: recorded {Count} listing CUSIP(s) across {Files} FTD file(s)",
-                recorded,
-                fileNames.Count
-            );
-        }
-
-        return SweepHasBacklog(fileNames, lastCompletedFile);
+        return (lastCompletedFile, reachedUnpublishedFile);
     }
 
     /// <summary>
@@ -652,7 +682,7 @@ public class FtdImportService
     public async Task<bool> BackfillListedRecords(CancellationToken cancellationToken)
     {
         var fileNames = await NextSweepFiles(ListedRecordSweepCursorName);
-        if (fileNames.Count == 0)
+        if (fileNames == null || fileNames.Count == 0)
             return false;
 
         var (tickerMap, exactOnlyTickers) = await BuildListedTickerMap(cancellationToken);
@@ -1365,9 +1395,7 @@ public class FtdImportService
             // sweeping from the start again would re-download years for nothing.
             var index = all.IndexOf(FileNameOf(state.Floor.Value));
             if (index < 0)
-            {
-                return [];
-            }
+                return null;
             startIndex = index + 1;
         }
 
@@ -1418,9 +1446,9 @@ public class FtdImportService
 
     private const string InactiveCusipSweepCursorName = "Ftd.InactiveCusipSweep";
 
-    // V4 replays the archive once more so every symbol+CUSIP pair gets its settlement span; V3
-    // (separate ETF fund series with unrelated CUSIP prefixes) read and dropped the dates.
-    internal const string ListedCusipSweepCursorName = "Ftd.ListedCusipSweepV4";
+    internal const string ListedCusipSweepCursorName = "Ftd.ListedCusipSweepV3";
+
+    internal const string ListedCusipSettlementCursorName = "Ftd.ListedCusipSettlementSweep";
 
     // V2 replays the archive once more for secondary directory lines (second share classes,
     // preferreds), which the listed map first admitted after V1 completed.

@@ -729,31 +729,64 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         (await Reload(earlier)).EquityIssuerId.Should().Be(bitq.EarlierTrustId);
     }
 
-    [Fact]
-    public async Task Transfer_EndedFundsClaimOnTheIssuerTradingTheSymbolNow_GoesHomeByItsDates()
+    [Theory]
+    [InlineData(false, "2026-06-16", false, true)]
+    [InlineData(true, "2026-06-16", false, true)]
+    [InlineData(false, "2024-01-02", false, false)]
+    [InlineData(true, "2025-04-04", false, false)]
+    [InlineData(false, null, false, false)]
+    [InlineData(true, "2026-06-16", true, false)]
+    public async Task Transfer_EndedFundsClaimCrossesTheListingGuardOnlyWithDisjointDates(
+        bool beforeSync,
+        string successorStarts,
+        bool hasConflictingSecurity,
+        bool moves
+    )
     {
-        // SPAX's shape: the issuer trading the symbol today was recorded with both the closed
-        // fund's CUSIP, settling only while that fund lived, and its own later one.
+        // SPAX's closed CUSIP stops settling in April 2025. The successor first settles in
+        // June 2026. Until the listing sync runs, the successor's old reference line is inactive.
         await Seed(Doubt.SecondIssuerListsTheSymbol, claim: false);
-        await EndTrustSeriesAndRetireItsListing();
+        await EndTrustSeriesAndRetireItsListing(retire: !beforeSync);
         var otherId = await IssuerByCik(OtherCik);
+        await using (var seed = FreshContext())
+        {
+            var listing = await seed.Set<EquityListing>()
+                .Include(row => row.Security)
+                .SingleAsync(row =>
+                    row.Ticker == FundTicker && row.Security.EquityIssuerId == otherId
+                );
+            listing.Active = !beforeSync;
+            listing.IsReferenceListed = !beforeSync;
+            listing.WasReferenceListed = true;
+            if (hasConflictingSecurity)
+                listing.Security.Cusip = "26923V431";
+            await seed.SaveChangesAsync();
+        }
+
         var closedClaim = await SeedClaim(otherId, FundTicker, FundCusip);
         var laterClaim = await SeedClaim(otherId, FundTicker, LaterFundCusip);
         await DateClaim(closedClaim, new DateOnly(2021, 6, 25), new DateOnly(2025, 4, 4));
-        await DateClaim(laterClaim, new DateOnly(2026, 6, 16), new DateOnly(2026, 11, 13));
+        if (successorStarts != null)
+            await DateClaim(
+                laterClaim,
+                DateOnly.Parse(successorStarts),
+                new DateOnly(2026, 11, 13)
+            );
         var closed = await SeedHolding(
             otherId,
             FundCusip,
             FundTicker,
-            reportDate: Quarter.AddMonths(-15)
+            reportDate: new DateOnly(2025, 3, 31)
         );
         var later = await SeedHolding(otherId, LaterFundCusip, FundTicker);
 
         var result = await CreateService().Transfer(CancellationToken.None);
 
-        result.Should().Be(new ListedCusipTransferService.Result(1, 1, 1, 0));
-        (await ClaimOwner(closedClaim)).Should().Be(_trustId);
-        (await Reload(closed)).EquityIssuerId.Should().Be(_trustId);
+        var count = moves ? 1 : 0;
+        var closedOwner = moves ? _trustId : otherId;
+        result.Should().Be(new ListedCusipTransferService.Result(count, count, count, 0));
+        (await ClaimOwner(closedClaim)).Should().Be(closedOwner);
+        (await Reload(closed)).EquityIssuerId.Should().Be(closedOwner);
         (await ClaimOwner(laterClaim)).Should().Be(otherId);
         (await Reload(later)).EquityIssuerId.Should().Be(otherId);
     }

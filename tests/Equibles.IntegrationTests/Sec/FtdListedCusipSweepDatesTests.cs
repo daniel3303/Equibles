@@ -1,6 +1,7 @@
 using System.IO.Compression;
 using System.Net;
 using System.Text;
+using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -9,10 +10,12 @@ using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Messaging.Contracts.CommonStocks;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Equibles.Worker;
+using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -59,14 +62,15 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task BackfillListedTickerCusips_ArchiveReadThrough_DatesEachClaimAndLeavesItsOwner()
+    public async Task BackfillListedCusipSettlementDates_ArchiveReadThrough_DatesEachClaimAndLeavesItsOwner()
     {
         await Seed();
         var unread = await PlaceFrontierBefore(olderFiles: 1);
         var logger = new CapturingLogger();
         var archive = Archive(unread[0], BitqRows);
 
-        await CreateSweep(archive, logger).BackfillListedTickerCusips(CancellationToken.None);
+        await CreateSweep(archive, logger)
+            .BackfillListedCusipSettlementDates(CancellationToken.None);
 
         var claims = await Claims();
         claims[_earlierClaimId]
@@ -89,7 +93,7 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
     [Theory]
     [InlineData(2)]
     [InlineData(1)]
-    public async Task BackfillListedTickerCusips_FileTemporarilyUnreadable_KeepsTheSpanButLeavesClaimsUndated(
+    public async Task BackfillListedCusipSettlementDates_FileTemporarilyUnreadable_KeepsTheSpanButLeavesClaimsUndated(
         int olderFiles
     )
     {
@@ -98,7 +102,7 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
         var archive = Archive(unread[0], BitqRows, failing: unread[1]);
 
         await CreateSweep(archive, new CapturingLogger())
-            .BackfillListedTickerCusips(CancellationToken.None);
+            .BackfillListedCusipSettlementDates(CancellationToken.None);
 
         // Half a read could show a claim starting after a stretch that in fact overlaps it.
         var claims = await Claims();
@@ -116,6 +120,65 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
                     LastSettledOn = new DateOnly(2026, 11, 12),
                 }
             );
+    }
+
+    [Fact]
+    public async Task SettlementReplay_RecycledReferenceSymbol_OnlyForwardCaptureRecordsAClaim()
+    {
+        const string earlierCusip = "26441C303";
+        const string currentCusip = "66538J290";
+        const string existingClaimCursor = "Ftd.ListedCusipSweepV3";
+        var bus = Substitute.For<IBus>();
+        var unread = await PlaceFrontierBefore(olderFiles: 1);
+        var claimFloor = FtdImportService.FrontierOf(unread[0]);
+        await using (var seed = FreshContext())
+        {
+            seed.Add(Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "NLFT",
+                Name: "Northern Lights Fund Trust",
+                Cik: "1314414",
+                SecondaryTickers: ["DUKH"],
+                ReferenceTickers: ["DUKH"]
+            ));
+            seed.Add(new BackfillState { Name = existingClaimCursor, Floor = claimFloor });
+            await seed.SaveChangesAsync();
+        }
+
+        // DUKH was reused after Duke Energy's former security. Fail once at the next file.
+        var archive = Archive(
+            unread[0],
+            ["20211008|26441C303|DUKH|1923|DUKE ENERGY CORP NEW 5.125% JR|25.28"],
+            failing: unread[1]
+        );
+        await CreateSweep(archive, new CapturingLogger(), bus)
+            .BackfillListedCusipSettlementDates(CancellationToken.None);
+        var forwardArchive = Archive(
+            unread[1],
+            ["20240712|66538J290|DUKH|795|NORTHERN LTS FD TR|25.18"]
+        );
+        await CreateSweep(forwardArchive, new CapturingLogger(), bus)
+            .BackfillListedCusipSettlementDates(CancellationToken.None);
+
+        await using var verify = FreshContext();
+        var earlier = await verify.Set<FailToDeliverCusipSpan>()
+            .SingleAsync(span => span.Cusip == earlierCusip);
+        earlier.LastSettledOn.Should().Be(new DateOnly(2021, 10, 8));
+        (await verify.Set<EquityListingCusipEvidence>().CountAsync()).Should().Be(0);
+        (await verify.Set<BackfillState>().SingleAsync(state => state.Name == existingClaimCursor))
+            .Floor.Should()
+            .Be(claimFloor);
+        await bus.DidNotReceive()
+            .Publish(Arg.Any<StockCusipChanged>(), Arg.Any<CancellationToken>());
+
+        await CreateSweep(forwardArchive, new CapturingLogger(), bus)
+            .BackfillListedTickerCusips(CancellationToken.None);
+
+        var claim = await verify.Set<EquityListingCusipEvidence>().SingleAsync();
+        claim.Cusip.Should().Be(currentCusip);
+        await bus.Received(1).Publish(
+            Arg.Is<StockCusipChanged>(change => change.ChangedCusips.Contains(currentCusip)),
+            Arg.Any<CancellationToken>()
+        );
     }
 
     private async Task Seed()
@@ -173,7 +236,7 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
             .Add(
                 new BackfillState
                 {
-                    Name = FtdImportService.ListedCusipSweepCursorName,
+                    Name = FtdImportService.ListedCusipSettlementCursorName,
                     Floor = FtdImportService.FrontierOf(all[start - 1]),
                 }
             );
@@ -217,7 +280,11 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
         return buffer;
     }
 
-    private FtdImportService CreateSweep(ISecEdgarClient archive, CapturingLogger logger)
+    private FtdImportService CreateSweep(
+        ISecEdgarClient archive,
+        CapturingLogger logger,
+        IBus bus = null
+    )
     {
         var context = FreshContext();
         var tickerMaps = ServiceScopeSubstitute.Create(
@@ -227,6 +294,13 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
         var scopes = ServiceScopeSubstitute.Create(
             (typeof(BackfillStateRepository), new BackfillStateRepository(context)),
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(context)),
+            (
+                typeof(EquityIdentityManager),
+                new EquityIdentityManager(
+                    new EquityIssuerRepository(context),
+                    bus ?? Substitute.For<IBus>()
+                )
+            ),
             (
                 typeof(FailToDeliverCusipSpanRepository),
                 new FailToDeliverCusipSpanRepository(context)
