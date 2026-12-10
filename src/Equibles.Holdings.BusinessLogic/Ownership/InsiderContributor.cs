@@ -62,7 +62,10 @@ public class InsiderContributor : IVersionedHolderSourceContributor
             ?? (
                 _changeRepository == null
                     ? null
-                    : await _changeRepository.GetDigests(ChangeKeys(scope).ToArray(), cancellationToken)
+                    : await _changeRepository.GetDigests(
+                        ChangeKeys(scope).ToArray(),
+                        cancellationToken
+                    )
             );
         var positions = ChangeGatedMemo.Digest(digests, HolderListChangeKeys.Insider, issuerKey);
         if (
@@ -81,7 +84,9 @@ public class InsiderContributor : IVersionedHolderSourceContributor
                 VersionHash.OfScalars(
                     await _transactionRepository
                         .GetByIssuerId(issuerId)
-                        .Where(transaction => transaction.SecurityKind == InsiderSecurityKind.NonDerivative)
+                        .Where(transaction =>
+                            transaction.SecurityKind == InsiderSecurityKind.NonDerivative
+                        )
                         .Select(transaction => transaction.InsiderOwner)
                         .Distinct()
                         .AsNoTracking()
