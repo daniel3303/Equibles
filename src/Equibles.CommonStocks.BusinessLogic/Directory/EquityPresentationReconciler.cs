@@ -22,22 +22,32 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
     // Bounds one read of issuer graphs and their trading while the busier pass weighs every company.
     internal const int WeighChunk = 500;
 
-    public virtual async Task<int> Reconcile(
+    public virtual Task<int> Reconcile(
         IReadOnlyCollection<string> extendedSessionCodes,
         CancellationToken token = default
+    ) => Reconcile(extendedSessionCodes, null, token);
+
+    /// <summary>
+    /// Moves one batch; <paramref name="marketCurrencies"/> maps each catalog venue code to its market's currency.
+    /// </summary>
+    public virtual async Task<int> Reconcile(
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies,
+        CancellationToken token = default
     ) =>
-        await ReplaceUnfit(extendedSessionCodes, token)
-        + await PreferBusier(extendedSessionCodes, token);
+        await ReplaceUnfit(extendedSessionCodes, marketCurrencies, token)
+        + await PreferBusier(extendedSessionCodes, marketCurrencies, token);
 
     private async Task<int> ReplaceUnfit(
         IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies,
         CancellationToken token
     )
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         var nominated = await issuers
-            .GetReplaceablePresentationIssuerIds(extendedSessionCodes)
+            .GetReplaceablePresentationIssuerIds(extendedSessionCodes, marketCurrencies)
             .Take(BatchSize)
             .ToListAsync(token);
         if (nominated.Count == 0)
@@ -45,13 +55,14 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         return await Write(
             issuers,
             nominated,
-            graphs => EquityPresentationRule.Apply(graphs, extendedSessionCodes),
+            graphs => EquityPresentationRule.Apply(graphs, extendedSessionCodes, marketCurrencies),
             token
         );
     }
 
     private async Task<int> PreferBusier(
         IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies,
         CancellationToken token
     )
     {
@@ -65,14 +76,22 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         var activity = new Dictionary<Guid, EquityLineActivity>();
         var moving = new List<Guid>();
         foreach (var chunk in weighed.Chunk(WeighChunk).TakeWhile(_ => moving.Count < BatchSize))
-            moving.AddRange(await Weigh(chunk, activity, extendedSessionCodes, today, token));
+            moving.AddRange(
+                await Weigh(chunk, activity, extendedSessionCodes, marketCurrencies, today, token)
+            );
         if (moving.Count == 0)
             return 0;
         return await Write(
             issuers,
             moving.Take(BatchSize).ToList(),
             graphs =>
-                EquityPresentationRule.ApplyBusier(graphs, activity, extendedSessionCodes, today),
+                EquityPresentationRule.ApplyBusier(
+                    graphs,
+                    activity,
+                    extendedSessionCodes,
+                    today,
+                    marketCurrencies
+                ),
             token
         );
     }
@@ -82,6 +101,7 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         IReadOnlyCollection<Guid> chunk,
         Dictionary<Guid, EquityLineActivity> activity,
         IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies,
         DateOnly today,
         CancellationToken token
     )
@@ -118,7 +138,13 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
             activity[row.ListingId] = new EquityLineActivity(row.LastTradedOn, row.Volume);
         return graphs
             .Where(issuer =>
-                EquityPresentationRule.Busier(issuer, activity, extendedSessionCodes, today) != null
+                EquityPresentationRule.Busier(
+                    issuer,
+                    activity,
+                    extendedSessionCodes,
+                    today,
+                    marketCurrencies
+                ) != null
             )
             .Select(issuer => issuer.Id)
             .ToList();

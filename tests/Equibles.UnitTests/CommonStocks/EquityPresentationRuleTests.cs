@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.EquityMarkets.Data.Catalog;
 
 namespace Equibles.UnitTests.CommonStocks;
 
@@ -8,6 +9,8 @@ namespace Equibles.UnitTests.CommonStocks;
 public class EquityPresentationRuleTests
 {
     private static readonly string[] MilanAfterHours = ["MTAH"];
+    private static readonly IReadOnlyDictionary<string, string> Currencies =
+        EquityMarketCatalog.MarketCurrencies;
 
     [Fact]
     public void Replacement_WithdrawnLineBesideANewIsin_MovesToTheNewShare()
@@ -370,6 +373,98 @@ public class EquityPresentationRuleTests
             .BeSameAs(national);
     }
 
+    // Recorded 2026-12-08: Eiffage was presented by its dollar line on a Paris segment beside its euro line on Paris.
+    [Fact]
+    public void Replacement_LineQuotedOutsideItsMarketsCurrency_MovesToItsSharesLineInIt()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPMC", "FGRMC", currency: "USD");
+        var euros = Line(dollars.Security, "FR", "XPAR", "FGR", currency: "EUR");
+        Present(issuer, dollars);
+
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(euros);
+    }
+
+    // Recorded 2026-12-08: a Toronto unit's -U line trades in dollars beside its Canadian-dollar -UN line, with no ISIN
+    // stated on the security.
+    [Fact]
+    public void Replacement_TorontoDollarUnitLine_MovesToTheCanadianDollarLine()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, null, "CA", "XTSX", "PINE-U", currency: "USD");
+        var loonies = Line(dollars.Security, "CA", "XTSX", "PINE-UN", currency: "CAD");
+        Present(issuer, dollars);
+
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(loonies);
+    }
+
+    // Recorded 2026-12-08: Konami was presented by a yen-quoted London line; its share trades in yen in Tokyo, its ISIN's
+    // country.
+    [Fact]
+    public void Replacement_LineQuotedInItsHomeCurrencyAbroad_MovesToItsHomeMarket()
+    {
+        var issuer = Issuer();
+        var london = Line(issuer, "JP3300200007", "GB", "XLON", "KNM", currency: "JPY");
+        var tokyo = Line(london.Security, "JP", "XTKS", "9766", currency: "JPY");
+        Present(issuer, london);
+
+        EquityPresentationRule
+            .Replacement(issuer, MilanAfterHours, Currencies)
+            .Should()
+            .BeSameAs(tokyo);
+    }
+
+    // Recorded 2026-12-08: Tetragon's Amsterdam line trades only in dollars; its sterling London line is neither on that
+    // market nor in its Guernsey ISIN's country, so Amsterdam keeps the company.
+    [Fact]
+    public void Replacement_DollarLineWithNoLineInItsMarketsCurrencyAtHome_IsKept()
+    {
+        var issuer = Issuer();
+        var amsterdam = Line(issuer, "GG00B1RMC548", "NL", "XAMS", "TFG", currency: "USD");
+        Line(amsterdam.Security, "GB", "XLON", "TFGS", currency: "GBP");
+        Present(issuer, amsterdam);
+
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
+    }
+
+    [Fact]
+    public void Apply_HealthyForeignCurrencyLine_SetsPreviousListing()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPMC", "FGRMC", currency: "USD");
+        var euros = Line(dollars.Security, "FR", "XPAR", "FGR", currency: "EUR");
+        Present(issuer, dollars);
+
+        EquityPresentationRule.Apply([issuer], MilanAfterHours, Currencies).Should().Be(1);
+
+        issuer.Presentation.Listing.Should().BeSameAs(euros);
+        issuer.Presentation.PreviousListing.Should().BeSameAs(dollars);
+    }
+
+    [Fact]
+    public void Busier_MarketCurrencyLine_NeverMovesOntoBusierForeignCurrencyLine()
+    {
+        var issuer = Issuer();
+        var euros = Line(issuer, "FR0000130452", "FR", "XPAR", "FGR", currency: "EUR");
+        var dollars = Line(euros.Security, "FR", "XPMC", "FGRMC", currency: "USD");
+        Present(issuer, euros);
+        var activity = Activity(
+            (euros, Today.AddDays(-1), 1_000),
+            (dollars, Today.AddDays(-1), 500_000)
+        );
+
+        EquityPresentationRule
+            .Busier(issuer, activity, MilanAfterHours, Today, Currencies)
+            .Should()
+            .BeNull();
+    }
+
     private static Dictionary<Guid, EquityLineActivity> Activity(
         params (EquityListing Line, DateOnly LastTradedOn, long Volume)[] lines
     ) =>
@@ -395,12 +490,13 @@ public class EquityPresentationRuleTests
         string mic,
         string ticker,
         bool active = true,
-        bool verified = true
+        bool verified = true,
+        string currency = null
     )
     {
         var security = new EquitySecurity { Issuer = issuer, Isin = isin };
         issuer.Securities.Add(security);
-        return Line(security, country, mic, ticker, active, verified);
+        return Line(security, country, mic, ticker, active, verified, currency);
     }
 
     private static EquityListing Line(
@@ -409,7 +505,8 @@ public class EquityPresentationRuleTests
         string mic,
         string ticker,
         bool active = true,
-        bool verified = true
+        bool verified = true,
+        string currency = null
     )
     {
         var listing = new EquityListing
@@ -418,6 +515,7 @@ public class EquityPresentationRuleTests
             MarketCountryCode = country,
             MarketIdentifierCode = mic,
             Ticker = ticker,
+            TradingCurrency = currency,
             Active = active,
             IsDirectoryListed = active,
             IdentityState = verified ? EquityIdentityState.Verified : EquityIdentityState.Legacy,

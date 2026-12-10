@@ -43,6 +43,9 @@ public class EquityDirectoryListingInput
     // Every extended-session venue code in the catalog; a line on one never keeps the presentation from a regular line of
     // its share, and never takes it from a broken line.
     public List<string> ExtendedSessionMarketIdentifierCodes { get; set; } = [];
+
+    // Every catalog venue code's market currency; a line quoted outside it gives way to its share's line in it.
+    public Dictionary<string, string> MarketCurrencies { get; set; } = [];
     public string TradingCurrency { get; set; }
     public decimal? QuoteUnitMultiplier { get; set; }
     public string SourceUrl { get; set; }
