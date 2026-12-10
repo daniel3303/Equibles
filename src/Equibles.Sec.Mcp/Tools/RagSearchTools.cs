@@ -15,6 +15,7 @@ using Equibles.Sec.BusinessLogic.Search;
 using Equibles.Sec.BusinessLogic.Search.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
+using Equibles.Sec.Mcp.Contracts;
 using Equibles.Sec.Repositories;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -49,10 +50,12 @@ public class RagSearchTools
     private readonly DocumentRepository _documentRepository;
     private readonly IFileManager _fileManager;
     private readonly IDocumentExcerptLinkBuilder _excerptLinkBuilder;
+    private readonly IListingFilingSource _listingFilingSource;
     private readonly McpToolRunner _runner;
 
-    // The excerpt link builder is optional by design — no framework registration exists,
-    // and the container falls back to null on deployments without a public viewer.
+    // The excerpt link builder and listing filing source are optional by design — no framework
+    // registration exists, and the container falls back to null on deployments without a public
+    // viewer or non-US filing registers.
     public RagSearchTools(
         IRagManager ragManager,
         ISecDocumentService secDocumentService,
@@ -61,7 +64,8 @@ public class RagSearchTools
         IFileManager fileManager,
         ErrorManager errorManager,
         ILogger<RagSearchTools> logger,
-        IDocumentExcerptLinkBuilder excerptLinkBuilder = null
+        IDocumentExcerptLinkBuilder excerptLinkBuilder = null,
+        IListingFilingSource listingFilingSource = null
     )
     {
         _ragManager = ragManager;
@@ -70,6 +74,7 @@ public class RagSearchTools
         _documentRepository = documentRepository;
         _fileManager = fileManager;
         _excerptLinkBuilder = excerptLinkBuilder;
+        _listingFilingSource = listingFilingSource;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -129,7 +134,7 @@ public class RagSearchTools
                     if (parsedTickers != null)
                         return "ticker and excludeTickers cannot be combined.";
 
-                    var (_, filer, filerError) = await ResolveFiler(ticker);
+                    var (_, _, filer, _, filerError) = await ResolveFiler(ticker);
                     if (filerError != null)
                         return filerError;
 
@@ -283,11 +288,11 @@ public class RagSearchTools
 
     [McpServerTool(Name = "ListFilings", Title = "List Filings", ReadOnly = true)]
     [Description(
-        "List stored SEC filings and earnings-call transcripts newest first. Omit ticker for a market-wide feed or provide one ticker for a company-specific list. Returns company identity, document IDs, types, filing and reporting dates, SEC item numbers, line counts, EDGAR accession numbers and acceptance times (UTC; blank for filings stored before October 2026), and page totals. Supports date, document-type, and exact SEC item-number filters. Hidden document types remain excluded unless explicitly requested. When the deployment summarizes documents, each row adds a short summary of what the document says, and when it has a public document viewer, each row adds the filing's page URL to share with the user. Pass a returned ID to SearchDocument or ReadDocumentLines."
+        "List stored SEC filings, transcripts, and — for a listing outside the US (MIC:TICKER) — any filing register the server covers for that listing, newest first. Omit ticker for a market-wide feed or pass one ticker for a company list. Stored rows carry company identity, document IDs, types, filing and reporting dates, SEC item numbers, line counts, EDGAR accession numbers and acceptance times (UTC), summaries when available, and page links; pass a stored document ID to SearchDocument or ReadDocumentLines. Register-catalogue rows outside the US (narrowable with query or regime) carry filing dates, categories, titles and page links without searchable text. Supports date, document-type and exact SEC item-number filters; hidden document types stay excluded unless requested."
     )]
     public Task<string> ListFilings(
         [Description(
-            "Optional company ticker symbol (e.g., AAPL, MSFT); a listing outside the US is MIC:TICKER (e.g. XPAR:AIR), whose list includes its ESEF reports. Omit for all companies."
+            "Optional company ticker symbol (e.g., AAPL, MSFT); a listing outside the US is MIC:TICKER (e.g. XPAR:AIR, XTSE:SHOP), whose list includes its ESEF reports and any covered filing register. Omit for all companies."
         )]
             string ticker = null,
         [Description("Page number for pagination (default: 1)")] int page = 1,
@@ -296,7 +301,15 @@ public class RagSearchTools
         [Description("Optional end date filter in YYYY-MM-DD format")] DateTime? endDate = null,
         [Description(DocumentTypeDescription)] string documentType = null,
         [Description("Optional exact SEC current-report item number, e.g. 2.02, 5.02, or 1.01.")]
-            string itemNumber = null
+            string itemNumber = null,
+        [Description(
+            "Optional title or category filter (up to 6 words) for filing registers outside the US, when covered."
+        )]
+            string query = null,
+        [Description(
+            "Optional filing regime key to read when a listing outside the US is covered by more than one filing source."
+        )]
+            string regime = null
     )
     {
         return _runner.Execute(
@@ -321,11 +334,19 @@ public class RagSearchTools
                 if (!string.IsNullOrWhiteSpace(itemNumber) && normalizedItemNumber == null)
                     return $"Invalid itemNumber '{itemNumber}'. Use an SEC item number such as 2.02, 5.02, or 1.01.";
 
+                var normalizedQuery = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+                var normalizedRegime = string.IsNullOrWhiteSpace(regime) ? null : regime.Trim();
+
                 EquityIssuer stock = null;
+                EquityListing venue = null;
                 string filer = null;
+                string recordedLineNotice = null;
                 if (!string.IsNullOrWhiteSpace(ticker))
                 {
-                    (stock, filer, var filerError) = await ResolveFiler(ticker);
+                    (stock, venue, filer, recordedLineNotice, var filerError) = await ResolveFiler(
+                        ticker,
+                        allowRecordedLine: true
+                    );
                     if (filerError != null)
                         return filerError;
                 }
@@ -334,6 +355,52 @@ public class RagSearchTools
                 var offset = ((long)page - 1) * maxItems;
                 if (offset > McpLimit.MaxOffset)
                     return $"Page {page} starts beyond the maximum supported offset of {McpFormat.WholeNumber(McpLimit.MaxOffset)} — lower page or narrow the filing filters.";
+
+                if (venue != null && _listingFilingSource != null)
+                {
+                    if (
+                        normalizedQuery != null
+                        || normalizedRegime != null
+                        || await _listingFilingSource.CoversListing(venue)
+                    )
+                    {
+                        return await _listingFilingSource.Read(
+                            new ListingFilingQuery(
+                                stock,
+                                venue,
+                                filer,
+                                page,
+                                maxItems,
+                                ToDateOnly(startDate),
+                                ToDateOnly(endDate),
+                                parsedType,
+                                normalizedItemNumber,
+                                normalizedQuery,
+                                normalizedRegime,
+                                recordedLineNotice
+                            )
+                        );
+                    }
+                }
+                else if (normalizedQuery != null || normalizedRegime != null)
+                {
+                    if (_listingFilingSource != null)
+                    {
+                        var filterError = await _listingFilingSource.ValidateStoredOnlyCall(
+                            stock,
+                            normalizedQuery,
+                            normalizedRegime
+                        );
+                        if (filterError != null)
+                            return filterError;
+                    }
+                    else
+                    {
+                        return normalizedQuery != null
+                            ? "query filters filing registers outside the US in deployments that configure a listing filing source; use SearchDocuments to search filing text."
+                            : "regime filters filing registers outside the US in deployments that configure a listing filing source; omit regime to read stored documents.";
+                    }
+                }
 
                 int totalCount;
                 List<SecDocumentInfo> documents;
@@ -373,9 +440,16 @@ public class RagSearchTools
                     if (!hasFilters)
                     {
                         AnswerOutcome.Mark(AnswerOutcome.NoData, filer);
-                        return stock == null
-                            ? "No filings are stored."
-                            : $"No documents found for ticker {filer}";
+                        if (stock == null)
+                            return "No filings are stored.";
+                        var empty = $"No documents found for ticker {filer}";
+                        if (venue == null && _listingFilingSource != null)
+                        {
+                            var elsewhere = await _listingFilingSource.ListingsElsewhere(stock);
+                            if (!string.IsNullOrWhiteSpace(elsewhere))
+                                return $"{empty}\n\n{elsewhere}";
+                        }
+                        return empty;
                     }
 
                     var scope = stock == null ? "the market-wide corpus" : filer;
@@ -433,7 +507,7 @@ public class RagSearchTools
                 return result.ToString();
             },
             "ListFilings",
-            $"ticker: {ticker}, itemNumber: {itemNumber}"
+            $"ticker: {ticker}, itemNumber: {itemNumber}, query: {query}, regime: {regime}"
         );
     }
 
@@ -502,32 +576,51 @@ public class RagSearchTools
 
     // A bare ticker is the US filer, as before. MIC:TICKER, or a provider suffix after a US miss, names
     // a listing outside the US, scoped to that issuer's documents under the listing's display symbol.
-    private async Task<(EquityIssuer Stock, string Filer, string Error)> ResolveFiler(string ticker)
+    private async Task<(
+        EquityIssuer Stock,
+        EquityListing Venue,
+        string Filer,
+        string RecordedLineNotice,
+        string Error
+    )> ResolveFiler(string ticker, bool allowRecordedLine = false)
     {
         if (EquityListingSymbol.TryParse(ticker, out _, out _))
         {
             var (venueStock, venue, venueError) = await _commonStockRepository.ResolveListing(
                 ticker
             );
-            return venue == null
-                ? (null, null, venueError)
-                : (venueStock, EquityListingSymbol.Display(venue), null);
+            if (venue != null)
+                return (venueStock, venue, EquityListingSymbol.Display(venue), null, null);
+            if (allowRecordedLine && _listingFilingSource != null)
+            {
+                var recorded = await _listingFilingSource.ResolveRecordedListing(ticker);
+                if (recorded != null)
+                    return (
+                        recorded.Issuer,
+                        recorded.Listing,
+                        recorded.Symbol,
+                        recorded.RecordedLineNotice,
+                        null
+                    );
+            }
+            AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
+            return (null, null, null, null, venueError);
         }
 
         var normalizedTicker = McpToolExecutor.NormalizeTicker(ticker);
         if (normalizedTicker == null)
-            return (null, null, McpToolExecutor.StockNotFound(ticker));
+            return (null, null, null, null, McpToolExecutor.StockNotFound(ticker));
         EquityIssuer stock = await _commonStockRepository.GetUsByTicker(normalizedTicker);
         if (stock != null)
-            return (stock, stock.Presentation.Listing.Ticker, null);
+            return (stock, null, stock.Presentation.Listing.Ticker, null, null);
 
         var (suffixStock, suffixVenue, _) = await _commonStockRepository.ResolveSuffixAfterUsMiss(
             ticker,
             McpToolExecutor.StockNotFoundText(ticker)
         );
         return suffixVenue == null
-            ? (null, null, McpToolExecutor.StockNotFound(ticker))
-            : (suffixStock, EquityListingSymbol.Display(suffixVenue), null);
+            ? (null, null, null, null, McpToolExecutor.StockNotFound(ticker))
+            : (suffixStock, suffixVenue, EquityListingSymbol.Display(suffixVenue), null, null);
     }
 
     private static bool TryParseTickers(
