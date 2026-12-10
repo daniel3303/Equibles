@@ -235,6 +235,23 @@ public class Document
     /// <summary>Retry ceiling for <see cref="XbrlFactsAttempts"/>.</summary>
     public const int MaxXbrlFactsAttempts = 5;
 
+    /// <summary>
+    /// Version of the trading-arrangement reader that last read this document's captured
+    /// envelope. 0 = never read; the reader selects captured 10-Q and 10-K documents below its
+    /// current version, so bumping that version re-reads them (the same stamp as
+    /// <see cref="XbrlFactsVersion"/>). A report that states no arrangement is stamped too.
+    /// </summary>
+    public int TradingPlansVersion { get; set; }
+
+    /// <summary>
+    /// How many times reading the trading arrangements has failed on this document; the reader
+    /// stops selecting it at <see cref="MaxTradingPlansAttempts"/>.
+    /// </summary>
+    public int TradingPlansAttempts { get; set; }
+
+    /// <summary>Retry ceiling for <see cref="TradingPlansAttempts"/>.</summary>
+    public const int MaxTradingPlansAttempts = 5;
+
     // --- As-filed display HTML (the primary document + its displayable exhibits, stitched) ---
     // Kept SEPARATE from XbrlContent (which the dimensional-fact extractor parses): the as-filed
     // viewer needs the WHOLE filing — an 8-K's cover page PLUS its linked exhibits, e.g. the

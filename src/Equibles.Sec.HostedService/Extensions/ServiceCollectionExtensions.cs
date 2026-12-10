@@ -47,6 +47,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<DocumentNormalizationBackfillService>();
         services.AddScoped<DocumentImageService>();
         services.AddScoped<FilingItemsBackfillService>();
+        services.AddScoped<InsiderTradingPlanReadService>();
         services.AddScoped<ChunkTickerConvergenceService>();
         services.AddScoped<IDocumentScraper, DocumentScraper>();
         services.AddScoped<IFilingDiscoveryService, FilingDiscoveryService>();
@@ -64,6 +65,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<FilingItemsBackfillWorker>();
         services.AddHostedService<InsiderFilingReprocessWorker>();
         services.AddHostedService<Form144FilerCikBackfillWorker>();
+        services.AddHostedService<InsiderTradingPlanWorker>();
         services.AddHostedService<NportFilingReprocessWorker>();
         services.AddHostedService<NCenFilingReprocessWorker>();
         services.AddHostedService<NportRealtimeWorker>();
