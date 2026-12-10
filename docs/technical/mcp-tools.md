@@ -54,6 +54,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 - `GetInsiderOwnership` — current insider ownership summary for a ticker.
 - `SearchInsiders` — punctuation-independent all-whole-word search of SEC-filed owner names with a sparse any-word fallback, plus verified public-name aliases such as Jensen Huang → filed `HUANG JEN HSUN`.
 - `GetForm144ProposedSales` — recent proposed insider sales for a ticker from SEC Form 144 notices: seller, relationship to the company, shares and aggregate market value to be sold, percent of shares outstanding, approximate sale date, broker, and filer remarks such as a stated 10b5-1 plan.
+- `GetInsiderTradingPlans` — the trading plans a company's directors and officers adopted or terminated, as its 10-Q and 10-K disclose them under Regulation S-K Item 408(a): insider and title as stated, action, Rule 10b5-1 or other arrangement, adoption, termination and expiration dates, length in days, shares covered and the report's description of the terms. Read from the report's own tags by `InsiderTradingPlanWorker`.
 
 ### `mcp.AddSec()` — SEC filings
 

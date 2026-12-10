@@ -40,7 +40,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 /// </para>
 /// </summary>
 [Service]
-public class InlineXbrlParser
+public partial class InlineXbrlParser
 {
     private const string NonFractionLocalName = "ix:nonfraction";
     private const string NonNumericLocalName = "ix:nonnumeric";
