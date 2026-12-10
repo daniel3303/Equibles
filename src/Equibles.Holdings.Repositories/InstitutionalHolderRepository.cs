@@ -420,11 +420,57 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
     public IQueryable<FormAdvAdviserVersion> GetAdviserVersions() =>
         DbContext.Set<FormAdvAdviserVersion>();
 
+    public IQueryable<FormAdvClientTypeAum> GetAdviserClientTypes() =>
+        DbContext.Set<FormAdvClientTypeAum>();
+
     public IQueryable<FormAdvPrivateFundFiling> GetPrivateFundFilings() =>
         DbContext.Set<FormAdvPrivateFundFiling>();
 
     public IQueryable<FormAdvRosterImport> GetAdviserRosters() =>
         DbContext.Set<FormAdvRosterImport>();
+
+    // Distinct adviser CRDs referenced by any profiled holder, for bulk Form ADV snapshots.
+    public IQueryable<int> GetAdviserProfileCrds() =>
+        DbContext
+            .Set<InstitutionalHolderProfile>()
+            .Where(profile => profile.AdviserCrd != null)
+            .Select(profile => profile.AdviserCrd.Value)
+            .Distinct();
+
+    // Cheap version stamp for Form ADV roster and Schedule D private-fund caches: 166-row roster
+    // table plus two backward index-only seeks on (Registration, FilingId).
+    public async Task<string> GetFormAdvStamp(CancellationToken cancellationToken = default)
+    {
+        var rosters = await DbContext
+            .Set<FormAdvRosterImport>()
+            .AsNoTracking()
+            .Select(r => new { r.ReportDate, r.VersionedAt })
+            .ToListAsync(cancellationToken);
+        var maxVersionedTicks = rosters
+            .Where(r => r.VersionedAt.HasValue)
+            .Select(r => r.VersionedAt.Value.Ticks)
+            .DefaultIfEmpty(0L)
+            .Max();
+        var maxReportDay = rosters.Select(r => r.ReportDate.DayNumber).DefaultIfEmpty(0).Max();
+        var maxRegisteredFiling = await DbContext
+            .Set<FormAdvPrivateFundFiling>()
+            .AsNoTracking()
+            .Where(f => f.Registration == FormAdvRegistration.Registered)
+            .OrderByDescending(f => f.FilingId)
+            .Select(f => (int?)f.FilingId)
+            .FirstOrDefaultAsync(cancellationToken);
+        var maxExemptFiling = await DbContext
+            .Set<FormAdvPrivateFundFiling>()
+            .AsNoTracking()
+            .Where(f => f.Registration == FormAdvRegistration.ExemptReporting)
+            .OrderByDescending(f => f.FilingId)
+            .Select(f => (int?)f.FilingId)
+            .FirstOrDefaultAsync(cancellationToken);
+        return string.Create(
+            System.Globalization.CultureInfo.InvariantCulture,
+            $"{rosters.Count}:{maxVersionedTicks}:{maxReportDay}:{maxRegisteredFiling ?? 0}:{maxExemptFiling ?? 0}"
+        );
+    }
 
     // The holder's measured quarters, one row per closed quarter the intelligence drain computed.
     public IQueryable<HolderQuarterlyMetrics> GetQuarterlyMetrics(InstitutionalHolder holder) =>
@@ -467,6 +513,14 @@ public class InstitutionalHolderRepository : BaseRepository<InstitutionalHolder>
     // Every filer's measurements in one quarter.
     public IQueryable<HolderQuarterlyMetrics> GetQuarterlyMetrics(DateOnly reportDate) =>
         DbContext.Set<HolderQuarterlyMetrics>().Where(metrics => metrics.ReportDate == reportDate);
+
+    // Every filer's measurements in the listed quarters.
+    public IQueryable<HolderQuarterlyMetrics> GetQuarterlyMetrics(
+        IReadOnlyCollection<DateOnly> reportDates
+    ) =>
+        DbContext
+            .Set<HolderQuarterlyMetrics>()
+            .Where(metrics => reportDates.Contains(metrics.ReportDate));
 
     // The profiles of the filers measured in one quarter, joined on the server.
     public IQueryable<InstitutionalHolderProfile> GetProfilesMeasuredIn(DateOnly reportDate) =>

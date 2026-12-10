@@ -213,20 +213,28 @@ public class HolderSignalsReader
 
         // Peers are measured per company, so every class of an operating company shares them; an
         // exchange-traded listing is a fund and has none.
-        var overlap =
-            listedTicker != null
-            && SecondaryTickerPolicy.IsExchangeTradedListing(stock, listedTicker)
-                ? []
-                : await _signalsRepository
+        DateOnly? peersAsOf = null;
+        List<StockQuarterlyHolderOverlap> peerRows = [];
+        if (
+            listedTicker == null
+            || !SecondaryTickerPolicy.IsExchangeTradedListing(stock, listedTicker)
+        )
+        {
+            peersAsOf = await _signalsRepository
+                .GetOverlap(stock.Id, null)
+                .AsNoTracking()
+                .Where(row => row.ReportDate <= latest)
+                .MaxAsync(row => (DateOnly?)row.ReportDate, cancellationToken);
+            if (peersAsOf is { } overlapDate)
+            {
+                peerRows = await _signalsRepository
                     .GetOverlap(stock.Id, null)
                     .AsNoTracking()
-                    .Where(row => row.ReportDate <= latest)
+                    .Where(row => row.ReportDate == overlapDate)
+                    .OrderBy(row => row.Rank)
                     .ToListAsync(cancellationToken);
-        var peersAsOf = overlap.Count == 0 ? (DateOnly?)null : overlap.Max(row => row.ReportDate);
-        var peerRows = overlap
-            .Where(row => row.ReportDate == peersAsOf)
-            .OrderBy(row => row.Rank)
-            .ToList();
+            }
+        }
         var names = await IssuerNames(
             peerRows.Select(row => row.PeerEquityIssuerId).Distinct().ToList(),
             cancellationToken
@@ -283,17 +291,13 @@ public class HolderSignalsReader
         if (positions.Count == 0)
             return [];
         var holderIds = positions.Select(row => row.InstitutionalHolderId).Distinct().ToList();
-        var books = await _holderRepository
-            .GetQuarterlyMetrics(reportDate)
-            .AsNoTracking()
-            .Where(metrics => holderIds.Contains(metrics.InstitutionalHolderId))
-            .Select(metrics => new
-            {
-                metrics.InstitutionalHolderId,
-                metrics.EquityAum,
-                metrics.StyleBand,
-            })
-            .ToDictionaryAsync(metrics => metrics.InstitutionalHolderId, cancellationToken);
+        var books = await HolderQuarterlyMetricsCache.LoadQuarter(
+            _holderRepository,
+            _memoryCache,
+            holderIds,
+            reportDate,
+            cancellationToken
+        );
         // A book smaller than one of its own positions is incomplete, and a weight above 100% would
         // rank first; such a holder has no weight to rank by.
         var ranked = positions
