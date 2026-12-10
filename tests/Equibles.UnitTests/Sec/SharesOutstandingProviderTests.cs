@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
@@ -729,6 +730,51 @@ public class SharesOutstandingProviderTests
         var shares = await provider.GetCurrentSharesOutstanding(stock);
 
         shares.Should().Be(5_000_000);
+    }
+
+    [Fact]
+    public async Task GetCurrentSharesOutstanding_UsesInjectedClockForEffectiveSplits()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CLK",
+            Name: "Clocked Split Co",
+            Cik: "0007777002"
+        );
+        var cover = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        db.AddRange(stock, cover);
+        db.Add(Fact(stock, cover, 10_000_000m, new(2026, 5, 1), new(2026, 4, 26)));
+        db.Add(
+            new StockSplit
+            {
+                EquityIssuerId = stock.Id,
+                EffectiveDate = new(2026, 5, 15),
+                Numerator = 2,
+                Denominator = 1,
+            }
+        );
+        await db.SaveChangesAsync();
+
+        var clock = new Microsoft.Extensions.Time.Testing.FakeTimeProvider(
+            new DateTimeOffset(2026, 5, 14, 12, 0, 0, TimeSpan.Zero)
+        );
+        var provider = new SharesOutstandingProvider(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            new StockSplitRepository(db),
+            clock
+        );
+
+        provider.CurrentUtcDay().Should().Be(new DateOnly(2026, 5, 14));
+        (await provider.GetCurrentSharesOutstanding(stock)).Should().Be(10_000_000);
+
+        clock.Advance(TimeSpan.FromDays(1));
+        provider.CurrentUtcDay().Should().Be(new DateOnly(2026, 5, 15));
+        (await provider.GetCurrentSharesOutstanding(stock)).Should().Be(20_000_000);
     }
 
     private static FinancialFact ClassFact(
