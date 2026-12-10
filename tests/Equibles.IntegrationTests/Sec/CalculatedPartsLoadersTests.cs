@@ -329,4 +329,40 @@ public class CalculatedPartsLoadersTests : ParadeDbMcpTestBase
         sum.EquityIssuerId.Should().Be(elior.Id);
         AnchoredStandIns.ShortTermDebt.IsStandIn(sum).Should().BeTrue();
     }
+
+    // Made up: Elior also anchors bank loans under other current financial liabilities, outside its block.
+    [Fact]
+    public async Task Load_EliorLineNamedForDebtUnderAWiderLiabilityOutsideTheBlock_ReadsNone()
+    {
+        var elior = Issuer("ELIOR", "Elior", "969500EEEEEEEEEEEE01");
+        var report = Report(elior, "969500EEEEEEEEEEEE01-20250930-FR", new DateOnly(2025, 9, 30));
+        var debt = Own("elior:DettesFinancieresACourtTerme");
+        var bankLoans = Own("elior:EmpruntsBancaires");
+        var trade = Concept("TradeAndOtherCurrentPayablesToTradeSuppliers");
+        var currentLiabilities = Concept("CurrentLiabilities");
+        Anchor(report, debt, "CurrentFinancialLiabilities", ifrsIsWider: true);
+        Anchor(
+            report,
+            debt,
+            "CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings",
+            ifrsIsWider: false
+        );
+        Anchor(report, bankLoans, "OtherCurrentFinancialLiabilities", ifrsIsWider: true);
+        Block(report, "CurrentLiabilities", trade, debt);
+        foreach (
+            var (concept, millions) in new[]
+            {
+                (trade, 639m),
+                (debt, 478m),
+                (bankLoans, 30m),
+                (currentLiabilities, 1_117m),
+            }
+        )
+        {
+            Add(report, concept, millions * 1_000_000m, "EUR", balance: true);
+        }
+        await DbContext.SaveChangesAsync();
+
+        (await LoadDebt(elior)).Should().BeEmpty();
+    }
 }

@@ -1,3 +1,4 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 
@@ -310,12 +311,13 @@ public class CalculatedShortTermDebtTests
         sums.Should().ContainSingle().Which.PeriodEnd.Should().Be(new DateOnly(2024, 9, 30));
     }
 
-    // Made up: a second block of Elior's current liabilities, with no debt part, holds a line named for bank debt.
+    // Made up: a second block of Elior's current liabilities, with no debt part, holds a line named for bank debt that
+    // the report anchors nowhere.
     [Fact]
     public void CalculatedSums_LineNamedForDebtInABlockWithNoPart_GivesNone()
     {
         var elior = Elior()
-            .Company("elior:OtherBankDebt", "Other bank debt", under: ["OtherCurrentLiabilities"])
+            .Company("elior:OtherBankDebt", "Other bank debt")
             .V("elior:OtherBankDebt", 1424, 1255)
             .Block(
                 "CurrentLiabilitiesNote",
@@ -325,6 +327,51 @@ public class CalculatedShortTermDebtTests
             );
 
         elior.DebtSums(Debt).Should().BeEmpty();
+    }
+
+    // Made up: Elior also states bank loans under other current financial liabilities, on a line outside its blocks.
+    [Fact]
+    public void CalculatedSums_LineNamedForDebtUnderAWiderLiabilityOutsideTheBlocks_GivesNone()
+    {
+        var elior = Elior()
+            .Company(
+                "elior:EmpruntsBancaires",
+                "Bank loans",
+                under: ["OtherCurrentFinancialLiabilities"]
+            )
+            .V("elior:EmpruntsBancaires", 30, 30);
+
+        elior.DebtSums(Debt).Should().BeEmpty();
+    }
+
+    // Made up: Elior's line of short-term financial debt named for the leases it holds or leaves out.
+    [Theory]
+    [InlineData(" including lease liabilities", false)]
+    [InlineData(" excluding lease liabilities", true)]
+    public void CalculatedSums_PartNamedForLeases_GivesNoneUnlessItLeavesThemOut(
+        string suffix,
+        bool sums
+    )
+    {
+        var elior = Elior();
+        var debtLine = elior.Id("elior:DettesFinancieresACourtTerme");
+        FinancialConceptAliases.TryResolve(Debt.Alias, out var family);
+
+        var result = Debt.Parts.CalculatedSums(
+            elior.Facts,
+            elior.IfrsTags,
+            new HashSet<Guid> { elior.DocumentId },
+            elior.Blocks,
+            [
+                .. elior.DebtLines.Select(line =>
+                    line.ConceptId == debtLine ? line with { Name = line.Name + suffix } : line
+                ),
+            ],
+            [.. family.Where(r => r.Taxonomy == FactTaxonomy.IfrsFull).Select(r => r.Tag)],
+            Debt.ConceptId
+        );
+
+        result.Should().HaveCount(sums ? 2 : 0);
     }
 
     // Made up: Elior's block whose lines no longer add up to current liabilities.

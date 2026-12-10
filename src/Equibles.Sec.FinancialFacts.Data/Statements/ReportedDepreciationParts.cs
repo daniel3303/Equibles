@@ -235,6 +235,21 @@ public static class ReportedDepreciationParts
         IReadOnlyCollection<FinancialFact> statingFacts,
         IReadOnlyCollection<FinancialFact> impairmentFacts,
         Statement statement
+    ) => SumsAndRestated(lines, lineFacts, statingFacts, impairmentFacts, statement).Sums;
+
+    /// <summary>
+    /// <see cref="Sums"/>, with the periods it leaves empty because a newer report restates a year with other parts and
+    /// another total: the company changed what it adds back, so no other route may fill those periods either.
+    /// </summary>
+    public static (
+        List<FinancialFact> Sums,
+        List<(Guid IssuerId, DateOnly Start, DateOnly End, string Unit)> Restated
+    ) SumsAndRestated(
+        IReadOnlyCollection<Line> lines,
+        IReadOnlyCollection<FinancialFact> lineFacts,
+        IReadOnlyCollection<FinancialFact> statingFacts,
+        IReadOnlyCollection<FinancialFact> impairmentFacts,
+        Statement statement
     )
     {
         var linesByDocument = lines.ToLookup(line => line.DocumentId);
@@ -289,12 +304,16 @@ public static class ReportedDepreciationParts
                         && theirs.Values.Sum() != ours.Values.Sum();
                 });
 
-        return deciding
+        var restated = new List<(Guid IssuerId, DateOnly Start, DateOnly End, string Unit)>();
+        var sums = deciding
             .Select(period =>
             {
                 var key = period.Value;
                 if (RestatedWithOtherParts(key, period.Key.EquityIssuerId))
+                {
+                    restated.Add(period.Key);
                     return null;
+                }
                 return Sum(
                     linesByDocument[key.DocumentId].ToDictionary(line => line.ConceptId),
                     FactsOf(key),
@@ -305,6 +324,7 @@ public static class ReportedDepreciationParts
             })
             .OfType<FinancialFact>()
             .ToList();
+        return (sums, restated);
     }
 
     // What one report states beside its add-backs: its company lines and the IFRS concepts, each with its latest value.

@@ -881,6 +881,40 @@ public class CalculatedDepreciationPartsTests
         fy2025.Value.Should().Be(57.4m * Million);
     }
 
+    // Made up: a cash-flow block that adds back depreciation and amortisation with no impairment line beside them, and
+    // a report that states no impairment. The parts may hold the impairment, so the sum includes it.
+    [Fact]
+    public void Sums_CashFlowLinesWithNoImpairmentAddBack_SumsIncludingImpairment()
+    {
+        var report = Report(
+                "22222222-3333-4444-8555-666666666666",
+                Constructed,
+                "2026-03-12",
+                unit: "GBP"
+            )
+            .Block(
+                "CashFlowStatement",
+                "ifrs:CashFlowsFromUsedInOperationsBeforeChangesInWorkingCapital",
+                ("ifrs:ProfitLoss", 1m),
+                ("made:AdjustmentsForDepreciation", 1m),
+                ("ifrs:AdjustmentsForAmortisationExpense", 1m)
+            )
+            .Company(
+                "made:AdjustmentsForDepreciation",
+                "Adjustments for depreciation",
+                under: ["AdjustmentsForDepreciationExpense"]
+            )
+            .V("ifrs:CashFlowsFromUsedInOperationsBeforeChangesInWorkingCapital", 142.7m)
+            .V("ifrs:ProfitLoss", 100m)
+            .V("made:AdjustmentsForDepreciation", 30m)
+            .V("ifrs:AdjustmentsForAmortisationExpense", 12.7m);
+
+        var fy2025 = Year(report.DepreciationSums(), 2025);
+
+        fy2025.FinancialConceptId.Should().Be(DepreciationTotal.ImpairmentInclusiveSumConceptId);
+        fy2025.Value.Should().Be(42.7m * Million);
+    }
+
     // Both blocks tie: the income statement's line that includes impairment gives 598.2M ahead of the cash-flow block's
     // 584.6M, whose right-of-use line is named for impairment.
     [Fact]

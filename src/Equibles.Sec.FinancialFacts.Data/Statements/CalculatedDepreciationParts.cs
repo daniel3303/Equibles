@@ -149,7 +149,7 @@ public static class CalculatedDepreciationParts
     /// </list>
     /// The sum is plain depreciation and amortization when the parts leave out impairment: an income-statement block
     /// without a line that includes it, or a cash-flow block whose parts add up to the expense the report states or sit
-    /// beside the impairment add-backs that cover all the impairment it states. Otherwise it adds the impairment
+    /// beside impairment add-backs, at least one, that cover all the impairment it states. Otherwise it adds the impairment
     /// the block holds beside the parts and is labelled as including it. Blocks rank income statement before cash
     /// flow and plain before inclusive, and a restated year whose newer report gives other parts and another total
     /// leaves the older report's years empty.
@@ -401,12 +401,13 @@ public static class CalculatedDepreciationParts
                 || NamesImpairmentLine(lineOf(part.ConceptId))
             )
         );
-        var impairment = others
+        var impairmentTerms = others
             .Where(term => IsImpairmentTerm(term.ConceptId))
             .Where(term =>
                 !NamesOtherImpairment.IsMatch(ConceptNames.Squeezed(NameOf(term.ConceptId)))
             )
-            .Sum(term => term.Weight * term.Value * sign);
+            .ToList();
+        var impairment = impairmentTerms.Sum(term => term.Weight * term.Value * sign);
         var statedImpairment = stated
             .Where(line => StatesImpairment(line.Line))
             .Sum(line => line.Value);
@@ -415,7 +416,8 @@ public static class CalculatedDepreciationParts
             && (
                 route.Expense
                 || AddsUpToTheExpense(charge, stated)
-                || impairment >= statedImpairment - Rounding(charge)
+                // An add-back block with no impairment line of its own may hold the impairment inside its parts.
+                || impairmentTerms.Count > 0 && impairment >= statedImpairment - Rounding(charge)
             );
         var total = plain ? charge : charge + impairment;
         if (total <= 0m)

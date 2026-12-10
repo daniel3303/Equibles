@@ -242,7 +242,8 @@ public static class AnchoredStandInFacts
     }
 
     // The sums of the balance-sheet blocks that tie out (ReportedParts.CalculatedSums): the blocks of current liabilities,
-    // the company lines in them and the lines anchored to debt, with the facts the rules read.
+    // the company lines in them, the lines anchored to debt and those under a wider liability, with the facts the rules
+    // read.
     private static async Task<List<FinancialFact>> LoadCalculatedSums(
         AnchoredStandIn standIn,
         FinancialFactRepository financialFactRepository,
@@ -316,9 +317,23 @@ public static class AnchoredStandInFacts
             .Select(a => a.FinancialConceptId)
             .Distinct()
             .ToListAsync(cancellationToken);
+        // A company line under a wider liability anywhere in a report may be named for debt the blocks leave out.
+        var widerTags = parts.WiderLiabilityTags.ToList();
+        var widerLineIds = await financialConceptAnchorRepository
+            .GetAll()
+            .Where(a =>
+                documentIds.Contains(a.DocumentId)
+                && a.IfrsIsWider
+                && a.IfrsConcept.Taxonomy == FactTaxonomy.IfrsFull
+                && widerTags.Contains(a.IfrsConcept.Tag)
+            )
+            .Select(a => a.FinancialConceptId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
         var companyIds = blockConceptIds
             .Where(id => !tagById.ContainsKey(id))
             .Concat(debtLineIds)
+            .Concat(widerLineIds)
             .Distinct()
             .ToList();
         var anchors = await financialConceptAnchorRepository
@@ -385,6 +400,7 @@ public static class AnchoredStandInFacts
             .Select(pair => pair.Key)
             .Concat(blockConceptIds)
             .Concat(debtLineIds)
+            .Concat(widerLineIds)
             .Distinct()
             .ToList();
         var facts = await financialFactRepository

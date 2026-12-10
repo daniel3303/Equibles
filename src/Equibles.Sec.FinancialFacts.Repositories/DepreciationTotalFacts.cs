@@ -130,7 +130,7 @@ public static class DepreciationTotalFacts
     {
         if (issuerIds.Count == 0)
             return [];
-        var sums = await LoadAnchoredLineSums(
+        var (sums, restated) = await LoadAnchoredLineSums(
             financialFactRepository,
             financialConceptRepository,
             financialConceptAnchorRepository,
@@ -140,8 +140,9 @@ public static class DepreciationTotalFacts
         if (financialConceptCalculationRepository == null)
             return sums;
 
-        // A calculation sum only fills a period the anchored lines leave empty.
-        var stated = sums.Select(PeriodOf).ToHashSet();
+        // A calculation sum only fills a period the anchored lines leave empty, and never one they refuse because the
+        // company changed what it adds back.
+        var stated = sums.Select(PeriodOf).Concat(restated).ToHashSet();
         var calculated = await LoadCalculatedSums(
             financialFactRepository,
             financialConceptRepository,
@@ -158,7 +159,10 @@ public static class DepreciationTotalFacts
         FinancialFact fact
     ) => (fact.EquityIssuerId, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
 
-    private static async Task<List<FinancialFact>> LoadAnchoredLineSums(
+    private static async Task<(
+        List<FinancialFact> Sums,
+        List<(Guid IssuerId, DateOnly Start, DateOnly End, string Unit)> Restated
+    )> LoadAnchoredLineSums(
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         FinancialConceptAnchorRepository financialConceptAnchorRepository,
@@ -198,7 +202,7 @@ public static class DepreciationTotalFacts
             })
             .ToListAsync(cancellationToken);
         if (!anchors.Any(a => a.IfrsIsWider && treeTags.Contains(tagById[a.IfrsConceptId])))
-            return [];
+            return ([], []);
 
         var anchoredIds = anchors.Select(a => a.FinancialConceptId).Distinct().ToList();
         var names = await financialConceptRepository
@@ -279,7 +283,7 @@ public static class DepreciationTotalFacts
             // Read only: a sum is a copy, and a reader of many issuers would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);
-        return ReportedDepreciationParts.Sums(
+        return ReportedDepreciationParts.SumsAndRestated(
             lines,
             reportFacts.Where(f => lineConceptIds.Contains(f.FinancialConceptId)).ToList(),
             reportFacts.Where(f => statingIds.Contains(f.FinancialConceptId)).ToList(),

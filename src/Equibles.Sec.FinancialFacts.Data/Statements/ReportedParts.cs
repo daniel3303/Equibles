@@ -87,6 +87,14 @@ public sealed record ReportedParts(
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     );
 
+    // A company line named for leases, unless a word that leaves them out comes first ("excluding obligations related
+    // to lease agreements"); the calculation route never counts it as debt, whatever its anchors.
+    private static readonly Regex NamesLease = new(
+        "(?<!(excluding|exclusive|exkl|hors|ohne|otherthan|senza|utan|uden|zonder).*)"
+            + "(?<!re)leas(e|ing)|(?<!al)locati|arrendamient|arrendament|locazion|rightofuse|nyttjander",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
     /// <summary>True when a company line's tag and label name borrowed money.</summary>
     public static bool IsDebtName(string name) =>
         name != null && NamesDebt.IsMatch(ConceptNames.Squeezed(name));
@@ -180,18 +188,19 @@ public sealed record ReportedParts(
     /// whose parent is one of <see cref="CalculationParentIfrsTags"/>, the debt parts are the IFRS lines of debt and the
     /// company lines anchored to them (Elior, 30 September 2025: one line of 478M beside 53M of leases, all of current
     /// liabilities). A block that does not tie out is ignored. Otherwise the date has no sum when a part is anchored to
-    /// a lease liability or over anything wider than debt (BIC, 31 December 2025: current borrowings and financial
-    /// debts, over the current lease liabilities), when another line of the block is named for debt and states a
-    /// balance (Teleperformance: "other current financial liabilities including debts"), when a part or its weight is
+    /// a lease liability, named for leases or over anything wider than debt (BIC, 31 December 2025: current borrowings
+    /// and financial debts, over the current lease liabilities), when another line of the block, or a line under a
+    /// wider liability (<see cref="WiderLiabilityTags"/>), is named for debt and states a balance (Teleperformance:
+    /// "other current financial liabilities including debts"), when a part or its weight is
     /// negative, when the report states debt the block leaves out, when the sum is zero beside a balance on a line of
     /// <see cref="ZeroRefusingIfrsTags"/>, when it exceeds a ceiling the report states, or when two blocks differ.
     /// </summary>
     /// <param name="facts">The consolidated instant facts of the blocks' concepts, the debt lines, the ceilings and the
-    /// company lines anchored to debt.</param>
+    /// company lines of <paramref name="lines"/>.</param>
     /// <param name="tagById">The tag of every IFRS concept in <paramref name="facts"/> and in the blocks.</param>
     /// <param name="blocks">The calculation blocks of the reports that hold one.</param>
-    /// <param name="lines">The company lines as each report anchors them; <see cref="AnchoredLine.ConceptId"/> names
-    /// the concept.</param>
+    /// <param name="lines">The company lines of the blocks, those anchored to debt and those under a wider liability, as
+    /// each report anchors them; <see cref="AnchoredLine.ConceptId"/> names the concept.</param>
     public List<FinancialFact> CalculatedSums(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyDictionary<Guid, string> tagById,
@@ -250,6 +259,17 @@ public sealed record ReportedParts(
                     return null;
                 var key = Key(newest);
                 var atDate = consolidated.Where(f => Key(f) == key).ToList();
+                // A line named for debt under a wider liability, in a block or not, holds borrowings no part shows.
+                if (
+                    atDate.Any(f =>
+                        f.Value != 0m
+                        && !IsDebt(report, f.FinancialConceptId)
+                        && LineOf(report, f.FinancialConceptId) is { } line
+                        && line.Under.Any(WiderLiabilityTags.Contains)
+                        && IsDebtName(line.Name)
+                    )
+                )
+                    return null;
                 return SumOfBlocks(
                     atDate,
                     blocks.Where(block => block.DocumentId == report).ToList(),
@@ -325,6 +345,7 @@ public sealed record ReportedParts(
                 {
                     var line = lineOf(part.ConceptId);
                     return line.Under.Concat(line.Over).Any(LeaseLiabilityTags.Contains)
+                        || NamesLease.IsMatch(ConceptNames.Squeezed(line.Name))
                         || line.Over.Any(tag => !debtTags.Contains(tag));
                 })
                 || parts.Any(part => part.Value < 0m || part.Weight < 0m)
