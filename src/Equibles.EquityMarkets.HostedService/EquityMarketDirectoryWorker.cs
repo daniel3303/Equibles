@@ -108,7 +108,11 @@ public class EquityMarketDirectoryWorker(
             await using var scope = scopeFactory.CreateAsyncScope();
             var moved = await scope
                 .ServiceProvider.GetRequiredService<EquityPresentationReconciler>()
-                .Reconcile(EquityMarketCatalog.ExtendedSessionCodes, stoppingToken);
+                .Reconcile(
+                    EquityMarketCatalog.ExtendedSessionCodes,
+                    EquityMarketCatalog.MarketCurrencies,
+                    stoppingToken
+                );
             if (moved > 0)
                 logger.LogInformation(
                     "Moved {Count} company presentations off lines that cannot present them or trade far less than another line after the {Market} pass",
