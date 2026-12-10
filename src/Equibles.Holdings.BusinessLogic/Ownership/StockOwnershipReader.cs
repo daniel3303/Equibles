@@ -431,9 +431,13 @@ public class StockOwnershipReader
 
                 // The dependency projection and the expensive count share the imported snapshot.
                 // Keep one memo per issuer, with live split/listing inputs in its version.
+                // The provider uses UTC for effective splits. With a different scope day,
+                // read the provider directly since the scope's split set cannot version it.
+                var utcDay = DateOnly.FromDateTime(DateTime.UtcNow);
                 string gate = null;
                 if (
                     !scope.ExactListing
+                    && scope.Today == utcDay
                     && scope.ChangeDigests != null
                     && reader._sharesOutstandingProvider is SharesOutstandingProvider provider
                 )
@@ -443,7 +447,7 @@ public class StockOwnershipReader
                         inputs,
                         ListingIdentity(scope.Stock),
                         VersionHash.OfScalars(scope.Splits),
-                        DateTime.UtcNow.Date.ToString("O", CultureInfo.InvariantCulture),
+                        utcDay.ToString("O", CultureInfo.InvariantCulture),
                     ]);
                 }
                 (prefetched.SharesOutstanding, prefetched.MultiClass) = await ChangeGatedMemo.Get(

@@ -439,10 +439,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         var collapseThreshold = latest.Shares * CoverPageCollapseFactor;
         var historyWindowStart = latest.Filed.AddDays(-CollapseHistoryWindowDays);
 
-        // These explicit share concepts need no cost-of-sales presentation anti-join.
         var priorCoverPageMax = await _financialFactRepository
-            .GetByIssuerId(stock.Id)
-            .Where(f => f.DimensionsKey == "")
+            .GetConsolidatedByIssuerId(stock.Id)
             .Where(f =>
                 coverPageConceptIds.Contains(f.FinancialConceptId)
                 && f.Unit == SharesUnit
@@ -516,8 +514,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             return null;
 
         var consolidated = await _financialFactRepository
-            .GetByIssuerId(stock.Id)
-            .Where(f => f.DimensionsKey == "")
+            .GetConsolidatedByIssuerId(stock.Id)
             .Where(f =>
                 balanceSheetConceptIds.Contains(f.FinancialConceptId)
                 && f.Unit == SharesUnit
@@ -591,8 +588,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         // is a whole share count. FromValue round-trips Form back to the cached DocumentType
         // statics, so reference equality holds after materialization.
         var match = await _financialFactRepository
-            .GetByIssuerId(stock.Id)
-            .Where(f => f.DimensionsKey == "")
+            .GetConsolidatedByIssuerId(stock.Id)
             .Where(CurrentShareEvidenceDates.Eligible)
             .Where(f => conceptIds.Contains(f.FinancialConceptId) && f.Unit == SharesUnit)
             .OrderByDescending(f => f.FiledDate)
