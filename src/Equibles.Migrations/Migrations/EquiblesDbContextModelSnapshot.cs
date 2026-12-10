@@ -5779,6 +5779,72 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("InsiderOwner");
                 });
 
+            modelBuilder.Entity("Equibles.InsiderTrading.Data.Models.InsiderTradingPlan", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccessionNumber")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<int>("Action")
+                        .HasColumnType("integer");
+
+                    b.Property<DateOnly?>("AdoptionDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("CreationTime")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int?>("DurationDays")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("EquityIssuerId")
+                        .HasColumnType("uuid");
+
+                    b.Property<DateOnly?>("ExpirationDate")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("FilingDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("InsiderName")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("InsiderTitle")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<bool>("IsRule10b5One")
+                        .HasColumnType("boolean");
+
+                    b.Property<DateOnly>("PeriodEnd")
+                        .HasColumnType("date");
+
+                    b.Property<decimal?>("Shares")
+                        .HasColumnType("numeric");
+
+                    b.Property<DateOnly?>("TerminationDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Terms")
+                        .HasMaxLength(4000)
+                        .HasColumnType("character varying(4000)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EquityIssuerId", "FilingDate");
+
+                    b.HasIndex("EquityIssuerId", "PeriodEnd");
+
+                    b.ToTable("InsiderTradingPlan");
+                });
+
             modelBuilder.Entity("Equibles.InsiderTrading.Data.Models.InsiderTransaction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -6536,6 +6602,12 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(2000)
                         .HasColumnType("character varying(2000)");
 
+                    b.Property<int>("TradingPlansAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("TradingPlansVersion")
+                        .HasColumnType("integer");
+
                     b.Property<string>("XbrlCalendarEvidenceFingerprint")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)");
@@ -6599,6 +6671,10 @@ namespace Equibles.Migrations.Migrations
                     b.HasIndex("ReportedStatementsStatus", "ReportedStatementsParseVersion");
 
                     b.HasIndex("XbrlStatus", "XbrlFactsVersion");
+
+                    b.HasIndex("DocumentType", "TradingPlansVersion", "ReportingDate")
+                        .HasDatabaseName("IX_Document_TradingPlansRead")
+                        .HasAnnotation("Npgsql:CreatedConcurrently", true);
 
                     b.HasIndex(new[] { "DocumentType", "NormalizedContentVersion", "NormalizedContentAttempts", "ReportingDate", "Id" }, "IX_Document_NormalizationBackfill")
                         .IsDescending(false, false, false, true, false);
@@ -9487,6 +9563,17 @@ namespace Equibles.Migrations.Migrations
                         .HasForeignKey("ContentId");
 
                     b.Navigation("Content");
+                });
+
+            modelBuilder.Entity("Equibles.InsiderTrading.Data.Models.InsiderTradingPlan", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityIssuer", "Issuer")
+                        .WithMany()
+                        .HasForeignKey("EquityIssuerId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Issuer");
                 });
 
             modelBuilder.Entity("Equibles.InsiderTrading.Data.Models.InsiderTransaction", b =>

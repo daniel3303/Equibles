@@ -299,6 +299,7 @@ public class McpModuleToolDiscoveryTests
         toolNames.Should().Contain("GetInsiderOwnership");
         toolNames.Should().Contain("SearchInsiders");
         toolNames.Should().Contain("GetForm144ProposedSales");
+        toolNames.Should().Contain("GetInsiderTradingPlans");
     }
 
     // ── SEC module specific ─────────────────────────────────────────────
@@ -413,6 +414,7 @@ public class McpModuleToolDiscoveryTests
                     "GetInsiderOwnership",
                     "SearchInsiders",
                     "GetForm144ProposedSales",
+                    "GetInsiderTradingPlans",
                 }
             },
             {

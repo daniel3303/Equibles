@@ -19,7 +19,7 @@ See [`docs/`](docs/README.md) for the user guide and technical documentation.
 
 ## What's Included
 
-Everything marked **Self-hosted** is scraped, stored, and served by this repo — **73 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
+Everything marked **Self-hosted** is scraped, stored, and served by this repo — **74 MCP tools**, no account, no key. [Equibles Cloud](https://equibles.com) runs this exact core over the same protocol with the same tool names, and adds more tools on top.
 
 | Domain | Data Source | Self-hosted | [Equibles Cloud](https://equibles.com) | Description |
 |--------|------------|:---:|:---:|-------------|
@@ -125,6 +125,7 @@ To get a key:
 2. Copy the 32-character API key
 3. Set `Fred__ApiKey` in your `.env` file or environment variables
 
+<a id="prices-from-your-equibles-account"></a>
 **Prices from your Equibles account:**
 
 The worker reads daily prices, dividends and splits for the tickers you name from your [Equibles](https://equibles.com) account through the Equibles API. A new install has no prices until an account is connected. Every request counts against your account's daily API limit, so name the tickers to sync: a US listing by its ticker, a listing on another exchange as `MIC:TICKER`:
@@ -260,7 +261,7 @@ The MCP server exposes financial data tools for AI assistants (Claude, ChatGPT, 
 By default the table tools return markdown tables. [Graph Compact Format](https://gcformat.com)
 is used instead when it is smaller, otherwise it falls back to markdown. GCF carries the same
 cells the markdown table would show, with the column names factored into a single header and
-the per-cell `| ` padding and separator row dropped.
+the per-cell `|` padding and separator row dropped.
 
 It reaches the answers rendered through `MarkdownTable.Render`, which today is the short-volume
 and short-interest tools, off-exchange volume, fails-to-deliver, congressional trades and member
@@ -370,7 +371,9 @@ Build first: a plain `dotnet run` restores and prints build output on stdout, wh
 
 ## Tools
 
-This self-hosted build exposes 73 tools over MCP. The hosted server at `https://mcp.equibles.com/mcp` runs this same core and [adds more on top](#whats-included). Full catalog and client setup: [daniel3303/stock-market-mcp-server](https://github.com/daniel3303/stock-market-mcp-server).
+This self-hosted build exposes 74 tools over MCP. The hosted server at `https://mcp.equibles.com/mcp` runs this same core and [adds more on top](#whats-included). Full catalog and client setup: [daniel3303/stock-market-mcp-server](https://github.com/daniel3303/stock-market-mcp-server).
+
+<!-- markdownlint-disable MD036 -->
 
 **13F institutional holdings**
 
@@ -403,6 +406,7 @@ This self-hosted build exposes 73 tools over MCP. The hosted server at `https://
 - GetInsiderTransactions — insider transactions from Forms 4/5
 - GetInsiderOwnership — insider ownership ranked by shares
 - GetForm144ProposedSales — proposed sales from Form 144
+- GetInsiderTradingPlans — Rule 10b5-1 and other trading plans insiders adopted or terminated, from 10-Q and 10-K disclosures
 - SearchInsiders — strict-first whole-word filed-name search with verified public-name aliases
 
 **SEC filings search**
@@ -483,6 +487,8 @@ This self-hosted build exposes 73 tools over MCP. The hosted server at `https://
 
 - GetGovernmentContracts — federal contract awards for a company
 - GetTopGovernmentContractors — largest public-company contractors
+
+<!-- markdownlint-enable MD036 -->
 
 ## Vector Embeddings (advanced, opt-in)
 
