@@ -182,19 +182,11 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 Issuer = issuer,
                 Listing = listing,
             };
-        if (
-            EquityPresentationRule.Replacement(
-                issuer,
-                input.ExtendedSessionMarketIdentifierCodes,
-                input.MarketCurrencies
-            ) is
-            { } replacement
-        )
-        {
-            if (EquityPresentationRule.IsHealthy(issuer.Presentation.Listing))
-                issuer.Presentation.PreviousListing = issuer.Presentation.Listing;
-            issuer.Presentation.Listing = replacement;
-        }
+        EquityPresentationRule.Apply(
+            [issuer],
+            input.ExtendedSessionMarketIdentifierCodes,
+            input.MarketCurrencies
+        );
         var recordId = await evidence.Append(
             input.Source,
             input.SourceUrl,

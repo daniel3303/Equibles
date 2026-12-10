@@ -465,6 +465,77 @@ public class EquityPresentationRuleTests
             .BeNull();
     }
 
+    [Fact]
+    public void Apply_WithdrawnReplacementReturningToPreviousListing_ClearsPreviousListing()
+    {
+        var issuer = Issuer();
+        var dollars = Line(issuer, "FR0000130452", "FR", "XPMC", "FGRMC", currency: "USD");
+        var euros = Line(dollars.Security, "FR", "XPAR", "FGR", currency: "EUR");
+        Present(issuer, dollars);
+        EquityPresentationRule.Apply([issuer], MilanAfterHours, Currencies).Should().Be(1);
+        issuer.Presentation.PreviousEquityListingId = dollars.Id;
+
+        euros.Active = false;
+        euros.IsDirectoryListed = false;
+
+        EquityPresentationRule.Apply([issuer], MilanAfterHours, Currencies).Should().Be(1);
+        issuer.Presentation.Listing.Should().BeSameAs(dollars);
+        issuer.Presentation.PreviousListing.Should().BeNull();
+        issuer.Presentation.PreviousEquityListingId.Should().BeNull();
+
+        var fkOnly = Issuer();
+        var oldDollars = Line(fkOnly, "FR0000130452", "FR", "XPMC", "FGRMC", currency: "USD");
+        var withdrawnEuros = Line(
+            oldDollars.Security,
+            "FR",
+            "XPAR",
+            "FGR",
+            active: false,
+            currency: "EUR"
+        );
+        Present(fkOnly, withdrawnEuros);
+        fkOnly.Presentation.PreviousEquityListingId = oldDollars.Id;
+
+        EquityPresentationRule.Apply([fkOnly], MilanAfterHours, Currencies).Should().Be(1);
+        fkOnly.Presentation.Listing.Should().BeSameAs(oldDollars);
+        fkOnly.Presentation.PreviousListing.Should().BeNull();
+        fkOnly.Presentation.PreviousEquityListingId.Should().BeNull();
+    }
+
+    [Fact]
+    public void Busier_MarketCurrencyLine_NeverMovesOntoUncataloguedVenue()
+    {
+        var issuer = Issuer();
+        var paris = Line(issuer, "FR0000130452", "FR", "XPAR", "FGR", currency: "EUR");
+        var uncatalogued = Line(paris.Security, "FR", "XUNC", "FGRD", currency: "USD");
+        var dollars = Line(paris.Security, "FR", "XPMC", "FGRMC", currency: "USD");
+        Present(issuer, paris);
+        var activity = Activity(
+            (paris, Today.AddDays(-1), 1_000),
+            (uncatalogued, Today.AddDays(-1), 20_000),
+            (dollars, Today.AddDays(-1), 500_000)
+        );
+
+        EquityPresentationRule
+            .Busier(issuer, activity, MilanAfterHours, Today, Currencies)
+            .Should()
+            .BeNull();
+
+        var ukIssuer = Issuer();
+        var london = Line(ukIssuer, "GB0000456144", "GB", "XLON", "ANTO", currency: "GBP");
+        var aqs = Line(london.Security, "GB", "AQSE", "ANTQ", currency: "USD");
+        Present(ukIssuer, london);
+        var ukActivity = Activity(
+            (london, Today.AddDays(-1), 1_000),
+            (aqs, Today.AddDays(-1), 20_000)
+        );
+
+        EquityPresentationRule
+            .Busier(ukIssuer, ukActivity, MilanAfterHours, Today, Currencies)
+            .Should()
+            .BeNull();
+    }
+
     private static Dictionary<Guid, EquityLineActivity> Activity(
         params (EquityListing Line, DateOnly LastTradedOn, long Volume)[] lines
     ) =>

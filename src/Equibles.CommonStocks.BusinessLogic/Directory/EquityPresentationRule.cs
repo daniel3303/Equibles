@@ -72,6 +72,14 @@ public static class EquityPresentationRule
             var previous = Presented(issuer);
             if (previous != null && IsHealthy(previous))
                 issuer.Presentation.PreviousListing = previous;
+            else if (
+                ReferenceEquals(issuer.Presentation.PreviousListing, line)
+                || (line.Id != Guid.Empty && issuer.Presentation.PreviousEquityListingId == line.Id)
+            )
+            {
+                issuer.Presentation.PreviousListing = null;
+                issuer.Presentation.PreviousEquityListingId = null;
+            }
             issuer.Presentation.Listing = line;
         }
         return moves.Count;
@@ -111,7 +119,7 @@ public static class EquityPresentationRule
     /// presented line, or null to keep it: when the presented line traded under a tenth of the other line's volume over
     /// <see cref="VolumeDays"/> days, so a line with no volume in that window gives way to any traded line. Only a line
     /// that itself traded within <see cref="QuietDays"/> days takes over, and the busiest wins. A line quoted in its
-    /// market's currency never moves back onto a busier foreign-currency line.
+    /// market's currency moves only onto another line quoted in its market's currency.
     /// </summary>
     public static EquityListing Busier(
         EquityIssuer issuer,
@@ -141,7 +149,7 @@ public static class EquityPresentationRule
                 && IsEligible(line.Security, line.Listing, extendedSessionCodes)
                 && (
                     !presentedInMarketCurrency
-                    || IsQuotedInMarketCurrency(line.Listing, marketCurrencies) != false
+                    || IsQuotedInMarketCurrency(line.Listing, marketCurrencies) == true
                 )
                 && activity.TryGetValue(line.Listing.Id, out var other)
                 && other.LastTradedOn >= since
