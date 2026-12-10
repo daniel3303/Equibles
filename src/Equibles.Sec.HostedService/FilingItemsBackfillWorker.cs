@@ -41,6 +41,8 @@ public class FilingItemsBackfillWorker : BaseScraperWorker
     // on the historical sweep.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(10);
 
+    protected override bool UsesCycleGate => true;
+
     public FilingItemsBackfillWorker(
         ILogger<FilingItemsBackfillWorker> logger,
         IServiceScopeFactory scopeFactory,

@@ -21,6 +21,7 @@ public class GovernmentSubcontractsWorker : BaseScraperWorker
 
     // USAspending has bad spells of minutes; only a streak of failed cycles is worth an error.
     protected override int ErrorReportThreshold => 3;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public GovernmentSubcontractsWorker(
         ILogger<GovernmentSubcontractsWorker> logger,

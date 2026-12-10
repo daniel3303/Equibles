@@ -39,6 +39,8 @@ public class AsFiledHtmlBackfillWorker : BaseScraperWorker
     // Yield to the live SEC scrapers at deploy time before spending the shared EDGAR budget.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(10);
 
+    protected override bool UsesCycleGate => true;
+
     public AsFiledHtmlBackfillWorker(
         ILogger<AsFiledHtmlBackfillWorker> logger,
         IServiceScopeFactory scopeFactory,

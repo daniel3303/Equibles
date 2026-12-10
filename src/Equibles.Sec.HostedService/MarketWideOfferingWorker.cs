@@ -37,6 +37,8 @@ public abstract class MarketWideOfferingWorker<TLane> : BaseScraperWorker
 
     protected override ErrorSource ErrorSource => ErrorSource.ExemptOfferingSweep;
 
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     protected override bool ValidateConfiguration() =>
         ValidateSecContactEmail(_configuration, WorkerName, treatWhitespaceAsAbsent: true);
 

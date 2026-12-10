@@ -29,6 +29,7 @@ public class FinancialFactsScraperWorker : BaseScraperWorker
     // Heaviest SEC walker (one request per tracked company) — staggered last so it
     // doesn't drain the shared EDGAR budget before the 13F real-time sweep runs.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(8);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public FinancialFactsScraperWorker(
         ILogger<FinancialFactsScraperWorker> logger,

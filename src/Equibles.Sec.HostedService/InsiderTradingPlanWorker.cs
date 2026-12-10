@@ -29,6 +29,7 @@ public class InsiderTradingPlanWorker : BaseScraperWorker
 
     // Let the live ingest land its captures first after a deploy.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(7);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public InsiderTradingPlanWorker(
         ILogger<InsiderTradingPlanWorker> logger,

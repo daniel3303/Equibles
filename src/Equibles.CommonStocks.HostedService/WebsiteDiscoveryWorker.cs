@@ -20,6 +20,7 @@ public class WebsiteDiscoveryWorker : BaseScraperWorker
     protected override string WorkerName => "Website discovery";
     protected override TimeSpan SleepInterval { get; }
     protected override ErrorSource ErrorSource => ErrorSource.WebsiteDiscovery;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public WebsiteDiscoveryWorker(
         ILogger<WebsiteDiscoveryWorker> logger,

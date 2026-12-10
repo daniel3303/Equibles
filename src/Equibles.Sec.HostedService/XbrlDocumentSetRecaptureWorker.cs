@@ -33,6 +33,9 @@ public class XbrlDocumentSetRecaptureWorker : BaseScraperWorker
     // Yield to the live SEC scrapers at deploy time before spending the shared EDGAR budget.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(10);
 
+    protected override bool UsesCycleGate => true;
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     public XbrlDocumentSetRecaptureWorker(
         ILogger<XbrlDocumentSetRecaptureWorker> logger,
         IServiceScopeFactory scopeFactory,

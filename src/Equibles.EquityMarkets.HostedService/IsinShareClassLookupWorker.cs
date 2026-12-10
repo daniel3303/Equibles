@@ -11,6 +11,7 @@ public class IsinShareClassLookupWorker : BaseScraperWorker
     protected override string WorkerName => "OpenFIGI share class lookup";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(1);
     protected override ErrorSource ErrorSource => ErrorSource.EquityMarketsScraper;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public IsinShareClassLookupWorker(
         ILogger<IsinShareClassLookupWorker> logger,

@@ -24,6 +24,9 @@ public class BeneficialOwnershipDetailSyncWorker : BaseScraperWorker
     // Staggered behind the realtime 13D/13G sweep, which writes new filings' details itself.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(17);
 
+    protected override bool UsesCycleGate => true;
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     public BeneficialOwnershipDetailSyncWorker(
         ILogger<BeneficialOwnershipDetailSyncWorker> logger,
         IServiceScopeFactory scopeFactory,

@@ -20,6 +20,7 @@ public class SplitShareCountEvidenceWorker(
     protected override string WorkerName => "Split share-count evidence";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(6);
     protected override ErrorSource ErrorSource => ErrorSource.FinancialFactsScraper;
+    protected override bool UsesCycleGate => true;
     protected override bool SkipStartupCycleWhenFresh => true;
 
     protected override async Task DoWork(CancellationToken stoppingToken)

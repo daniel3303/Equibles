@@ -33,6 +33,9 @@ public class ConceptMetadataWorker : BaseScraperWorker
     // behind the heavy sweeps so it never competes for the EDGAR budget at boot.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(12);
 
+    protected override bool UsesCycleGate => true;
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     public ConceptMetadataWorker(
         ILogger<ConceptMetadataWorker> logger,
         IServiceScopeFactory scopeFactory,

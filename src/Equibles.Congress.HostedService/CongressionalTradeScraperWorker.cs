@@ -10,6 +10,7 @@ public class CongressionalTradeScraperWorker : BaseScraperWorker
     protected override string WorkerName => "Congressional trade scraper";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(12);
     protected override ErrorSource ErrorSource => ErrorSource.CongressScraper;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public CongressionalTradeScraperWorker(
         ILogger<CongressionalTradeScraperWorker> logger,

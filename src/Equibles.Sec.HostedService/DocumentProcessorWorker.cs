@@ -10,6 +10,7 @@ public class DocumentProcessorWorker : BaseScraperWorker
     protected override string WorkerName => "Document processor";
     protected override TimeSpan SleepInterval => TimeSpan.FromSeconds(15);
     protected override ErrorSource ErrorSource => ErrorSource.DocumentProcessor;
+    protected override bool PacedOnStartup => false;
 
     // The embedding sidecar (vLLM) is recycled by autoheal and on every deploy, and then reloads
     // its model for a minute or two. During that window every embedding cycle faults ("no
@@ -60,8 +61,13 @@ public class DocumentProcessorWorker : BaseScraperWorker
 
     private async Task<bool> EmbedBatch(CancellationToken stoppingToken)
     {
-        await using var scope = ScopeFactory.CreateAsyncScope();
-        var documentManager = scope.ServiceProvider.GetRequiredService<DocumentManager>();
-        return await documentManager.GenerateEmbeddingBatch(_embeddingCursor, stoppingToken);
+        // Keep 15s chunking ungated so fresh filings enter text search immediately while the
+        // heavier missing-embedding scan competes for a shared cycle slot.
+        using (await AcquireCycleGate(stoppingToken))
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var documentManager = scope.ServiceProvider.GetRequiredService<DocumentManager>();
+            return await documentManager.GenerateEmbeddingBatch(_embeddingCursor, stoppingToken);
+        }
     }
 }

@@ -29,6 +29,9 @@ public class IssuerRegistrantProfileRefreshWorker : BaseScraperWorker
     // Staggered behind the filing scraper (5 minutes) and the EDGAR backfills (9-13 minutes).
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(15);
 
+    protected override bool UsesCycleGate => true;
+    protected override bool SkipStartupCycleWhenFresh => true;
+
     public IssuerRegistrantProfileRefreshWorker(
         ILogger<IssuerRegistrantProfileRefreshWorker> logger,
         IServiceScopeFactory scopeFactory,
