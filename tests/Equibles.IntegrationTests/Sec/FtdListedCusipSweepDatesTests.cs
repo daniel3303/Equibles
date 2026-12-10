@@ -227,7 +227,10 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
         var scopes = ServiceScopeSubstitute.Create(
             (typeof(BackfillStateRepository), new BackfillStateRepository(context)),
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(context)),
-            (typeof(FailToDeliverCusipSpanRepository), new FailToDeliverCusipSpanRepository(context)),
+            (
+                typeof(FailToDeliverCusipSpanRepository),
+                new FailToDeliverCusipSpanRepository(context)
+            ),
             (typeof(TickerMapService), new TickerMapService(tickerMaps))
         );
         return new FtdImportService(

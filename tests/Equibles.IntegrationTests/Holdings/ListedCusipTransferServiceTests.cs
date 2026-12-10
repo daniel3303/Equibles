@@ -588,7 +588,12 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         {
             await SeedSymbolStart(_trustId, FundTicker, new DateOnly(2025, 7, 1));
             // An archived start under a different ticker does not date this listing's current ticker.
-            await SeedSymbolStart(_trustId, FundTicker, new DateOnly(2026, 8, 1), tickerAtStart: "OLD");
+            await SeedSymbolStart(
+                _trustId,
+                FundTicker,
+                new DateOnly(2026, 8, 1),
+                tickerAtStart: "OLD"
+            );
         }
         await DateClaim(_claimId, new DateOnly(2025, 7, 1), new DateOnly(2026, 11, 13));
         var fund = await SeedHolding(_sponsorId, FundCusip, FundTicker);

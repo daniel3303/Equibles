@@ -626,8 +626,10 @@ public class FtdImportService
             await AdvanceSweepFrontier(ListedCusipSweepCursorName, lastCompletedFile);
         // Only a clean batch or an unpublished file proves the archive has been read through.
         // A recent file that returned an error can already have settlement rows.
-        if (fileNames.Count < AliasSweepFilesPerCycle
-            && (reachedUnpublishedFile || lastCompletedFile == fileNames[^1]))
+        if (
+            fileNames.Count < AliasSweepFilesPerCycle
+            && (reachedUnpublishedFile || lastCompletedFile == fileNames[^1])
+        )
             await DateListedCusipClaims(cancellationToken);
 
         if (recorded > 0)
