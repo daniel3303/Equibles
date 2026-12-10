@@ -205,6 +205,13 @@ public partial class InlineXbrlParser
             if (name == null)
                 continue;
             var terms = group.Terms.Distinct(StringComparer.Ordinal).ToList();
+            var adoptionDate = Only(group.AdoptionDates);
+            var terminationDate = Only(group.TerminationDates);
+            var expirationDate = Only(group.ExpirationDates);
+            // An arrangement cannot run out before it was adopted, nor be ended after it ran out:
+            // such a date is another date of the passage under the expiry tag.
+            if (expirationDate < adoptionDate || expirationDate < terminationDate)
+                expirationDate = null;
             arrangements.Add(
                 new ParsedTradingArrangement
                 {
@@ -221,9 +228,9 @@ public partial class InlineXbrlParser
                     NonRule10b51Adopted = group.NonRule10b51Adopted,
                     Rule10b51Terminated = group.Rule10b51Terminated,
                     NonRule10b51Terminated = group.NonRule10b51Terminated,
-                    AdoptionDate = Only(group.AdoptionDates),
-                    TerminationDate = Only(group.TerminationDates),
-                    ExpirationDate = Only(group.ExpirationDates),
+                    AdoptionDate = adoptionDate,
+                    TerminationDate = terminationDate,
+                    ExpirationDate = expirationDate,
                     DurationDays = Only(group.Durations),
                     SecuritiesAmount = Only(group.Amounts),
                     Terms =
@@ -298,13 +305,27 @@ public partial class InlineXbrlParser
         IElement element
     )
     {
-        var text = CollapseWhitespace(element.TextContent);
+        var text = CollapseWhitespace(element.TextContent + RestOfCutWord(element));
         if (text == null || text.Length > MaxTradingArrangementNameLength)
             return;
         if (!values.Contains(text))
             values.Add(text);
         if (group.Individual != null)
             firstByIndividual.TryAdd(group.Individual, text);
+    }
+
+    // A tag drawn a letter short ("Vice Presiden" + "t, terminated") leaves the end of its last
+    // word in the sentence's own text right after it; a name or title takes those letters back.
+    private static string RestOfCutWord(IElement element)
+    {
+        var tagged = element.TextContent;
+        if (
+            tagged.Length == 0
+            || !char.IsLetter(tagged[^1])
+            || element.NextSibling is not IText following
+        )
+            return "";
+        return new string(following.Data.TakeWhile(char.IsLetter).ToArray());
     }
 
     private static void AddDate(HashSet<DateOnly> values, IElement element)

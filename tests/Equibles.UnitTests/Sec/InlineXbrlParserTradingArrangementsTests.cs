@@ -66,8 +66,23 @@ public class InlineXbrlParserTradingArrangementsTests
         adopted.ExpirationDate.Should().Be(new DateOnly(2027, 5, 11));
         adopted.DurationDays.Should().Be(274);
         adopted.SecuritiesAmount.Should().Be(1_450_000m);
-        adopted.IndividualTitle.Should().StartWith("Chief Technology Officer");
+        // The filed title tag stops one letter short of its last word.
+        adopted
+            .IndividualTitle.Should()
+            .Be("Chief Technology Officer and Executive Vice President");
         adopted.Terms.Should().StartWith("On August 10, 2026, Mr. Sankar adopted");
+    }
+
+    [Fact]
+    public void Leaves_out_an_expiry_that_falls_before_the_arrangement_was_ended()
+    {
+        // The termination's expiry tag sits on the quarter end of the report the passage cites
+        // (March 31, 2026), months before the arrangement was ended.
+        var terminated = Read("pltr-10q-0001321655-26-000048.htm")
+            .Single(a => a.IndividualName == "David Glazer" && a.Rule10b51Terminated);
+
+        terminated.TerminationDate.Should().Be(new DateOnly(2026, 8, 14));
+        terminated.ExpirationDate.Should().BeNull();
     }
 
     [Fact]
