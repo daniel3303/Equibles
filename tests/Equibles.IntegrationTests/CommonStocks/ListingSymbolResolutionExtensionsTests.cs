@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 
@@ -144,7 +145,142 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
 
         var otherMarket = await _repository.ResolveListing("XMIL:SAP");
         otherMarket.Stock.Should().BeNull();
-        otherMarket.Error.Should().StartWith("Listing 'XMIL:SAP' not found.");
+        otherMarket
+            .Error.Should()
+            .Be(
+                "Listing 'XMIL:SAP' not found. 'SAP' is listed as XETR:SAP (SAP). Pass that spelling to read it."
+            );
+    }
+
+    // A MIC:TICKER nobody holds on that exchange names where the bare ticker is listed, in the US and abroad;
+    // a ticker listed nowhere keeps the generic advice.
+    [Fact]
+    public async Task WrongExchangeCode_NamesTheListingsTheTickerHasElsewhere()
+    {
+        Us("SHEL", "Shell plc ADR");
+        Venue("SHEL", "XAMS", "NL", "Shell plc");
+        Us("AAPL", "Apple Inc.");
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListing("XPAR:SHEL"))
+            .Error.Should()
+            .Be(
+                "Listing 'XPAR:SHEL' not found. 'SHEL' is listed in the US as SHEL (Shell plc ADR), "
+                    + "and outside the US as XAMS:SHEL (Shell plc). Pass that spelling to read it."
+            );
+        (await _repository.ResolveListing("XETR:aapl"))
+            .Error.Should()
+            .Be(
+                "Listing 'XETR:aapl' not found. 'AAPL' is listed in the US as AAPL (Apple Inc.). Pass that spelling to read it."
+            );
+        (await _repository.ResolveListing("XPAR:ZZZZ"))
+            .Error.Should()
+            .StartWith("Listing 'XPAR:ZZZZ' not found. Use a bare ticker for a US listing");
+    }
+
+    // A numeric market pads its codes, so a bare 700 names Hong Kong's 00700 but never a padded code on a market
+    // without that width; a verified alias names its listing once, under the listing's current ticker.
+    [Fact]
+    public async Task FindVenuesForBareTicker_PadsNumericCodesAndReadsVerifiedAliases()
+    {
+        Venue("00700", "XHKG", "HK", "Tencent Holdings");
+        Venue("00700", "XPAR", "FR", "Padded elsewhere");
+        Venue("00005", "XHKG", "HK", "HSBC Holdings");
+        var renamed = Venue("NEWT", "XAMS", "NL", "Renamed NV");
+        renamed.Presentation.Listing.TickerAliases.Add(
+            new EquityListingTickerAlias
+            {
+                Ticker = "OLDT",
+                Listing = renamed.Presentation.Listing,
+                EvidenceSource = "test",
+            }
+        );
+        var same = Venue("DUAL", "XAMS", "NL", "Dual NV");
+        same.Presentation.Listing.TickerAliases.Add(
+            new EquityListingTickerAlias
+            {
+                Ticker = "DUAL",
+                Listing = same.Presentation.Listing,
+                EvidenceSource = "test",
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.FindVenuesForBareTicker("700"))
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XHKG:00700");
+        (await _repository.FindVenuesForBareTicker("5"))
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XHKG:00005");
+        (await _repository.FindVenuesForBareTicker("oldt"))
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XAMS:NEWT");
+        (await _repository.FindVenuesForBareTicker("DUAL"))
+            .Venues.Select(venue => venue.Symbol)
+            .Should()
+            .Equal("XAMS:DUAL");
+    }
+
+    // A ticker a retired US listing carried is described by where its one former issuer went; two former issuers
+    // still count as retired, and a ticker nothing retired carried describes nothing.
+    [Fact]
+    public async Task DescribeRetiredUsTicker_NamesTheRenameOrTheDelisting()
+    {
+        _dbContext.Add(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "FL",
+                Name: "Foot Locker, Inc.",
+                Cik: "0000850209",
+                Active: false,
+                DelistedOn: new DateOnly(2025, 9, 8)
+            )
+        );
+        var meta = Us("META", "Meta Platforms, Inc.");
+        meta.Presentation.Listing.Security.Listings.Add(
+            new EquityListing
+            {
+                Security = meta.Presentation.Listing.Security,
+                EquitySecurityId = meta.Presentation.Listing.Security.Id,
+                Ticker = "FB",
+                MarketCountryCode = "US",
+                Active = false,
+            }
+        );
+        foreach (var name in new[] { "First Old Co", "Second Old Co" })
+            _dbContext.Add(
+                Equibles.TestSupport.EquityIssuerSeed.Create(
+                    Ticker: "OLD",
+                    Name: name,
+                    Cik: Random.Shared.Next(1, 9_999_999).ToString(),
+                    Active: false
+                )
+            );
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.DescribeRetiredUsTicker("fl"))
+            .Should()
+            .Be(
+                new RetiredUsTickerInfo(
+                    true,
+                    "US listing 'fl' (Foot Locker, Inc.) was delisted on 2025-09-08."
+                )
+            );
+        (await _repository.DescribeRetiredUsTicker("FB"))
+            .Should()
+            .Be(
+                new RetiredUsTickerInfo(
+                    true,
+                    "US listing 'FB' is now listed as 'META' (Meta Platforms, Inc.)."
+                )
+            );
+        (await _repository.DescribeRetiredUsTicker("OLD")).AnyRetired.Should().BeTrue();
+        (await _repository.DescribeRetiredUsTicker("ZZZZ")).Should().Be(RetiredUsTickerInfo.None);
+        (await _repository.DescribeRetiredUsTicker("XPAR:FL"))
+            .Should()
+            .Be(RetiredUsTickerInfo.None);
     }
 
     // A sibling segment answers only for a ticker nobody claims on the typed code.

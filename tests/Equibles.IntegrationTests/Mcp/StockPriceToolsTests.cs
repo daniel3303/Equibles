@@ -318,34 +318,228 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         result.Should().Contain("Listing 'XPAR:ZZZZ' not found").And.Contain("MIC:TICKER");
     }
 
-    // A bare ticker only a listing abroad uses (Xetra's SXR8) names that MIC:TICKER spelling to retry with.
-    [Fact]
-    public async Task BareTickerListedOnlyAbroad_NamesItsMicTickerSpelling()
+    private EquityIssuer SeedVenue(
+        string ticker,
+        string mic,
+        string country,
+        string name,
+        string currency,
+        params (DateOnly Date, decimal Close)[] bars
+    )
     {
-        EquityIssuer xetra = Equibles.TestSupport.EquityIssuerSeed.Create(
-            Ticker: "SXR8",
-            Name: "iShares Core S&P 500",
-            MarketCountryCode: "DE",
-            MarketIdentifierCode: "XETR",
+        EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: ticker,
+            Name: name,
+            MarketCountryCode: country,
+            MarketIdentifierCode: mic,
             IdentityState: EquityIdentityState.Verified,
-            TradingCurrency: "EUR",
+            TradingCurrency: currency,
             QuoteUnitMultiplier: 1m
         );
-        xetra.Presentation.Listing.IdentitySourceUrl = "https://example.test/xetra-directory";
-        DbContext.Add(xetra);
+        issuer.Presentation.Listing.IdentitySourceUrl = "https://example.test/venue-directory";
+        DbContext.Add(issuer);
+        foreach (var bar in bars)
+            DbContext.Add(
+                new EquityDailyStockPrice
+                {
+                    Listing = issuer.Presentation.Listing,
+                    EquityListingId = issuer.Presentation.Listing.Id,
+                    Date = bar.Date,
+                    Open = bar.Close,
+                    High = bar.Close,
+                    Low = bar.Close,
+                    Close = bar.Close,
+                    AdjustedClose = bar.Close,
+                    Volume = 1_000,
+                }
+            );
+        return issuer;
+    }
+
+    // A bare ticker only one listing abroad uses (Xetra's SXR8) reads that listing, says so, and is not unknown.
+    [Fact]
+    public async Task BareTickerListedOnlyAbroad_ReadsItsSoleListingAndSaysSo()
+    {
+        SeedVenue(
+            "SXR8",
+            "XETR",
+            "DE",
+            "iShares Core S&P 500",
+            "EUR",
+            (new DateOnly(2026, 4, 1), 612.40m)
+        );
         await DbContext.SaveChangesAsync();
 
-        (await Sut().GetStockPrices("SXR8"))
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var prices = await Sut().GetStockPrices("SXR8", "2026-03-01", "2026-04-30");
+        prices
             .Should()
-            .StartWith("Stock 'SXR8' not found.")
-            .And.Contain("listed as XETR:SXR8");
+            .Contain("Daily prices for XETR:SXR8 (iShares Core S&P 500), quoted in EUR:");
+        prices.Should().Contain("612.40");
+        prices
+            .Should()
+            .Contain(
+                "_Note: 'SXR8' has no US listing; resolved to XETR:SXR8 (iShares Core S&P 500), quoted in EUR. Pass XETR:SXR8 directly to target this exchange._"
+            );
+        outcome.Read().Should().Be(((string)null, (string)null));
 
-        var latest = await Sut().GetLatestClosingPrices(["SXR8", "ZZZZ"]);
-        latest.Should().Contain("| SXR8 | — | Not found |").And.Contain("| ZZZZ | — | Not found |");
+        var batch = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var latest = await Sut().GetLatestClosingPrices(["SXR8", "ZZZZ", "XETR:SXR8"]);
+        latest.Split("| XETR:SXR8 | 2026-04-01 | 612.40 |").Should().HaveCount(2);
+        latest.Should().Contain("| ZZZZ | — | Not found |").And.NotContain("| SXR8 |");
+        latest.Should().Contain("XETR:SXR8 in EUR");
         latest
             .Should()
-            .Contain("SXR8 → XETR:SXR8 (iShares Core S&P 500).")
-            .And.NotContain("ZZZZ →");
+            .Contain(
+                "Note: bare ticker(s) with no US listing resolved to their sole covered listing outside the US: SXR8 → XETR:SXR8 (iShares Core S&P 500)."
+            );
+        batch.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.UnknownIdentifier, "ZZZZ"));
+    }
+
+    // Hong Kong pads its codes to five digits, so a bare 700 reads XHKG:00700.
+    [Fact]
+    public async Task BareNumericTicker_ReadsThePaddedHongKongListing()
+    {
+        SeedVenue(
+            "00700",
+            "XHKG",
+            "HK",
+            "Tencent Holdings",
+            "HKD",
+            (new DateOnly(2026, 4, 1), 512.50m)
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("700", "2026-03-01", "2026-04-30"))
+            .Should()
+            .Contain("Daily prices for XHKG:00700 (Tencent Holdings), quoted in HKD:")
+            .And.Contain("512.50");
+    }
+
+    // A bare ticker several listings abroad use is refused, naming each MIC:TICKER spelling.
+    [Fact]
+    public async Task BareTickerListedOnSeveralExchangesAbroad_NamesEachSpelling()
+    {
+        SeedVenue("BCP", "XLIS", "PT", "Banco Comercial Portugues", "EUR");
+        SeedVenue("BCP", "XBOM", "IN", "B.C. Power Controls", "INR");
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("BCP"))
+            .Should()
+            .Be(
+                "Stock 'BCP' not found. A bare ticker reads US listings; outside the US 'BCP' is listed as "
+                    + "XBOM:BCP (B.C. Power Controls), XLIS:BCP (Banco Comercial Portugues). "
+                    + "Pass the MIC:TICKER spelling of the one you mean."
+            );
+
+        var latest = await Sut().GetLatestClosingPrices(["BCP"]);
+        latest.Should().Contain("| BCP | — | Not found |");
+        latest
+            .Should()
+            .Contain("BCP → XBOM:BCP (B.C. Power Controls), XLIS:BCP (Banco Comercial Portugues)");
+    }
+
+    // A ticker a delisted US company held never reads a listing abroad: Foot Locker's FL is not Frontier Lithium.
+    [Fact]
+    public async Task BareTickerOfADelistedUsCompany_NeverReadsTheListingAbroad()
+    {
+        DbContext.Add(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "FL",
+                Name: "Foot Locker, Inc.",
+                Cik: "0000850209",
+                Active: false,
+                DelistedOn: new DateOnly(2025, 9, 8)
+            )
+        );
+        SeedVenue(
+            "FL",
+            "XTSX",
+            "CA",
+            "Frontier Lithium Inc.",
+            "CAD",
+            (new DateOnly(2026, 4, 1), 0.82m)
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("FL", "2026-03-01", "2026-04-30"))
+            .Should()
+            .Be(
+                "Stock 'FL' not found. US listing 'FL' (Foot Locker, Inc.) was delisted on 2025-09-08. "
+                    + "Outside the US 'FL' is listed as XTSX:FL (Frontier Lithium Inc.); pass MIC:TICKER if you meant that listing."
+            );
+
+        var latest = await Sut().GetLatestClosingPrices(["FL"]);
+        latest.Should().Contain("| FL | — | Not found |").And.NotContain("| XTSX:FL |");
+        latest
+            .Should()
+            .Contain("FL → US listing 'FL' (Foot Locker, Inc.) was delisted on 2025-09-08");
+        latest.Should().Contain("FL → XTSX:FL (Frontier Lithium Inc.)");
+    }
+
+    // A former ticker of a company that still trades names its new ticker.
+    [Fact]
+    public async Task BareTickerARenamedUsCompanyLeft_NamesItsNewTicker()
+    {
+        var meta = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "META",
+            Name: "Meta Platforms, Inc.",
+            Cik: "0001326801"
+        );
+        meta.Presentation.Listing.Security.Listings.Add(
+            new EquityListing
+            {
+                Security = meta.Presentation.Listing.Security,
+                EquitySecurityId = meta.Presentation.Listing.Security.Id,
+                Ticker = "FB",
+                MarketCountryCode = "US",
+                Active = false,
+            }
+        );
+        DbContext.Add(meta);
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("FB"))
+            .Should()
+            .Be(
+                "Stock 'FB' not found. US listing 'FB' is now listed as 'META' (Meta Platforms, Inc.)."
+            );
+    }
+
+    // An empty range after the newest settled bar is not missing data; one before the stored history is, and
+    // names that history; a weekend inside it says weekends have no bars.
+    [Fact]
+    public async Task GetStockPrices_EmptyRange_SaysWhereTheStoredHistoryLies()
+    {
+        var aapl = AaplStock();
+        DbContext.Add(aapl);
+        DbContext.Add(PriceFor(aapl, new DateOnly(2026, 4, 2), close: 150m));
+        DbContext.Add(PriceFor(aapl, new DateOnly(2026, 4, 6), close: 152m));
+        await DbContext.SaveChangesAsync();
+
+        var unsettled = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        (await Sut().GetStockPrices("AAPL", "2026-04-07", "2026-04-07"))
+            .Should()
+            .StartWith(
+                "No settled daily bar found for AAPL from 2026-04-07 to 2026-04-07 — the latest settled close is 2026-04-06."
+            );
+        unsettled.Read().Should().Be(((string)null, (string)null));
+
+        var before = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        (await Sut().GetStockPrices("AAPL", "2025-01-01", "2025-02-01"))
+            .Should()
+            .Be(
+                "No price data found for AAPL from 2025-01-01 to 2025-02-01 — stored daily history runs from 2026-04-02 to 2026-04-06."
+            );
+        before.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "AAPL"));
+
+        var weekend = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        (await Sut().GetStockPrices("AAPL", "2026-04-04", "2026-04-05", interval: "weekly"))
+            .Should()
+            .Be(
+                "No traded price data found for AAPL from 2026-04-04 to 2026-04-05 (stored daily history runs 2026-04-02 to 2026-04-06; weekends and market holidays have no bars)."
+            );
+        weekend.Read().Should().Be(((string)null, (string)null));
     }
 
     [Fact]

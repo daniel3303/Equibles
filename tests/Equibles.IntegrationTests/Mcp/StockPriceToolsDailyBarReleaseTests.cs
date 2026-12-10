@@ -132,15 +132,22 @@ public class StockPriceToolsDailyBarReleaseTests : ParadeDbMcpTestBase
         result.Should().NotContain("released later");
     }
 
+    // The held session is not missing data: the reply names the latest close the caller may read.
     [Fact]
-    public async Task GetStockPrices_OnlyTheHeldSession_SaysNoDataWithTheNote()
+    public async Task GetStockPrices_OnlyTheHeldSession_SaysNoSettledBarWithTheNote()
     {
         await Seed("DAY");
 
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
         var result = await Sut(Hold).GetStockPrices("DAY", "2026-07-31", "2026-07-31");
 
-        result.Should().StartWith("No price data found for DAY");
+        result
+            .Should()
+            .StartWith(
+                "No settled daily bar found for DAY from 2026-07-31 to 2026-07-31 — the latest settled close is 2026-07-30."
+            );
         result.TrimEnd().Should().EndWith(HoldNote);
+        outcome.Read().Should().Be(((string)null, (string)null));
     }
 
     [Fact]

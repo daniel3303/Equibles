@@ -51,6 +51,7 @@ public class RagSearchTools
     private readonly IFileManager _fileManager;
     private readonly IDocumentExcerptLinkBuilder _excerptLinkBuilder;
     private readonly IListingFilingSource _listingFilingSource;
+    private readonly ILogger<RagSearchTools> _logger;
     private readonly McpToolRunner _runner;
 
     // The excerpt link builder and listing filing source are optional by design — no framework
@@ -75,6 +76,7 @@ public class RagSearchTools
         _fileManager = fileManager;
         _excerptLinkBuilder = excerptLinkBuilder;
         _listingFilingSource = listingFilingSource;
+        _logger = logger;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -129,12 +131,13 @@ public class RagSearchTools
 
                 maxResults = McpLimit.Clamp(maxResults);
                 ChunkSearchOutcome outcome;
+                string filer = null;
                 if (!string.IsNullOrWhiteSpace(ticker))
                 {
                     if (parsedTickers != null)
                         return "ticker and excludeTickers cannot be combined.";
 
-                    var (_, _, filer, _, filerError) = await ResolveFiler(ticker);
+                    (_, _, filer, _, var filerError) = await ResolveFiler(ticker);
                     if (filerError != null)
                         return filerError;
 
@@ -178,6 +181,19 @@ public class RagSearchTools
 
                 if (outcome.Chunks.Count == 0)
                 {
+                    var hasFilters =
+                        startDate.HasValue || endDate.HasValue || parsedTypes is { Count: > 0 };
+                    var scopeNote =
+                        filer != null && hasFilters
+                            ? await DescribeEmptyFilteredScope(
+                                filer,
+                                startDate,
+                                endDate,
+                                parsedTypes
+                            )
+                            : null;
+                    if (scopeNote != null)
+                        return scopeNote;
                     AnswerOutcome.Mark(AnswerOutcome.NoData, ticker);
                     AnswerOutcome.MarkQuery(query);
                 }
@@ -202,11 +218,11 @@ public class RagSearchTools
 
     [McpServerTool(Name = "SearchDocument", Title = "Search Within One Filing", ReadOnly = true)]
     [Description(
-        "Search one SEC filing or earnings-call transcript by document ID. semantic mode uses hybrid relevance and returns excerpts in document order with approximate line numbers. exact mode performs a literal case-insensitive substring match and returns precise matching lines. Get document IDs from SearchDocuments or ListFilings; use ReadDocumentLines for surrounding text."
+        "Search one SEC filing or earnings-call transcript by document ID. semantic mode (default) uses hybrid relevance for multi-word concepts, phrases whose words may be separated, or natural-language questions, and returns excerpts in document order with approximate line numbers. exact mode matches ONE short literal substring (case-insensitive) within a single line and returns precise matching lines: no keyword bags, no '|' OR syntax, and normalized tables omit '$'. Get document IDs from SearchDocuments or ListFilings; use ReadDocumentLines for surrounding text."
     )]
     public Task<string> SearchDocument(
         [Description(
-            "Search query — plain keywords or a short natural-language phrase. When too few excerpts match every word, the search automatically broadens to match any of the words. In searchMode 'exact', matched as a literal case-insensitive substring."
+            "Search query — plain keywords or a short natural-language phrase. When too few excerpts match every word, the search automatically broadens to match any of the words. In searchMode 'exact', one short literal term (1–2 words) matched as a case-insensitive substring of a single line; '|' is not OR, and table figures appear without '$'."
         )]
             string query,
         [Description("Document ID obtained from ListFilings or a SearchDocuments result header")]
@@ -214,7 +230,7 @@ public class RagSearchTools
         [Description("Maximum number of results to return (default: 5)")] int maxResults = 5,
         [Description(MaxExcerptCharsDescription)] int maxExcerptChars = 0,
         [Description(
-            "How to match: 'semantic' (default — hybrid keyword and semantic relevance) or 'exact' (literal case-insensitive substring match with precise line numbers)."
+            "How to match: 'semantic' (default — hybrid keyword and semantic relevance; use it for multi-word concepts, phrases with possible middle words, or questions) or 'exact' (one short literal case-insensitive substring on a single line, with precise line numbers; no keyword bags or '|' OR syntax)."
         )]
             string searchMode = "semantic"
     )
@@ -230,7 +246,8 @@ public class RagSearchTools
                 // as exact-match results.
                 var mode = (searchMode ?? "semantic").Trim().ToLowerInvariant();
                 if (mode == "exact")
-                    return await DocumentKeywordScan.Run(
+                {
+                    var scan = await DocumentKeywordScan.Scan(
                         _documentRepository,
                         _fileManager,
                         documentId,
@@ -239,6 +256,11 @@ public class RagSearchTools
                         _excerptLinkBuilder,
                         maxExcerptChars
                     );
+                    if (!scan.ReadableNoMatch || !DocumentKeywordScan.WarrantsSemanticRescue(query))
+                        return scan.Text;
+                    return scan.Text
+                        + await SemanticRescue(query, documentId, maxResults, maxExcerptChars);
+                }
                 if (mode != "semantic")
                     return $"Unknown searchMode \"{searchMode}\" — pass 'semantic' (default) or 'exact'.";
                 var outcome = await SearchOrTimeoutFault(
@@ -284,6 +306,71 @@ public class RagSearchTools
             "SearchDocument",
             $"documentId: {documentId}, query: {query}, searchMode: {searchMode}"
         );
+    }
+
+    // Related passages for an exact-mode miss on a multi-word or operator query, labelled as semantic
+    // suggestions so they never read as exact line matches. Bounded to three excerpts, and any search
+    // failure degrades to the plain miss: the exact answer is already complete without them.
+    private async Task<string> SemanticRescue(
+        string query,
+        Guid documentId,
+        int maxResults,
+        int maxExcerptChars
+    )
+    {
+        ChunkSearchOutcome fallback;
+        try
+        {
+            fallback = await _ragManager.SearchRelevantChunksByDocumentDetailed(
+                query,
+                documentId,
+                Math.Min(maxResults, 3),
+                broadenSparseResults: true
+            );
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _logger.LogWarning(
+                exception,
+                "Semantic fallback for an exact-mode miss failed for document {DocumentId}",
+                documentId
+            );
+            return "";
+        }
+        if (fallback.Chunks.Count == 0)
+            return "";
+
+        var context = await _ragManager.BuildContext(
+            fallback.Chunks,
+            includeDocumentIds: true,
+            maxExcerptChars: maxExcerptChars,
+            includeExcerptLinks: true
+        );
+        return "\n\nRelated passages from semantic search (use searchMode 'semantic' for multi-word or conceptual queries, or ReadDocumentLines for exact wording):\n\n"
+            + context;
+    }
+
+    // An empty filtered search for one filer is not missing data when the filters excluded every
+    // document, or when the matching filings are stored but not yet chunked for search; null leaves
+    // the plain empty answer.
+    private async Task<string> DescribeEmptyFilteredScope(
+        string filer,
+        DateTime? startDate,
+        DateTime? endDate,
+        IReadOnlyCollection<DocumentType> documentTypes
+    )
+    {
+        var scope = await _secDocumentService.CountSearchScope(
+            filer,
+            startDate,
+            endDate,
+            documentTypes
+        );
+        if (scope.Unindexed > 0)
+            return $"{McpFormat.WholeNumber(scope.Unindexed)} matching filing(s) for {filer} were recently ingested and are still being indexed for text search — use ListFilings and ReadDocumentLines to read them now, or retry SearchDocuments shortly.";
+        if (scope.Matching == 0 && scope.Unfiltered > 0)
+            return $"No filings match the given filters for {filer} — {McpFormat.WholeNumber(scope.Unfiltered)} document(s) exist without them. Relax documentTypes/startDate/endDate.";
+        return null;
     }
 
     [McpServerTool(Name = "ListFilings", Title = "List Filings", ReadOnly = true)]
@@ -618,9 +705,25 @@ public class RagSearchTools
             ticker,
             McpToolExecutor.StockNotFoundText(ticker)
         );
-        return suffixVenue == null
-            ? (null, null, null, null, McpToolExecutor.StockNotFound(ticker))
-            : (suffixStock, suffixVenue, EquityListingSymbol.Display(suffixVenue), null, null);
+        if (suffixVenue != null)
+            return (suffixStock, suffixVenue, EquityListingSymbol.Display(suffixVenue), null, null);
+
+        // A plain miss names what the ticker reads instead: a retired US listing, then MIC:TICKER spellings abroad.
+        var notFound = McpToolExecutor.StockNotFound(ticker);
+        var retired = await _commonStockRepository.DescribeRetiredUsTicker(ticker);
+        var (venues, more) = await _commonStockRepository.FindVenuesForBareTicker(ticker);
+        return (
+            null,
+            null,
+            null,
+            null,
+            ListingSymbolResolutionExtensions.NameVenueSpellings(
+                retired.AnyRetired ? $"{notFound} {retired.Note}" : notFound,
+                ticker,
+                venues,
+                more
+            )
+        );
     }
 
     private static bool TryParseTickers(
