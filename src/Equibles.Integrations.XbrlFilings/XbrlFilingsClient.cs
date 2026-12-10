@@ -264,12 +264,11 @@ public partial class XbrlFilingsClient(
                     local..Math.Min(block.Length, local + ReportPackageDirectory.LocalHeaderLength)
                 ];
                 var start = ReportPackageDirectory.DataStart(header);
-                byte[] data;
                 // A local extra field longer than the allowance pushes the data past the run's read.
-                if (start < 0 || local + start + (long)entry.Compressed > block.Length)
-                    data = await ReadEntry(packageUrl, entry, total, cancellationToken);
-                else
-                    data = block.AsSpan(local + start, (int)entry.Compressed).ToArray();
+                var data =
+                    start < 0 || local + start + (long)entry.Compressed > block.Length
+                        ? await ReadEntry(packageUrl, entry, total, cancellationToken)
+                        : block.AsSpan(local + start, (int)entry.Compressed).ToArray();
                 files[entry.Name] = ReportPackageDirectory.Inflate(entry, data);
             }
         }
