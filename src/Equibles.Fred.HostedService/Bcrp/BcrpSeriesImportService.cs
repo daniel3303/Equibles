@@ -143,7 +143,7 @@ public class BcrpSeriesImportService : IImporter
         );
         series.Discontinued =
             series.ObservationEnd is { } last && last < today.AddDays(-DiscontinuedAfterDays);
-        series.LastUpdated = DateTime.UtcNow;
+        series.LastUpdated = _timeProvider.GetUtcNow().UtcDateTime;
         await seriesRepo.SaveChanges();
         _logger.LogInformation(
             "BCRP series {SeriesId}: {Added} observations added, {Revised} revised from {From}",
