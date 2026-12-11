@@ -415,6 +415,13 @@ public static class EquityMarketCatalog
         {
             CloseTimeZoneId = "America/New_York",
         },
+        // South Korea has no FIRDS register either; each Korea Exchange board is catalogued under its ISO 10383
+        // MIC (KOSPI on XKRX, KOSDAQ on XKOS, KONEX on XKON) with no midday break: continuous trading runs 09:00
+        // to 15:20 Seoul time and the closing call uncrosses at 15:30. KONEX carries no caller suffix. KOSPI
+        // precedes KOSDAQ, KONEX and London so a main-board line holds the presentation over a London receipt.
+        Korean("kospi", "KOSPI", "XKRX", ".KS"),
+        Korean("kosdaq", "KOSDAQ", "XKOS", ".KQ"),
+        Korean("konex", "KONEX", "XKON", suffix: null),
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
@@ -561,6 +568,25 @@ public static class EquityMarketCatalog
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null,
             FirdsAuthority: null
+        );
+
+    private static EquityMarket Korean(string code, string name, string mic, string suffix) =>
+        new(
+            code,
+            name,
+            "KR",
+            [mic],
+            "KRW",
+            suffix,
+            "Asia/Seoul",
+            new(9, 0),
+            new(15, 20),
+            new(15, 30),
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            FirdsAuthority: null,
+            NumericTickerWidth: 6
         );
 
     // The directory names a main-market or First North line by its exchange; the lit MIC of each is what the
