@@ -53,6 +53,25 @@ public static class McpToolExecutor
             ? EquityListingSymbol.UsOnlyNotice(ticker)
             : $"Stock '{ticker}' not found.";
 
+    // Marks the final empty outcome of a ticker lookup that returned an error message: a venue symbol
+    // sent to a US-only reader is outside coverage, an ambiguous match is left unmarked, and any other
+    // miss is an unknown identifier.
+    public static string MarkTickerResolutionError(string ticker, string error)
+    {
+        if (error == null)
+            return null;
+        if (error == EquityListingSymbol.UsOnlyNotice(ticker))
+        {
+            AnswerOutcome.Mark(AnswerOutcome.OutsideCoverage, ticker);
+            return error;
+        }
+        if (!error.EndsWith("is ambiguous.", StringComparison.Ordinal))
+        {
+            AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
+        }
+        return error;
+    }
+
     public static string NormalizeTicker(string ticker) =>
         TickerNormalizer.NormalizeDashListed(ticker);
 

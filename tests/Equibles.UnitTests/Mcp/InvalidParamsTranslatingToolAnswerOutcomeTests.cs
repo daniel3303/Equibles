@@ -177,4 +177,23 @@ public class InvalidParamsTranslatingToolAnswerOutcomeTests
 
         next.Items.ContainsKey(McpAnswerOutcome.OutcomeItem).Should().BeFalse();
     }
+
+    [Fact]
+    public void MarkTickerResolutionError_ClassifiesUsOnlyNotFoundAndAmbiguous()
+    {
+        var usOnly = AnswerOutcome.Begin();
+        var usOnlyMsg = Equibles.CommonStocks.Data.Helpers.EquityListingSymbol.UsOnlyNotice(
+            "XETR:SIE"
+        );
+        McpToolExecutor.MarkTickerResolutionError("XETR:SIE", usOnlyMsg).Should().Be(usOnlyMsg);
+        usOnly.Read().Should().Be((AnswerOutcome.OutsideCoverage, "XETR:SIE"));
+
+        var notFound = AnswerOutcome.Begin();
+        McpToolExecutor.MarkTickerResolutionError("ZZZQ", "Stock 'ZZZQ' not found.");
+        notFound.Read().Should().Be((AnswerOutcome.UnknownIdentifier, "ZZZQ"));
+
+        var ambiguous = AnswerOutcome.Begin();
+        McpToolExecutor.MarkTickerResolutionError("DUP", "Listed security 'DUP' is ambiguous.");
+        ambiguous.Read().Should().Be(((string)null, (string)null));
+    }
 }

@@ -6,6 +6,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -204,7 +205,7 @@ public class InstitutionalHoldingsTools
                 var (stock, readTicker, stockError) =
                     await _commonStockRepository.ResolveByTickerForHistory(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
                 var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
@@ -219,7 +220,10 @@ public class InstitutionalHoldingsTools
                     )
                     : await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(stock);
                 if (reportDates.Count == 0)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
                     return $"No institutional holdings data available for {ticker}.";
+                }
 
                 var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
                     ? CurrentReportDate(stock, reportDates)
@@ -275,7 +279,10 @@ public class InstitutionalHoldingsTools
                     })
                     .ToListAsync();
                 if (holdings.Count == 0)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
                     return $"No institutional holdings found for {ticker} as of {FormatDate(targetDate)}.";
+                }
 
                 var splits = await _stockSplitRepository
                     .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
@@ -816,7 +823,7 @@ public class InstitutionalHoldingsTools
                 var (stock, readTicker, stockError) =
                     await _commonStockRepository.ResolveByTickerForHistory(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
                 var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
@@ -830,7 +837,10 @@ public class InstitutionalHoldingsTools
                         stock
                     );
                 if (activity.All(row => row.CurrentFilerCount <= 0))
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
                     return $"No institutional holdings history available for {ticker}.";
+                }
 
                 var isPrimaryListing = string.Equals(
                     listedTicker,
@@ -1057,7 +1067,7 @@ public class InstitutionalHoldingsTools
                 var (stock, readTicker, stockError) =
                     await _commonStockRepository.ResolveByTickerForHistory(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 if (fundType)
                 {
                     if (_fundOwnershipReader == null)
@@ -1860,7 +1870,7 @@ public class InstitutionalHoldingsTools
                 var (stock, readTicker, stockError) =
                     await _commonStockRepository.ResolveByTickerForHistory(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
                 var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
@@ -1875,7 +1885,10 @@ public class InstitutionalHoldingsTools
                     )
                     : await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(stock);
                 if (reportDates.Count == 0)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
                     return $"No institutional holdings data available for {ticker}.";
+                }
 
                 var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
                     ? CurrentReportDate(stock, reportDates)

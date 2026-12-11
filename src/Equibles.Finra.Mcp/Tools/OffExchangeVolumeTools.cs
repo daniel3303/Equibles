@@ -71,7 +71,7 @@ public class OffExchangeVolumeTools
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
 
                 var (startWeek, endWeek, rangeError) = ParseStrictDateRange(
