@@ -64,19 +64,33 @@ public class EquityMarketDirectoryImporter(
     )
     {
         ArgumentNullException.ThrowIfNull(market);
-        var source =
-            productSources.FirstOrDefault(candidate => candidate.Supports(market))
-            ?? throw new InvalidOperationException(
+        var serving = productSources.Where(candidate => candidate.Supports(market)).ToList();
+        if (serving.Count == 0)
+            throw new InvalidOperationException(
                 $"No exchange-traded product source serves {market.Code}."
             );
-        return await ImportRows(
-            market,
-            source.SourceKey,
-            products: true,
-            token => source.CaptureProducts(market, token),
-            (row, firds, token) => source.Resolve(market, row, firds, token),
-            cancellationToken
-        );
+        // A venue may publish its funds and its commodities and notes as separate lists; each is its own source and
+        // snapshot, revoking only its own lines, and the pass reports their sum.
+        var total = new EquityMarketDirectoryImportResult();
+        foreach (var source in serving)
+        {
+            var result = await ImportRows(
+                market,
+                source.SourceKey,
+                products: true,
+                token => source.CaptureProducts(market, token),
+                (row, firds, token) => source.Resolve(market, row, firds, token),
+                cancellationToken
+            );
+            total.Listings += result.Listings;
+            total.Imported += result.Imported;
+            total.Current += result.Current;
+            total.Skipped += result.Skipped;
+            total.Excluded += result.Excluded;
+            total.Failed += result.Failed;
+            total.Error ??= result.Error;
+        }
+        return total;
     }
 
     private async Task<EquityMarketDirectoryImportResult> ImportRows(
@@ -302,9 +316,10 @@ public class EquityMarketDirectoryImporter(
             }
         }
         logger.LogInformation(
-            "{Market} {Kind} directory cycle complete: {Imported} imported, {Current} current, {Skipped} refused by the gate, {Failed} unresolved, {Excluded} lines the source could not carry, {Total} source listings",
+            "{Market} {Kind} directory cycle complete ({Source}): {Imported} imported, {Current} current, {Skipped} refused by the gate, {Failed} unresolved, {Excluded} lines the source could not carry, {Total} source listings",
             market.Code,
             products ? "product" : "share",
+            sourceKey,
             result.Imported,
             result.Current,
             result.Skipped,

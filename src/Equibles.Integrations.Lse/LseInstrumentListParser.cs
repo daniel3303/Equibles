@@ -10,6 +10,8 @@ public static class LseInstrumentListParser
 {
     public const string SharesSheet = "1.1 Shares";
     public const string ExchangeTradedFundsSheet = "1.3 ETFs";
+    public const string ExchangeTradedCommoditiesSheet = "2.2 ETCs";
+    public const string ExchangeTradedNotesSheet = "2.3 ETNs";
     private const string AsAtPrefix = "As at ";
     private const string CountPrefix = "Number of Instruments:";
 
@@ -30,9 +32,30 @@ public static class LseInstrumentListParser
         byte[] workbook,
         long maxPartBytes,
         string sheet = SharesSheet
+    ) => Read(workbook, maxPartBytes, [sheet]);
+
+    // Several sheets of one workbook as one list: each sheet must state and hold its own count, the list's count is
+    // their sum, and its as-at date is the earliest any of them states, so a stale sheet is never read as current.
+    public static LseInstrumentList Read(
+        byte[] workbook,
+        long maxPartBytes,
+        IReadOnlyList<string> sheets
     )
     {
+        if (sheets is not { Count: > 0 })
+            throw new ArgumentException("Name at least one sheet.", nameof(sheets));
         using var document = XlsxWorkbook.Open(workbook, maxPartBytes);
+        var lists = sheets.Select(sheet => ReadSheet(document, sheet)).ToList();
+        return new LseInstrumentList
+        {
+            AsAt = lists.Min(list => list.AsAt),
+            StatedCount = lists.Sum(list => list.StatedCount),
+            Instruments = lists.SelectMany(list => list.Instruments).ToList(),
+        };
+    }
+
+    private static LseInstrumentList ReadSheet(XlsxWorkbook document, string sheet)
+    {
         var rows = document.ReadSheet(sheet);
         var header =
             rows.FirstOrDefault(row =>

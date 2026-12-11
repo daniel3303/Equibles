@@ -263,6 +263,8 @@ public class EquityMarketDirectoryGateTests
     [InlineData("CEOGES", EquitySecurityKind.ExchangeTradedFund)]
     [InlineData("EYAYFT", EquitySecurityKind.ExchangeTradedNote)]
     [InlineData("ESVUFR", null)]
+    // A commodity or note the register files as an asset-backed debt security is not a product the gate admits.
+    [InlineData("DAZSPR", null)]
     [InlineData(null, null)]
     public void ProductKind_ComesFromTheCfiAlone(string cfi, EquitySecurityKind? kind) =>
         EquityMarketDirectoryGate.ProductKind(cfi).Should().Be(kind);
