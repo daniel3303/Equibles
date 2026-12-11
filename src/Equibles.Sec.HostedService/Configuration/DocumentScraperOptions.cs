@@ -54,6 +54,23 @@ public class DocumentScraperOptions
     // drains as a rolling backfill instead of one monster cycle.
     public int MaxReconciliationsPerCycle { get; set; } = 400;
 
+    // A departed filer (an EDGAR filer whose presentation listing no longer trades) that was
+    // never enumerated gets one history pass, so its filing list and readers answer. A pass reads
+    // a whole company's history, and every stored filing feeds the chunk and embedding queues,
+    // so passes run after the cycle's live work, at most this many per due cycle. Zero, the
+    // default, leaves the lane off.
+    public int MaxDepartedFilerPassesPerCycle { get; set; }
+
+    // Minimum minutes between cycles that run departed filer passes; cycles otherwise run every
+    // few seconds, which would make the cap no pace at all.
+    public int DepartedFilerPassIntervalMinutes { get; set; } = 15;
+
+    // A departed filer's filings are read through its delisting date plus this many days, which
+    // covers the merger close, the last insider reports and the deregistration notices. A CIK
+    // that files later (as a subsidiary co-registrant, over the counter or under a new name) is
+    // not stored under the retired listing.
+    public int DepartedFilerFilingGraceDays { get; set; } = 90;
+
     // Max daily-index days processed per cycle when catching up after downtime.
     public int DailyIndexMaxDaysPerCycle { get; set; } = 7;
 

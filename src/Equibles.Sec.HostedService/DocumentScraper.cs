@@ -1,5 +1,7 @@
+using System.Net;
 using System.Text;
 using Equibles.CommonStocks.BusinessLogic;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
@@ -63,6 +65,12 @@ public class DocumentScraper : IDocumentScraper
     private DateOnly? _freshFilingsFrom;
     private bool _olderFilingsLeft;
 
+    // Set only during a departed filer's history pass; a fresh pass it yields to clears it.
+    private DepartedFilerPass _departedPass;
+
+    // When departed filer passes last ran. Static for the same reason as the directory sync stamp.
+    private static DateTime _lastDepartedFilerPassesAtUtc;
+
     public DocumentScraper(
         IServiceScopeFactory serviceScopeFactory,
         ICompanySyncService companySyncService,
@@ -123,6 +131,8 @@ public class DocumentScraper : IDocumentScraper
                     _preemption,
                     cancellationToken
                 );
+                if (DepartedFilerPassesDue())
+                    await RunDepartedFilerPasses(result, cancellationToken);
             }
             else
             {
@@ -194,6 +204,12 @@ public class DocumentScraper : IDocumentScraper
     // Test seam: the throttle stamp is static (it must outlive the per-cycle
     // scraper), so suites reset it to stay order-independent.
     internal static void ResetCompanySyncThrottleForTests() => _lastCompanySyncAtUtc = default;
+
+    internal static void ResetDepartedFilerThrottleForTests() =>
+        _lastDepartedFilerPassesAtUtc = default;
+
+    private static void MarkDepartedFilerPassesRun(DateTime at) =>
+        _lastDepartedFilerPassesAtUtc = at;
 
     // Legacy mode syncs every cycle (one multi-hour full sweep per cycle keeps
     // that cheap); event-driven mode throttles to the configured interval.
@@ -273,7 +289,7 @@ public class DocumentScraper : IDocumentScraper
         ScrapingResult result
     )
     {
-        if (!await ProcessCompanyDocumentsWithScope(company, result))
+        if (!await WithoutDepartedPass(() => ProcessCompanyDocumentsWithScope(company, result)))
             return;
 
         if (stampSyncState)
@@ -291,7 +307,10 @@ public class DocumentScraper : IDocumentScraper
         bool found;
         try
         {
-            found = await ProcessCompanyDocumentsWithScope(company, result);
+            // A followed company flagged during a departed filer's pass is read as itself.
+            found = await WithoutDepartedPass(() =>
+                ProcessCompanyDocumentsWithScope(company, result)
+            );
         }
         finally
         {
@@ -354,6 +373,240 @@ public class DocumentScraper : IDocumentScraper
             )
             .Take(maxCompanies)
             .ToList();
+
+    private bool DepartedFilerPassesDue() =>
+        _options.MaxDepartedFilerPassesPerCycle > 0
+        && !(_workerOptions.TickersToSync?.Count > 0)
+        && DateTime.UtcNow - _lastDepartedFilerPassesAtUtc
+            >= TimeSpan.FromMinutes(_options.DepartedFilerPassIntervalMinutes);
+
+    /// <summary>
+    /// Gives departed filers that were never enumerated their one history pass, after the
+    /// cycle's live work: each filing read polls the feed first, and companies a fresh pass left
+    /// older filings for are read before the next departed filer. A filer is stamped once its
+    /// pass read EDGAR, so a restart resumes with the next one.
+    /// </summary>
+    private async Task RunDepartedFilerPasses(
+        ScrapingResult result,
+        CancellationToken cancellationToken
+    )
+    {
+        MarkDepartedFilerPassesRun(DateTime.UtcNow);
+        List<(EquityIssuer Company, DateOnly FiledThrough)> targets;
+        try
+        {
+            targets = await LoadDepartedFilerTargets(cancellationToken);
+        }
+        catch (Exception ex)
+            when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested
+            )
+        {
+            _logger.LogWarning(ex, "Could not select departed filers for their history pass");
+            return;
+        }
+
+        foreach (var (company, filedThrough) in targets)
+        {
+            if (cancellationToken.IsCancellationRequested)
+                return;
+            if (_preemption != null)
+            {
+                await _preemption.RunFresh();
+                await _preemption.DrainFullPasses();
+            }
+            await ProcessDepartedFilerTarget(company, filedThrough, result);
+        }
+    }
+
+    private async Task<
+        List<(EquityIssuer Company, DateOnly FiledThrough)>
+    > LoadDepartedFilerTargets(CancellationToken cancellationToken)
+    {
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
+        var issuerRepository = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var syncStateRepository =
+            scope.ServiceProvider.GetRequiredService<CompanyFilingSyncStateRepository>();
+
+        var neverEnumerated = await NeverEnumeratedDepartedFilers(
+                issuerRepository,
+                syncStateRepository
+            )
+            .ToListAsync(cancellationToken);
+
+        var selection = SelectDepartedFilers(
+            neverEnumerated,
+            SyncFloor(),
+            _options.DepartedFilerFilingGraceDays,
+            _options.MaxDepartedFilerPassesPerCycle
+        );
+        if (neverEnumerated.Count > 0)
+        {
+            _logger.LogInformation(
+                "Departed filer history: {Selected} of {Waiting} never-enumerated filers selected; skipped {Undated} without a delisting date and {BeforeFloor} delisted before the sync floor",
+                selection.Selected.Count,
+                selection.Waiting,
+                selection.Undated,
+                selection.BeforeFloor
+            );
+        }
+        if (selection.Selected.Count == 0)
+            return [];
+
+        var ids = selection.Selected.Select(target => target.IssuerId).ToList();
+        var issuers = await issuerRepository
+            .GetByIds(ids)
+            .AsNoTracking()
+            .ToDictionaryAsync(issuer => issuer.Id, cancellationToken);
+        return selection
+            .Selected.Where(target => issuers.ContainsKey(target.IssuerId))
+            .Select(target => (issuers[target.IssuerId], target.FiledThrough))
+            .ToList();
+    }
+
+    // Departed filers with no filing sync stamp: never enumerated, while followed or since.
+    internal static IQueryable<DepartedFilerCandidate> NeverEnumeratedDepartedFilers(
+        EquityIssuerRepository issuerRepository,
+        CompanyFilingSyncStateRepository syncStateRepository
+    )
+    {
+        var enumerated = syncStateRepository.GetAll().Select(state => state.EquityIssuerId);
+        return issuerRepository
+            .GetDepartedSecFilers()
+            .Where(issuer => !enumerated.Contains(issuer.Id))
+            .Select(issuer => new DepartedFilerCandidate(
+                issuer.Id,
+                issuer.Presentation.Listing.DelistedOn
+            ));
+    }
+
+    /// <summary>
+    /// The departed filers due a history pass, most recently delisted first. A filer's filings
+    /// are read through its delisting date plus the grace days; one with no recorded delisting
+    /// date has no bound and is skipped, as is one whose bound falls before the sync floor,
+    /// since it has nothing to read.
+    /// </summary>
+    internal static DepartedFilerSelection SelectDepartedFilers(
+        IReadOnlyCollection<DepartedFilerCandidate> neverEnumerated,
+        DateOnly? syncFloor,
+        int graceDays,
+        int maxFilers
+    )
+    {
+        var undated = neverEnumerated.Count(candidate => candidate.DelistedOn == null);
+        var bounded = neverEnumerated
+            .Where(candidate => candidate.DelistedOn != null)
+            .Select(candidate =>
+                (candidate, FiledThrough: candidate.DelistedOn.Value.AddDays(graceDays))
+            )
+            .ToList();
+        var due = bounded
+            .Where(target => syncFloor == null || target.FiledThrough >= syncFloor.Value)
+            .ToList();
+        var selected = due.OrderByDescending(target => target.candidate.DelistedOn)
+            .ThenBy(target => target.candidate.IssuerId)
+            .Take(Math.Max(0, maxFilers))
+            .Select(target => new DepartedFilerTarget(
+                target.candidate.IssuerId,
+                target.FiledThrough
+            ))
+            .ToList();
+        return new DepartedFilerSelection(selected, due.Count, undated, bounded.Count - due.Count);
+    }
+
+    private async Task ProcessDepartedFilerTarget(
+        EquityIssuer company,
+        DateOnly filedThrough,
+        ScrapingResult result
+    )
+    {
+        var pass = new DepartedFilerPass(filedThrough);
+        _departedPass = pass;
+        bool found;
+        try
+        {
+            found = await ProcessCompanyDocumentsWithScope(company, result);
+        }
+        finally
+        {
+            _departedPass = null;
+        }
+
+        // An unreachable EDGAR read nothing: the filer stays due instead of being stamped as read.
+        if (!found || pass.Unread)
+            return;
+
+        await StampFilingSyncState(company);
+        result.CompaniesProcessed++;
+    }
+
+    private async Task<T> WithoutDepartedPass<T>(Func<Task<T>> work)
+    {
+        var departed = _departedPass;
+        _departedPass = null;
+        try
+        {
+            return await work();
+        }
+        finally
+        {
+            _departedPass = departed;
+        }
+    }
+
+    /// <summary>
+    /// A departed filer's company record is never written: after a merger EDGAR's record for the
+    /// CIK can describe the acquirer. The read only confirms that EDGAR answers for the issuer's
+    /// own CIK, and primes the submissions cache the filing lists read next. False skips the
+    /// filer; an unreachable EDGAR also marks the pass unread.
+    /// </summary>
+    private async Task<bool> ConfirmDepartedFiler(
+        EquityIssuer company,
+        ISecEdgarClient secEdgarClient,
+        DepartedFilerPass pass
+    )
+    {
+        CompanyMetadata metadata;
+        try
+        {
+            metadata = await secEdgarClient.GetCompanyMetadata(company.Cik);
+        }
+        catch (HttpRequestException ex) when (ex.StatusCode == HttpStatusCode.NotFound)
+        {
+            _logger.LogInformation(
+                "Departed filer {Cik} has no EDGAR record; its history pass stores nothing",
+                company.Cik
+            );
+            return false;
+        }
+        catch (Exception ex)
+            when (ex is HttpRequestException or TaskCanceledException
+                && !_hostStopping.IsCancellationRequested
+            )
+        {
+            pass.Unread = true;
+            _logger.LogInformation(
+                ex,
+                "SEC unavailable for departed filer {Cik}; its history pass waits for the next cycle",
+                company.Cik
+            );
+            return false;
+        }
+
+        if (
+            metadata == null
+            || CikNormalizer.Canonicalize(metadata.FilerCik)
+                != CikNormalizer.Canonicalize(company.Cik)
+        )
+        {
+            _logger.LogWarning(
+                "EDGAR answered departed filer {Cik} with filer {FilerCik}; its history pass stores nothing",
+                company.Cik,
+                metadata?.FilerCik
+            );
+            return false;
+        }
+        return true;
+    }
 
     /// <summary>
     /// Records that this company's filings were fully enumerated now. Stamped
@@ -459,13 +712,21 @@ public class DocumentScraper : IDocumentScraper
             // before fetching filings: the metadata call primes the SEC client's
             // submissions cache so the first GetCompanyFilings hits the same URL and
             // adds no extra request.
-            await UpdateCompanyMetadata(
-                company,
-                secEdgarClient,
-                commonStockManager,
-                documentRepository,
-                scope.ServiceProvider.GetRequiredService<SecRegistrantProfileReader>()
-            );
+            if (_departedPass is { } departedPass)
+            {
+                if (!await ConfirmDepartedFiler(company, secEdgarClient, departedPass))
+                    return true;
+            }
+            else
+            {
+                await UpdateCompanyMetadata(
+                    company,
+                    secEdgarClient,
+                    commonStockManager,
+                    documentRepository,
+                    scope.ServiceProvider.GetRequiredService<SecRegistrantProfileReader>()
+                );
+            }
 
             // Only collected while a feed-flagged filing awaits confirmation —
             // a full-history company enumerates tens of thousands of
@@ -719,6 +980,11 @@ public class DocumentScraper : IDocumentScraper
                 persistenceService
             );
 
+            // A departed filer stores no filing another issuer already holds (a co-registrant's
+            // report, the acquirer's merger filing): that issuer keeps it, and it is stored once.
+            if (_departedPass != null)
+                newFilings = await FilterStoredUnderAnyIssuer(documentType, newFilings);
+
             // Drop filings tombstoned by a previous deterministic ingest failure
             // whose retry backoff hasn't elapsed — otherwise each enumeration
             // re-downloads the multi-MB submission just to fail identically.
@@ -816,9 +1082,46 @@ public class DocumentScraper : IDocumentScraper
             .ToList();
     }
 
+    // Plain documents only: a processor form's known-accession prefilter already spans issuers.
+    private async Task<List<FilingData>> FilterStoredUnderAnyIssuer(
+        DocumentType documentType,
+        List<FilingData> filings
+    )
+    {
+        if (filings.Count == 0 || _filingProcessors.Any(p => p.CanProcess(documentType)))
+            return filings;
+
+        var accessions = filings
+            .Select(f => f.AccessionNumber)
+            .Where(a => !string.IsNullOrEmpty(a))
+            .Distinct()
+            .ToList();
+        await using var scope = _serviceScopeFactory.CreateAsyncScope();
+        var documentRepository = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
+        var stored = (
+            await documentRepository
+                .GetAll()
+                .Where(d => accessions.Contains(d.AccessionNumber))
+                .Select(d => d.AccessionNumber)
+                .Distinct()
+                .ToListAsync()
+        ).ToHashSet();
+        return filings
+            .Where(f =>
+                string.IsNullOrEmpty(f.AccessionNumber) || !stored.Contains(f.AccessionNumber)
+            )
+            .ToList();
+    }
+
+    private DateOnly? SyncFloor() =>
+        _workerOptions.MinSyncDate != null
+            ? DateOnly.FromDateTime(_workerOptions.MinSyncDate.Value)
+            : null;
+
     // Subsidiary CIKs share the parent's public ticker (e.g. parent + co-registrant
     // operating sub). Their filings belong on the parent's stock page, so we fetch
     // each CIK separately and dedupe by AccessionNumber (globally unique in SEC).
+    // A departed filer reads only its own CIK, through its pass's bound.
     private async Task<List<FilingData>> CollectFilingsAcrossCiks(
         EquityIssuer company,
         DocumentType documentType,
@@ -828,12 +1131,11 @@ public class DocumentScraper : IDocumentScraper
     )
     {
         var ciks = new List<string> { company.Cik };
-        ciks.AddRange(company.SecondaryCiks);
+        if (_departedPass == null)
+            ciks.AddRange(company.SecondaryCiks);
 
-        var fromDate =
-            _workerOptions.MinSyncDate != null
-                ? DateOnly.FromDateTime(_workerOptions.MinSyncDate.Value)
-                : (DateOnly?)null;
+        var fromDate = SyncFloor();
+        var toDate = _departedPass?.FiledThrough;
 
         var filings = new List<FilingData>();
         var seenAccessions = new HashSet<string>();
@@ -843,10 +1145,18 @@ public class DocumentScraper : IDocumentScraper
             List<FilingData> cikFilings;
             try
             {
-                cikFilings = await secEdgarClient.GetCompanyFilings(cik, edgarForm, fromDate);
+                cikFilings = await secEdgarClient.GetCompanyFilings(
+                    cik,
+                    edgarForm,
+                    fromDate,
+                    toDate
+                );
             }
             catch (HttpRequestException ex)
             {
+                // A departed filer's list is read once, so a list EDGAR did not serve leaves it due.
+                if (_departedPass != null)
+                    _departedPass.Unread = true;
                 // One CIK failing shouldn't drop the others — log and continue.
                 _logger.LogWarning(
                     ex,
@@ -939,7 +1249,7 @@ public class DocumentScraper : IDocumentScraper
                 return;
             }
 
-            if (!await CreateDocument(company, filing, documentType))
+            if (!await CreateDocument(company, filing, documentType, RequiredFilerCik(company)))
             {
                 result.DocumentsSkipped++;
                 return;
@@ -966,7 +1276,9 @@ public class DocumentScraper : IDocumentScraper
                 filing.FilingDate,
                 ex.Message
             );
-            result.DeferredFilings.Add(new DeferredFiling(company, filing, documentType));
+            result.DeferredFilings.Add(
+                new DeferredFiling(company, filing, documentType, RequiredFilerCik(company))
+            );
         }
         catch (HttpRequestException ex)
         {
@@ -1027,7 +1339,14 @@ public class DocumentScraper : IDocumentScraper
 
             try
             {
-                if (!await CreateDocument(filing.Company, filing.Filing, filing.DocumentType))
+                if (
+                    !await CreateDocument(
+                        filing.Company,
+                        filing.Filing,
+                        filing.DocumentType,
+                        filing.RequiredFilerCik
+                    )
+                )
                 {
                     result.DocumentsSkipped++;
                     continue;
@@ -1160,13 +1479,19 @@ public class DocumentScraper : IDocumentScraper
         }
     }
 
+    // A departed filer's pass stores a document only when its submission names the filer's CIK
+    // as a filer: EDGAR lists a target's CIK on the acquirer's tender offer as its subject.
+    private string RequiredFilerCik(EquityIssuer company) =>
+        _departedPass != null ? company.Cik : null;
+
     // Returns true when the document is persisted (or already was); false on
     // the silent skip paths (no extractable content), so callers neither count
     // an add nor clear a failure tombstone for a filing that stored nothing.
     private async Task<bool> CreateDocument(
         EquityIssuer companyOutContext,
         FilingData filing,
-        DocumentType documentType
+        DocumentType documentType,
+        string requiredFilerCik = null
     )
     {
         return await _retryPipeline.ExecuteAsync(
@@ -1218,6 +1543,18 @@ public class DocumentScraper : IDocumentScraper
                     return true;
 
                 var content = await secEdgarClient.GetDocumentContent(filing);
+                if (
+                    requiredFilerCik != null
+                    && !SecSubmissionFilers.Parse(content).ListsFiler(requiredFilerCik)
+                )
+                {
+                    _logger.LogInformation(
+                        "Skipping filing {AccessionNumber} for departed filer {Cik}: its header names the CIK as no filer",
+                        filing.AccessionNumber,
+                        requiredFilerCik
+                    );
+                    return false;
+                }
 
                 // Resolve the raw XBRL envelope from the submission we already fetched
                 // (opt-in, best-effort, no extra EDGAR round-trip). The result is stored on

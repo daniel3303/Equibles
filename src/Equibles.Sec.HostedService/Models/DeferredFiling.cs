@@ -4,4 +4,11 @@ using Equibles.Sec.Data.Models;
 
 namespace Equibles.Sec.HostedService.Models;
 
-public record DeferredFiling(EquityIssuer Company, FilingData Filing, DocumentType DocumentType);
+// RequiredFilerCik carries a departed filer pass's rule into the retry: the submission must name
+// that CIK as a filer, or nothing is stored.
+public record DeferredFiling(
+    EquityIssuer Company,
+    FilingData Filing,
+    DocumentType DocumentType,
+    string RequiredFilerCik = null
+);

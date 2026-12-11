@@ -135,6 +135,16 @@ public sealed class SecSubmissionFilers
             : Filers.FirstOrDefault(filer => Canonical(filer.Cik) == wanted)?.FileNumber;
     }
 
+    /// <summary>
+    /// True when a FILER block names <paramref name="cik"/>, compared without padding; a subject
+    /// company, reporting owner or issuer block never counts.
+    /// </summary>
+    public bool ListsFiler(string cik)
+    {
+        var wanted = Canonical(cik);
+        return wanted != null && Filers.Any(filer => Canonical(filer.Cik) == wanted);
+    }
+
     // Only the header is read, so a quoted tag in a document body never counts.
     private static string HeaderOf(string submission)
     {
