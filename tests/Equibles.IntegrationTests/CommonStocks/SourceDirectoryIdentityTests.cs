@@ -154,6 +154,99 @@ public class SourceDirectoryIdentityTests(HistoricalEquityDbFixture fixture)
         (await DbContext.Set<EquityDirectorySourceRecord>().CountAsync()).Should().Be(3);
     }
 
+    // A line its company requested on a market that is not the share's home is stored first; when the home market's
+    // directory later lists the share, the home line joins the same issuer and security and takes the presentation.
+    [Fact]
+    public async Task AHomeLineArrivingAfterARequestedLine_JoinsItsSecurityAndTakesThePresentation()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var requested = Input(mic: "XETR");
+        requested.Source = "xetra";
+        requested.MarketCountryCode = "DE";
+        requested.SourceUrl = "https://www.xetra.com/PTALT0AE0002";
+        var requestedId = await importer.ImportListing(requested);
+        var home = Input();
+        home.HomeListing = true;
+        var homeId = await importer.ImportListing(home);
+
+        DbContext.ChangeTracker.Clear();
+        homeId.Should().NotBe(requestedId);
+        (await DbContext.Set<EquityIssuer>().CountAsync()).Should().Be(1);
+        (await DbContext.Set<EquitySecurity>().CountAsync()).Should().Be(1);
+        (await DbContext.Set<EquityListing>().CountAsync(row => row.Active)).Should().Be(2);
+        // This fixture's pinned schema does not map the previous line; EquityPresentationRuleTests pins it.
+        (await DbContext.Set<EquityIssuerPresentation>().SingleAsync())
+            .EquityListingId.Should()
+            .Be(homeId);
+    }
+
+    // The store already holds companies presented on one line beside a presentable home line of the same share. A
+    // later pass over the home row leaves them where they are: the home line is offered the presentation only in the
+    // pass that makes it presentable.
+    [Fact]
+    public async Task AHomeLineAlreadyPresentable_LeavesThePresentationOnALaterPass()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var home = Input();
+        home.HomeListing = true;
+        var homeId = await importer.ImportListing(home);
+        var other = Input(mic: "XETR");
+        other.Source = "xetra";
+        other.MarketCountryCode = "DE";
+        other.SourceUrl = "https://www.xetra.com/PTALT0AE0002";
+        var otherId = await importer.ImportListing(other);
+        var presentation = await DbContext.Set<EquityIssuerPresentation>().SingleAsync();
+        presentation.EquityListingId.Should().Be(homeId);
+        presentation.EquityListingId = otherId;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        (await importer.ImportListing(home)).Should().Be(homeId);
+
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityIssuerPresentation>().SingleAsync())
+            .EquityListingId.Should()
+            .Be(otherId);
+    }
+
+    // A home line stored before its quotation is known cannot present; the pass that verifies it is the one that
+    // makes it presentable, so it takes the presentation then.
+    [Fact]
+    public async Task AHomeLineVerifiedOnALaterPass_TakesThePresentationThen()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var requested = Input(mic: "XETR");
+        requested.Source = "xetra";
+        requested.MarketCountryCode = "DE";
+        requested.SourceUrl = "https://www.xetra.com/PTALT0AE0002";
+        var requestedId = await importer.ImportListing(requested);
+        var unquoted = Input(currency: null);
+        unquoted.HomeListing = true;
+        var homeId = await importer.ImportListing(unquoted);
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityIssuerPresentation>().SingleAsync())
+            .EquityListingId.Should()
+            .Be(requestedId);
+
+        var home = Input();
+        home.HomeListing = true;
+        (await importer.ImportListing(home)).Should().Be(homeId);
+
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityIssuerPresentation>().SingleAsync())
+            .EquityListingId.Should()
+            .Be(homeId);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]

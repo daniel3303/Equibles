@@ -105,6 +105,15 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             .ToList();
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
+        // A home line is offered the presentation only in the pass that makes it presentable (created, re-admitted or
+        // verified), so a company already presented beside its home line is never moved by a later pass.
+        var presentable =
+            listing != null
+            && EquityPresentationRule.IsEligible(
+                security,
+                listing,
+                input.ExtendedSessionMarketIdentifierCodes
+            );
         var existingListingId = listing?.Id ?? Guid.Empty;
         var owners = await listings
             .GetAll()
@@ -182,6 +191,12 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 Issuer = issuer,
                 Listing = listing,
             };
+        if (input.HomeListing && !presentable)
+            EquityPresentationRule.PresentHomeLine(
+                issuer,
+                listing,
+                input.ExtendedSessionMarketIdentifierCodes
+            );
         EquityPresentationRule.Apply(
             [issuer],
             input.ExtendedSessionMarketIdentifierCodes,
