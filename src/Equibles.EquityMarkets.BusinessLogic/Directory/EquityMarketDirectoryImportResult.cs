@@ -5,6 +5,10 @@ public sealed class EquityMarketDirectoryImportResult
     public int Listings { get; set; }
     public int Imported { get; set; }
     public int Current { get; set; }
+
+    // Rows admitted as a line their company requested where no other market holds it; counted within Imported,
+    // Current and Failed as well, and logged with the cycle only (the registration row keeps no column for it).
+    public int Requested { get; set; }
     public int Skipped { get; set; }
     public int Excluded { get; set; }
     public int Failed { get; set; }
