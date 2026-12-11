@@ -6,6 +6,7 @@ using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.CommonStocks;
 
@@ -462,5 +463,150 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         (await _repository.ResolveIssuerIncludingDelisted("XTSE:TOU.TO"))
             .Stock.Name.Should()
             .Be("Tourmaline Oil");
+    }
+
+    // A line its exchange directory withdrew: no longer active or directory-listed, its stored history kept.
+    private EquityIssuer Withdrawn(string ticker, string mic, string country, string name)
+    {
+        var issuer = Venue(ticker, mic, country, name);
+        issuer.Presentation.Listing.Active = false;
+        issuer.Presentation.Listing.IsDirectoryListed = false;
+        return issuer;
+    }
+
+    private async Task<string[]> ReadableRetired() =>
+        [
+            .. (await _repository.GetReadableRetiredVenueListings().ToListAsync()).Select(listing =>
+                EquityListingSymbol.Display(listing)
+            ),
+        ];
+
+    [Fact]
+    public async Task WithdrawnLine_ResolvesOnlyThroughTheOptInResolution()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "Withdrawn plc");
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListing("XLON:ABCD")).Stock.Should().BeNull();
+        var retired = await _repository.ResolveListingIncludingRetired(" xlon:abcd ");
+        retired.Stock.Name.Should().Be("Withdrawn plc");
+        retired.Venue.Active.Should().BeFalse();
+        retired.Error.Should().BeNull();
+        (await ReadableRetired()).Should().Equal("XLON:ABCD");
+    }
+
+    [Fact]
+    public async Task ActiveLineOnTheSameCodeAndTicker_ShadowsTheWithdrawnLine()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "Withdrawn plc");
+        Venue("ABCD", "XLON", "GB", "Current holder plc");
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCD"))
+            .Stock.Name.Should()
+            .Be("Current holder plc");
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ActiveAliasOnTheSameCode_ShadowsTheWithdrawnLine()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "Withdrawn plc");
+        var renamed = Venue("NEWC", "XLON", "GB", "Renamed plc");
+        renamed.Presentation.Listing.TickerAliases.Add(
+            new EquityListingTickerAlias
+            {
+                Ticker = "ABCD",
+                Listing = renamed.Presentation.Listing,
+                EvidenceSource = "test",
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCD"))
+            .Stock.Name.Should()
+            .Be("Renamed plc");
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task TwoWithdrawnLinesWithOneTickerOnOneCode_ResolveToNeither()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "First withdrawn plc");
+        Withdrawn("ABCD", "XLON", "GB", "Second withdrawn plc");
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _repository.ResolveListingIncludingRetired("XLON:ABCD");
+        result.Stock.Should().BeNull();
+        result.Error.Should().Contain("not found");
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    // A company still trading on another exchange is read there, never through a line it left.
+    [Fact]
+    public async Task IssuerStillListedElsewhere_KeepsItsWithdrawnLineUnreadable()
+    {
+        var issuer = Withdrawn("ABCD", "XLON", "GB", "Moved plc");
+        var security = issuer.Securities[0];
+        security.Listings.Add(
+            new EquityListing
+            {
+                Security = security,
+                EquitySecurityId = security.Id,
+                Ticker = "ABCD",
+                MarketCountryCode = "DE",
+                MarketIdentifierCode = "XETR",
+                IdentityState = EquityIdentityState.Verified,
+                TradingCurrency = "EUR",
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCD")).Stock.Should().BeNull();
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task WithdrawnExchangeTradedProductOrUsLine_StaysUnreadable()
+    {
+        var fund = Withdrawn("ABCF", "XLON", "GB", "Withdrawn fund");
+        fund.Presentation.Listing.Security.SecurityType = EquitySecurityKind.ExchangeTradedFund;
+        var note = Withdrawn("ABCN", "XLON", "GB", "Withdrawn note");
+        note.Presentation.Listing.Security.SecurityType = EquitySecurityKind.ExchangeTradedNote;
+        // The seed builds a US line through the US directory, so the venue code and verification are set here.
+        var us = Withdrawn("ABCU", "XNAS", "US", "Withdrawn US line").Presentation.Listing;
+        us.MarketIdentifierCode = "XNAS";
+        us.IdentityState = EquityIdentityState.Verified;
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCF")).Stock.Should().BeNull();
+        (await _repository.ResolveListingIncludingRetired("XLON:ABCN")).Stock.Should().BeNull();
+        (await _repository.ResolveListingIncludingRetired("XNAS:ABCU")).Stock.Should().BeNull();
+        (await ReadableRetired()).Should().BeEmpty();
+    }
+
+    // Milan stores its lines under segment codes; a caller typing the operating code reaches a withdrawn one too.
+    [Fact]
+    public async Task SiblingCodeFallback_ReachesAWithdrawnLineUnderAnotherRegularCode()
+    {
+        Withdrawn("ABCD", "MTAA", "IT", "Withdrawn SpA");
+        await _dbContext.SaveChangesAsync();
+
+        EquityListingSymbol
+            .Display((await _repository.ResolveListingIncludingRetired("XMIL:ABCD")).Venue)
+            .Should()
+            .Be("MTAA:ABCD");
+    }
+
+    [Fact]
+    public async Task BareTicker_NeverReachesAWithdrawnLine()
+    {
+        Withdrawn("ABCD", "XLON", "GB", "Withdrawn plc");
+        await _dbContext.SaveChangesAsync();
+
+        var bare = await _repository.ResolveListingIncludingRetired("ABCD");
+        bare.Stock.Should().BeNull();
+        bare.Venue.Should().BeNull();
+        (await _repository.ResolveListingIncludingRetired("ABCD.L")).Stock.Should().BeNull();
     }
 }
