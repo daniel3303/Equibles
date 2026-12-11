@@ -536,6 +536,56 @@ public class EquityPresentationRuleTests
             .BeNull();
     }
 
+    [Fact]
+    public void PresentHomeLine_TakesThePresentationFromTheSameSharesLineOnAnotherMarket()
+    {
+        // An Austrian company held first by the line it requested on Xetra; its home market's line arrives later.
+        var issuer = Issuer();
+        var xetra = Line(issuer, "AT0000937503", "DE", "XETR", "VOE", currency: "EUR");
+        Present(issuer, xetra);
+        var home = Line(xetra.Security, "AT", "XWBO", "VOE", currency: "EUR");
+
+        EquityPresentationRule.PresentHomeLine(issuer, home, MilanAfterHours).Should().BeTrue();
+
+        issuer.Presentation.Listing.Should().BeSameAs(home);
+        issuer.Presentation.PreviousListing.Should().BeSameAs(xetra);
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
+    }
+
+    [Fact]
+    public void PresentHomeLine_LeavesAnotherShareAnotherCountryACompanyWithACikAndTheSameMarket()
+    {
+        var issuer = Issuer();
+        var presented = Line(issuer, "AT0000937503", "DE", "XETR", "VOE");
+        Present(issuer, presented);
+        var otherShare = Line(issuer, "AT0000A18XM4", "AT", "XWBO", "VOEP");
+        var sameMarket = Line(presented.Security, "DE", "XETR", "VOE2");
+        var unverified = Line(presented.Security, "AT", "XWBO", "VOE", verified: false);
+        // A line outside the share's issuing country is never its home, whatever the directory that admitted it.
+        var anotherCountry = Line(presented.Security, "CH", "XSWX", "VOE");
+
+        EquityPresentationRule
+            .PresentHomeLine(issuer, otherShare, MilanAfterHours)
+            .Should()
+            .BeFalse();
+        EquityPresentationRule
+            .PresentHomeLine(issuer, sameMarket, MilanAfterHours)
+            .Should()
+            .BeFalse();
+        EquityPresentationRule
+            .PresentHomeLine(issuer, unverified, MilanAfterHours)
+            .Should()
+            .BeFalse();
+        EquityPresentationRule
+            .PresentHomeLine(issuer, anotherCountry, MilanAfterHours)
+            .Should()
+            .BeFalse();
+        var home = Line(presented.Security, "AT", "XWBO", "VOE");
+        issuer.Cik = "0001234567";
+        EquityPresentationRule.PresentHomeLine(issuer, home, MilanAfterHours).Should().BeFalse();
+        issuer.Presentation.Listing.Should().BeSameAs(presented);
+    }
+
     private static Dictionary<Guid, EquityLineActivity> Activity(
         params (EquityListing Line, DateOnly LastTradedOn, long Volume)[] lines
     ) =>
