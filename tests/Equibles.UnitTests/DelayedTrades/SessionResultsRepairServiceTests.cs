@@ -477,6 +477,33 @@ public class SessionResultsRepairServiceTests
     }
 
     [Fact]
+    public async Task AnOldClosedDateWhoseSessionNoneOfTheMarketsListingsTradedIn_IsMarkedAndNotAskedAgain()
+    {
+        var db = new DelayedTradeDbFixture();
+        var january2 = new DateOnly(2020, 1, 2);
+        // The only listing held is the table's line that did not trade; the line that traded is not held.
+        var magna = Listing(db, "06N", "PLNFI0600010");
+        db.SeedPrice(magna, january2, close: 0.20m, sourceTicker: "06N", volume: 0);
+        var (service, handler) = Repairer(
+            db,
+            [Page("archive.2020-01-02.excerpt.html")],
+            horizonDays: 0
+        );
+
+        var pass = await Run(service, handler, new DateOnly(2026, 10, 7));
+        var nextDay = await Run(service, handler, new DateOnly(2026, 10, 8));
+
+        pass.Should().Be(new SessionResultsRepairPass(1, 1, null));
+        nextDay.Should().Be(SessionResultsRepairPass.Idle);
+        handler.Requests.Should().HaveCount(1);
+        var marker = Marker(db, january2);
+        marker.IsinCount.Should().Be(2);
+        marker.MatchedCount.Should().Be(0);
+        marker.UnmatchedCount.Should().Be(1);
+        db.Prices(magna.Id).Single().Volume.Should().Be(0);
+    }
+
+    [Fact]
     public async Task HorizonDatesAndClosedDates_ShareThePassCap_HorizonFirstThenNewest()
     {
         var db = new DelayedTradeDbFixture();

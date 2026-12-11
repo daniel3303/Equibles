@@ -138,6 +138,7 @@ public class SessionResultsRepairService(
                 map,
                 listingIds,
                 localToday,
+                withinHorizon: date >= first,
                 cancellationToken
             );
             if (error != null)
@@ -311,6 +312,7 @@ public class SessionResultsRepairService(
         DelayedTradeListingMap map,
         IReadOnlyCollection<Guid> listingIds,
         DateOnly localToday,
+        bool withinHorizon,
         CancellationToken cancellationToken
     )
     {
@@ -430,8 +432,10 @@ public class SessionResultsRepairService(
             );
             return $"{page.SessionDate:yyyy-MM-dd}: {failures} writes failed";
         }
-        // A session that traded and matched nothing is a broken map or a changed table, never a repaired session.
-        if (traded > 0 && partition.MatchedCount == 0)
+        // A recent session that traded and matched nothing is a broken map or a changed table, never a repaired
+        // session. An older closed date is asked because the market's listings hold no traded bar on it, so a table
+        // none of them traded in is its ordinary answer: it is marked, or the sweep would ask it again every day.
+        if (withinHorizon && traded > 0 && partition.MatchedCount == 0)
         {
             logger.LogWarning(
                 "{Market} session results {Date}: {Traded} traded lines and none matched a verified listing; the date stays due",
