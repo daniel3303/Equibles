@@ -55,6 +55,10 @@ public sealed record EquityMarket(
         DelayedTradeSource != null
         && !(kind is { } known && DelayedTradeUnprintedKinds.Contains(known));
 
+    // The source key of the venue's own session-results table (one ready-made bar per line and session), which
+    // repairs the daily price feed's bars of the market's settled sessions; null where the venue publishes none.
+    public string SessionResultsSource { get; init; }
+
     // The operating code people write for a market whose lines are stored under segment codes only (Milan's XMIL);
     // it names the market for a reader and is never stored on a listing.
     public string OperatingCode { get; init; }

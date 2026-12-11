@@ -2,6 +2,7 @@ using Equibles.DelayedTrades.HostedService.Extensions;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.DelayedTrades;
 using Equibles.Integrations.Euronext.DelayedTrades;
+using Equibles.Integrations.Gpw.SessionResults;
 using Equibles.Integrations.Xetra.DelayedTrades;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -40,5 +41,17 @@ public class DelayedTradesWorkerRegistrationTests
             .Distinct()
             .Should()
             .BeSubsetOf(sources.Select(source => source.SourceKey));
+        provider
+            .GetRequiredService<GpwSessionResultsSource>()
+            .Should()
+            .BeOfType<GpwSessionResultsSource>();
+        var sessionResults = provider.GetServices<ISessionResultsSource>().ToList();
+        EquityMarketCatalog
+            .All.Select(market => market.SessionResultsSource)
+            .Where(key => key != null)
+            .Distinct()
+            .Should()
+            .NotBeEmpty()
+            .And.BeSubsetOf(sessionResults.Select(source => source.SourceKey));
     }
 }

@@ -1,0 +1,382 @@
+using Equibles.Core.AutoWiring;
+using Equibles.Core.Extensions;
+using Equibles.DelayedTrades.BusinessLogic.Bars;
+using Equibles.DelayedTrades.BusinessLogic.Configuration;
+using Equibles.DelayedTrades.BusinessLogic.Import;
+using Equibles.DelayedTrades.BusinessLogic.Listings;
+using Equibles.DelayedTrades.BusinessLogic.Schedule;
+using Equibles.DelayedTrades.Data.Models;
+using Equibles.DelayedTrades.Repositories;
+using Equibles.EquityMarkets.Data.Catalog;
+using Equibles.Integrations.DelayedTrades;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
+
+namespace Equibles.DelayedTrades.BusinessLogic.SessionResults;
+
+// Compares each settled session of a market with the venue's own session results, once: the daily price feed stays
+// the source, and the venue's bar repairs what the feed lacks or damaged (DelayedTradeBarWriter.Repair). A date is
+// asked some days after it (the feed's own later answers come first), within a bounded horizon, oldest first, a few
+// a pass and paced; its marker, a date without a session included, makes every later pass skip it.
+//
+// The marker counts the outcomes it has columns for; a healthy feed bar kept as it is and an equal venue bar are the
+// matched lines those leave over, and the pass's log line names both.
+[Service]
+public class SessionResultsRepairService(
+    IServiceScopeFactory scopeFactory,
+    DelayedTradeBarWriter barWriter,
+    IOptions<DelayedTradeScraperOptions> options,
+    ILogger<SessionResultsRepairService> logger
+)
+{
+    public async Task<SessionResultsRepairPass> Repair(
+        EquityMarket market,
+        ISessionResultsSource source,
+        DateTime utcNow,
+        CancellationToken cancellationToken
+    )
+    {
+        var settings = options.Value;
+        if (settings.SessionResultsSessionsPerPass <= 0)
+            return SessionResultsRepairPass.Idle;
+        // The venue's table names no venue code, so it can only be read for a market priced on one line.
+        var venues = market.RegularLineCodes.ToList();
+        if (venues.Count != 1)
+        {
+            logger.LogWarning(
+                "{Market} names session-results source {Source} but is priced on {Count} venue codes; nothing is repaired",
+                market.Code,
+                source.SourceKey,
+                venues.Count
+            );
+            return new SessionResultsRepairPass(0, 0, "more than one venue code");
+        }
+        var venue = venues[0];
+        var localToday = DelayedTradeClock.LocalDate(utcNow, DelayedTradeClock.Zone(market));
+        var due = await DueDates(market, localToday, settings, cancellationToken);
+        if (due.Count == 0)
+            return SessionResultsRepairPass.Idle;
+        var map = await LoadListings(market, cancellationToken);
+        // Nothing could match, so nothing is asked; the dates stay due for when the market has listings.
+        if (map.Count == 0)
+            return SessionResultsRepairPass.Idle;
+
+        var requested = 0;
+        var marked = 0;
+        foreach (var date in due)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (requested > 0 && settings.SessionResultsRequestDelaySeconds > 0)
+                await Task.Delay(
+                    TimeSpan.FromSeconds(settings.SessionResultsRequestDelaySeconds),
+                    cancellationToken
+                );
+            requested++;
+            SessionResultsPage page;
+            try
+            {
+                page = await source.Fetch(date, cancellationToken);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                // An unreadable page ends the pass: the next pass asks the same date again.
+                logger.LogWarning(
+                    exception,
+                    "{Market} session results for {Date} unreadable; the date stays due",
+                    market.Code,
+                    date
+                );
+                await RecordCapture(
+                    market,
+                    source,
+                    venue,
+                    date,
+                    DelayedTradeFetchOutcome.Unreadable,
+                    null,
+                    cancellationToken
+                );
+                return new SessionResultsRepairPass(
+                    requested,
+                    marked,
+                    $"{date:yyyy-MM-dd} unreadable: {exception.Message}"
+                );
+            }
+            var error = await RepairSession(
+                market,
+                source,
+                venue,
+                page,
+                map,
+                localToday,
+                cancellationToken
+            );
+            if (error != null)
+                return new SessionResultsRepairPass(requested, marked, error);
+            marked++;
+        }
+        return new SessionResultsRepairPass(requested, marked, null);
+    }
+
+    // The dates in the horizon no marker covers yet, oldest first, at most a pass's worth.
+    private async Task<List<DateOnly>> DueDates(
+        EquityMarket market,
+        DateOnly localToday,
+        DelayedTradeScraperOptions settings,
+        CancellationToken cancellationToken
+    )
+    {
+        var last = localToday.AddDays(-Math.Max(1, settings.SessionResultsSettleDays));
+        var first = localToday.AddDays(-Math.Max(0, settings.SessionResultsHorizonDays));
+        if (last < first)
+            return [];
+        using var scope = scopeFactory.CreateScope();
+        var markedDates = await scope
+            .ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>()
+            .GetByScope(DelayedTradeDataset.SessionResultsRepair, market.Code)
+            .Where(row => row.PartitionDate >= first && row.PartitionDate <= last)
+            .Select(row => row.PartitionDate)
+            .ToListAsync(cancellationToken);
+        var markedSet = markedDates.ToHashSet();
+        var due = new List<DateOnly>();
+        for (
+            var date = first;
+            date <= last && due.Count < settings.SessionResultsSessionsPerPass;
+            date = date.AddDays(1)
+        )
+            if (!markedSet.Contains(date))
+                due.Add(date);
+        return due;
+    }
+
+    // Returns why the session stays unmarked, or null once it is marked.
+    private async Task<string> RepairSession(
+        EquityMarket market,
+        ISessionResultsSource source,
+        string venue,
+        SessionResultsPage page,
+        DelayedTradeListingMap map,
+        DateOnly localToday,
+        CancellationToken cancellationToken
+    )
+    {
+        var partition = new DelayedTradeImportPartition
+        {
+            Dataset = DelayedTradeDataset.SessionResultsRepair,
+            ScopeKey = market.Code,
+            PartitionDate = page.SessionDate,
+            SourceUrl = page.SourceUrl.TruncateToFit(500),
+            TermsUrl = source.TermsUrl.TruncateToFit(500),
+            FileSha256 = page.Sha256,
+            FileBytes = page.Bytes,
+            IsinCount = page.Rows.Count,
+        };
+        await RecordCapture(
+            market,
+            source,
+            venue,
+            page.SessionDate,
+            page.HasSession ? DelayedTradeFetchOutcome.Served : DelayedTradeFetchOutcome.NoSession,
+            page,
+            cancellationToken
+        );
+        if (!page.HasSession)
+        {
+            await Mark(partition, cancellationToken);
+            logger.LogInformation(
+                "{Market} session results {Date}: no session",
+                market.Code,
+                page.SessionDate
+            );
+            return null;
+        }
+
+        // A line listed twice in one table is refused rather than guessed, as a doubly claimed listing is.
+        var listedTwice = page
+            .Rows.GroupBy(row => row.Isin, StringComparer.Ordinal)
+            .Where(group => group.Count() > 1)
+            .Select(group => group.Key)
+            .ToHashSet(StringComparer.Ordinal);
+        var traded = 0;
+        var kept = 0;
+        var unchanged = 0;
+        var failures = 0;
+        foreach (var row in page.Rows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (!row.Traded)
+                continue;
+            traded++;
+            if (listedTwice.Contains(row.Isin) || map.IsAmbiguous(row.Isin, venue))
+            {
+                partition.AmbiguousCount++;
+                continue;
+            }
+            if (!map.TryResolve(row.Isin, venue, out var listing))
+            {
+                partition.UnmatchedCount++;
+                continue;
+            }
+            if (
+                !EquityQuotationUnits.Matches(
+                    row.Currency,
+                    listing.TradingCurrency,
+                    listing.QuoteUnitMultiplier
+                )
+            )
+            {
+                partition.CurrencyMismatchCount++;
+                continue;
+            }
+            partition.MatchedCount++;
+            try
+            {
+                var outcome = await barWriter.Repair(
+                    listing,
+                    row,
+                    venue,
+                    page.SessionDate,
+                    localToday,
+                    cancellationToken
+                );
+                if (outcome == DelayedTradeBarOutcome.KeptFeedBar)
+                    kept++;
+                else if (outcome == DelayedTradeBarOutcome.Unchanged)
+                    unchanged++;
+                else
+                    DelayedTradeImportService.Count(partition, outcome);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception exception)
+            {
+                failures++;
+                logger.LogWarning(
+                    exception,
+                    "{Market} session results {Date}: repair failed for {Isin}",
+                    market.Code,
+                    page.SessionDate,
+                    row.Isin
+                );
+            }
+        }
+
+        if (failures > 0)
+        {
+            logger.LogWarning(
+                "{Market} session results {Date}: {Failures} writes failed; the date stays due",
+                market.Code,
+                page.SessionDate,
+                failures
+            );
+            return $"{page.SessionDate:yyyy-MM-dd}: {failures} writes failed";
+        }
+        // A session that traded and matched nothing is a broken map or a changed table, never a repaired session.
+        if (traded > 0 && partition.MatchedCount == 0)
+        {
+            logger.LogWarning(
+                "{Market} session results {Date}: {Traded} traded lines and none matched a verified listing; the date stays due",
+                market.Code,
+                page.SessionDate,
+                traded
+            );
+            return $"{page.SessionDate:yyyy-MM-dd}: no traded line matched a verified listing";
+        }
+
+        await Mark(partition, cancellationToken);
+        var refused =
+            partition.BarsSkippedBasis
+            + partition.BarsSkippedIdentity
+            + partition.BarsSkippedInvalid
+            + partition.BarsUnsettled;
+        logger.Log(
+            refused > 0 ? LogLevel.Warning : LogLevel.Information,
+            "{Market} session results {Date}: {Rows} lines, {Traded} traded, {Matched} matched, {Inserted} inserted, {Replaced} replaced feed bars, {Rederived} re-derived, {Kept} feed bars kept, {Unchanged} unchanged, {Basis} basis skips, {Identity} identity skips, {Invalid} invalid, {Unsettled} unsettled, {Unmatched} unmatched, {Ambiguous} ambiguous, {CurrencyMismatch} in another unit",
+            market.Code,
+            page.SessionDate,
+            page.Rows.Count,
+            traded,
+            partition.MatchedCount,
+            partition.BarsInserted,
+            partition.BarsOverwroteFeedBar,
+            partition.BarsRederived,
+            kept,
+            unchanged,
+            partition.BarsSkippedBasis,
+            partition.BarsSkippedIdentity,
+            partition.BarsSkippedInvalid,
+            partition.BarsUnsettled,
+            partition.UnmatchedCount,
+            partition.AmbiguousCount,
+            partition.CurrencyMismatchCount
+        );
+        return null;
+    }
+
+    private async Task<DelayedTradeListingMap> LoadListings(
+        EquityMarket market,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = scopeFactory.CreateScope();
+        var listings = await scope
+            .ServiceProvider.GetRequiredService<LatestDelayedTradeRepository>()
+            .GetVerifiedListings(market.MarketIdentifierCodes)
+            .ToListAsync(cancellationToken);
+        return DelayedTradeListingMap.Build(listings);
+    }
+
+    private async Task Mark(
+        DelayedTradeImportPartition partition,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = scopeFactory.CreateScope();
+        var repository =
+            scope.ServiceProvider.GetRequiredService<DelayedTradeImportPartitionRepository>();
+        partition.ImportedAt = DateTime.UtcNow;
+        repository.Add(partition);
+        await repository.SaveChanges();
+    }
+
+    private async Task RecordCapture(
+        EquityMarket market,
+        ISessionResultsSource source,
+        string venue,
+        DateOnly sessionDate,
+        DelayedTradeFetchOutcome outcome,
+        SessionResultsPage page,
+        CancellationToken cancellationToken
+    )
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        using var scope = scopeFactory.CreateScope();
+        var captures =
+            scope.ServiceProvider.GetRequiredService<DelayedTradeFileCaptureRepository>();
+        captures.Add(
+            new DelayedTradeFileCapture
+            {
+                SourceKey = source.SourceKey,
+                LocationCode = venue,
+                MarketCode = market.Code,
+                Window = DelayedTradeWindow.PreviousSession,
+                Outcome = outcome,
+                SourceUrl = (page?.SourceUrl ?? source.SourceUrl(sessionDate)).TruncateToFit(500),
+                TermsUrl = source.TermsUrl.TruncateToFit(500),
+                Sha256 = page?.Sha256,
+                Bytes = page?.Bytes ?? 0,
+                Rows = page?.Rows.Count ?? 0,
+                SessionDate = sessionDate,
+                FetchedAtUtc = page?.FetchedAtUtc ?? DateTime.UtcNow,
+            }
+        );
+        await captures.SaveChanges();
+    }
+}

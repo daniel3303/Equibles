@@ -3,6 +3,7 @@ using Equibles.Core.AutoWiring;
 using Equibles.DelayedTrades.BusinessLogic.Import;
 using Equibles.Integrations.DelayedTrades;
 using Equibles.Integrations.Euronext.DelayedTrades;
+using Equibles.Integrations.Gpw.SessionResults;
 using Equibles.Integrations.Xetra.DelayedTrades;
 
 namespace Equibles.DelayedTrades.HostedService.Extensions;
@@ -19,6 +20,10 @@ public static class ServiceCollectionExtensions
         AddSourceClient<XetraDelayedTradeSource>(services, TimeSpan.FromMinutes(3));
         services.AddTransient<IDelayedTradeSource>(provider =>
             provider.GetRequiredService<XetraDelayedTradeSource>()
+        );
+        AddSourceClient<GpwSessionResultsSource>(services, TimeSpan.FromMinutes(2));
+        services.AddTransient<ISessionResultsSource>(provider =>
+            provider.GetRequiredService<GpwSessionResultsSource>()
         );
         services.AddHostedService<DelayedTradeScraperWorker>();
         return services;
