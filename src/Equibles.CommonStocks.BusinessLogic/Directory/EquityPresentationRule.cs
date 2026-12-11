@@ -87,9 +87,12 @@ public static class EquityPresentationRule
 
     /// <summary>
     /// Gives a company with no CIK the presentation of its share's home line, a line a directory admitted as the share's
-    /// home market, when it is presented on another market's line of the same share (one admitted before the home market
-    /// was read), keeping a healthy replaced line as the previous presentation. Returns whether it moved. A US
-    /// presentation, another share's line and a line that cannot present are never moved or taken.
+    /// home on a market of the share's issuing country (its ISIN's), when it is presented on another country's line of
+    /// the same share (one admitted before the home market was read), keeping a healthy replaced line as the previous
+    /// presentation. Returns whether it moved. A US presentation, another share's line and a line that cannot present
+    /// are never moved or taken, and neither is a line outside the issuing country, so two home lines of one share in
+    /// two countries never take the company from each other. The caller offers a line only in the pass that makes it
+    /// presentable, so a company already presented beside its home line stays where it is.
     /// </summary>
     public static bool PresentHomeLine(
         EquityIssuer issuer,
@@ -100,7 +103,9 @@ public static class EquityPresentationRule
         var presented = Presented(issuer);
         if (
             issuer.Cik != null
-            || home?.Security == null
+            || home?.Security?.Isin is not { Length: >= 2 } isin
+            || home.MarketCountryCode == null
+            || !isin.StartsWith(home.MarketCountryCode, StringComparison.Ordinal)
             || presented?.MarketCountryCode is null or "US"
             || ReferenceEquals(presented, home)
             || presented.MarketCountryCode == home.MarketCountryCode

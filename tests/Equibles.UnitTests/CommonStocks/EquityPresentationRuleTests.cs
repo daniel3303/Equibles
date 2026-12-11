@@ -553,7 +553,7 @@ public class EquityPresentationRuleTests
     }
 
     [Fact]
-    public void PresentHomeLine_LeavesAnotherShareACompanyWithACikAndTheSameMarket()
+    public void PresentHomeLine_LeavesAnotherShareAnotherCountryACompanyWithACikAndTheSameMarket()
     {
         var issuer = Issuer();
         var presented = Line(issuer, "AT0000937503", "DE", "XETR", "VOE");
@@ -561,6 +561,8 @@ public class EquityPresentationRuleTests
         var otherShare = Line(issuer, "AT0000A18XM4", "AT", "XWBO", "VOEP");
         var sameMarket = Line(presented.Security, "DE", "XETR", "VOE2");
         var unverified = Line(presented.Security, "AT", "XWBO", "VOE", verified: false);
+        // A line outside the share's issuing country is never its home, whatever the directory that admitted it.
+        var anotherCountry = Line(presented.Security, "CH", "XSWX", "VOE");
 
         EquityPresentationRule
             .PresentHomeLine(issuer, otherShare, MilanAfterHours)
@@ -572,6 +574,10 @@ public class EquityPresentationRuleTests
             .BeFalse();
         EquityPresentationRule
             .PresentHomeLine(issuer, unverified, MilanAfterHours)
+            .Should()
+            .BeFalse();
+        EquityPresentationRule
+            .PresentHomeLine(issuer, anotherCountry, MilanAfterHours)
             .Should()
             .BeFalse();
         var home = Line(presented.Security, "AT", "XWBO", "VOE");

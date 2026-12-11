@@ -40,8 +40,9 @@ public class EquityDirectoryListingInput
     public string MarketIdentifierCode { get; set; }
     public string MarketCountryCode { get; set; }
 
-    // The source's market is the share's home market: the line takes its company's presentation from a line of the same
-    // share on another market (EquityPresentationRule.PresentHomeLine).
+    // The source's market homes the share: in the pass that makes the line presentable, and when the market is in the
+    // share's issuing country, it takes its company's presentation from a line of the same share in another country
+    // (EquityPresentationRule.PresentHomeLine).
     public bool HomeListing { get; set; }
 
     // Every extended-session venue code in the catalog; a line on one never keeps the presentation from a regular line of

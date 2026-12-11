@@ -606,8 +606,8 @@ public class EquityMarketDirectoryImporter(
             Ticker = row.Symbol,
             MarketIdentifierCode = row.MarketIdentifierCode,
             MarketCountryCode = market.CountryCode,
-            // A row the home rule admitted takes its company's presentation from a line of its share on another market,
-            // such as a requested line admitted before this home market joined the catalog.
+            // A row the home rule admitted may take its company's presentation from a line of its share in another
+            // country, such as a requested line admitted before this home market joined the catalog.
             HomeListing = !exchangeTradedProduct && !requestedLine,
             ExtendedSessionMarketIdentifierCodes = [.. EquityMarketCatalog.ExtendedSessionCodes],
             MarketCurrencies = new(EquityMarketCatalog.MarketCurrencies, StringComparer.Ordinal),
