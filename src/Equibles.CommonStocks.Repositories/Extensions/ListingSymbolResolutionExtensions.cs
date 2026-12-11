@@ -9,7 +9,9 @@ namespace Equibles.CommonStocks.Repositories.Extensions;
 /// <summary>
 /// Turns the symbol a caller typed into an issuer and, for a listing outside the US, the exact venue
 /// listing it names. A bare ticker keeps its US meaning, so AIR stays the US filer and only XPAR:AIR
-/// reaches Euronext Paris.
+/// reaches Euronext Paris. <see cref="ResolveListing"/> names active lines only; a venue line its exchange
+/// directory withdrew is read only through <see cref="ResolveListingIncludingRetired"/>, by readers of its
+/// stored history, under the rule <see cref="GetReadableRetiredVenueListings"/> states.
 /// </summary>
 public static class ListingSymbolResolutionExtensions
 {
@@ -23,7 +25,65 @@ public static class ListingSymbolResolutionExtensions
     public static Task<(EquityIssuer Stock, EquityListing Venue, string Error)> ResolveListing(
         this EquityIssuerRepository repository,
         string symbol
-    ) => repository.ResolveListing(symbol, crossExchangeHint: true);
+    ) => repository.ResolveListing(symbol, crossExchangeHint: true, includeRetired: false);
+
+    /// <summary>
+    /// <see cref="ResolveListing(EquityIssuerRepository, string)"/>, and only when a <c>MIC:TICKER</c> is claimed by no
+    /// active line under the same caller spellings and sibling codes, the one readable withdrawn venue line
+    /// (<see cref="GetReadableRetiredVenueListings"/>) it names. For readers of stored history alone: a refused or
+    /// ambiguous active claim never falls through, and a bare ticker never reaches a withdrawn line.
+    /// </summary>
+    public static Task<(
+        EquityIssuer Stock,
+        EquityListing Venue,
+        string Error
+    )> ResolveListingIncludingRetired(this EquityIssuerRepository repository, string symbol) =>
+        repository.ResolveListing(symbol, crossExchangeHint: true, includeRetired: true);
+
+    /// <summary>
+    /// Withdrawn venue lines whose stored history may be read: a verified line outside the US, with a venue code,
+    /// that no longer trades there and is not an exchange-traded fund or note; no active line on its code holds its
+    /// ticker, as a ticker or as a recorded alias; it is the only withdrawn verified line on its code with that
+    /// ticker; and its issuer has no active listing anywhere, so a company still trading elsewhere, or a line a
+    /// repair took back from a company it never belonged to, stays unreadable.
+    /// </summary>
+    public static IQueryable<EquityListing> GetReadableRetiredVenueListings(
+        this EquityIssuerRepository repository
+    )
+    {
+        var listings = repository.GetListings();
+        var aliases = repository.GetListingTickerAliases();
+        return listings.Where(listing =>
+            !listing.Active
+            && listing.MarketCountryCode != "US"
+            && listing.MarketIdentifierCode != null
+            && listing.IdentityState == EquityIdentityState.Verified
+            && listing.Security.SecurityType != EquitySecurityKind.ExchangeTradedFund
+            && listing.Security.SecurityType != EquitySecurityKind.ExchangeTradedNote
+            && !listings.Any(other =>
+                other.Active
+                && other.MarketIdentifierCode == listing.MarketIdentifierCode
+                && other.Ticker == listing.Ticker
+            )
+            // Read from the alias rows: OR-ing an alias test into the ticker test above scans every line of the
+            // market for each candidate.
+            && !aliases.Any(alias =>
+                alias.Ticker == listing.Ticker
+                && alias.Listing.Active
+                && alias.Listing.MarketIdentifierCode == listing.MarketIdentifierCode
+            )
+            && !listings.Any(other =>
+                other.Id != listing.Id
+                && !other.Active
+                && other.IdentityState == EquityIdentityState.Verified
+                && other.MarketIdentifierCode == listing.MarketIdentifierCode
+                && other.Ticker == listing.Ticker
+            )
+            && !listings.Any(other =>
+                other.Active && other.Security.EquityIssuerId == listing.Security.EquityIssuerId
+            )
+        );
+    }
 
     /// <summary>
     /// Like <see cref="EquityListingSymbol.TryParse"/>, plus caller spellings that still name one venue
@@ -69,7 +129,12 @@ public static class ListingSymbolResolutionExtensions
         EquityIssuer Stock,
         EquityListing Venue,
         string Error
-    )> ResolveListing(this EquityIssuerRepository repository, string symbol, bool crossExchangeHint)
+    )> ResolveListing(
+        this EquityIssuerRepository repository,
+        string symbol,
+        bool crossExchangeHint,
+        bool includeRetired
+    )
     {
         if (TryParseCallerVenue(symbol, out var code, out var ticker))
         {
@@ -85,6 +150,18 @@ public static class ListingSymbolResolutionExtensions
                     : market.RegularLineCodes.Where(other => other != code).ToArray();
             if (!found.Claimed && siblings.Length > 0)
                 found = await repository.FindVenueListing(typed, siblings, ticker);
+            if (!found.Claimed && includeRetired)
+            {
+                var retired =
+                    await repository.FindReadableRetiredListing([code], ticker)
+                    ?? (
+                        siblings.Length > 0
+                            ? await repository.FindReadableRetiredListing(siblings, ticker)
+                            : null
+                    );
+                if (retired != null)
+                    return (retired.Security.Issuer, retired, null);
+            }
             if (found.Claimed || !crossExchangeHint)
                 return (found.Stock, found.Venue, found.Error);
             return (null, null, await repository.NameOtherExchanges(typed, ticker, found.Error));
@@ -273,7 +350,11 @@ public static class ListingSymbolResolutionExtensions
                 break;
             }
             var spelling = EquityListingSymbol.Display(candidate.Listing);
-            var (_, venue, _) = await repository.ResolveListing(spelling, crossExchangeHint: false);
+            var (_, venue, _) = await repository.ResolveListing(
+                spelling,
+                crossExchangeHint: false,
+                includeRetired: false
+            );
             if (venue?.Id == candidate.Listing.Id && seen.Add(candidate.Listing.Id))
                 venues.Add(new BareTickerVenue(spelling, candidate.IssuerName, candidate.Listing));
         }
@@ -406,6 +487,32 @@ public static class ListingSymbolResolutionExtensions
                     : (null, null, VenueNotFound(symbol), true);
         }
         return (null, null, VenueNotFound(symbol), false);
+    }
+
+    // The one readable withdrawn line these codes hold under the first caller spelling that names any; two such
+    // lines (one per code) name neither.
+    private static async Task<EquityListing> FindReadableRetiredListing(
+        this EquityIssuerRepository repository,
+        string[] codes,
+        string ticker
+    )
+    {
+        var readable = repository
+            .GetReadableRetiredVenueListings()
+            .Include(listing => listing.Security)
+                .ThenInclude(security => security.Issuer)
+                    .ThenInclude(issuer => issuer.Presentation)
+            .Where(listing => codes.Contains(listing.MarketIdentifierCode));
+        foreach (var spelling in VenueSpellings(codes, ticker))
+        {
+            var lines = await readable
+                .Where(listing => listing.Ticker == spelling)
+                .Take(2)
+                .ToListAsync();
+            if (lines.Count > 0)
+                return lines.Count == 1 ? lines[0] : null;
+        }
+        return null;
     }
 
     // The spellings a venue stores for what a caller typed: the directory writes a class separator as a

@@ -362,6 +362,13 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     public IQueryable<EquitySecurity> GetSecurities() =>
         GetAll().SelectMany(issuer => issuer.Securities);
 
+    /// <summary>Every listing row, active or withdrawn, read straight from its table.</summary>
+    public IQueryable<EquityListing> GetListings() => DbContext.Set<EquityListing>();
+
+    /// <summary>Every recorded symbol of a listing, read straight from its table.</summary>
+    public IQueryable<EquityListingTickerAlias> GetListingTickerAliases() =>
+        DbContext.Set<EquityListingTickerAlias>();
+
     /// <summary>
     /// Another issuer's U.S. listings that hold a retired listing's symbol: active, retired without
     /// a known date, or retired on or after the retired listing's own delisting date. A price feed
