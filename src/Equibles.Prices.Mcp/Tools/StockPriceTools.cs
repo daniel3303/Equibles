@@ -815,7 +815,10 @@ public class StockPriceTools
                         endDate,
                         TechnicalIndicatorCalculator.WarmupBars(requests)
                     );
-                var delistedNotice = await DelistedNotice(listing, await GetHold());
+                // Only a withdrawn line carries the notice, so a listed one costs no extra read.
+                var delistedNotice = listing?.Venue is { Active: false }
+                    ? await DelistedNotice(listing, await GetHold())
+                    : null;
                 if (error != null)
                     return listing == null && _markets.Count > 0
                         ? $"{error.TrimEnd()} For {MarketList()}, pass market."
