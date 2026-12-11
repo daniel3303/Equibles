@@ -356,6 +356,73 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         return issuer;
     }
 
+    // A line its exchange directory withdrew keeps its stored bars; price history reads them under a notice that
+    // opens the answer, and a current-close reader refuses it but names where the history is.
+    private async Task<EquityIssuer> SeedWithdrawnLondonLine(DateOnly? delistedOn = null)
+    {
+        var issuer = SeedVenue(
+            "ABCD",
+            "XLON",
+            "GB",
+            "Withdrawn plc",
+            "GBP",
+            (new DateOnly(2025, 3, 3), 120m),
+            (new DateOnly(2025, 3, 4), 121.5m)
+        );
+        issuer.Presentation.Listing.Active = false;
+        issuer.Presentation.Listing.IsDirectoryListed = false;
+        issuer.Presentation.Listing.DelistedOn = delistedOn;
+        await DbContext.SaveChangesAsync();
+        return issuer;
+    }
+
+    [Fact]
+    public async Task WithdrawnVenueLine_PriceHistoryReadsItsStoredBarsUnderADelistedNotice()
+    {
+        await SeedWithdrawnLondonLine();
+        const string notice =
+            "_Note: XLON:ABCD is no longer listed on London Stock Exchange (XLON); its last stored session is 2025-03-04._";
+
+        var prices = await Sut().GetStockPrices("XLON:ABCD", "2025-03-01", "2025-03-31");
+        prices.Should().StartWith(notice);
+        prices.Should().Contain("Daily prices for XLON:ABCD (Withdrawn plc), quoted in GBP:");
+        prices.Should().Contain("| 2025-03-04 | 121.50 |");
+
+        (await Sut().GetStockPrices("XLON:ABCD", "2025-03-01", "2025-03-31", interval: "weekly"))
+            .Should()
+            .StartWith(notice);
+        (await Sut().GetTechnicalIndicators("XLON:ABCD", "sma(2)", "2025-03-01", "2025-03-31"))
+            .Should()
+            .StartWith(notice);
+    }
+
+    [Fact]
+    public async Task WithdrawnVenueLine_WithADelistingDate_NamesIt()
+    {
+        await SeedWithdrawnLondonLine(new DateOnly(2025, 3, 10));
+
+        (await Sut().GetStockPrices("XLON:ABCD", "2025-03-01", "2025-03-31"))
+            .Should()
+            .StartWith(
+                "_Note: XLON:ABCD is no longer listed on London Stock Exchange (XLON): it was delisted on 2025-03-10, and its last stored session is 2025-03-04._"
+            );
+    }
+
+    [Fact]
+    public async Task WithdrawnVenueLine_LatestCloseRefusesItAndPointsToPriceHistory()
+    {
+        await SeedWithdrawnLondonLine();
+
+        var latest = await Sut().GetLatestClosingPrices(["XLON:ABCD"]);
+        latest.Should().Contain("| XLON:ABCD | — | Not found |");
+        latest
+            .Should()
+            .Contain(
+                "Note: XLON:ABCD is no longer listed on London Stock Exchange (XLON); its stored daily history is available from GetStockPrices."
+            );
+        latest.Should().NotContain("121.50");
+    }
+
     // A bare ticker only one listing abroad uses (Xetra's SXR8) reads that listing, says so, and is not unknown.
     [Fact]
     public async Task BareTickerListedOnlyAbroad_ReadsItsSoleListingAndSaysSo()
