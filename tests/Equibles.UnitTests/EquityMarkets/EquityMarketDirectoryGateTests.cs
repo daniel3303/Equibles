@@ -415,6 +415,112 @@ public class EquityMarketDirectoryGateTests
             .BeFalse();
     }
 
+    // A Swiss company's line on Xetra: Switzerland is in no FIRDS register, so the share has no catalog home.
+    private const string SwissIsin = "CH0012005267";
+
+    private static FirdsInstrumentRecord SwissLine(
+        string mic,
+        string relevantVenue,
+        bool? issuerRequested,
+        string isin = SwissIsin
+    )
+    {
+        var line = Line(mic, relevantVenue, issuerRequested, "DE");
+        line.Isin = isin;
+        return line;
+    }
+
+    private static EquityMarketDirectoryRow SwissRow(
+        string statedPrimaryMarket = "XSWX",
+        string isin = SwissIsin
+    )
+    {
+        var row = Row("XETR", statedPrimaryMarket);
+        row.Isin = isin;
+        return row;
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(null, false)]
+    [InlineData(false, false)]
+    public void IsUnhomedRequestedLine_TakesOnlyALineTheCompanyItselfRequested(
+        bool? issuerRequested,
+        bool expected
+    )
+    {
+        var xetra = EquityMarketCatalog.TryGet("xetra");
+        var firds = SwissLine("XETA", "FRAA", issuerRequested);
+        List<FirdsInstrumentRecord> lines = [firds, SwissLine("FRAA", "FRAA", false)];
+
+        EquityMarketDirectoryGate
+            .IsHomeShare(xetra, SwissRow(), firds, lines)
+            .Should()
+            .BeFalse("the directory states Zurich as the primary market");
+        EquityMarketDirectoryGate
+            .IsUnhomedRequestedLine(xetra, SwissRow(), firds, lines)
+            .Should()
+            .Be(expected);
+    }
+
+    [Fact]
+    public void IsUnhomedRequestedLine_TakesTheRequestOnlyFromTheMarketsOwnRegisterAndVenues()
+    {
+        var xetra = EquityMarketCatalog.TryGet("xetra");
+        var firds = SwissLine("XETA", "FRAA", null);
+        var requestedInParis = SwissLine("XPAR", "FRAA", true);
+        var requestedInLondon = SwissLine("XETA", "FRAA", true);
+        requestedInLondon.Authority = "FCA";
+
+        EquityMarketDirectoryGate
+            .IsUnhomedRequestedLine(xetra, SwissRow(), firds, [firds, requestedInParis])
+            .Should()
+            .BeFalse("the company requested a Paris line, not this one");
+        EquityMarketDirectoryGate
+            .IsUnhomedRequestedLine(xetra, SwissRow(), firds, [firds, requestedInLondon])
+            .Should()
+            .BeFalse("another register's flag says nothing about this market");
+        EquityMarketDirectoryGate
+            .IsUnhomedRequestedLine(xetra, SwissRow(), firds, null)
+            .Should()
+            .BeFalse("no lines were read");
+    }
+
+    [Theory]
+    [InlineData("US0378331005")]
+    [InlineData("JP3633400001")]
+    public void IsUnhomedRequestedLine_RefusesAShareIssuedWhereTheRegisterSeesNoHome(string isin)
+    {
+        var xetra = EquityMarketCatalog.TryGet("xetra");
+        var firds = SwissLine("XETA", "FRAA", true, isin);
+
+        EquityMarketDirectoryGate
+            .IsUnhomedRequestedLine(xetra, SwissRow(isin: isin), firds, [firds])
+            .Should()
+            .BeFalse("a company issued there is held through other identifiers");
+    }
+
+    [Fact]
+    public void IsUnhomedRequestedLine_RefusesAShareAnotherCatalogMarketHomes()
+    {
+        var xetra = EquityMarketCatalog.TryGet("xetra");
+        var firds = SwissLine("XETA", "FRAA", true);
+        var paris = SwissLine("XPAR", "XPAR", true);
+
+        EquityMarketDirectoryGate
+            .IsUnhomedRequestedLine(xetra, SwissRow(), firds, [firds])
+            .Should()
+            .BeTrue();
+        EquityMarketDirectoryGate
+            .IsUnhomedRequestedLine(xetra, SwissRow(), firds, [firds, paris])
+            .Should()
+            .BeFalse("Paris homes the share by its own relevant venue");
+        EquityMarketDirectoryGate
+            .IsUnhomedRequestedLine(xetra, SwissRow("XPAR"), firds, [firds])
+            .Should()
+            .BeFalse("the directory states a Paris primary market");
+    }
+
     private static FirdsInstrumentRecord Line(
         string mic,
         string relevantVenue,

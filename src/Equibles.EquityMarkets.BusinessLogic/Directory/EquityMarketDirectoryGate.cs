@@ -7,7 +7,9 @@ using Equibles.Integrations.Gleif.Models;
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 // Decides whether a directory row is the market's own listing of a share rather than a secondary quotation of one
-// whose home is elsewhere, so every issuer gets one primary listing.
+// whose home is elsewhere, so every issuer gets one primary listing. One secondary quotation is admitted as well: a line
+// the company itself requested on the market, for a share no catalog market homes (IsUnhomedRequestedLine), while the
+// store holds the company on no other market; the importer checks the store, since this class never reads it.
 public static class EquityMarketDirectoryGate
 {
     // FIRDS must record the ISIN as a live share on one of the market's venues. A directory that states the primary
@@ -40,6 +42,48 @@ public static class EquityMarketDirectoryGate
                 || firds.RelevantCompetentAuthority == market.CountryCode
                 || requestedHere
             );
+    }
+
+    // A share line the home rule refuses, which the company itself requested on this market, of a share whose issuing
+    // country the register can home and that no other catalog market homes: a Swiss company's line on Xetra, say. A
+    // null flag is no request, so a line admitted without the issuer's consent (open-market inclusion) never passes,
+    // and neither does a share the directory states another catalog market's venue as primary market of. The caller
+    // admits it only while the store holds the company on no other market.
+    public static bool IsUnhomedRequestedLine(
+        EquityMarket market,
+        EquityMarketDirectoryRow row,
+        FirdsInstrumentRecord firds,
+        IReadOnlyCollection<FirdsInstrumentRecord> lines
+    )
+    {
+        ArgumentNullException.ThrowIfNull(market);
+        ArgumentNullException.ThrowIfNull(row);
+        if (
+            lines == null
+            || firds?.Isin is not { Length: >= 2 } isin
+            || isin != row.Isin
+            || !market.IsFirdsVenue(firds.Mic)
+            || !market.Contains(row.MarketIdentifierCode)
+            || EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Contains(
+                isin[..2],
+                StringComparer.Ordinal
+            )
+            || !lines.Any(line =>
+                line.Isin == isin
+                && line.Authority == market.FirdsAuthority
+                && market.IsFirdsVenue(line.Mic)
+                && line.IssuerRequested == true
+            )
+        )
+            return false;
+        return !EquityMarketCatalog.All.Any(other =>
+            other.Code != market.Code
+            && (
+                other.FirdsAuthority != null && IsHomedByRelevantVenue(other, isin, lines)
+                || row.StatedPrimaryMarketIdentifierCode != null
+                    && other.IsHomeVenue(row.StatedPrimaryMarketIdentifierCode)
+            )
+        );
     }
 
     // An exchange-traded product trades as one security on many venues, each line in its own currency, and an investor

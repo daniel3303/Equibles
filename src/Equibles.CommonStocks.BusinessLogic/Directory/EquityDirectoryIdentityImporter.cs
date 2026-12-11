@@ -182,6 +182,12 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 Issuer = issuer,
                 Listing = listing,
             };
+        if (input.HomeListing)
+            EquityPresentationRule.PresentHomeLine(
+                issuer,
+                listing,
+                input.ExtendedSessionMarketIdentifierCodes
+            );
         EquityPresentationRule.Apply(
             [issuer],
             input.ExtendedSessionMarketIdentifierCodes,

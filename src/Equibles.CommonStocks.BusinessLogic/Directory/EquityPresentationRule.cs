@@ -86,6 +86,39 @@ public static class EquityPresentationRule
     }
 
     /// <summary>
+    /// Gives a company with no CIK the presentation of its share's home line, a line a directory admitted as the share's
+    /// home market, when it is presented on another market's line of the same share (one admitted before the home market
+    /// was read), keeping a healthy replaced line as the previous presentation. Returns whether it moved. A US
+    /// presentation, another share's line and a line that cannot present are never moved or taken.
+    /// </summary>
+    public static bool PresentHomeLine(
+        EquityIssuer issuer,
+        EquityListing home,
+        IReadOnlyCollection<string> extendedSessionCodes
+    )
+    {
+        var presented = Presented(issuer);
+        if (
+            issuer.Cik != null
+            || home?.Security == null
+            || presented?.MarketCountryCode is null or "US"
+            || ReferenceEquals(presented, home)
+            || presented.MarketCountryCode == home.MarketCountryCode
+            || !IsEligible(home.Security, home, extendedSessionCodes)
+            || !Lines(issuer)
+                .Any(line =>
+                    ReferenceEquals(line.Listing, presented)
+                    && ReferenceEquals(line.Security, home.Security)
+                )
+        )
+            return false;
+        if (IsHealthy(presented))
+            issuer.Presentation.PreviousListing = presented;
+        issuer.Presentation.Listing = home;
+        return true;
+    }
+
+    /// <summary>
     /// Moves each company to the busier line <see cref="Busier"/> gives it, keeping the line it left as the previous
     /// presentation, and returns how many moved.
     /// </summary>

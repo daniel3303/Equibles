@@ -16,7 +16,8 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 // One pass over a market: the venue's directory is reconciled whole, then each row the gate confirms as the
-// market's own share listing is verified against the source product and GLEIF before it becomes a listing. A venue's
+// market's own share listing, or as a line its company requested where the store holds it nowhere else, is verified
+// against the source product and GLEIF before it becomes a listing. A venue's
 // exchange-traded products take a second pass of their own, admitted on every venue that lists them.
 [Service]
 public class EquityMarketDirectoryImporter(
@@ -152,6 +153,7 @@ public class EquityMarketDirectoryImporter(
             var now = DateTime.UtcNow;
             FirdsInstrumentRecord firds;
             List<FirdsInstrumentRecord> lines = null;
+            var requestedLine = false;
             using (var scope = scopeFactory.CreateScope())
             {
                 var records =
@@ -185,8 +187,27 @@ public class EquityMarketDirectoryImporter(
                         lines = await records.GetLiveShareLines(row.Isin, now, cancellationToken);
                     if (!EquityMarketDirectoryGate.IsHomeShare(market, row, firds, lines))
                     {
-                        result.Skipped++;
-                        continue;
+                        // The store is read only for a refused row the register admits as the company's own request.
+                        requestedLine =
+                            EquityMarketDirectoryGate.IsUnhomedRequestedLine(
+                                market,
+                                row,
+                                firds,
+                                lines
+                            )
+                            && !await IsHeldOnAnotherMarket(
+                                scope.ServiceProvider,
+                                market,
+                                row.Isin,
+                                firds.Lei,
+                                cancellationToken
+                            );
+                        if (!requestedLine)
+                        {
+                            result.Skipped++;
+                            continue;
+                        }
+                        result.Requested++;
                     }
                 }
                 if (
@@ -284,7 +305,8 @@ public class EquityMarketDirectoryImporter(
                     subFund,
                     umbrella,
                     receiptIssuer,
-                    registrar
+                    registrar,
+                    requestedLine
                 );
                 input.DirectorySnapshotId = snapshotId;
                 await identityImporter.ImportListing(input, attempt.Token);
@@ -316,12 +338,13 @@ public class EquityMarketDirectoryImporter(
             }
         }
         logger.LogInformation(
-            "{Market} {Kind} directory cycle complete ({Source}): {Imported} imported, {Current} current, {Skipped} refused by the gate, {Failed} unresolved, {Excluded} lines the source could not carry, {Total} source listings",
+            "{Market} {Kind} directory cycle complete ({Source}): {Imported} imported, {Current} current, {Requested} of them lines their company requested where no other market holds it, {Skipped} refused by the gate, {Failed} unresolved, {Excluded} lines the source could not carry, {Total} source listings",
             market.Code,
             products ? "product" : "share",
             sourceKey,
             result.Imported,
             result.Current,
+            result.Requested,
             result.Skipped,
             result.Failed,
             result.Excluded,
@@ -345,6 +368,34 @@ public class EquityMarketDirectoryImporter(
                 row.SourceSecurityIdentifier,
                 row.SourceListingIdentifier
             );
+
+    // Whether the store holds the company on another market: an active listing outside this market's venues of a security
+    // with this ISIN, or of an issuer with the register's LEI. The row's own listing is on this market, so it never
+    // counts and every later pass answers the same; the first market to admit an unheld company keeps it.
+    internal static Task<bool> IsHeldOnAnotherMarket(
+        IServiceProvider services,
+        EquityMarket market,
+        string isin,
+        string lei,
+        CancellationToken cancellationToken
+    )
+    {
+        var codes = market.MarketIdentifierCodes.ToArray();
+        var byLei = InternationalSecurityIdentifiers.IsValidLei(lei);
+        return services
+            .GetRequiredService<EquityListingRepository>()
+            .GetAll()
+            .AnyAsync(
+                listing =>
+                    listing.Active
+                    && !codes.Contains(listing.MarketIdentifierCode)
+                    && (
+                        listing.Security.Isin == isin
+                        || byLei && listing.Security.Issuer.LegalEntityIdentifier == lei
+                    ),
+                cancellationToken
+            );
+    }
 
     // A verified listing whose directory row is unchanged is re-verified monthly, not daily: GLEIF and the
     // product page are the expensive calls, and a changed symbol, ISIN, venue or URL always re-verifies.
@@ -419,7 +470,8 @@ public class EquityMarketDirectoryImporter(
         GleifIssuerIdentity subFund = null,
         string subFundUmbrella = null,
         GleifIssuerIdentity receiptIssuer = null,
-        ReceiptRegistrarEvidence registrar = null
+        ReceiptRegistrarEvidence registrar = null,
+        bool requestedLine = false
     )
     {
         ArgumentNullException.ThrowIfNull(market);
@@ -494,8 +546,20 @@ public class EquityMarketDirectoryImporter(
                 && product.ReportedCurrency != row.ReportedCurrency
             || (
                 exchangeTradedProduct
-                    ? !EquityMarketDirectoryGate.IsExchangeTradedProductLine(market, row, firds)
-                    : !EquityMarketDirectoryGate.IsHomeShare(market, row, firds, firdsLines)
+                    ? requestedLine
+                        || !EquityMarketDirectoryGate.IsExchangeTradedProductLine(
+                            market,
+                            row,
+                            firds
+                        )
+                : requestedLine
+                    ? !EquityMarketDirectoryGate.IsUnhomedRequestedLine(
+                        market,
+                        row,
+                        firds,
+                        firdsLines
+                    )
+                : !EquityMarketDirectoryGate.IsHomeShare(market, row, firds, firdsLines)
             )
         )
             throw new InvalidDataException(
@@ -542,6 +606,9 @@ public class EquityMarketDirectoryImporter(
             Ticker = row.Symbol,
             MarketIdentifierCode = row.MarketIdentifierCode,
             MarketCountryCode = market.CountryCode,
+            // A row the home rule admitted takes its company's presentation from a line of its share on another market,
+            // such as a requested line admitted before this home market joined the catalog.
+            HomeListing = !exchangeTradedProduct && !requestedLine,
             ExtendedSessionMarketIdentifierCodes = [.. EquityMarketCatalog.ExtendedSessionCodes],
             MarketCurrencies = new(EquityMarketCatalog.MarketCurrencies, StringComparer.Ordinal),
             TradingCurrency = quoted ? currency : null,

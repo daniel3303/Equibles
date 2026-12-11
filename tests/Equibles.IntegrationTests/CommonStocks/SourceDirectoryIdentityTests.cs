@@ -154,6 +154,34 @@ public class SourceDirectoryIdentityTests(HistoricalEquityDbFixture fixture)
         (await DbContext.Set<EquityDirectorySourceRecord>().CountAsync()).Should().Be(3);
     }
 
+    // A line its company requested on a market that is not the share's home is stored first; when the home market's
+    // directory later lists the share, the home line joins the same issuer and security and takes the presentation.
+    [Fact]
+    public async Task AHomeLineArrivingAfterARequestedLine_JoinsItsSecurityAndTakesThePresentation()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var requested = Input(mic: "XETR");
+        requested.Source = "xetra";
+        requested.MarketCountryCode = "DE";
+        requested.SourceUrl = "https://www.xetra.com/PTALT0AE0002";
+        var requestedId = await importer.ImportListing(requested);
+        var home = Input();
+        home.HomeListing = true;
+        var homeId = await importer.ImportListing(home);
+
+        DbContext.ChangeTracker.Clear();
+        homeId.Should().NotBe(requestedId);
+        (await DbContext.Set<EquityIssuer>().CountAsync()).Should().Be(1);
+        (await DbContext.Set<EquitySecurity>().CountAsync()).Should().Be(1);
+        (await DbContext.Set<EquityListing>().CountAsync(row => row.Active)).Should().Be(2);
+        var presentation = await DbContext.Set<EquityIssuerPresentation>().SingleAsync();
+        presentation.EquityListingId.Should().Be(homeId);
+        presentation.PreviousEquityListingId.Should().Be(requestedId);
+    }
+
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
