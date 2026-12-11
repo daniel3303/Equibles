@@ -101,6 +101,174 @@ public class FundShareLinesIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifet
         }
     }
 
+    // A foreign-domiciled US listing: some filers state its CUSIP, others only its ISIN (masked
+    // as zeros or left out). Each series counts once whatever form its lines take, its change
+    // spans a CUSIP report and an ISIN report, and the ISIN leg seeks the ISIN index while the
+    // CUSIP leg stays index-only.
+    [Fact]
+    public async Task FundLane_FoldsIsinOnlyLinesIntoTheListingOnce()
+    {
+        var stock = await SeedForeignIsin();
+        var capture = new CommandCapture();
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(capture)
+        );
+        var issuer = await context
+            .Set<EquityIssuer>()
+            .Include(row => row.Presentation)
+                .ThenInclude(row => row.Listing)
+            .Include(row => row.Securities)
+                .ThenInclude(row => row.Listings)
+            .SingleAsync(row => row.Id == stock);
+        var contributor = new FundContributor(
+            new NportFilingRepository(context),
+            new FundSeriesRepository(context),
+            new HolderRollupReader(new InstitutionalHolderRepository(context))
+        );
+
+        var rows = await contributor.Read(
+            new StockOwnershipScope
+            {
+                Stock = issuer,
+                ListedTicker = "LIN",
+                Today = Today,
+            }
+        );
+
+        var bySeries = rows.ToDictionary(row => row.SeriesId);
+        bySeries.Keys.Should().BeEquivalentTo([SeriesId(0), SeriesId(1), SeriesId(2), SeriesId(3)]);
+        // CUSIP now and before.
+        bySeries[SeriesId(0)].Shares.Should().Be(100);
+        bySeries[SeriesId(0)].ChangeShares.Should().Be(20);
+        // Masked CUSIP now, its CUSIP before.
+        bySeries[SeriesId(1)].Shares.Should().Be(50);
+        bySeries[SeriesId(1)].ChangeShares.Should().Be(20);
+        // No CUSIP now, masked before.
+        bySeries[SeriesId(2)].Shares.Should().Be(40);
+        bySeries[SeriesId(2)].ChangeShares.Should().Be(-5);
+        // CUSIP and ISIN on one line, counted once.
+        bySeries[SeriesId(3)].Shares.Should().Be(70);
+        bySeries[SeriesId(3)].ChangeShares.Should().Be(10);
+
+        var lanes = capture.Commands.Where(c => c.Text.Contains("FROM \"NportHolding\"")).ToList();
+        lanes.Should().HaveCount(4, "each identity leg reads the latest lines and the priors");
+        var cusipLegs = lanes.Where(c => !c.Text.Contains("\"Isin\"")).ToList();
+        var isinLegs = lanes.Where(c => c.Text.Contains("\"Isin\"")).ToList();
+        cusipLegs.Should().HaveCount(2);
+        isinLegs.Should().HaveCount(2);
+        foreach (var command in cusipLegs)
+        {
+            var plan = await Explain(command);
+            plan.Should()
+                .Contain(
+                    $"Index Only Scan using \"{SecModuleConfiguration.ShareLinesByCusipIndex}\"",
+                    plan
+                );
+        }
+        foreach (var command in isinLegs)
+        {
+            var plan = await Explain(command);
+            plan.Should().Contain($"using \"{SecModuleConfiguration.PositionsByIsinIndex}\"", plan);
+        }
+    }
+
+    private const string LinCusip = "G54950103";
+    private const string LinIsin = "IE000S9YS762";
+
+    private async Task<Guid> SeedForeignIsin()
+    {
+        await using var context = fixture.CreateDbContext();
+        EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LIN",
+            Name: "Linde",
+            Cik: "0001707925",
+            Cusip: LinCusip,
+            Isin: LinIsin
+        );
+        context.Add(issuer);
+        // Per series: its latest and prior lines as (CUSIP, ISIN, balance).
+        (string, string, decimal)[][][] lines =
+        [
+            [
+                [(LinCusip, null, 100)],
+                [(LinCusip, null, 80)],
+            ],
+            [
+                [("000000000", LinIsin, 50)],
+                [(LinCusip, null, 30)],
+            ],
+            [
+                [(null, LinIsin, 40)],
+                [("000000000", LinIsin, 45)],
+            ],
+            [
+                [(LinCusip, LinIsin, 70)],
+                [(LinCusip, LinIsin, 60)],
+            ],
+            // Another security's real CUSIP beside the ISIN is never this listing's line.
+            [
+                [("123456789", LinIsin, 999)],
+                [("123456789", LinIsin, 999)],
+            ],
+        ];
+        foreach (var series in Enumerable.Range(0, lines.Length))
+        {
+            foreach (var reportsBack in Enumerable.Range(0, 2))
+            {
+                var period = Period(reportsBack);
+                var filing = new NportFiling
+                {
+                    RegistrantCik = "24238",
+                    RegistrantName = "Series Trust",
+                    AccessionNumber = $"nport-lin-{series}-{period:yyyyMMdd}",
+                    FilingDate = period.AddDays(55),
+                    SeriesId = SeriesId(series),
+                    SeriesName = $"Fund {series}",
+                    ReportPeriodDate = period,
+                    ReportPeriodEnd = new DateOnly(period.Year, 12, 31),
+                    ParserVersion = NportFiling.CurrentParserVersion,
+                };
+                foreach (var other in Enumerable.Range(0, OtherLines))
+                    filing.Holdings.Add(
+                        Line(filing, $"{series:D4}{other:D5}", 5_000, FundContributor.SharesUnit)
+                    );
+                foreach (var (cusip, isin, balance) in lines[series][reportsBack])
+                {
+                    var line = Line(filing, cusip, balance, FundContributor.SharesUnit);
+                    line.Isin = isin;
+                    filing.Holdings.Add(line);
+                }
+                context.Add(filing);
+                if (reportsBack == 0)
+                    context.Add(
+                        new FundSeries
+                        {
+                            IdentityKey = $"rc:24238:{SeriesId(series)}",
+                            Slug = $"fund-{series}",
+                            RegistrantCik = "24238",
+                            SeriesId = SeriesId(series),
+                            SeriesName = filing.SeriesName,
+                            RegistrantName = filing.RegistrantName,
+                            LatestReportPeriodDate = period,
+                            LatestFilingDate = filing.FilingDate,
+                            LatestNportFilingId = filing.Id,
+                        }
+                    );
+            }
+        }
+        await context.SaveChangesAsync();
+        await using var connection = new NpgsqlConnection(fixture.ConnectionString);
+        await connection.OpenAsync();
+        await using (var checkpoint = new NpgsqlCommand("CHECKPOINT;", connection))
+            await checkpoint.ExecuteNonQueryAsync();
+        await using var vacuum = new NpgsqlCommand(
+            "VACUUM (ANALYZE) \"NportHolding\", \"NportFiling\", \"FundSeries\";",
+            connection
+        );
+        await vacuum.ExecuteNonQueryAsync();
+        return issuer.Id;
+    }
+
     private const long UnstatedProfileBalance = 7;
 
     private static string SeriesId(int series) => $"S{series:D9}";

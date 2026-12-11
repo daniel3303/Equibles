@@ -28,8 +28,11 @@ namespace Equibles.Holdings.HostedService.Services;
 [Service]
 public class FundOwnershipRefreshService
 {
-    /// <summary>Bump when the rows change meaning, so the drain rebuilds every quarter. 1: first.</summary>
-    public const int CalculationVersion = 1;
+    /// <summary>
+    /// Bump when the rows change meaning, so the drain rebuilds every quarter. 1: first. 2: a line
+    /// with no real CUSIP counts toward the US-listed security whose ISIN it carries.
+    /// </summary>
+    public const int CalculationVersion = 2;
 
     /// <summary>
     /// Days after a quarter end before it is computed: NPORT-P is due 60 days after a fiscal quarter
@@ -475,9 +478,25 @@ public class FundOwnershipRefreshService
             )
             .ToArray();
         var periods = filings.Select(filing => filing.ReportPeriodDate).ToArray();
+        // A filer with no CUSIP for a foreign-domiciled US listing states its ISIN alone; the
+        // security's own CUSIP stands in, so the line folds into that stock before the grouping
+        // and a series holding it on two lines still counts once. An ISIN two securities with
+        // different CUSIPs share is ambiguous and binds none.
         return await _dbContext
             .Database.SqlQuery<FundOwnershipLineRow>(
                 $"""
+                WITH bound AS (
+                    SELECT upper(btrim(s."Isin")) AS "Isin", min(s."Cusip") AS "Cusip"
+                    FROM "EquitySecurity" s
+                    WHERE s."Isin" IS NOT NULL
+                      AND s."Cusip" IS NOT NULL
+                      AND EXISTS (
+                          SELECT 1 FROM "EquityListing" el
+                          WHERE el."EquitySecurityId" = s."Id" AND el."MarketCountryCode" = 'US'
+                      )
+                    GROUP BY 1
+                    HAVING count(DISTINCT s."Cusip") = 1
+                )
                 SELECT l."Bucket", l."HolderId", l."Cusip", l."ReportPeriodDate",
                        sum(l."Balance") AS "Balance",
                        sum(l."Value") AS "Value",
@@ -494,9 +513,11 @@ public class FundOwnershipRefreshService
                                    THEN upper(btrim(h."Cusip"))
                                WHEN length(btrim(h."Isin")) = 12 AND upper(btrim(h."Isin")) ~ '^(US|CA)'
                                    THEN substr(upper(btrim(h."Isin")), 3, 9)
+                               ELSE upper(btrim(b."Cusip"))
                            END AS "Cusip"
                     FROM unnest({ids}, {bucketValues}, {holders}, {periods}) AS c(id, bucket, holder, period)
                     JOIN "NportHolding" h ON h."NportFilingId" = c.id
+                    LEFT JOIN bound b ON b."Isin" = upper(btrim(h."Isin"))
                     WHERE h."Units" = {SharesUnit}
                       AND h."Balance" > 0
                       AND coalesce(h."PayoffProfile", '') <> 'Short'

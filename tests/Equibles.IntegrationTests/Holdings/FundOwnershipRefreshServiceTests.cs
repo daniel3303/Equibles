@@ -97,6 +97,51 @@ public class FundOwnershipRefreshServiceTests : ParadeDbMcpTestBase
         state.UnclassifiedSeriesCount.Should().Be(3);
     }
 
+    // A filer with no CUSIP for a foreign-domiciled US listing states its ISIN alone; the line
+    // folds into the stock's CUSIP before grouping, so one series holding it on a CUSIP line and
+    // ISIN-only lines sums them and counts once. A security listed only abroad binds no line.
+    [Fact]
+    public async Task RebuildQuarter_FoldsIsinOnlyLinesOfAUsListingIntoItsCusip()
+    {
+        var linde = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "LIN",
+            Name: "Linde",
+            Cik: "0001707925",
+            Cusip: "G54950103",
+            Isin: "IE000S9YS762"
+        );
+        var amcor = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "1AMCR",
+            Name: "Amcor",
+            Cusip: "G0250X107",
+            Isin: "JE00BV7DQ550",
+            MarketCountryCode: "IT",
+            MarketIdentifierCode: "XMIL"
+        );
+        DbContext.AddRange(linde, amcor);
+        var filing = AddFiling("S000000009", new DateOnly(2026, 6, 30), "G54950103", 11);
+        filing.Holdings.Add(Line(filing, "000000000", 4, isin: "IE000S9YS762"));
+        filing.Holdings.Add(Line(filing, null, 2, isin: " ie000s9ys762 "));
+        filing.Holdings.Add(Line(filing, "000000000", 3, isin: "JE00BV7DQ550"));
+        await DbContext.SaveChangesAsync();
+
+        (await Rebuild()).Should().BeTrue();
+
+        await using var verify = Fixture.CreateDbContext();
+        var row = await verify
+            .Set<StockQuarterlyFundOwnership>()
+            .SingleAsync(row => row.EquityIssuerId == linde.Id);
+        row.Shares.Should().Be(11 + 4 + 2);
+        row.SeriesCount.Should().Be(1);
+        (
+            await verify
+                .Set<StockQuarterlyFundOwnership>()
+                .AnyAsync(row => row.EquityIssuerId == amcor.Id)
+        )
+            .Should()
+            .BeFalse();
+    }
+
     [Fact]
     public async Task RebuildQuarter_ReplacesThePublishedQuarterAndItsFingerprint()
     {
