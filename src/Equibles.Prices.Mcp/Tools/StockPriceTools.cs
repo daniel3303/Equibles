@@ -12,6 +12,7 @@ using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
+using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
@@ -118,10 +119,12 @@ public class StockPriceTools
                 if (!PriceBarAggregation.TryParse(interval, out var barInterval))
                     return $"Invalid interval '{interval}'. Use daily, weekly or monthly.";
 
-                var (listing, stockError) = await ResolveTicker(ticker);
+                var (listing, stockError) = await ResolveTicker(ticker, includeRetired: true);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
+                var hold = await GetHold();
+                var delistedNotice = await DelistedNotice(listing, hold);
                 var rangeError = ParseRangeStrict(
                     startDate,
                     endDate,
@@ -130,38 +133,43 @@ public class StockPriceTools
                     out var end
                 );
                 if (rangeError != null)
-                    return rangeError;
+                    return WithDelistedNotice(rangeError, delistedNotice);
 
                 maxResults = McpLimit.Clamp(maxResults);
-                var hold = await GetHold();
                 var requestedEnd = end;
                 var holdNote = ClampToRelease(hold, ref end);
 
                 var rangeQuery = Traded(listing, start, end);
                 var total = await rangeQuery.CountAsync();
                 if (total == 0)
-                    return WithHoldNote(
-                        WithAutoResolveNote(
-                            await DescribeEmptyRange(listing, hold, start, requestedEnd),
-                            listing
+                    return WithDelistedNotice(
+                        WithHoldNote(
+                            WithAutoResolveNote(
+                                await DescribeEmptyRange(listing, hold, start, requestedEnd),
+                                listing
+                            ),
+                            holdNote
                         ),
-                        holdNote
+                        delistedNotice
                     );
                 if (barInterval != PriceBarInterval.Daily)
-                    return WithHoldNote(
-                        WithAutoResolveNote(
-                            await RenderAggregated(
-                                listing,
-                                rangeQuery,
-                                barInterval,
-                                start,
-                                end,
-                                maxResults,
-                                holdNote
+                    return WithDelistedNotice(
+                        WithHoldNote(
+                            WithAutoResolveNote(
+                                await RenderAggregated(
+                                    listing,
+                                    rangeQuery,
+                                    barInterval,
+                                    start,
+                                    end,
+                                    maxResults,
+                                    holdNote
+                                ),
+                                listing
                             ),
-                            listing
+                            holdNote
                         ),
-                        holdNote
+                        delistedNotice
                     );
 
                 var records = await rangeQuery
@@ -215,7 +223,10 @@ public class StockPriceTools
                         holdNote
                     )
                 );
-                return WithHoldNote(WithAutoResolveNote(result.ToString(), listing), holdNote);
+                return WithDelistedNotice(
+                    WithHoldNote(WithAutoResolveNote(result.ToString(), listing), holdNote),
+                    delistedNotice
+                );
             },
             "GetStockPrices",
             $"ticker: {ticker}"
@@ -331,6 +342,8 @@ public class StockPriceTools
                 // A bare ticker answered by its sole listing outside the US, and one a retired US listing held.
                 var autoResolved = new List<string>();
                 var retiredUs = new List<string>();
+                // A MIC:TICKER naming a withdrawn line has no current close; its stored history is read elsewhere.
+                var retiredVenues = new List<string>();
                 var hold = await GetHold();
 
                 foreach (var ticker in tickerList)
@@ -349,6 +362,8 @@ public class StockPriceTools
                     {
                         AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
                         placeholderByTicker[ticker] = "Not found";
+                        if (await RetiredVenueRefusal(lookup) is { } retiredVenue)
+                            retiredVenues.Add(MarkdownTable.EscapeCell(retiredVenue));
                         if (abroad?.RetiredNote != null)
                             retiredUs.Add(
                                 $"{MarkdownTable.EscapeCell(ticker)} → {MarkdownTable.EscapeCell(abroad.RetiredNote.TrimEnd('.'))}"
@@ -663,6 +678,11 @@ public class StockPriceTools
                             + "."
                     );
                 }
+                if (retiredVenues.Count > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine($"Note: {string.Join(" ", retiredVenues)}");
+                }
                 if (venueSpellings.Count > 0)
                 {
                     result.AppendLine();
@@ -795,10 +815,14 @@ public class StockPriceTools
                         endDate,
                         TechnicalIndicatorCalculator.WarmupBars(requests)
                     );
+                // Only a withdrawn line carries the notice, so a listed one costs no extra read.
+                var delistedNotice = listing?.Venue is { Active: false }
+                    ? await DelistedNotice(listing, await GetHold())
+                    : null;
                 if (error != null)
                     return listing == null && _markets.Count > 0
                         ? $"{error.TrimEnd()} For {MarketList()}, pass market."
-                        : error;
+                        : WithDelistedNotice(error, delistedNotice);
 
                 var splitBoundary = await IndicatorSplitBoundary(
                     listing,
@@ -820,18 +844,21 @@ public class StockPriceTools
                     );
                 if (AutoResolveNote(listing) is { } autoNote)
                     notes.Add(autoNote);
-                return RenderIndicatorTable(
-                    ListingTitle(listing),
-                    results,
-                    records.Count,
-                    renderFrom,
-                    maxResults,
-                    i => DateAndCloseCells(records[i]),
-                    (output, _, value) => Cell(output, value),
-                    "the stock's price units (USD for a US listing, otherwise the unit named in the title)",
-                    records[renderFrom].Date,
-                    notes,
-                    holdNote
+                return WithDelistedNotice(
+                    RenderIndicatorTable(
+                        ListingTitle(listing),
+                        results,
+                        records.Count,
+                        renderFrom,
+                        maxResults,
+                        i => DateAndCloseCells(records[i]),
+                        (output, _, value) => Cell(output, value),
+                        "the stock's price units (USD for a US listing, otherwise the unit named in the title)",
+                        records[renderFrom].Date,
+                        notes,
+                        holdNote
+                    ),
+                    delistedNotice
                 );
             },
             "GetTechnicalIndicators",
@@ -1359,9 +1386,14 @@ public class StockPriceTools
     // Resolves a ticker to its exact listing, folding BRK.B to the stored BRK-B, so a secondary listing
     // never falls through to the filer's primary bars; MIC:TICKER, or MC.PA after a US miss, names a venue.
     // A bare ticker no US issuer owns reads its one listing abroad, or is refused naming the candidates.
-    private async Task<(PricedListing Listing, string Error)> ResolveTicker(string ticker)
+    // includeRetired is set only by readers of stored daily bars alone: a MIC:TICKER no active line claims may then
+    // read its one readable withdrawn venue line.
+    private async Task<(PricedListing Listing, string Error)> ResolveTicker(
+        string ticker,
+        bool includeRetired = false
+    )
     {
-        var (listing, error, usMiss) = await ResolveTickerOrUsMiss(ticker);
+        var (listing, error, usMiss) = await ResolveTickerOrUsMiss(ticker, includeRetired);
         if (!usMiss)
             return (listing, error);
         var abroad = await ResolveBareTickerAbroad(ticker, error);
@@ -1456,7 +1488,8 @@ public class StockPriceTools
 
     // UsMiss is true only when no US issuer owns a bare ticker, the one miss a venue spelling may answer instead.
     private async Task<(PricedListing Listing, string Error, bool UsMiss)> ResolveTickerOrUsMiss(
-        string ticker
+        string ticker,
+        bool includeRetired = false
     )
     {
         if (!ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
@@ -1487,10 +1520,53 @@ public class StockPriceTools
                 );
         }
 
-        var (stock, venue, error) = await _commonStockRepository.ResolveListing(ticker);
+        var (stock, venue, error) = includeRetired
+            ? await _commonStockRepository.ResolveListingIncludingRetired(ticker)
+            : await _commonStockRepository.ResolveListing(ticker);
         return venue == null
             ? (null, error, false)
             : (new PricedListing(stock, venue.Ticker, venue), null, false);
+    }
+
+    // The notice every answer about a withdrawn venue line opens with: the exchange that no longer lists it, its
+    // delisting date when recorded, and its last stored session. Null for a line still listed.
+    private async Task<string> DelistedNotice(PricedListing listing, DailyBarHold hold)
+    {
+        if (listing?.Venue is not { Active: false } venue)
+            return null;
+        var lastSession = await Released(Traded(listing), hold)
+            .OrderByDescending(p => p.Date)
+            .Select(p => (DateOnly?)p.Date)
+            .FirstOrDefaultAsync();
+        var delisted = venue.DelistedOn is { } on
+            ? $": it was delisted on {on:yyyy-MM-dd}, and"
+            : ";";
+        var stored = lastSession is { } last
+            ? $"its last stored session is {last:yyyy-MM-dd}"
+            : "it has no stored session";
+        return $"_Note: {listing.Symbol} is no longer listed on {ExchangeName(venue)}{delisted} {stored}._";
+    }
+
+    // "London Stock Exchange (XLON)", or the bare code for a venue the market catalog does not know.
+    private static string ExchangeName(EquityListing venue) =>
+        EquityMarketCatalog.ByMarketIdentifierCode(venue.MarketIdentifierCode) is { } market
+            ? $"{market.Name} ({venue.MarketIdentifierCode})"
+            : venue.MarketIdentifierCode;
+
+    private static string WithDelistedNotice(string output, string delistedNotice) =>
+        delistedNotice == null
+            ? output
+            : $"{delistedNotice}{Environment.NewLine}{Environment.NewLine}{output}";
+
+    // The sentence a current-listing reader adds when a MIC:TICKER it refused names a readable withdrawn line.
+    private async Task<string> RetiredVenueRefusal(string ticker)
+    {
+        if (!ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
+            return null;
+        var (_, venue, _) = await _commonStockRepository.ResolveListingIncludingRetired(ticker);
+        return venue is { Active: false }
+            ? $"{EquityListingSymbol.Display(venue)} is no longer listed on {ExchangeName(venue)}; its stored daily history is available from GetStockPrices."
+            : null;
     }
 
     // UsError is the issuer lookup's own error, null when a US issuer owns the spelling, so a suffix never
@@ -1652,7 +1728,7 @@ public class StockPriceTools
         string Error
     )> LoadAscendingPriceWindow(string ticker, string startDate, string endDate, int warmupBars)
     {
-        var (listing, stockError) = await ResolveTicker(ticker);
+        var (listing, stockError) = await ResolveTicker(ticker, includeRetired: true);
         if (stockError != null)
             return (
                 null,
