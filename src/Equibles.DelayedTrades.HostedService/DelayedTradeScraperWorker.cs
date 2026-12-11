@@ -310,11 +310,10 @@ public class DelayedTradeScraperWorker(
                     pass.Error
                 );
         }
-        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-        {
-            throw;
-        }
         catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !stoppingToken.IsCancellationRequested
+            )
         {
             logger.LogError(exception, "{Market} session-results repair failed", market.Code);
             await errorReporter.Report(

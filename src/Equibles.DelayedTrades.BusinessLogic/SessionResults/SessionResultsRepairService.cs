@@ -102,11 +102,10 @@ public class SessionResultsRepairService(
             {
                 page = await source.Fetch(date, cancellationToken);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
             catch (Exception exception)
+                when (exception is not OperationCanceledException
+                    || !cancellationToken.IsCancellationRequested
+                )
             {
                 // An unreadable page ends the pass: the next pass asks the same date again.
                 logger.LogWarning(
@@ -405,11 +404,10 @@ public class SessionResultsRepairService(
                 else
                     DelayedTradeImportService.Count(partition, outcome);
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-            {
-                throw;
-            }
             catch (Exception exception)
+                when (exception is not OperationCanceledException
+                    || !cancellationToken.IsCancellationRequested
+                )
             {
                 failures++;
                 logger.LogWarning(

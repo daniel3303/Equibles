@@ -190,14 +190,16 @@ public class DelayedTradeBarWriter(
         string sourceKey
     )
     {
+        if (bar is not { Open: { } open, High: { } high, Low: { } low, Close: { } close })
+            throw new InvalidOperationException("A session bar without prices is never written.");
         var unadjusted = stored.AdjustedClose == stored.Close;
         Overwrite(
             stored,
-            bar.Open.Value,
-            bar.High.Value,
-            bar.Low.Value,
-            bar.Close.Value,
-            unadjusted ? bar.Close.Value : stored.AdjustedClose,
+            open,
+            high,
+            low,
+            close,
+            unadjusted ? close : stored.AdjustedClose,
             bar.Volume,
             sourceKey
         );
