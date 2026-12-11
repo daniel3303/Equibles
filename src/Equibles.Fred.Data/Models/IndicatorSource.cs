@@ -18,4 +18,7 @@ public enum IndicatorSource
     // Stored as its number, so a new publisher goes last.
     [Display(Name = "European Central Bank")]
     Ecb,
+
+    [Display(Name = "Central Reserve Bank of Peru")]
+    Bcrp,
 }
