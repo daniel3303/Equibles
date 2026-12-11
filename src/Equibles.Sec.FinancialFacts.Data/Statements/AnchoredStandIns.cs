@@ -69,8 +69,8 @@ public static class AnchoredStandIns
         CombinedIfrsTag: null,
         ReadsSize: false,
         Note: "Short-term debt is the total of the current borrowings the company reports by type, such as bonds and "
-            + "bank loans, where it states no total; the types leave out lease liabilities. The total may be "
-            + "incomplete: the company may hold borrowings it reports under no type.",
+            + "bank loans, or on its own balance-sheet lines, where it states no total; they leave out lease "
+            + "liabilities. The total may be incomplete: the company may hold borrowings it reports under no type.",
         Marker: "(by type, may be incomplete)",
         Basis: "Borrowings reported by type, may be incomplete",
         Describes: "short-term debt totalled from the current borrowings the company reports by type, which may be "
@@ -106,7 +106,13 @@ public static class AnchoredStandIns
             // Other current financial liabilities can hold borrowings (Schneider, 31 December 2025: 2,859M of them),
             // so zero type lines beside a balance there prove no absence of short-term debt.
             ZeroRefusingIfrsTags: ["OtherCurrentFinancialLiabilities"]
-        ),
+        )
+        {
+            // A balance sheet whose current liabilities add up to its own borrowing lines proves them complete
+            // (Elior, 30 September 2025: one line of 478M).
+            CalculationParentIfrsTags = ReportedParts.CurrentCalculationParentTags,
+            CalculationDebtIfrsTags = ["BankOverdraftsClassifiedAsCashEquivalents"],
+        },
     };
 
     /// <summary>

@@ -490,6 +490,25 @@ public class ReportedDepreciationPartsTests
             .BeEquivalentTo([(2025, 70_280_000m), (2024, 63_058_000m)]);
     }
 
+    // The year left empty is reported, so a calculation sum never fills it on the old basis either.
+    [Fact]
+    public void SumsAndRestated_ZalarisYearRestatedWithoutItsContractCosts_ReportsTheOlderYear()
+    {
+        var (_, restated) = ReportedDepreciationParts.SumsAndRestated(
+            [.. ZalarisAnchors(restated: false)],
+            [.. ZalarisFacts(restatedContractCosts: null)],
+            [],
+            [],
+            ReportedDepreciationParts.Statement.None
+        );
+
+        restated
+            .Should()
+            .BeEquivalentTo([
+                (ZalarisIssuer, new DateOnly(2023, 1, 1), new DateOnly(2023, 12, 31), "NOK"),
+            ]);
+    }
+
     // Made up: the FY2025 report restating FY2024 with the same lines keeps FY2023 on that basis.
     [Fact]
     public void Sums_ZalarisYearRestatedWithTheSameLines_KeepsTheOlderYear()

@@ -28,6 +28,28 @@ public sealed record ReportedParts(
     IReadOnlyList<string> ZeroRefusingIfrsTags
 )
 {
+    /// <summary>
+    /// The wider IFRS liabilities whose calculation block can prove a balance (<see cref="CalculatedSums"/>): current
+    /// liabilities, which the borrowings and the other lines of a balance sheet add up to. Empty for a balance the route
+    /// does not read.
+    /// </summary>
+    public IReadOnlyList<string> CalculationParentIfrsTags { get; init; } = [];
+
+    /// <summary>IFRS lines the calculation route counts as debt beside <see cref="IfrsTags"/>.</summary>
+    public IReadOnlyList<string> CalculationDebtIfrsTags { get; init; } = [];
+
+    /// <summary>The IFRS lease liabilities, which a debt line the calculation route sums must leave out.</summary>
+    public static IReadOnlyList<string> LeaseLiabilityTags { get; } =
+    ["CurrentLeaseLiabilities", "LeaseLiabilities", "NoncurrentLeaseLiabilities"];
+
+    /// <summary>The IFRS totals of current liabilities whose calculation blocks the debt route reads.</summary>
+    public static IReadOnlyList<string> CurrentCalculationParentTags { get; } =
+    [
+        "CurrentLiabilities",
+        "CurrentLiabilitiesOtherThanLiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale",
+        "CurrentFinancialLiabilities",
+    ];
+
     /// <summary>The wider IFRS liabilities of a current balance (<see cref="WiderLiabilityTags"/>).</summary>
     public static IReadOnlyList<string> CurrentWiderLiabilityTags { get; } =
     [
@@ -65,6 +87,14 @@ public sealed record ReportedParts(
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     );
 
+    // A company line named for leases, unless a word that leaves them out comes first ("excluding obligations related
+    // to lease agreements"); the calculation route never counts it as debt, whatever its anchors.
+    private static readonly Regex NamesLease = new(
+        "(?<!(excluding|exclusive|exkl|hors|ohne|otherthan|senza|utan|uden|zonder).*)"
+            + "(?<!re)leas(e|ing)|(?<!al)locati|arrendamient|arrendament|locazion|rightofuse|nyttjander",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
     /// <summary>True when a company line's tag and label name borrowed money.</summary>
     public static bool IsDebtName(string name) =>
         name != null && NamesDebt.IsMatch(ConceptNames.Squeezed(name));
@@ -77,7 +107,8 @@ public sealed record ReportedParts(
         Guid DocumentId,
         string Name,
         IReadOnlySet<string> Under,
-        IReadOnlySet<string> Over
+        IReadOnlySet<string> Over,
+        Guid ConceptId = default
     );
 
     /// <summary>
@@ -149,6 +180,196 @@ public sealed record ReportedParts(
             })
             .OfType<FinancialFact>()
             .ToList();
+    }
+
+    /// <summary>
+    /// One sum per balance date and unit that a report's calculation blocks prove, for the dates <see cref="Sums"/>
+    /// leaves empty. The deciding report is chosen as there, and it must store anchors and arcs. Over each block of it
+    /// whose parent is one of <see cref="CalculationParentIfrsTags"/>, the debt parts are the IFRS lines of debt and the
+    /// company lines anchored to them (Elior, 30 September 2025: one line of 478M beside 53M of leases, all of current
+    /// liabilities). A block that does not tie out is ignored. Otherwise the date has no sum when a part is anchored to
+    /// a lease liability, named for leases or over anything wider than debt (BIC, 31 December 2025: current borrowings
+    /// and financial debts, over the current lease liabilities), when another line of the block, or a line under a
+    /// wider liability (<see cref="WiderLiabilityTags"/>), is named for debt and states a balance (Teleperformance:
+    /// "other current financial liabilities including debts"), when a part or its weight is
+    /// negative, when the report states debt the block leaves out, when the sum is zero beside a balance on a line of
+    /// <see cref="ZeroRefusingIfrsTags"/>, when it exceeds a ceiling the report states, or when two blocks differ.
+    /// </summary>
+    /// <param name="facts">The consolidated instant facts of the blocks' concepts, the debt lines, the ceilings and the
+    /// company lines of <paramref name="lines"/>.</param>
+    /// <param name="tagById">The tag of every IFRS concept in <paramref name="facts"/> and in the blocks.</param>
+    /// <param name="blocks">The calculation blocks of the reports that hold one.</param>
+    /// <param name="lines">The company lines of the blocks, those anchored to debt and those under a wider liability, as
+    /// each report anchors them; <see cref="AnchoredLine.ConceptId"/> names the concept.</param>
+    public List<FinancialFact> CalculatedSums(
+        IReadOnlyCollection<FinancialFact> facts,
+        IReadOnlyDictionary<Guid, string> tagById,
+        IReadOnlySet<Guid> anchoredDocuments,
+        IReadOnlyCollection<CalculationBlock> blocks,
+        IReadOnlyCollection<AnchoredLine> lines,
+        IReadOnlyCollection<string> totalTags,
+        Guid conceptId
+    )
+    {
+        if (CalculationParentIfrsTags.Count == 0)
+            return [];
+        var debtTags = IfrsTags
+            .Concat(RefusingIfrsTags)
+            .Concat(totalTags)
+            .Concat(CalculationDebtIfrsTags)
+            .ToHashSet(StringComparer.Ordinal);
+        var lineByConcept = lines
+            .Where(line => line.ConceptId != default)
+            .GroupBy(line => (line.DocumentId, line.ConceptId))
+            .ToDictionary(g => g.Key, g => g.First());
+        var arcDocuments = blocks.Select(block => block.DocumentId).ToHashSet();
+        var consolidated = facts.Where(f => f.DocumentId != null && IsConsolidated(f)).ToList();
+
+        string TagOf(Guid id) => tagById.GetValueOrDefault(id);
+        AnchoredLine LineOf(Guid documentId, Guid id) =>
+            TagOf(id) != null ? null : lineByConcept.GetValueOrDefault((documentId, id));
+        bool IsDebt(Guid documentId, Guid id) =>
+            TagOf(id) is { } tag
+                ? debtTags.Contains(tag)
+                : LineOf(documentId, id) is { } line
+                    && line.Under.Concat(line.Over).Any(debtTags.Contains);
+
+        // Current liabilities count as stating the date too: a newer report that restates the balance sheet without
+        // arcs decides the date, so no older report's arcs speak for it.
+        var stating = consolidated
+            .Where(f =>
+                (f.DocumentId is { } document && IsDebt(document, f.FinancialConceptId))
+                || CeilingIfrsTags.Contains(TagOf(f.FinancialConceptId))
+                || CalculationParentIfrsTags.Contains(TagOf(f.FinancialConceptId))
+            )
+            .ToList();
+        var figures = DecidingReport.FiguresOf(consolidated);
+        return stating
+            .GroupBy(f => (f.EquityIssuerId, f.PeriodEnd, f.Unit))
+            .Select(date =>
+            {
+                var newest = DecidingReport.Of(
+                    date,
+                    document =>
+                        anchoredDocuments.Contains(document) && arcDocuments.Contains(document),
+                    figures
+                );
+                if (
+                    newest.DocumentId is not { } report
+                    || !anchoredDocuments.Contains(report)
+                    || !arcDocuments.Contains(report)
+                )
+                    return null;
+                var key = Key(newest);
+                var atDate = consolidated.Where(f => Key(f) == key).ToList();
+                // A line named for debt under a wider liability, in a block or not, holds borrowings no part shows.
+                if (
+                    atDate.Any(f =>
+                        f.Value != 0m
+                        && !IsDebt(report, f.FinancialConceptId)
+                        && LineOf(report, f.FinancialConceptId) is { } line
+                        && line.Under.Any(WiderLiabilityTags.Contains)
+                        && IsDebtName(line.Name)
+                    )
+                )
+                    return null;
+                return SumOfBlocks(
+                    atDate,
+                    blocks.Where(block => block.DocumentId == report).ToList(),
+                    TagOf,
+                    id => LineOf(report, id),
+                    id => IsDebt(report, id),
+                    debtTags,
+                    conceptId
+                );
+            })
+            .OfType<FinancialFact>()
+            .ToList();
+    }
+
+    private FinancialFact SumOfBlocks(
+        List<FinancialFact> atDate,
+        List<CalculationBlock> blocks,
+        Func<Guid, string> tagOf,
+        Func<Guid, AnchoredLine> lineOf,
+        Func<Guid, bool> isDebt,
+        IReadOnlySet<string> debtTags,
+        Guid conceptId
+    )
+    {
+        var values = atDate
+            .GroupBy(f => f.FinancialConceptId)
+            .ToDictionary(g => g.Key, g => g.Select(f => f.Value).ToList());
+        var statedDebt = values
+            .Where(pair => pair.Value.Any(v => v != 0m) && isDebt(pair.Key))
+            .Select(pair => pair.Key)
+            .ToHashSet();
+        var ceilings = atDate
+            .Where(f => CeilingIfrsTags.Contains(tagOf(f.FinancialConceptId)))
+            .Select(f => f.Value)
+            .ToList();
+        var zeroRefusing = atDate.Any(f =>
+            ZeroRefusingIfrsTags.Contains(tagOf(f.FinancialConceptId)) && f.Value != 0m
+        );
+        var sums = new List<(decimal Total, List<FinancialFact> Parts)>();
+        var tied = blocks
+            .Where(block => CalculationParentIfrsTags.Contains(tagOf(block.ParentConceptId)))
+            .Select(block => block.Tie(id => values.TryGetValue(id, out var own) ? own : []))
+            .Where(terms => terms != null);
+        foreach (var terms in tied)
+        {
+            var parts = terms.Where(term => isDebt(term.ConceptId)).ToList();
+            // A line named for debt that no anchor makes debt holds borrowings the parts leave out, even in a block
+            // with no part of its own (Teleperformance: "other current financial liabilities including debts").
+            if (
+                terms.Any(term =>
+                    !isDebt(term.ConceptId)
+                    && lineOf(term.ConceptId) is { } line
+                    && term.Value != 0m
+                    && IsDebtName(line.Name)
+                )
+            )
+                return null;
+            if (parts.Count == 0)
+                continue;
+            var partIds = parts.Select(part => part.ConceptId).ToHashSet();
+            var companyParts = parts.Where(part => lineOf(part.ConceptId) != null).ToList();
+            var total = parts.Sum(part => part.Value);
+            var refused =
+                companyParts.Any(part =>
+                {
+                    var line = lineOf(part.ConceptId);
+                    return line.Under.Concat(line.Over).Any(LeaseLiabilityTags.Contains)
+                        || NamesLease.IsMatch(ConceptNames.Squeezed(line.Name))
+                        || line.Over.Any(tag => !debtTags.Contains(tag));
+                })
+                || parts.Any(part => part.Value < 0m || part.Weight < 0m)
+                || (total == 0m && zeroRefusing)
+                || statedDebt.Any(id => !partIds.Contains(id))
+                || ceilings.Any(ceiling => total > ceiling);
+            if (refused)
+                return null;
+            sums.Add(
+                (
+                    total,
+                    [
+                        .. parts.Select(part =>
+                            atDate
+                                .Where(f => f.FinancialConceptId == part.ConceptId)
+                                .MaxBy(f => f.FiledDate)
+                        ),
+                    ]
+                )
+            );
+        }
+        if (sums.Count == 0 || sums.Select(sum => sum.Total).Distinct().Count() > 1)
+            return null;
+
+        var stating = sums[0].Parts.OrderByDescending(f => f.FiledDate).First();
+        var sum = stating.Restamped(stating.FiscalYear, stating.FiscalPeriod);
+        sum.FinancialConceptId = conceptId;
+        sum.Value = sums[0].Total;
+        return sum;
     }
 
     private bool Refuses(AnchoredLine line, IReadOnlyCollection<string> totalTags) =>

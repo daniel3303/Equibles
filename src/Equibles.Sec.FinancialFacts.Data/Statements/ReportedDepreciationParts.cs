@@ -36,7 +36,7 @@ public static class ReportedDepreciationParts
         ["AdjustmentsForAmortizationExpense"] = PlainTag,
     };
 
-    private static readonly HashSet<string> PlainTree = [.. TreeTags.Skip(1)];
+    internal static readonly HashSet<string> PlainTree = [.. TreeTags.Skip(1)];
 
     /// <summary>The IFRS impairment add-backs, the branch beside depreciation and amortisation, share this prefix.</summary>
     public const string ImpairmentTagPrefix = "AdjustmentsForImpairmentLoss";
@@ -65,7 +65,7 @@ public static class ReportedDepreciationParts
 
     // The IFRS depreciation and amortisation expense, none of which includes impairment: parts that add up to the
     // report's own lines of it exclude impairment (Zalaris FY2025: 33.18M + 4.356M + 32.744M).
-    private static readonly HashSet<string> ExpenseTags =
+    internal static readonly HashSet<string> ExpenseTags =
     [
         "DepreciationAndAmortisationExpense",
         "DepreciationExpense",
@@ -78,7 +78,7 @@ public static class ReportedDepreciationParts
 
     // The IFRS impairment losses of the assets depreciation writes down, or of assets they do not name, recognised in
     // profit or loss.
-    private static readonly HashSet<string> StatedImpairmentTags =
+    internal static readonly HashSet<string> StatedImpairmentTags =
     [
         "ImpairmentLoss",
         "ImpairmentLossRecognisedInProfitOrLoss",
@@ -93,13 +93,13 @@ public static class ReportedDepreciationParts
     ];
 
     // A line under the expense that includes impairment states neither the expense nor the impairment apart.
-    private const string ExpenseWithImpairmentTag =
+    internal const string ExpenseWithImpairmentTag =
         "DepreciationAmortisationAndImpairmentLossReversalOfImpairmentLossRecognisedInProfitOrLoss";
 
     // The add-backs wider than depreciation and amortisation: a line under them named for it adds back some of the
     // charge outside the parts (Viridien: "depreciation and amortization capitalized in Earth Data surveys", -16.6M in
     // FY2024).
-    private static readonly HashSet<string> OtherAddBackTags =
+    internal static readonly HashSet<string> OtherAddBackTags =
     [
         "AdjustmentsForReconcileProfitLoss",
         "AdjustmentsToReconcileProfitLossOtherThanChangesInWorkingCapital",
@@ -116,7 +116,7 @@ public static class ReportedDepreciationParts
     [.. ExpenseTags, .. StatedImpairmentTags, ExpenseWithImpairmentTag, .. OtherAddBackTags];
 
     // A name for depreciation or amortisation, in the filer's language.
-    private static readonly Regex NamesCharge = new(
+    internal static readonly Regex NamesCharge = new(
         "depreci|amorti|amortyz|avskriv|afskriv|afschrijv|ammortam|abschreib|poisto",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
     );
@@ -142,7 +142,7 @@ public static class ReportedDepreciationParts
     // depreciation, or repeats another line: BICO FY2025 tags its total "including discontinued operations" beside the
     // discontinued part, Vetoquinol "depreciation and provisions", Barratt "amortisation of facility fees". Names come
     // in the filer's language, so the common ones are listed.
-    private static readonly Regex NotDepreciation = new(
+    internal static readonly Regex NotDepreciation = new(
         "provision|accantonament|avs[aä]ttning|avsetning|r[uü]ckstellung|voorziening|borrowing|facility ?fee"
             + "|subordinated|issue ?cost|disc(ontinued)? ?op|avvecklad|varav|of ?which",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
@@ -151,7 +151,7 @@ public static class ReportedDepreciationParts
     // A line named for impairment includes it whatever its anchor says (Kesko: "depreciation and impairment for
     // right-of-use assets" anchored under the plain add-back). French "dépréciation" is impairment, so it counts
     // accented or beside a French word, never as the English "depreciation" (Schneider's lines).
-    private static readonly Regex NamesImpairment = new(
+    internal static readonly Regex NamesImpairment = new(
         "impair|writedown|writtendown|svalutazion|perdit[ae]divalore|nedskriv|wertminderung|au(ss|ß)erplanm"
             + "|deterioro|waardevermindering|imparidade|dépr[eé]ciation|depréciation"
             + "|^(?=.*(amortissement|dotation|immobilisation)).*depreciation|pertesdevaleur|utrat[ay]warto"
@@ -162,7 +162,7 @@ public static class ReportedDepreciationParts
     // A line under the impairment branch named for receivables, inventories, financial assets or investments states
     // no impairment of the assets depreciation writes down (Playtech: "impairment of other receivables"; Vidrala:
     // "deterioro de valor de existencias"; Schneider: "investments in associates and joint ventures").
-    private static readonly Regex NamesOtherImpairment = new(
+    internal static readonly Regex NamesOtherImpairment = new(
         "(?<!otherthantradeandother)receivabl|baddebt|doubtful|debtor|deudor|expectedcredit|creditloss|ifrs9"
             + "|vatrecover|cr[eé]ances|crediti(?!nstitut)|forderung|fordring|vordering|nale[zż]no|saamis|recebíve"
             + "|inventor|existencias|rimanenze|magazzin|vorr[aä]te|varulager|varelager|obsolet"
@@ -235,6 +235,21 @@ public static class ReportedDepreciationParts
         IReadOnlyCollection<FinancialFact> statingFacts,
         IReadOnlyCollection<FinancialFact> impairmentFacts,
         Statement statement
+    ) => SumsAndRestated(lines, lineFacts, statingFacts, impairmentFacts, statement).Sums;
+
+    /// <summary>
+    /// <see cref="Sums"/>, with the periods it leaves empty because a newer report restates a year with other parts and
+    /// another total: the company changed what it adds back, so no other route may fill those periods either.
+    /// </summary>
+    public static (
+        List<FinancialFact> Sums,
+        List<(Guid IssuerId, DateOnly Start, DateOnly End, string Unit)> Restated
+    ) SumsAndRestated(
+        IReadOnlyCollection<Line> lines,
+        IReadOnlyCollection<FinancialFact> lineFacts,
+        IReadOnlyCollection<FinancialFact> statingFacts,
+        IReadOnlyCollection<FinancialFact> impairmentFacts,
+        Statement statement
     )
     {
         var linesByDocument = lines.ToLookup(line => line.DocumentId);
@@ -271,30 +286,8 @@ public static class ReportedDepreciationParts
                 .ToDictionary(fact => fact.Key, fact => fact.Value.Value);
         }
 
-        List<StatedLine> StatedOf(ReportPeriod key)
-        {
-            var companyLines = statementLines[key.DocumentId].ToDictionary(line => line.ConceptId);
-            return statementFacts[key]
-                .GroupBy(f => f.FinancialConceptId)
-                .Select(concept =>
-                {
-                    var value = Latest(concept).Value;
-                    if (companyLines.TryGetValue(concept.Key, out var line))
-                        return new StatedLine(line, value, false);
-                    if (!statement.Tags.TryGetValue(concept.Key, out var tag))
-                        return (StatedLine?)null;
-                    var own = new Line(
-                        key.DocumentId,
-                        concept.Key,
-                        tag,
-                        new HashSet<string> { tag },
-                        new HashSet<string>()
-                    );
-                    return new StatedLine(own, value, true);
-                })
-                .OfType<StatedLine>()
-                .ToList();
-        }
+        List<StatedLine> StatedOf(ReportPeriod key) =>
+            StatedLines(statement, statementLines, statementFacts, key);
 
         bool RestatedWithOtherParts(ReportPeriod key, Guid issuerId) =>
             periodsByReport[key.DocumentId]
@@ -311,12 +304,16 @@ public static class ReportedDepreciationParts
                         && theirs.Values.Sum() != ours.Values.Sum();
                 });
 
-        return deciding
+        var restated = new List<(Guid IssuerId, DateOnly Start, DateOnly End, string Unit)>();
+        var sums = deciding
             .Select(period =>
             {
                 var key = period.Value;
                 if (RestatedWithOtherParts(key, period.Key.EquityIssuerId))
+                {
+                    restated.Add(period.Key);
                     return null;
+                }
                 return Sum(
                     linesByDocument[key.DocumentId].ToDictionary(line => line.ConceptId),
                     FactsOf(key),
@@ -327,12 +324,44 @@ public static class ReportedDepreciationParts
             })
             .OfType<FinancialFact>()
             .ToList();
+        return (sums, restated);
+    }
+
+    // What one report states beside its add-backs: its company lines and the IFRS concepts, each with its latest value.
+    internal static List<StatedLine> StatedLines(
+        Statement statement,
+        ILookup<Guid, Line> statementLines,
+        ILookup<ReportPeriod, FinancialFact> statementFacts,
+        ReportPeriod key
+    )
+    {
+        var companyLines = statementLines[key.DocumentId].ToDictionary(line => line.ConceptId);
+        return statementFacts[key]
+            .GroupBy(f => f.FinancialConceptId)
+            .Select(concept =>
+            {
+                var value = Latest(concept).Value;
+                if (companyLines.TryGetValue(concept.Key, out var line))
+                    return new StatedLine(line, value, false);
+                if (!statement.Tags.TryGetValue(concept.Key, out var tag))
+                    return (StatedLine?)null;
+                var own = new Line(
+                    key.DocumentId,
+                    concept.Key,
+                    tag,
+                    new HashSet<string> { tag },
+                    new HashSet<string>()
+                );
+                return new StatedLine(own, value, true);
+            })
+            .OfType<StatedLine>()
+            .ToList();
     }
 
     private static bool IsPart(Line line) =>
         line.Under.Any(tag => PlainTree.Contains(tag) || tag == WithImpairmentTag);
 
-    private static FinancialFact Latest(IEnumerable<FinancialFact> facts) =>
+    internal static FinancialFact Latest(IEnumerable<FinancialFact> facts) =>
         facts.OrderByDescending(f => f.FiledDate).First();
 
     private static FinancialFact Sum(
@@ -401,17 +430,17 @@ public static class ReportedDepreciationParts
     }
 
     // One line a report states beside its add-backs, a company line or the IFRS concept itself.
-    private readonly record struct StatedLine(Line Line, decimal Value, bool IsConcept);
+    internal readonly record struct StatedLine(Line Line, decimal Value, bool IsConcept);
 
     // The rounding a sum of reported figures may carry: a thousandth of the charge.
-    private static decimal Rounding(decimal charge) => charge * 0.001m;
+    internal static decimal Rounding(decimal charge) => charge * 0.001m;
 
     private static bool Agrees(decimal figure, decimal charge) =>
         Math.Abs(figure - charge) <= Rounding(charge);
 
     // True when the parts add up to the report's own lines of the expense: its company lines, the IFRS concepts, or
     // both (EMGS FY2023: 2.808M + 0.553M + 3.707M).
-    private static bool AddsUpToTheExpense(decimal charge, List<StatedLine> stated)
+    internal static bool AddsUpToTheExpense(decimal charge, List<StatedLine> stated)
     {
         var expense = stated.Where(line => IsExpense(line.Line)).ToList();
         if (expense.Count == 0)
@@ -443,12 +472,12 @@ public static class ReportedDepreciationParts
         && !NamesImpairment.IsMatch(ConceptNames.Squeezed(line.Name))
         && !NotDepreciation.IsMatch(line.Name ?? "");
 
-    private static bool StatesImpairment(Line line) =>
+    internal static bool StatesImpairment(Line line) =>
         line.Under.Any(StatedImpairmentTags.Contains)
         && !line.Under.Contains(ExpenseWithImpairmentTag)
         && !NamesOtherImpairment.IsMatch(ConceptNames.Squeezed(line.Name));
 
-    private static bool StatesAssetImpairment(Line line) =>
+    internal static bool StatesAssetImpairment(Line line) =>
         line?.Under.Any(IsAssetImpairmentTag) == true
         && !NamesOtherImpairment.IsMatch(ConceptNames.Squeezed(line.Name));
 
@@ -488,7 +517,7 @@ public static class ReportedDepreciationParts
     // A report's year below a later year, with none a year after it, is misdated, so its figures neither decide nor sum
     // it: Oxford Instruments' FY2024 report dates comparatives 2021-22 that hold 2022-23. Shorter periods are left
     // alone, as a report may state consecutive quarters.
-    private static HashSet<ReportPeriod> MisdatedYears(IEnumerable<FinancialFact> facts)
+    internal static HashSet<ReportPeriod> MisdatedYears(IEnumerable<FinancialFact> facts)
     {
         var years = facts
             .Where(fact => IsConsolidatedDuration(fact) && IsYear(Key(fact)))
@@ -505,23 +534,23 @@ public static class ReportedDepreciationParts
             .ToHashSet();
     }
 
-    private static bool IsYear(ReportPeriod period) =>
+    internal static bool IsYear(ReportPeriod period) =>
         IsAYear(period.End.DayNumber - period.Start.DayNumber);
 
     private static bool IsAYear(int days) =>
         days >= FiscalPeriodSpanDays.MinAnnual && days <= FiscalPeriodSpanDays.MaxAnnual;
 
-    private static ReportPeriod Key(FinancialFact fact) =>
+    internal static ReportPeriod Key(FinancialFact fact) =>
         new(fact.DocumentId ?? Guid.Empty, fact.PeriodStart, fact.PeriodEnd, fact.Unit);
 
-    private readonly record struct ReportPeriod(
+    internal readonly record struct ReportPeriod(
         Guid DocumentId,
         DateOnly Start,
         DateOnly End,
         string Unit
     );
 
-    private static bool IsConsolidatedDuration(FinancialFact fact) =>
+    internal static bool IsConsolidatedDuration(FinancialFact fact) =>
         fact.PeriodType == FactPeriodType.Duration
         && fact.DimensionsKey == ""
         && Span(fact) is > 0 and <= FiscalPeriodSpanDays.MaxAnnual;

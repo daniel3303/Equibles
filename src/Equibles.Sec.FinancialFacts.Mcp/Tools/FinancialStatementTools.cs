@@ -43,6 +43,7 @@ public class FinancialStatementTools
     // earnings release to point at.
     // Optional: without it, capital expenditures read only the lines the alias names.
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
+    private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
 
@@ -57,11 +58,13 @@ public class FinancialStatementTools
         ReleaseStatementFigureRepository releaseFigureRepository = null,
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
         IEnumerable<IStandInFactSource> standInSources = null,
-        ReportedFinancialStatementRepository reportedStatementRepository = null
+        ReportedFinancialStatementRepository reportedStatementRepository = null,
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
     )
     {
         _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
+        _financialConceptCalculationRepository = financialConceptCalculationRepository;
         _standInSources = [.. standInSources ?? []];
         _documentRepository = documentRepository;
         _releaseFigureRepository = releaseFigureRepository;
@@ -402,7 +405,8 @@ public class FinancialStatementTools
                 stock.Id,
                 facts,
                 selectedYear,
-                financialConceptAnchorRepository: _financialConceptAnchorRepository
+                financialConceptAnchorRepository: _financialConceptAnchorRepository,
+                financialConceptCalculationRepository: _financialConceptCalculationRepository
             );
         // A line with an anchored stand-in reads as the issuer's whole history folds it, the figure the fact series
         // shows for the period (AnchoredStandIn).
@@ -425,7 +429,8 @@ public class FinancialStatementTools
                 facts,
                 selectedYear,
                 balanceSheetDate: balanceSheetDate,
-                sources: _standInSources
+                sources: _standInSources,
+                financialConceptCalculationRepository: _financialConceptCalculationRepository
             );
         // Diluted EPS reads a continuing operations' figure where its filing proves it the whole, the
         // figure the fact series shows for the period (ContinuingOperationsEps).
