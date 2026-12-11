@@ -135,7 +135,9 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
             .ToListAsync(cancellationToken);
 
     // Live shares homed on the market: by relevant venue, or by the issuer's own request where FIRDS names a relevant
-    // venue the issuer never sought (EquityMarketDirectoryGate.IsHomedByIssuerRequest, by the same conditions).
+    // venue the issuer never sought (EquityMarketDirectoryGate.IsHomedByIssuerRequest, by the same conditions). It
+    // never counts a requested line of a share homed nowhere (EquityMarketDirectoryGate.IsUnhomedRequestedLine), so a
+    // market's stored share listings may exceed it by those lines.
     public Task<int> CountHomeShares(
         EquityMarket market,
         DateTime asOf,
