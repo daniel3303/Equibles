@@ -67,7 +67,7 @@ public class InsiderTradingPlanTools
                     ticker
                 );
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 var query = _planRepository.GetByIssuerId(stock.Id);
 

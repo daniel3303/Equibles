@@ -148,6 +148,7 @@ public class CompanySyncServiceUpdateExistingBranchATests
             .FirstAsync(s => s.Cik == "0000000002");
         updated.Presentation.Listing.Ticker.Should().Be("NEWT");
         updated.Name.Should().Be("Updated Name");
+        updated.NameAliases.Should().Contain("Old Name");
     }
 
     [Fact]

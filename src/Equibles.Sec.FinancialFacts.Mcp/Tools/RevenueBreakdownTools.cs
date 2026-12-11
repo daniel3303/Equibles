@@ -4,6 +4,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Mcp;
@@ -85,7 +86,7 @@ public class RevenueBreakdownTools
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveIssuerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 // Load the revenue and segment-income families independently. A fresh or
                 // restricted corpus can contain valid OperatingIncomeLoss segment facts before
@@ -243,8 +244,11 @@ public class RevenueBreakdownTools
                     totals
                 );
                 if (rows.Count == 0 && !hasSegmentOperatingIncome)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
                     return $"{EquityListingSymbol.Display(stock)} has no dimensional revenue or segment operating "
                         + "income tagging on record.";
+                }
 
                 return result.ToString();
             },

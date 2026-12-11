@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -154,7 +155,7 @@ public class FinancialFactsTools
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveIssuerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 if (!FinancialConceptAliases.TryResolve(concept, out var conceptRefs))
                     return $"Unknown concept '{concept}'. {SupportedAliasesNote()}";
@@ -189,7 +190,10 @@ public class FinancialFactsTools
                 // under several of the alias's tags (the ASC 606 transition).
                 var (conceptPriority, conceptsById) = await ResolveConcepts(conceptRefs);
                 if (conceptPriority.Count == 0)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
                     return $"No '{concept}' data has been ingested for {EquityListingSymbol.Display(stock)}.";
+                }
 
                 var issuerFacts = _financialFactRepository.GetConsolidatedByIssuerId(stock.Id);
                 List<FinancialFact> facts;
@@ -402,8 +406,15 @@ public class FinancialFactsTools
                     : "";
 
                 if (shown.Count == 0)
+                {
+                    if (preliminary.Length == 0)
+                        AnswerOutcome.Mark(
+                            AnswerOutcome.NoData,
+                            EquityListingSymbol.Display(stock)
+                        );
                     return $"No '{concept}' data found for {EquityListingSymbol.Display(stock)} with the given filters."
                         + releaseNote;
+                }
 
                 var splits = shown.Any(f => SplitKind(f, conceptsById) != FactSplitKind.None)
                     ? await _stockSplitRepository
@@ -654,7 +665,10 @@ public class FinancialFactsTools
                     calendar
                 );
                 if (comparison == null)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, string.Join(", ", requested));
                     return $"No '{concept}' data has been ingested.";
+                }
                 var conceptsById = comparison.ConceptsById;
                 var bestByStock = comparison.BestByIssuer;
                 var mistaggedStockIds = comparison.MistaggedIssuerIds;

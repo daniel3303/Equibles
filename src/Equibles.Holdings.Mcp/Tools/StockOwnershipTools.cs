@@ -4,6 +4,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
@@ -111,7 +112,7 @@ public class StockOwnershipTools
                 var (stock, readTicker, stockError) =
                     await _commonStockRepository.ResolveByTickerForHistory(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 maxResults = McpLimit.Clamp(maxResults);
                 offset = McpLimit.ClampOffset(offset);
                 var cachedEnough =
@@ -126,7 +127,10 @@ public class StockOwnershipTools
                     && read.DefaultRowCount == 0
                     && read.Rows.Count == 0
                 )
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, read.ListedTicker);
                     return $"No holder disclosures (13F, 13D, 13G, Forms 3 to 5 or N-PORT) found for {label}.";
+                }
 
                 return view == "ultimate"
                         ? RenderUltimate(read, label, maxResults, offset, _institutionLinkBuilder)
@@ -177,7 +181,7 @@ public class StockOwnershipTools
                 var (stock, readTicker, stockError) =
                     await _commonStockRepository.ResolveByTickerForHistory(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 var read = await _ownershipReader.Read(
                     stock,
                     readTicker,
@@ -185,7 +189,10 @@ public class StockOwnershipTools
                 );
                 var label = ListingLabel(stock, read.ListedTicker);
                 if (read.Summary.Institutional.Holders == 0 && read.DefaultRowCount == 0)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, read.ListedTicker);
                     return $"No holder disclosures (13F, 13D, 13G, Forms 3 to 5 or N-PORT) found for {label}.";
+                }
                 return RenderSummary(read, label, view == "ultimate", _institutionLinkBuilder);
             },
             "GetOwnershipSummary",
@@ -223,13 +230,13 @@ public class StockOwnershipTools
                 offset = McpLimit.ClampOffset(offset);
                 // Schedules 13D and 13G are US filings: MIC:TICKER, or a provider suffix after a plain US miss, reads the
                 // notifications the host covers for that listing.
-                if (EquityListingSymbol.TryParse(ticker, out _, out _))
+                if (ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
                 {
                     var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
                         ticker
                     );
                     return venue == null
-                        ? venueError
+                        ? McpToolExecutor.MarkTickerResolutionError(ticker, venueError)
                         : await ReadListing(issuer, venue, maxResults, offset);
                 }
                 var (stock, readTicker, stockError) =
@@ -241,7 +248,7 @@ public class StockOwnershipTools
                         stockError
                     );
                     return suffixed.Venue == null
-                        ? stockError
+                        ? McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
                         : await ReadListing(suffixed.Stock, suffixed.Venue, maxResults, offset);
                 }
                 var listedTicker =

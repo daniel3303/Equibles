@@ -5,7 +5,6 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
-using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -141,7 +140,7 @@ public class InsiderTradingTools
             {
                 // A listing outside the US files no Form 4: MIC:TICKER, or a provider suffix after a plain US miss,
                 // reads the insider regimes the host covers for that listing.
-                if (EquityListingSymbol.TryParse(ticker, out _, out _))
+                if (ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
                 {
                     var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
                         ticker
@@ -149,8 +148,7 @@ public class InsiderTradingTools
                     if (venue == null)
                     {
                         // The miss is this call's final answer, so its outcome is marked here.
-                        AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
-                        return venueError;
+                        return McpToolExecutor.MarkTickerResolutionError(ticker, venueError);
                     }
                     return await ReadListing(
                         issuer,
@@ -174,7 +172,7 @@ public class InsiderTradingTools
                         stockError
                     );
                     return suffixed.Venue == null
-                        ? stockError
+                        ? McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
                         : await ReadListing(
                             suffixed.Stock,
                             suffixed.Venue,
@@ -490,7 +488,7 @@ public class InsiderTradingTools
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 maxResults = McpLimit.Clamp(maxResults);
 
@@ -604,7 +602,7 @@ public class InsiderTradingTools
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 var query = _form144Repository.GetByIssuerId((stock).Id);
 

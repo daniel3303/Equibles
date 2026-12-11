@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
+using Equibles.Core.Contracts;
 using Equibles.Core.Extensions;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
@@ -142,7 +143,7 @@ public class FinancialStatementTools
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveIssuerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 if (!TryParseStatement(statement, out var statementType))
                     return $"Unknown statement '{statement}'. Use 'income', 'balance', or 'cashflow'.";
@@ -244,7 +245,14 @@ public class FinancialStatementTools
                         ? newerRelease.Note
                     : "";
                 if (periodError != null)
+                {
+                    if (preliminary.Length == 0)
+                        AnswerOutcome.Mark(
+                            AnswerOutcome.NoData,
+                            EquityListingSymbol.Display(stock)
+                        );
                     return periodError + releaseNote;
+                }
 
                 // An exact year and period render as asked. Otherwise the newest period that renders
                 // wins: a half-year filer's Q2 bucket holds only six-month spans, which a quarterly
@@ -306,6 +314,8 @@ public class FinancialStatementTools
                     firstEmpty ??= empty;
                     skipped ??= candidate;
                 }
+                if (preliminary.Length == 0)
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
                 return firstEmpty + releaseNote;
             },
             "GetFinancialStatement",
