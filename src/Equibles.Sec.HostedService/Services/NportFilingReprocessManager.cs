@@ -58,7 +58,7 @@ public class NportFilingReprocessManager
     // The tracked-stock CUSIP set, loaded on first need within a run. Only sweep-discovered
     // (registrant-only) filings store a CUSIP-filtered schedule, so the set is consulted only when
     // one is re-derived — most runs never touch it.
-    private HashSet<string> _trackedCusips;
+    private TrackedNportIdentifiers _trackedIdentifiers;
 
     public NportFilingReprocessManager(
         NportFilingRepository filingRepository,
@@ -332,12 +332,8 @@ public class NportFilingReprocessManager
         var reparsedHoldings = parsed.Holdings;
         if (filing.EquityIssuerId == null && !fullFidelity)
         {
-            var trackedCusips = await GetTrackedCusips();
-            reparsedHoldings = parsed
-                .Holdings.Where(h =>
-                    !string.IsNullOrEmpty(h.Cusip) && trackedCusips.Contains(h.Cusip)
-                )
-                .ToList();
+            var tracked = await GetTrackedIdentifiers(cancellationToken);
+            reparsedHoldings = parsed.Holdings.Where(tracked.IsTracked).ToList();
         }
 
         foreach (var holding in reparsedHoldings)
@@ -456,20 +452,13 @@ public class NportFilingReprocessManager
         }
     }
 
-    // The set of CUSIPs we track, loaded once per run and cached. Only consulted when a
-    // sweep-discovered filing is re-derived, so it stays unloaded on runs without one.
-    private async Task<HashSet<string>> GetTrackedCusips()
-    {
-        if (_trackedCusips != null)
-            return _trackedCusips;
-
-        var cusips = await _commonStockRepository
-            .GetSecurities()
-            .Where(security => security.Cusip != null && security.Cusip != "")
-            .Select(security => security.Cusip)
-            .ToListAsync();
-
-        _trackedCusips = new HashSet<string>(cusips, StringComparer.OrdinalIgnoreCase);
-        return _trackedCusips;
-    }
+    // The identifiers we track, loaded once per run and cached. Only consulted when a
+    // sweep-discovered filing is re-derived, so they stay unloaded on runs without one.
+    private async Task<TrackedNportIdentifiers> GetTrackedIdentifiers(
+        CancellationToken cancellationToken
+    ) =>
+        _trackedIdentifiers ??= await TrackedNportIdentifiers.Load(
+            _commonStockRepository,
+            cancellationToken
+        );
 }

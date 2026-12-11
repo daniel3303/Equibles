@@ -352,7 +352,64 @@ public class NportRealtimeIngestionServiceTests
         stored.ReportedHoldingCount.Should().Be(2);
     }
 
+    // A filer with no CUSIP for a foreign-domiciled US listing states only its ISIN, masked as
+    // zeros or left out. Those lines are kept; an ISIN of a security listed only abroad, or a real
+    // CUSIP we do not track beside a tracked ISIN, is not.
+    [Fact]
+    public async Task IngestRecentFilings_IsinOnlyLinesOfAUsListedSecurity_AreKept()
+    {
+        var (service, dbContext, secClient) = CreateServiceWithDeps();
+        SeedStock(dbContext, "AAPL", cik: "0000320193", cusip: AppleCusip);
+        SeedStock(dbContext, "LIN", cik: "0001707925", cusip: LinCusip, isin: LinIsin);
+        dbContext.Add(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "1AMCR",
+                Name: "Amcor",
+                Isin: AmcrIsin,
+                MarketCountryCode: "IT",
+                MarketIdentifierCode: "XMIL"
+            )
+        );
+        dbContext.SaveChanges();
+        dbContext.ChangeTracker.Clear();
+
+        var entry = Entry("0000036405-26-000001", cik: "36405");
+        StubDailyIndex(secClient, entry);
+        StubContent(
+            secClient,
+            entry,
+            NportXmlWithIsins(
+                "VANGUARD INDEX FUNDS",
+                "S000002277",
+                ("000000000", LinIsin, "LINDE MASKED", 1m),
+                (null, LinIsin, "LINDE EMPTY", 2m),
+                ("000000000", AmcrIsin, "AMCOR", 3m),
+                ("123456789", LinIsin, "UNTRACKED CUSIP", 4m),
+                (BondCusip, null, "US TREASURY NOTE", 5m)
+            )
+        );
+
+        var result = await service.IngestRecentFilings(
+            new DateOnly(2026, 3, 1),
+            lookbackDays: 1,
+            maxFetchesPerCycle: 100,
+            NportFullFidelitySeries.None,
+            CancellationToken.None
+        );
+
+        result.Stored.Should().Be(1);
+        var stored = await dbContext.Set<NportFiling>().Include(f => f.Holdings).SingleAsync();
+        stored
+            .Holdings.Select(h => h.Name)
+            .Should()
+            .BeEquivalentTo(["LINDE MASKED", "LINDE EMPTY"]);
+    }
+
     // ── Helpers ──
+
+    private const string LinCusip = "G54950103";
+    private const string LinIsin = "IE000S9YS762";
+    private const string AmcrIsin = "JE00BV7DQ550";
 
     private static IReadOnlySet<string> SeriesSet(params string[] seriesIds) =>
         new HashSet<string>(seriesIds, StringComparer.OrdinalIgnoreCase);
@@ -394,7 +451,8 @@ public class NportRealtimeIngestionServiceTests
         Equibles.Data.EquiblesFinancialDbContext dbContext,
         string ticker,
         string cik,
-        string cusip
+        string cusip,
+        string isin = null
     )
     {
         dbContext.Add(
@@ -403,7 +461,8 @@ public class NportRealtimeIngestionServiceTests
                 Ticker: ticker,
                 Name: ticker,
                 Cik: cik,
-                Cusip: cusip
+                Cusip: cusip,
+                Isin: isin
             )
         );
         dbContext.SaveChanges();
@@ -442,6 +501,18 @@ public class NportRealtimeIngestionServiceTests
         string regName,
         string seriesId,
         params (string cusip, string name, decimal valueUsd)[] holdings
+    ) =>
+        NportXmlWithIsins(
+            regName,
+            seriesId,
+            holdings.Select(h => (h.cusip, (string)null, h.name, h.valueUsd)).ToArray()
+        );
+
+    // A null CUSIP leaves the element out; a null ISIN leaves the identifiers out.
+    private static string NportXmlWithIsins(
+        string regName,
+        string seriesId,
+        params (string cusip, string isin, string name, decimal valueUsd)[] holdings
     )
     {
         var rows = string.Join(
@@ -450,7 +521,12 @@ public class NportRealtimeIngestionServiceTests
                 $"""
                       <invstOrSec>
                         <name>{h.name}</name>
-                        <cusip>{h.cusip}</cusip>
+                        {(h.cusip == null ? "" : $"<cusip>{h.cusip}</cusip>")}
+                        {(
+                        h.isin == null
+                            ? ""
+                            : $"<identifiers><isin value=\"{h.isin}\"/></identifiers>"
+                    )}
                         <balance>1.00</balance>
                         <units>NS</units>
                         <curCd>USD</curCd>
