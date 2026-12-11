@@ -4,6 +4,7 @@ using Equibles.Data;
 using Equibles.Media.Data;
 using Equibles.Sec.Data;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.UnitTests.Sec;
@@ -38,26 +39,122 @@ public class NportFilingRepositoryQueryTranslationTests
     }
 
     [Fact]
-    public void GetHoldingsByStockCusip_TranslatesToASingleInSemiJoin_NeverAnOr()
+    public void GetHoldingsByIdentity_CusipOnly_TranslatesToASingleInSemiJoin_NeverAnOr()
     {
         using var ctx = CreateContext();
         var repository = new NportFilingRepository(ctx);
 
-        var sql = repository
-            .GetHoldingsByStockCusip(
-                Equibles.TestSupport.EquityIssuerSeed.Create(
-                    Ticker: "TEST",
-                    Id: Guid.NewGuid(),
-                    Cusip: "037833100"
-                )
-            )
-            .ToQueryString();
+        var flat = Flat(
+            repository
+                .GetHoldingsByIdentity(new NportListingIdentity(["037833100", "037833101"], null))
+                .ToQueryString()
+        );
 
-        // The current CUSIP must ride inside the alias subquery (UNION), never as a separate
-        // OR-ed predicate — "Cusip = $1 OR Cusip IN (subquery)" is unplannable via the index.
-        sql.ToUpperInvariant().Should().Contain("UNION");
-        sql.ToUpperInvariant().Should().NotContain(" OR ");
+        // "Cusip = $1 OR Cusip IN (...)" is unplannable via the CUSIP index; the identity's
+        // CUSIPs ride one membership test, and no ISIN leg is concatenated.
+        flat.Should().Contain("\"Cusip\" IS NOT NULL");
+        flat.ToUpperInvariant().Should().NotContain(" OR ");
+        flat.ToUpperInvariant().Should().NotContain("UNION");
+        Filter(flat).Should().NotContain("\"Isin\"");
     }
+
+    [Fact]
+    public void GetHoldingsByIdentity_IsinOnly_TranslatesToThePlainIsinEquality()
+    {
+        using var ctx = CreateContext();
+        var repository = new NportFilingRepository(ctx);
+
+        var flat = Flat(
+            repository
+                .GetHoldingsByIdentity(new NportListingIdentity([], "IE000S9YS762"))
+                .ToQueryString()
+        );
+
+        // A security with no CUSIP takes every line carrying its ISIN, on the index-only shape.
+        flat.Should().Contain("n.\"Isin\" = @");
+        flat.ToUpperInvariant().Should().NotContain(" OR ");
+        flat.ToUpperInvariant().Should().NotContain("UNION");
+        Filter(flat).Should().NotContain("\"Cusip\"");
+    }
+
+    [Fact]
+    public void GetHoldingsByIdentity_Both_ConcatenatesTheCusipLegAndTheUnfiledCusipIsinLeg()
+    {
+        using var ctx = CreateContext();
+        var repository = new NportFilingRepository(ctx);
+
+        var flat = Flat(
+            repository
+                .GetHoldingsByIdentity(new NportListingIdentity(["G54950103"], "IE000S9YS762"))
+                .ToQueryString()
+        );
+
+        // Two disjoint legs: never an OR between the CUSIP and the ISIN across history.
+        System.Text.RegularExpressions.Regex.Matches(flat, "UNION ALL").Count.Should().Be(1);
+        var legs = flat.Split("UNION ALL");
+        Filter(legs[0]).Should().Contain("\"Cusip\" IS NOT NULL").And.NotContain("\"Isin\"");
+        var isinLeg = Filter(legs[1]);
+        isinLeg.Should().Contain("\"Isin\" = @");
+        isinLeg.Should().Contain("\"Cusip\" IS NULL");
+        isinLeg.Should().Contain("'000000000'");
+        isinLeg.Should().MatchRegex("length\\(\\w+\\.\"Cusip\"\\)(::int)? <> 9");
+    }
+
+    [Fact]
+    public void GetHoldingsByIdentity_Empty_MatchesNothing()
+    {
+        using var ctx = CreateContext();
+        var repository = new NportFilingRepository(ctx);
+
+        repository
+            .GetHoldingsByIdentity(NportListingIdentity.None)
+            .ToQueryString()
+            .ToUpperInvariant()
+            .Should()
+            .Contain("WHERE FALSE");
+    }
+
+    [Fact]
+    public void GetHoldingsByIsinWithoutFiledCusip_KeepsTheIsinEqualityAndAddsTheUnfiledCusipTest()
+    {
+        using var ctx = CreateContext();
+        var repository = new NportFilingRepository(ctx);
+
+        var flat = Flat(
+            repository.GetHoldingsByIsinWithoutFiledCusip("IE000S9YS762").ToQueryString()
+        );
+
+        flat.Should().Contain("n.\"Isin\" = @isin");
+        flat.Should().Contain("n.\"Cusip\" IS NULL OR n.\"Cusip\" = '000000000'");
+    }
+
+    [Fact]
+    public void GetIsinIdentity_ReadsTheUsListingsSecurityIsin_WithoutAnActiveFilter()
+    {
+        using var ctx = CreateContext();
+        var repository = new NportFilingRepository(ctx);
+
+        var flat = Flat(
+            repository
+                .GetIsinIdentity(
+                    Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "LIN", Id: Guid.NewGuid()),
+                    "LIN"
+                )
+                .ToQueryString()
+        );
+
+        flat.Should().Contain("SELECT DISTINCT");
+        flat.Should().Contain("\"Isin\" IS NOT NULL");
+        flat.Should().Contain("\"MarketCountryCode\" = 'US'");
+        flat.Should().NotContain("\"Active\"");
+    }
+
+    // The WHERE clause alone: the projection names every column of the holding.
+    private static string Filter(string sql) =>
+        sql[sql.IndexOf(" WHERE ", StringComparison.Ordinal)..];
+
+    private static string Flat(string sql) =>
+        System.Text.RegularExpressions.Regex.Replace(sql, @"\s+", " ");
 
     [Fact]
     public void GetHoldingsByIsin_TranslatesToAPlainEqualityTheIsinIndexServes()

@@ -87,11 +87,11 @@ public class NportRealtimeIngestionService
     {
         fullFidelitySeriesIds ??= NportFullFidelitySeries.None;
 
-        var trackedCusips = await LoadTrackedCusips(cancellationToken);
-        if (trackedCusips.Count == 0)
+        var tracked = await TrackedNportIdentifiers.Load(_commonStockRepository, cancellationToken);
+        if (tracked.IsEmpty)
         {
             _logger.LogInformation(
-                "NPORT-P sweep: no tracked stock CUSIPs yet; nothing to match. Retrying soon."
+                "NPORT-P sweep: no tracked stock CUSIPs or ISINs yet; nothing to match. Retrying soon."
             );
             return new NportRealtimeResult(0, 0, MoreWorkQueued: false, NotReady: true);
         }
@@ -136,7 +136,7 @@ public class NportRealtimeIngestionService
                 fetched++;
                 var outcome = await ProcessTrustFiling(
                     entry,
-                    trackedCusips,
+                    tracked,
                     fullFidelitySeriesIds,
                     cancellationToken
                 );
@@ -181,7 +181,7 @@ public class NportRealtimeIngestionService
 
     private async Task<FilingOutcome> ProcessTrustFiling(
         EdgarDailyIndexEntry entry,
-        HashSet<string> trackedCusips,
+        TrackedNportIdentifiers tracked,
         IReadOnlySet<string> fullFidelitySeriesIds,
         CancellationToken cancellationToken
     )
@@ -260,9 +260,7 @@ public class NportRealtimeIngestionService
             return FilingOutcome.Stored;
         }
 
-        var trackedHoldings = filing
-            .Holdings.Where(h => !string.IsNullOrEmpty(h.Cusip) && trackedCusips.Contains(h.Cusip))
-            .ToList();
+        var trackedHoldings = filing.Holdings.Where(tracked.IsTracked).ToList();
 
         // Store the report when it holds one of our stocks, or when this series has been stored
         // before — so a later report that exited every tracked position still advances the series'
@@ -382,17 +380,6 @@ public class NportRealtimeIngestionService
         }
 
         return byAccession.Values.ToList();
-    }
-
-    private async Task<HashSet<string>> LoadTrackedCusips(CancellationToken cancellationToken)
-    {
-        var cusips = await _commonStockRepository
-            .GetSecurities()
-            .Where(security => security.Cusip != null && security.Cusip != "")
-            .Select(security => security.Cusip)
-            .ToListAsync(cancellationToken);
-
-        return new HashSet<string>(cusips, StringComparer.OrdinalIgnoreCase);
     }
 
     private async Task<HashSet<string>> LoadTrackedCiks(CancellationToken cancellationToken)

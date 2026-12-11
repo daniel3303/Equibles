@@ -209,6 +209,44 @@ public class NportFilingReprocessManagerTests
         reprocessed.Holdings.Should().BeEmpty();
     }
 
+    // Re-narrowing keeps what the sweep keeps: a US-listed security's lines stated by ISIN alone,
+    // never a security listed only abroad or a real CUSIP we do not track beside a tracked ISIN.
+    [Fact]
+    public async Task Run_SweepFiling_KeepsIsinOnlyLinesOfAUsListedSecurity()
+    {
+        var (manager, dbContext, secClient) = CreateManagerWithDeps();
+        dbContext.AddRange(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "LIN",
+                Name: "Linde",
+                Cusip: "G54950103",
+                Isin: "IE000S9YS762"
+            ),
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "1AMCR",
+                Name: "Amcor",
+                Isin: "JE00BV7DQ550",
+                MarketCountryCode: "IT",
+                MarketIdentifierCode: "XMIL"
+            )
+        );
+        dbContext.SaveChanges();
+        dbContext.ChangeTracker.Clear();
+        var filing = SeedSweepFiling(dbContext, parserVersion: 0);
+        secClient
+            .GetDocumentContent(filing.AccessionNumber, Arg.Any<string>())
+            .Returns(IsinOnlySubmission);
+
+        var result = await manager.Run(SeriesSet());
+
+        result.HoldingsAdded.Should().Be(2);
+        var reprocessed = await dbContext.Set<NportFiling>().Include(f => f.Holdings).SingleAsync();
+        reprocessed
+            .Holdings.Select(h => h.Name)
+            .Should()
+            .BeEquivalentTo(["Linde Masked", "Linde Empty"]);
+    }
+
     [Fact]
     public async Task Run_OptedInFilingStillNarrowed_IsReenrolledAndHealed()
     {
@@ -504,6 +542,76 @@ public class NportFilingReprocessManagerTests
                 <assetCat>EC</assetCat>
                 <issuerCat>CORP</issuerCat>
                 <invCountry>US</invCountry>
+              </invstOrSec>
+            </invstOrSecs>
+          </formData>
+        </edgarSubmission>
+        </XML>
+        </TEXT>
+        </DOCUMENT>
+        </SEC-DOCUMENT>
+        """;
+
+    // Linde stated by ISIN alone (masked and left out), Amcor's ISIN (listed only abroad), and a
+    // real untracked CUSIP beside Linde's ISIN.
+    private const string IsinOnlySubmission = """
+        <SEC-DOCUMENT>0001104659-26-000099.txt : 20260330
+        <DOCUMENT>
+        <TYPE>NPORT-P
+        <TEXT>
+        <XML>
+        <?xml version="1.0" encoding="UTF-8"?>
+        <edgarSubmission xmlns="http://www.sec.gov/edgar/nport">
+          <headerData>
+            <submissionType>NPORT-P</submissionType>
+          </headerData>
+          <formData>
+            <genInfo>
+              <regName>ETF Opportunities Trust</regName>
+              <seriesName>Big Tech Index ETF</seriesName>
+              <seriesId>S000087771</seriesId>
+              <repPdEnd>2026-08-31</repPdEnd>
+              <repPdDate>2026-02-28</repPdDate>
+              <isFinalFiling>N</isFinalFiling>
+            </genInfo>
+            <fundInfo>
+              <netAssets>100.00</netAssets>
+            </fundInfo>
+            <invstOrSecs>
+              <invstOrSec>
+                <name>Linde Masked</name>
+                <cusip>000000000</cusip>
+                <identifiers><isin value="IE000S9YS762"/></identifiers>
+                <balance>1</balance>
+                <units>NS</units>
+                <valUSD>1</valUSD>
+                <assetCat>EC</assetCat>
+              </invstOrSec>
+              <invstOrSec>
+                <name>Linde Empty</name>
+                <identifiers><isin value="IE000S9YS762"/></identifiers>
+                <balance>2</balance>
+                <units>NS</units>
+                <valUSD>2</valUSD>
+                <assetCat>EC</assetCat>
+              </invstOrSec>
+              <invstOrSec>
+                <name>Amcor</name>
+                <cusip>000000000</cusip>
+                <identifiers><isin value="JE00BV7DQ550"/></identifiers>
+                <balance>3</balance>
+                <units>NS</units>
+                <valUSD>3</valUSD>
+                <assetCat>EC</assetCat>
+              </invstOrSec>
+              <invstOrSec>
+                <name>Untracked Cusip</name>
+                <cusip>123456789</cusip>
+                <identifiers><isin value="IE000S9YS762"/></identifiers>
+                <balance>4</balance>
+                <units>NS</units>
+                <valUSD>4</valUSD>
+                <assetCat>EC</assetCat>
               </invstOrSec>
             </invstOrSecs>
           </formData>

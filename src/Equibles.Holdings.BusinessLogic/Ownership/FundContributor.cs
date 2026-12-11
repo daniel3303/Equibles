@@ -5,14 +5,17 @@ using Equibles.Holdings.BusinessLogic.Links;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.BusinessLogic.Ownership;
 
 /// <summary>
 /// The fund lane: registered funds holding the listing on each series' latest Form NPORT-P, read
-/// through the fund directory's <c>LatestNportFilingId</c> and the listing's CUSIP identity. A
+/// through the fund directory's <c>LatestNportFilingId</c> and the listing's CUSIP and ISIN
+/// identity (<see cref="NportListingIdentity"/>). A
 /// series nests under the 13F filer its sole adviser reports through (<c>FundSeriesHolderLink</c>);
 /// its shares sit inside that filer's 13F report, so funds are never summed.
 /// </summary>
@@ -91,11 +94,12 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
         );
         if (digest == null)
             return (null, null);
-        var cusips = await _nportRepository
-            .GetCusipIdentity(scope.Stock, scope.ListedTicker)
-            .OrderBy(cusip => cusip)
-            .ToListAsync(cancellationToken);
-        if (cusips.Count == 0)
+        var identity = await _nportRepository.ResolveListingIdentity(
+            scope.Stock,
+            scope.ListedTicker,
+            cancellationToken
+        );
+        if (identity.IsEmpty)
             return ("none", []);
 
         // Header, holding and latest-series writes can overlap. Use their shared digest only
@@ -105,13 +109,14 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
             scope.Today.ToString("O", CultureInfo.InvariantCulture),
             scope.ListingId(scope.ListedTicker)?.ToString(),
             VersionHash.OfScalars(scope.SplitsFor(scope.ListedTicker)),
-            .. cusips,
+            .. identity.Cusips,
+            identity.Isin ?? "",
         ]);
         var memo = await HolderSourceRowsMemo.Read(
             _rowMemo,
             $"stock-ownership:funds:{scope.Stock.Id:N}:{scope.ListedTicker}",
             gate,
-            () => ReadRows(scope, cusips, cancellationToken)
+            () => ReadRows(scope, identity, cancellationToken)
         );
         // A 13F or insider revision can rebuild the list while this fund book is unchanged.
         // ReadComplete makes a private copy before decorating these rows.
@@ -123,45 +128,34 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
         CancellationToken cancellationToken = default
     )
     {
-        var cusips = await _nportRepository
-            .GetCusipIdentity(scope.Stock, scope.ListedTicker)
-            .ToListAsync(cancellationToken);
-        return cusips.Count == 0 ? [] : await ReadRows(scope, cusips, cancellationToken);
+        var identity = await _nportRepository.ResolveListingIdentity(
+            scope.Stock,
+            scope.ListedTicker,
+            cancellationToken
+        );
+        return identity.IsEmpty ? [] : await ReadRows(scope, identity, cancellationToken);
     }
 
     private async Task<IReadOnlyList<StockHolderRow>> ReadRows(
         StockOwnershipScope scope,
-        IReadOnlyCollection<string> cusips,
+        NportListingIdentity identity,
         CancellationToken cancellationToken
     )
     {
         var floor = scope.Today.AddDays(-CurrentReportDays);
-        var lines = await _nportRepository
-            .GetHoldingsByCusips(cusips)
-            .Where(h => h.Units == SharesUnit && h.PayoffProfile != "Short")
-            .Join(
-                _fundSeriesRepository
-                    .GetAll()
-                    .Where(series => series.LatestReportPeriodDate >= floor),
-                h => h.NportFilingId,
-                series => series.LatestNportFilingId,
-                (h, series) =>
-                    new
-                    {
-                        series.IdentityKey,
-                        series.SeriesId,
-                        series.SeriesName,
-                        series.RegistrantName,
-                        series.LatestReportPeriodDate,
-                        series.LatestFilingDate,
-                        h.NportFiling.AccessionNumber,
-                        h.Balance,
-                        h.ValueUsd,
-                        h.PercentValue,
-                    }
-            )
-            .AsNoTracking()
-            .ToListAsync(cancellationToken);
+        // Each identity leg reads on its own, so the CUSIP leg keeps its index-only plan; the ISIN
+        // leg takes only lines with no real CUSIP when the listing has one, so none counts twice.
+        var lines = new List<CurrentLine>();
+        if (identity.Cusips.Count > 0)
+            lines.AddRange(
+                await CurrentLines(
+                    _nportRepository.GetHoldingsByCusips(identity.Cusips),
+                    floor,
+                    cancellationToken
+                )
+            );
+        if (identity.Isin != null)
+            lines.AddRange(await CurrentLines(IsinLeg(identity), floor, cancellationToken));
         if (lines.Count == 0)
             return [];
 
@@ -178,7 +172,7 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
                 group => group.Key,
                 group => group.Max(line => line.LatestReportPeriodDate)
             );
-        var priors = await PriorBalances(cusips, latestPeriods, cancellationToken);
+        var priors = await PriorBalances(identity, latestPeriods, cancellationToken);
         var links = await _rollupReader.GetFundSeriesLinks(seriesIds, cancellationToken);
 
         return lines
@@ -231,6 +225,44 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
             .ToList();
     }
 
+    // The ISIN leg: every line carrying the ISIN for a security with no CUSIP, else only the lines
+    // whose filer states no real CUSIP, which the CUSIP leg never sees.
+    private IQueryable<NportHolding> IsinLeg(NportListingIdentity identity) =>
+        identity.Cusips.Count > 0
+            ? _nportRepository.GetHoldingsByIsinWithoutFiledCusip(identity.Isin)
+            : _nportRepository.GetHoldingsByIsin(identity.Isin);
+
+    private Task<List<CurrentLine>> CurrentLines(
+        IQueryable<NportHolding> holdings,
+        DateOnly floor,
+        CancellationToken cancellationToken
+    ) =>
+        holdings
+            .Where(h => h.Units == SharesUnit && h.PayoffProfile != "Short")
+            .Join(
+                _fundSeriesRepository
+                    .GetAll()
+                    .Where(series => series.LatestReportPeriodDate >= floor),
+                h => h.NportFilingId,
+                series => series.LatestNportFilingId,
+                (h, series) =>
+                    new CurrentLine
+                    {
+                        IdentityKey = series.IdentityKey,
+                        SeriesId = series.SeriesId,
+                        SeriesName = series.SeriesName,
+                        RegistrantName = series.RegistrantName,
+                        LatestReportPeriodDate = series.LatestReportPeriodDate,
+                        LatestFilingDate = series.LatestFilingDate,
+                        AccessionNumber = h.NportFiling.AccessionNumber,
+                        Balance = h.Balance,
+                        ValueUsd = h.ValueUsd,
+                        PercentValue = h.PercentValue,
+                    }
+            )
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+
     /// <summary>
     /// A fund's share balance as of its report period, restated onto today's split basis: a split
     /// effective after the period multiplies the count it reported.
@@ -255,7 +287,7 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
     private async Task<
         Dictionary<string, (decimal Balance, DateOnly ReportPeriodDate)>
     > PriorBalances(
-        IReadOnlyCollection<string> cusips,
+        NportListingIdentity identity,
         IReadOnlyDictionary<string, DateOnly> latestPeriods,
         CancellationToken cancellationToken
     )
@@ -265,27 +297,21 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
         var seriesIds = latestPeriods.Keys.ToList();
         var floor = latestPeriods.Values.Min().AddDays(-PriorReportDays);
         var ceiling = latestPeriods.Values.Max();
-        var lines = await _nportRepository
-            .GetHoldingsByCusips(cusips)
-            .Where(h =>
-                h.Units == SharesUnit
-                && h.PayoffProfile != "Short"
-                && h.NportFiling.SeriesId != null
-                && seriesIds.Contains(h.NportFiling.SeriesId)
-                && h.NportFiling.ReportPeriodDate >= floor
-                && h.NportFiling.ReportPeriodDate < ceiling
-            )
-            .AsNoTracking()
-            .Select(h => new
-            {
-                h.NportFiling.SeriesId,
-                h.NportFilingId,
-                h.NportFiling.ReportPeriodDate,
-                h.NportFiling.FilingDate,
-                h.NportFiling.AccessionNumber,
-                h.Balance,
-            })
-            .ToListAsync(cancellationToken);
+        var lines = new List<PriorLine>();
+        if (identity.Cusips.Count > 0)
+            lines.AddRange(
+                await PriorLines(
+                    _nportRepository.GetHoldingsByCusips(identity.Cusips),
+                    seriesIds,
+                    floor,
+                    ceiling,
+                    cancellationToken
+                )
+            );
+        if (identity.Isin != null)
+            lines.AddRange(
+                await PriorLines(IsinLeg(identity), seriesIds, floor, ceiling, cancellationToken)
+            );
         return lines
             .Where(line =>
                 line.ReportPeriodDate < latestPeriods[line.SeriesId]
@@ -308,5 +334,57 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
                     return (filing.Sum(line => line.Balance), filing.First().ReportPeriodDate);
                 }
             );
+    }
+
+    private Task<List<PriorLine>> PriorLines(
+        IQueryable<NportHolding> holdings,
+        List<string> seriesIds,
+        DateOnly floor,
+        DateOnly ceiling,
+        CancellationToken cancellationToken
+    ) =>
+        holdings
+            .Where(h =>
+                h.Units == SharesUnit
+                && h.PayoffProfile != "Short"
+                && h.NportFiling.SeriesId != null
+                && seriesIds.Contains(h.NportFiling.SeriesId)
+                && h.NportFiling.ReportPeriodDate >= floor
+                && h.NportFiling.ReportPeriodDate < ceiling
+            )
+            .AsNoTracking()
+            .Select(h => new PriorLine
+            {
+                SeriesId = h.NportFiling.SeriesId,
+                NportFilingId = h.NportFilingId,
+                ReportPeriodDate = h.NportFiling.ReportPeriodDate,
+                FilingDate = h.NportFiling.FilingDate,
+                AccessionNumber = h.NportFiling.AccessionNumber,
+                Balance = h.Balance,
+            })
+            .ToListAsync(cancellationToken);
+
+    private sealed class CurrentLine
+    {
+        public string IdentityKey { get; init; }
+        public string SeriesId { get; init; }
+        public string SeriesName { get; init; }
+        public string RegistrantName { get; init; }
+        public DateOnly LatestReportPeriodDate { get; init; }
+        public DateOnly LatestFilingDate { get; init; }
+        public string AccessionNumber { get; init; }
+        public decimal Balance { get; init; }
+        public decimal ValueUsd { get; init; }
+        public decimal PercentValue { get; init; }
+    }
+
+    private sealed class PriorLine
+    {
+        public string SeriesId { get; init; }
+        public Guid NportFilingId { get; init; }
+        public DateOnly ReportPeriodDate { get; init; }
+        public DateOnly FilingDate { get; init; }
+        public string AccessionNumber { get; init; }
+        public decimal Balance { get; init; }
     }
 }
