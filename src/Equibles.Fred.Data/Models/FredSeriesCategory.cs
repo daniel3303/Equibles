@@ -40,4 +40,7 @@ public enum FredSeriesCategory
     // Stored as its number, so a new category goes last.
     [Display(Name = "Government Finance")]
     GovernmentFinance,
+
+    [Display(Name = "Commodities")]
+    Commodities,
 }

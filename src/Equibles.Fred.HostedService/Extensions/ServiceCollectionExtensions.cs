@@ -30,6 +30,15 @@ public static class ServiceCollectionExtensions
             }
         );
         services.AddHostedService<Ecb.EcbExchangeRateWorker>();
+        services.AddHttpClient(
+            Bcrp.BcrpSeriesImportService.ClientName,
+            client =>
+            {
+                client.Timeout = TimeSpan.FromMinutes(2);
+                client.DefaultRequestHeaders.UserAgent.ParseAdd("Equibles/1.0");
+            }
+        );
+        services.AddHostedService<Bcrp.BcrpSeriesWorker>();
 
         return services;
     }
