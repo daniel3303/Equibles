@@ -194,8 +194,12 @@ public class RagSearchTools
                             : null;
                     if (scopeNote != null)
                         return scopeNote;
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, ticker);
-                    AnswerOutcome.MarkQuery(query);
+                    // A populated corpus that lacks an exact literal phrase is not missing data.
+                    if (searchMatch != SearchMatch.Phrase)
+                    {
+                        AnswerOutcome.Mark(AnswerOutcome.NoData, ticker);
+                        AnswerOutcome.MarkQuery(query);
+                    }
                 }
 
                 var context = await _ragManager.BuildContext(

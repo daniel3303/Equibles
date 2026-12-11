@@ -436,4 +436,31 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         result.Stock.Should().BeNull();
         result.Error.Should().Contain("ambiguous");
     }
+
+    // Common caller spellings (XETRA: alias, space-separated share class, duplicate exchange suffix)
+    // resolve at the lookup layer while canonical EquityListingSymbol.TryParse stays strict.
+    [Fact]
+    public async Task CallerVenueSpellings_ResolveXetraAliasSpacedClassAndDuplicateSuffix()
+    {
+        Venue("SAP", "XETR", "DE", "SAP SE");
+        Venue("CARL-B", "XCSE", "DK", "Carlsberg B");
+        Venue("TOU", "XTSE", "CA", "Tourmaline Oil");
+        Venue("AIR", "XPAR", "FR", "Airbus");
+        await _dbContext.SaveChangesAsync();
+
+        EquityListingSymbol.TryParse("XETRA:SAP", out _, out _).Should().BeFalse();
+        EquityListingSymbol.TryParse("XCSE:CARL B", out _, out _).Should().BeFalse();
+
+        (await _repository.ResolveListing("XETRA:SAP")).Stock.Name.Should().Be("SAP SE");
+        (await _repository.ResolveListing("XETRA:SAP.DE")).Stock.Name.Should().Be("SAP SE");
+        (await _repository.ResolveListing("XCSE:CARL B")).Stock.Name.Should().Be("Carlsberg B");
+        (await _repository.ResolveListing("XTSE:TOU.TO")).Stock.Name.Should().Be("Tourmaline Oil");
+        (await _repository.ResolveListing("XPAR:AIR.PA")).Stock.Name.Should().Be("Airbus");
+        (await _repository.ResolveIssuerIncludingDelisted("XETRA:SAP"))
+            .Stock.Name.Should()
+            .Be("SAP SE");
+        (await _repository.ResolveIssuerIncludingDelisted("XTSE:TOU.TO"))
+            .Stock.Name.Should()
+            .Be("Tourmaline Oil");
+    }
 }

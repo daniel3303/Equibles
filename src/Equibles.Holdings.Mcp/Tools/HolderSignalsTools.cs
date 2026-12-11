@@ -73,7 +73,7 @@ public class HolderSignalsTools
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 var view = await _signalsReader.Read(stock, ticker, maxHolders);
                 var label = Label(stock, view.ListedTicker);
                 return view.Unavailable != null
@@ -112,7 +112,7 @@ public class HolderSignalsTools
                     return McpOutput.InvalidArgument("sort", sort, "peerValue, peerWeight");
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 var targets = await _targetsReader.Read(
                     stock,
                     ticker,

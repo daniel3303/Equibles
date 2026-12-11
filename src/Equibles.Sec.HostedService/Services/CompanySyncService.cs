@@ -865,6 +865,20 @@ public class CompanySyncService : ICompanySyncService
             UsEquityDirectory.SelectPrimary(existingStock, primaryTicker);
             existingStock.Presentation.Listing.Active = true;
             existingStock.Presentation.Listing.DelistedOn = null;
+            // Preserve the former company name as an alias so searches under the old name keep finding it.
+            // Assign a new list so EquityDirectorySnapshot.Restore() sees the original reference on rollback.
+            if (
+                !string.IsNullOrWhiteSpace(oldName)
+                && !string.Equals(oldName, normalizedName, StringComparison.OrdinalIgnoreCase)
+                && (
+                    existingStock.NameAliases == null
+                    || !existingStock.NameAliases.Contains(
+                        oldName,
+                        StringComparer.OrdinalIgnoreCase
+                    )
+                )
+            )
+                existingStock.NameAliases = [.. existingStock.NameAliases ?? [], oldName];
             existingStock.Name = normalizedName;
             UsEquityDirectory.ReplaceDirectorySymbols(
                 existingStock,

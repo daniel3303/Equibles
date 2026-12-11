@@ -4,7 +4,6 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
-using Equibles.Core.Contracts;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
@@ -95,7 +94,10 @@ public class ShortDataTools
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
                 if (stockError != null)
+                {
+                    McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                     return WithListingPointer(ticker, stockError);
+                }
                 var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
@@ -210,7 +212,7 @@ public class ShortDataTools
 
                 // A listing outside the US has no FINRA short interest: MIC:TICKER, or a provider suffix after a plain
                 // US miss, reads the regimes the host covers for that listing.
-                if (EquityListingSymbol.TryParse(ticker, out _, out _))
+                if (ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
                 {
                     var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
                         ticker
@@ -218,8 +220,7 @@ public class ShortDataTools
                     if (venue == null)
                     {
                         // The miss is this call's final answer, so its outcome is marked here.
-                        AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
-                        return venueError;
+                        return McpToolExecutor.MarkTickerResolutionError(ticker, venueError);
                     }
                     return await ReadListing(issuer, venue, maxResults, offset, startDate, endDate);
                 }
@@ -232,7 +233,7 @@ public class ShortDataTools
                         stockError
                     );
                     return suffixed.Venue == null
-                        ? stockError
+                        ? McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
                         : await ReadListing(
                             suffixed.Stock,
                             suffixed.Venue,

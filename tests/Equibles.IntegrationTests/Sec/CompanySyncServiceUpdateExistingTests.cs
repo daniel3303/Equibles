@@ -98,6 +98,7 @@ public class CompanySyncServiceUpdateExistingTests : ParadeDbMcpTestBase
         stocks[0].Id.Should().Be(existing.Id);
         stocks[0].Presentation.Listing.Ticker.Should().Be("BRK.A");
         stocks[0].Name.Should().Be("Berkshire Hathaway Inc.");
+        stocks[0].NameAliases.Should().Contain("Old Name Inc.");
         stocks[0]
             .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
             .Where(nativeListing =>

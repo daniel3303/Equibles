@@ -1164,4 +1164,21 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
         page2.Should().Contain("2026-01-01");
         page2.Should().NotContain("2026-01-12");
     }
+
+    [Fact]
+    public async Task SearchDocuments_PhraseMiss_DoesNotMarkNoData()
+    {
+        var (_, document, _) = await SeedDocumentWithChunks(
+            reportingDate: new DateOnly(2026, 7, 1),
+            chunkContents: new[] { "Board changes and governance updates." }
+        );
+        document.ChunkedAt = DateTime.UtcNow;
+        await DbContext.SaveChangesAsync();
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await Sut().SearchDocuments("exact missing phrase", "AAPL", match: "phrase");
+
+        result.Should().Be("No relevant financial documents found.");
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
 }

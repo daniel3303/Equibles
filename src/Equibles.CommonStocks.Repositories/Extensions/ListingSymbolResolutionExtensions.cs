@@ -25,6 +25,44 @@ public static class ListingSymbolResolutionExtensions
         string symbol
     ) => repository.ResolveListing(symbol, crossExchangeHint: true);
 
+    /// <summary>
+    /// Like <see cref="EquityListingSymbol.TryParse"/>, plus caller spellings that still name one venue
+    /// listing: the five-letter <c>XETRA:</c> spelling of Xetra (<c>XETR</c>) and a space-separated share
+    /// class (<c>XCSE:CARL B</c> read as <c>XCSE:CARL-B</c>). Canonical storage parsing stays strict.
+    /// </summary>
+    public static bool TryParseCallerVenue(string symbol, out string code, out string ticker)
+    {
+        if (EquityListingSymbol.TryParse(symbol, out code, out ticker))
+            return true;
+
+        code = null;
+        ticker = null;
+        var trimmed = symbol?.Trim();
+        if (string.IsNullOrEmpty(trimmed))
+            return false;
+
+        var colon = trimmed.IndexOf(EquityListingSymbol.DisplaySeparator);
+        if (colon <= 0 || colon != trimmed.LastIndexOf(EquityListingSymbol.DisplaySeparator))
+            return false;
+
+        var rawCode = trimmed[..colon].Trim().ToUpperInvariant();
+        if (rawCode == "XETRA")
+            rawCode = "XETR";
+        else if (rawCode.Length != 4 || !rawCode.All(char.IsAsciiLetterOrDigit))
+            return false;
+
+        var tokens = trimmed[(colon + 1)..]
+            .Split([' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
+        if (tokens.Length == 0)
+            return false;
+
+        return EquityListingSymbol.TryParse(
+            $"{rawCode}{EquityListingSymbol.DisplaySeparator}{string.Join('-', tokens)}",
+            out code,
+            out ticker
+        );
+    }
+
     // crossExchangeHint is off only while FindVenuesForBareTicker verifies its own spellings, which would
     // otherwise look the same bare ticker up again from inside its own lookup.
     private static async Task<(
@@ -33,7 +71,7 @@ public static class ListingSymbolResolutionExtensions
         string Error
     )> ResolveListing(this EquityIssuerRepository repository, string symbol, bool crossExchangeHint)
     {
-        if (EquityListingSymbol.TryParse(symbol, out var code, out var ticker))
+        if (TryParseCallerVenue(symbol, out var code, out var ticker))
         {
             var typed = symbol.Trim();
             var found = await repository.FindVenueListing(typed, [code], ticker);
@@ -112,7 +150,7 @@ public static class ListingSymbolResolutionExtensions
         Func<EquityListing, Task<bool>> covers = null
     )
     {
-        if (string.IsNullOrWhiteSpace(symbol) || EquityListingSymbol.TryParse(symbol, out _, out _))
+        if (string.IsNullOrWhiteSpace(symbol) || TryParseCallerVenue(symbol, out _, out _))
             return ([], false);
         string[] spellings =
         [
@@ -297,7 +335,7 @@ public static class ListingSymbolResolutionExtensions
         string symbol
     )
     {
-        if (EquityListingSymbol.TryParse(symbol, out _, out _))
+        if (TryParseCallerVenue(symbol, out _, out _))
         {
             var (venueStock, _, venueError) = await repository.ResolveListing(symbol);
             return (venueStock, venueError);
@@ -371,7 +409,8 @@ public static class ListingSymbolResolutionExtensions
     }
 
     // The spellings a venue stores for what a caller typed: the directory writes a class separator as a
-    // hyphen and drops London's trailing dot, and a numeric market pads its codes to a fixed width.
+    // hyphen and drops London's trailing dot, a numeric market pads its codes to a fixed width, and a
+    // caller who repeats the market's own suffix after MIC: (XTSE:TOU.TO) names the unsuffixed listing.
     private static IEnumerable<string> VenueSpellings(string[] codes, string ticker)
     {
         var tokens = ticker.TrimEnd('.').Split([' ', '.', '-'], StringSplitOptions.None);
@@ -385,8 +424,28 @@ public static class ListingSymbolResolutionExtensions
             width != null && ticker.Length < width && ticker.All(char.IsAsciiDigit)
                 ? ticker.PadLeft(width.Value, '0')
                 : null;
+        var suffix = codes
+            .Select(code => EquityMarketCatalog.ByMarketIdentifierCode(code)?.SymbolSuffix)
+            .FirstOrDefault(candidate =>
+                !string.IsNullOrEmpty(candidate)
+                && ticker.Length > candidate.Length
+                && ticker.EndsWith(candidate, StringComparison.OrdinalIgnoreCase)
+            );
+        var unsuffixed =
+            suffix == null ? null : TickerNormalizer.NormalizeListed(ticker[..^suffix.Length]);
+        var unsuffixedDirectory =
+            unsuffixed == null
+                ? null
+                : TickerNormalizer.NormalizeListed(
+                    string.Join(
+                        '-',
+                        unsuffixed
+                            .TrimEnd('.')
+                            .Split([' ', '.', '-'], StringSplitOptions.RemoveEmptyEntries)
+                    )
+                );
 
-        return new[] { ticker, directory, padded }
+        return new[] { ticker, directory, padded, unsuffixed, unsuffixedDirectory }
             .Where(spelling => spelling != null)
             .Distinct(StringComparer.Ordinal);
     }

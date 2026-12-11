@@ -962,4 +962,56 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         rows.Should().Be(251, "the default cap must not truncate the default 1-year window");
         result.Should().NotContain("Showing the");
     }
+
+    [Fact]
+    public async Task GetLatestClosingPrices_SplitsCommaPackedElementsAndAcceptsCallerVenueSpellings()
+    {
+        var aapl = AaplStock();
+        DbContext.Add(aapl);
+        DbContext.Add(PriceFor(aapl, new DateOnly(2026, 4, 1), close: 210.00m));
+        SeedVenue("SAP", "XETR", "DE", "SAP SE", "EUR", (new DateOnly(2026, 4, 1), 195.20m));
+        SeedVenue(
+            "CARL-B",
+            "XCSE",
+            "DK",
+            "Carlsberg B",
+            "DKK",
+            (new DateOnly(2026, 4, 1), 850.00m)
+        );
+        SeedVenue("TOU", "XTSE", "CA", "Tourmaline Oil", "CAD", (new DateOnly(2026, 4, 1), 65.10m));
+        await DbContext.SaveChangesAsync();
+
+        var latest = await Sut()
+            .GetLatestClosingPrices(["AAPL,XETRA:SAP", "XCSE:CARL B", "XTSE:TOU.TO"]);
+
+        latest.Should().Contain("| AAPL | 2026-04-01 | 210.00 |");
+        latest.Should().Contain("| XETR:SAP | 2026-04-01 | 195.20 |");
+        latest.Should().Contain("| XCSE:CARL-B | 2026-04-01 | 850.00 |");
+        latest.Should().Contain("| XTSE:TOU | 2026-04-01 | 65.10 |");
+    }
+
+    [Fact]
+    public async Task GetLatestClosingPricesAndGetStockPrices_MarkEmptyAndMissOutcomes()
+    {
+        DbContext.Add(AaplStock());
+        await DbContext.SaveChangesAsync();
+
+        var noData = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var latestNoData = await Sut().GetLatestClosingPrices(["AAPL"]);
+        latestNoData.Should().Contain("| AAPL | — | No data |");
+        noData.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "AAPL"));
+
+        var invalid = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var invalidBatch = await Sut().GetLatestClosingPrices(["^GSPC"]);
+        invalidBatch.Should().Contain("Invalid ticker '^GSPC'");
+        invalid.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.InvalidInput, "^GSPC"));
+
+        var stockMiss = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var miss = await Sut().GetStockPrices("ZZZZ");
+        miss.Should().Contain("not found");
+        stockMiss
+            .Read()
+            .Should()
+            .Be((Equibles.Core.Contracts.AnswerOutcome.UnknownIdentifier, "ZZZZ"));
+    }
 }

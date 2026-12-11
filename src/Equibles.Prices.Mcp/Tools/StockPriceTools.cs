@@ -120,7 +120,7 @@ public class StockPriceTools
 
                 var (listing, stockError) = await ResolveTicker(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 var rangeError = ParseRangeStrict(
                     startDate,
@@ -243,7 +243,10 @@ public class StockPriceTools
                 if (tickers == null || tickers.Length == 0)
                     return "No tickers provided.";
 
-                var segments = tickers.Select(ticker => ticker?.Trim()).ToList();
+                var segments = tickers
+                    .SelectMany(ticker => ticker == null ? [null] : ticker.Split(','))
+                    .Select(segment => segment?.Trim())
+                    .ToList();
                 if (segments.All(string.IsNullOrWhiteSpace))
                     return "No tickers provided.";
                 // A batch over the cap is answered for its first 25 rather than refused: one long
@@ -259,7 +262,7 @@ public class StockPriceTools
                 var invalidSegments = new List<string>();
                 foreach (var segment in segments)
                 {
-                    var normalizedTicker = EquityListingSymbol.TryParse(
+                    var normalizedTicker = ListingSymbolResolutionExtensions.TryParseCallerVenue(
                         segment,
                         out var venueCode,
                         out var venueTicker
@@ -286,9 +289,12 @@ public class StockPriceTools
 
                 // Nothing readable in the batch: answer before any repository is touched.
                 if (tickerList.Count == 0)
-                    return invalidSegments.Count == 0
-                        ? "No tickers provided."
-                        : $"Invalid ticker '{invalidSegments[0]}'. Use 1-32 ASCII letters, digits, dots, or dashes.";
+                {
+                    if (invalidSegments.Count == 0)
+                        return "No tickers provided.";
+                    AnswerOutcome.Mark(AnswerOutcome.InvalidInput, invalidSegments[0]);
+                    return $"Invalid ticker '{invalidSegments[0]}'. Use 1-32 ASCII letters, digits, dots, or dashes.";
+                }
 
                 var result = StartTable(
                     "Latest prices:",
@@ -371,6 +377,8 @@ public class StockPriceTools
                         .ToListAsync();
                     if (latestTwo.Count == 0)
                     {
+                        if (hold == null || !await Traded(listing).AnyAsync())
+                            AnswerOutcome.Mark(AnswerOutcome.NoData, listing.Symbol);
                         placeholderByTicker[ticker] = "No data";
                         continue;
                     }
@@ -625,6 +633,7 @@ public class StockPriceTools
 
                 foreach (var segment in invalidSegments.Distinct(StringComparer.Ordinal))
                 {
+                    AnswerOutcome.Mark(AnswerOutcome.InvalidInput, segment);
                     result.AppendLine(
                         PlaceholderRow(MarkdownTable.EscapeCell(segment), "Invalid ticker")
                     );
@@ -1450,7 +1459,7 @@ public class StockPriceTools
         string ticker
     )
     {
-        if (!EquityListingSymbol.TryParse(ticker, out _, out _))
+        if (!ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
         {
             var resolved = await ResolvePricedSpelling(ticker);
             if (resolved.Stock == null && ticker != null && ticker.Contains('.'))
@@ -1645,7 +1654,13 @@ public class StockPriceTools
     {
         var (listing, stockError) = await ResolveTicker(ticker);
         if (stockError != null)
-            return (null, null, 0, null, stockError);
+            return (
+                null,
+                null,
+                0,
+                null,
+                McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
+            );
 
         var rangeError = ParseRangeStrict(
             startDate,

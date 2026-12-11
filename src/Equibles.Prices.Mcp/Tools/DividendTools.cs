@@ -71,7 +71,7 @@ public class DividendTools
 
                 var (issuer, listing, label, venue, error) = await ResolveDividendListing(ticker);
                 if (listing == null)
-                    return error;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, error);
 
                 var start = startDate.HasValue
                     ? DateOnly.FromDateTime(startDate.Value)
@@ -260,7 +260,7 @@ public class DividendTools
         string Error
     )> ResolveDividendListing(string ticker)
     {
-        if (!EquityListingSymbol.TryParse(ticker, out _, out _))
+        if (!ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
         {
             var normalizedTicker = TickerNormalizer.NormalizeDashListed(ticker);
             if (normalizedTicker != null)
@@ -291,7 +291,7 @@ public class DividendTools
                 null,
                 null,
                 false,
-                EquityListingSymbol.TryParse(ticker, out _, out _)
+                ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _)
                     ? error
                     : await NotFoundNamingVenues(ticker)
             );
