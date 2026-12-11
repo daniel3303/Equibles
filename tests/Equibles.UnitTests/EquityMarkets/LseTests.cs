@@ -79,6 +79,49 @@ public class LseTests
             );
     }
 
+    // The commodity and note sheets read as one list: each states its own count, one product may sit on both sheets (a
+    // dollar line on one, a pence line on the other), and every line keeps the currency token its row states.
+    [Fact]
+    public async Task CommodityAndNoteSheets_ReadAsOneListWithEveryLineAsStated()
+    {
+        var workbook = await Fixture("instrument-list.etcs-etns.trimmed.xlsx");
+
+        var list = LseInstrumentListParser.Read(
+            workbook,
+            MaxPartBytes,
+            [
+                LseInstrumentListParser.ExchangeTradedCommoditiesSheet,
+                LseInstrumentListParser.ExchangeTradedNotesSheet,
+            ]
+        );
+
+        (list.AsAt, list.StatedCount).Should().Be((new DateOnly(2026, 11, 30), 12));
+        list.Instruments.Should().HaveCount(12);
+        list.Instruments.Select(row => row.MifirIdentifier)
+            .Should()
+            .BeEquivalentTo(Enumerable.Repeat("ETCS", 8).Concat(Enumerable.Repeat("ETNS", 4)));
+        list.Instruments.Should().AllSatisfy(row => row.MarketIdentifierCode.Should().Be("XLON"));
+        list.Instruments.Where(row => row.Isin == "IE00B4ND3602")
+            .Select(row => (row.Tidm, row.TradingCurrency))
+            .Should()
+            .BeEquivalentTo(new[] { ("SGLN", "GBX"), ("EGLN", "EUR") });
+        list.Instruments.Where(row => row.Isin == "IE00B8HGT870")
+            .Select(row => (row.Tidm, row.TradingCurrency, row.MifirIdentifier))
+            .Should()
+            .BeEquivalentTo(new[] { ("3GOL", "USD", "ETCS"), ("3LGO", "GBX", "ETNS") });
+        list.Instruments.Single(row => row.Tidm == "XGDP").TradingCurrency.Should().Be("GBP");
+        var withEtfs = () =>
+            LseInstrumentListParser.Read(
+                workbook,
+                MaxPartBytes,
+                [
+                    LseInstrumentListParser.ExchangeTradedFundsSheet,
+                    LseInstrumentListParser.ExchangeTradedCommoditiesSheet,
+                ]
+            );
+        withEtfs.Should().Throw<InvalidDataException>("every sheet named must be in the workbook");
+    }
+
     [Fact]
     public async Task UnknownMarket_LeavesTheLineWithoutAVenue()
     {

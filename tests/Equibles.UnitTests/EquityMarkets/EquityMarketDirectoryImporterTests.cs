@@ -214,7 +214,8 @@ public class EquityMarketDirectoryImporterTests
         DbContextOptions<EquiblesFinancialDbContext> options,
         string sourceKey,
         string marketCode,
-        EquityMarketDirectoryRow[] rows
+        EquityMarketDirectoryRow[] rows,
+        params FakeSource[] moreProductSources
     )
     {
         var scopeFactory = ScopeFactory(options);
@@ -236,7 +237,10 @@ public class EquityMarketDirectoryImporterTests
         var source = new FakeSource(rows, sourceKey, marketCode);
         var importer = new EquityMarketDirectoryImporter(
             [source],
-            [new FakeProductSource(source)],
+            [
+                new FakeProductSource(source),
+                .. moreProductSources.Select(more => new FakeProductSource(more)),
+            ],
             gleif,
             identity,
             snapshots,
@@ -317,6 +321,69 @@ public class EquityMarketDirectoryImporterTests
             .ImportListing(
                 Arg.Is<EquityDirectoryListingInput>(input =>
                     input.Ticker == "IGLD"
+                    && input.SecurityType == EquitySecurityKind.ExchangeTradedNote
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    // A venue that publishes its funds and its commodities and notes as two lists runs both, each reconciled under its own
+    // key; a line FIRDS files as debt has no product record and is refused, whichever list names it.
+    [Fact]
+    public async Task TheProductPass_RunsEveryListTheMarketPublishes()
+    {
+        var options = NewDbOptions();
+        await SeedFullImport(options);
+        await SeedFullImport(options, 'C');
+        await SeedFirds(
+            options,
+            "IE00B5BMR087",
+            mic: "XETA",
+            venue: "XLON",
+            cfi: "CEOGES",
+            authority: "IE"
+        );
+        await SeedFirds(options, "IE0009JOT9U1", mic: "XETA", venue: "XETA", cfi: "EYAYFT");
+        await SeedFirds(options, "JE00B1VS3770", mic: "XETA", venue: "XETA", cfi: "DAZSPR");
+        var notes = new FakeSource(
+            [Row("IE0009JOT9U1", "IGLD", mic: "XETR"), Row("JE00B1VS3770", "PHAU", mic: "XETR")],
+            "xetra-etc-etn",
+            "xetra"
+        );
+        var harness = Build(
+            options,
+            "xetra-etp",
+            "xetra",
+            [Row("IE00B5BMR087", "SXR8", mic: "XETR")],
+            notes
+        );
+
+        var result = await harness.Importer.ImportExchangeTradedProducts(
+            EquityMarketCatalog.TryGet("xetra"),
+            CancellationToken.None
+        );
+
+        (result.Error, result.Listings, result.Imported, result.Skipped)
+            .Should()
+            .Be(((string)null, 3, 2, 1));
+        (harness.Source.Captures, notes.Captures).Should().Be((1, 1));
+        foreach (var key in new[] { "xetra-etp", "xetra-etc-etn" })
+        {
+            await harness
+                .Snapshots.Received(1)
+                .Reconcile(
+                    Arg.Is<EquityDirectorySnapshotInput>(input =>
+                        input.Source == key && input.ExchangeTradedProducts
+                    ),
+                    Arg.Any<CancellationToken>()
+                );
+        }
+        await harness
+            .Identity.Received(1)
+            .ImportListing(
+                Arg.Is<EquityDirectoryListingInput>(input =>
+                    input.Ticker == "IGLD"
+                    && input.Source == "xetra-etc-etn"
                     && input.SecurityType == EquitySecurityKind.ExchangeTradedNote
                 ),
                 Arg.Any<CancellationToken>()
