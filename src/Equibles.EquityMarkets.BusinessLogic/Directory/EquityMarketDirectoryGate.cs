@@ -76,14 +76,14 @@ public static class EquityMarketDirectoryGate
             )
         )
             return false;
-        return !EquityMarketCatalog.All.Any(other =>
-            other.Code != market.Code
-            && (
-                other.FirdsAuthority != null && IsHomedByRelevantVenue(other, isin, lines)
-                || row.StatedPrimaryMarketIdentifierCode != null
-                    && other.IsHomeVenue(row.StatedPrimaryMarketIdentifierCode)
-            )
+        var others = EquityMarketCatalog.All.Where(other => other.Code != market.Code).ToList();
+        var homedByRegister = others.Any(other =>
+            other.FirdsAuthority != null && IsHomedByRelevantVenue(other, isin, lines)
         );
+        var statedPrimaryElsewhere =
+            row.StatedPrimaryMarketIdentifierCode is { } primary
+            && others.Any(other => other.IsHomeVenue(primary));
+        return !homedByRegister && !statedPrimaryElsewhere;
     }
 
     // An exchange-traded product trades as one security on many venues, each line in its own currency, and an investor
