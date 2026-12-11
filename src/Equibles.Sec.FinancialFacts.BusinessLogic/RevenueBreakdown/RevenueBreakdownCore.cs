@@ -14,17 +14,25 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown;
 public static class RevenueBreakdownCore
 {
     // Issuers moved geography/product from us-gaap to the srt taxonomy in 2018; both
-    // QNames identify the same axis, so each bucket accepts both spellings.
-    public static readonly string[] SegmentAxes = ["us-gaap:StatementBusinessSegmentsAxis"];
+    // QNames identify the same axis, so each bucket accepts both spellings. IFRS filers
+    // (20-F, 40-F) tag the same three cuts on the ifrs-full IFRS 8 axes. The us-gaap
+    // segment axis stays first: writers that need one segment axis take index 0.
+    public static readonly string[] SegmentAxes =
+    [
+        "us-gaap:StatementBusinessSegmentsAxis",
+        "ifrs-full:SegmentsAxis",
+    ];
     public static readonly string[] GeographyAxes =
     [
         "srt:StatementGeographicalAxis",
         "us-gaap:StatementGeographicalAxis",
+        "ifrs-full:GeographicalAreasAxis",
     ];
     public static readonly string[] ProductAxes =
     [
         "srt:ProductOrServiceAxis",
         "us-gaap:ProductOrServiceAxis",
+        "ifrs-full:ProductsAndServicesAxis",
     ];
     public static readonly string[] AllAxes = [.. SegmentAxes, .. GeographyAxes, .. ProductAxes];
 
@@ -39,6 +47,22 @@ public static class RevenueBreakdownCore
     // segment this way from FY2025 on, which otherwise drops the latest fiscal year (#3628).
     public const string ConsolidationItemsAxis = "srt:ConsolidationItemsAxis";
     public const string OperatingSegmentsMember = "us-gaap:OperatingSegmentsMember";
+
+    // The IFRS 8 counterpart: ifrs-full:SegmentConsolidationItemsAxis =
+    // ifrs-full:OperatingSegmentsMember. Its other members (intersegment eliminations,
+    // material reconciling items, unallocated amounts) are reconciling lines, never a
+    // segment, so a fact carrying one is excluded exactly like a US corporate or
+    // elimination member. Queries test both arrays (EF translates array Contains).
+    public static readonly string[] QualifierAxes =
+    [
+        ConsolidationItemsAxis,
+        "ifrs-full:SegmentConsolidationItemsAxis",
+    ];
+    public static readonly string[] QualifierMembers =
+    [
+        OperatingSegmentsMember,
+        "ifrs-full:OperatingSegmentsMember",
+    ];
 
     // How close a member set must sum to consolidated total revenue to count as a
     // complete re-disaggregation (see ReconcileToTotal). Half a percent absorbs
@@ -148,7 +172,10 @@ public static class RevenueBreakdownCore
                         {
                             var legs = mg.GroupBy(c => (c.OtherAxis, c.OtherMember))
                                 .Select(leg =>
-                                    leg.OrderByDescending(c => c.Row.FiledDate).First().Row
+                                    leg.OrderByDescending(c => c.Row.FiledDate)
+                                        .ThenBy(c => c.Row.ConceptRank)
+                                        .First()
+                                        .Row
                                 )
                                 .ToList();
                             return new DimensionalRevenueRow(
@@ -237,7 +264,7 @@ public static class RevenueBreakdownCore
     )
     {
         var result = new List<DimensionalRevenueRow>();
-        foreach (var period in axisRowsInUnit.GroupBy(r => r.PeriodEnd))
+        foreach (var period in PreferRankedConcept(axisRowsInUnit).GroupBy(r => r.PeriodEnd))
         {
             var latestFiled = period.Max(r => r.FiledDate);
             var latestFiling = period.Where(r => r.FiledDate == latestFiled).ToList();
@@ -282,6 +309,16 @@ public static class RevenueBreakdownCore
         }
         return result;
     }
+
+    // One filing can tag a member under two revenue concepts of different scope (IFRS
+    // Revenue next to contract-only revenue); summing or mixing both overstates the axis
+    // and defeats the reconciliation, so the alias's preferred concept wins per cell.
+    private static List<DimensionalRevenueRow> PreferRankedConcept(
+        IEnumerable<DimensionalRevenueRow> rows
+    ) =>
+        rows.GroupBy(r => (r.Member, r.PeriodStart, r.PeriodEnd, r.FiledDate, r.Unit))
+            .Select(g => g.MinBy(r => r.ConceptRank))
+            .ToList();
 
     // When the members of one period partition into 2+ DISJOINT subsets that EACH
     // reconcile to a consolidated total revenue (with no member left over), the issuer
@@ -540,7 +577,9 @@ public static class RevenueBreakdownCore
         var unit = axisRows.OrderByDescending(r => r.FiledDate).First().Unit;
         // Rename proof runs BEFORE reconciliation: ReconcileToTotal keeps each period's
         // latest filing, which is exactly the cross-filing overlap the proof reads.
-        var inUnit = XbrlMemberRenames.Unify(axisRows.Where(r => r.Unit == unit).ToList());
+        var inUnit = XbrlMemberRenames.Unify(
+            PreferRankedConcept(axisRows.Where(r => r.Unit == unit))
+        );
         var current = ReconcileToTotal(inUnit, unit, totals);
         if (current.Count == 0)
         {
