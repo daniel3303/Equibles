@@ -217,7 +217,7 @@ public class NportToolsListingSourceTests
         result
             .Should()
             .Be(
-                "No CUSIP is on record for SHOP, so its fund ownership cannot be resolved from Form NPORT-P reports. "
+                "No CUSIP or ISIN is on record for SHOP, so its fund ownership cannot be resolved from Form NPORT-P reports. "
                     + "Ask about Shopify Inc. with XTSE:SHOP."
             );
         await source
