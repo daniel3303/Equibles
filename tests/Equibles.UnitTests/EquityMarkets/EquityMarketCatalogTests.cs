@@ -194,6 +194,9 @@ public class EquityMarketCatalogTests
     [InlineData("nse", "XNSE", "IN", "INR", ".NS", "Asia/Kolkata")]
     [InlineData("bse", "XBOM", "IN", "INR", ".BO", "Asia/Kolkata")]
     [InlineData("sao-paulo", "BVMF", "BR", "BRL", ".SA", "America/Sao_Paulo")]
+    [InlineData("kospi", "XKRX", "KR", "KRW", ".KS", "Asia/Seoul")]
+    [InlineData("kosdaq", "XKOS", "KR", "KRW", ".KQ", "Asia/Seoul")]
+    [InlineData("konex", "XKON", "KR", "KRW", null, "Asia/Seoul")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
         string mic,
@@ -444,6 +447,25 @@ public class EquityMarketCatalogTests
         bool prints
     ) => EquityMarketCatalog.TryGet(code).PrintsDelayedTrades(kind).Should().Be(prints);
 
+    // Korea Exchange's regular session runs 09:00 to 15:30 Seoul time with no midday break across KOSPI,
+    // KOSDAQ and KONEX: continuous trading ends at 15:20 and the closing call uncrosses at 15:30.
+    [Theory]
+    [InlineData("kospi", "XKRX")]
+    [InlineData("kosdaq", "XKOS")]
+    [InlineData("konex", "XKON")]
+    public void KoreanSessions_MatchTheVenuesOwnPrints(string code, string mic)
+    {
+        var market = EquityMarketCatalog.TryGet(code);
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.SessionClose.Should().Be(new TimeOnly(15, 20));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(15, 30));
+        market.MiddayBreakStart.Should().BeNull();
+        market.MiddayBreakEnd.Should().BeNull();
+        market.NumericTickerWidth.Should().Be(6);
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode(mic).Should().BeSameAs(market);
+    }
+
     [Fact]
     public void Nse_PrecedesBseAndLondonSoAnNseLineHoldsThePresentation()
     {
@@ -451,5 +473,8 @@ public class EquityMarketCatalogTests
         codes.IndexOf("nse").Should().BeLessThan(codes.IndexOf("bse"));
         codes.IndexOf("bse").Should().BeLessThan(codes.IndexOf("lse"));
         codes.IndexOf("sao-paulo").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("kospi").Should().BeLessThan(codes.IndexOf("kosdaq"));
+        codes.IndexOf("kosdaq").Should().BeLessThan(codes.IndexOf("konex"));
+        codes.IndexOf("konex").Should().BeLessThan(codes.IndexOf("lse"));
     }
 }

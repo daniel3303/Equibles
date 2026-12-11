@@ -12,6 +12,7 @@ public class EquityQuotationUnitsTests
     [InlineData("JPY", "JPY", 1)]
     [InlineData("INR", "INR", 1)]
     [InlineData("BRL", "BRL", 1)]
+    [InlineData("KRW", "KRW", 1)]
     [InlineData("CZK", "CZK", 1)]
     [InlineData("HUF", "HUF", 1)]
     [InlineData("GBp", "GBP", 0.01)]
@@ -31,7 +32,7 @@ public class EquityQuotationUnitsTests
     [Theory]
     [InlineData("gbp")]
     [InlineData("ZAc")]
-    [InlineData("KRW")]
+    [InlineData("TWD")]
     [InlineData("")]
     [InlineData(null)]
     public void UnknownTokens_NeverGuessAScale(string token)
