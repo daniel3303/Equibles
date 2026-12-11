@@ -6,6 +6,10 @@ public static class DelayedTradeDataset
     public const string SettledBars = "delayed-trades-eod-v1";
 
     // One marker per market and session date the venue's session-results table was compared with the store, a date
-    // with no session included; bump the suffix to compare every session in the horizon again.
+    // with no session included; bump the suffix to compare every session in the horizon again. A no-session marker is
+    // the one with IsinCount zero: a session marker always counts its table's rows, and the parser refuses an empty
+    // table. The closed-date sweep reads it to remove placeholder bars the feed puts back, without asking again.
     public const string SessionResultsRepair = "session-results-repair-v1";
+
+    public static bool IsNoSessionMarker(int isinCount) => isinCount == 0;
 }

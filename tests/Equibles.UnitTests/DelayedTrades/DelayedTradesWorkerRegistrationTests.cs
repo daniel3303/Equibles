@@ -1,3 +1,4 @@
+using Equibles.DelayedTrades.BusinessLogic.SessionResults;
 using Equibles.DelayedTrades.HostedService.Extensions;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.DelayedTrades;
@@ -45,6 +46,13 @@ public class DelayedTradesWorkerRegistrationTests
             .GetRequiredService<GpwSessionResultsSource>()
             .Should()
             .BeOfType<GpwSessionResultsSource>();
+        // The closed-date sweep's once-a-day memory must outlive the per-pass scope the repair service lives in.
+        using (var first = provider.CreateScope())
+        using (var second = provider.CreateScope())
+            first
+                .ServiceProvider.GetRequiredService<SessionResultsSweepState>()
+                .Should()
+                .BeSameAs(second.ServiceProvider.GetRequiredService<SessionResultsSweepState>());
         var sessionResults = provider.GetServices<ISessionResultsSource>().ToList();
         EquityMarketCatalog
             .All.Select(market => market.SessionResultsSource)

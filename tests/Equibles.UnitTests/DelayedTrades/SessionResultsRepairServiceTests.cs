@@ -1,4 +1,5 @@
 using System.Net;
+using System.Text;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.DelayedTrades.BusinessLogic;
 using Equibles.DelayedTrades.BusinessLogic.Bars;
@@ -19,7 +20,9 @@ namespace Equibles.UnitTests.DelayedTrades;
 /// A missing session is written, a zero-volume or flattened feed bar is replaced (keeping its adjustment factor) and
 /// becomes venue-owned, a healthy feed bar is kept and stays the feed's, a series on another split basis is skipped and
 /// counted, a line that did not trade is never written; every date, one without a session included, is marked so a
-/// rerun asks nothing.
+/// rerun asks nothing. A date without a session loses the feed's zero-volume placeholder bars, and once a local day the
+/// closed-date sweep finds settled dates of any age holding only zero-volume bars: a no-session one is cleared again
+/// without a request, an unasked one is asked after the horizon's dates under the same cap.
 /// </summary>
 public class SessionResultsRepairServiceTests
 {
@@ -41,29 +44,65 @@ public class SessionResultsRepairServiceTests
             Path.Combine(AppContext.BaseDirectory, "TestAssets", "EquityMarkets", "Gpw", name)
         );
 
+    // The no-session page of 2026-10-04 with its heading moved to another date: the archive answers every date
+    // without a session with the same notice.
+    private static byte[] NoSessionPage(DateOnly date) =>
+        Encoding.UTF8.GetBytes(
+            Encoding
+                .UTF8.GetString(Page("archive.2026-10-04.no-session.excerpt.html"))
+                .Replace("(04-10-2026)", $"({date:dd-MM-yyyy})", StringComparison.Ordinal)
+        );
+
     private static (SessionResultsRepairService Service, DelayedTradeTestHandler Handler) Repairer(
         DelayedTradeDbFixture db,
         params string[] pages
+    ) => Repairer(db, pages.Select(Page));
+
+    // A horizon of zero days holds no date (its last date is the settle delay before it), so only the sweep asks.
+    private static (SessionResultsRepairService Service, DelayedTradeTestHandler Handler) Repairer(
+        DelayedTradeDbFixture db,
+        IEnumerable<byte[]> pages,
+        int horizonDays = 3,
+        int sessionsPerPass = 10
     )
     {
         var handler = new DelayedTradeTestHandler(
-            pages.Select(page => (HttpStatusCode.OK, Page(page), (Uri)null))
+            pages.Select(page => (HttpStatusCode.OK, page, (Uri)null))
         );
         var options = Options.Create(
             new DelayedTradeScraperOptions
             {
                 SessionResultsSettleDays = 3,
-                SessionResultsHorizonDays = 3,
+                SessionResultsHorizonDays = horizonDays,
+                SessionResultsSessionsPerPass = sessionsPerPass,
                 SessionResultsRequestDelaySeconds = 0,
             }
         );
         var service = new SessionResultsRepairService(
             db.ScopeFactory,
             new DelayedTradeBarWriter(db.ScopeFactory, NullLogger<DelayedTradeBarWriter>.Instance),
+            new SessionResultsSweepState(),
             options,
             NullLogger<SessionResultsRepairService>.Instance
         );
         return (service, handler);
+    }
+
+    private static void SeedMarker(DelayedTradeDbFixture db, DateOnly date, int isinCount)
+    {
+        using var context = db.NewContext();
+        context.Add(
+            new DelayedTradeImportPartition
+            {
+                Dataset = DelayedTradeDataset.SessionResultsRepair,
+                ScopeKey = "gpw",
+                PartitionDate = date,
+                SourceUrl = GpwSessionResultsSource.ArchiveUrl(date).ToString(),
+                TermsUrl = GpwSessionResultsSource.Terms,
+                IsinCount = isinCount,
+            }
+        );
+        context.SaveChanges();
     }
 
     // A Warsaw morning of the given local date.
@@ -316,5 +355,177 @@ public class SessionResultsRepairServiceTests
             .Single()
             .Outcome.Should()
             .Be(DelayedTradeFetchOutcome.Unreadable);
+    }
+
+    [Fact]
+    public async Task ADateWithoutASession_RemovesTheFeedsZeroVolumeBars_AndKeepsTradedAndVenueBars()
+    {
+        var db = new DelayedTradeDbFixture();
+        var orlen = Listing(db, "PKN", Orlen);
+        var pzu = Listing(db, "PZU", Pzu);
+        var cdProjekt = Listing(db, "CDR", CdProjekt);
+        db.SeedPrice(orlen, October4, close: 144.32m, sourceTicker: "PKN", volume: 0);
+        db.SeedPrice(pzu, October4, close: 69.82m, sourceTicker: "PZU", volume: 500);
+        db.SeedPrice(
+            cdProjekt,
+            October4,
+            close: 253.50m,
+            sourceTicker: "XWAR:PLOPTTC00011",
+            volume: 0
+        );
+        var (service, handler) = Repairer(db, "archive.2026-10-04.no-session.excerpt.html");
+
+        var pass = await Run(service, handler, new DateOnly(2026, 10, 7));
+
+        pass.Should().Be(new SessionResultsRepairPass(1, 1, null));
+        db.Prices(orlen.Id)
+            .Should()
+            .BeEmpty("the feed's placeholder of a day without a session is removed");
+        db.Prices(pzu.Id).Single().Volume.Should().Be(500L, "a bar with volume is never removed");
+        db.Prices(cdProjekt.Id)
+            .Single()
+            .SourceTicker.Should()
+            .Be("XWAR:PLOPTTC00011", "a venue-owned bar is never removed");
+        Marker(db, October4).IsinCount.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task AnOldClosedDate_IsAskedOnce_MarkedAndCleared()
+    {
+        var db = new DelayedTradeDbFixture();
+        var newYear = new DateOnly(2020, 1, 1);
+        var orlen = Listing(db, "PKN", Orlen);
+        var pzu = Listing(db, "PZU", Pzu);
+        db.SeedPrice(orlen, newYear, close: 85.80m, sourceTicker: "PKN", volume: 0);
+        db.SeedPrice(pzu, newYear, close: 42.00m, sourceTicker: "PZU", volume: 0);
+        db.SeedPrice(orlen, October2, close: 144.32m, sourceTicker: "PKN", volume: 1_689_904);
+        var (service, handler) = Repairer(db, [NoSessionPage(newYear)], horizonDays: 0);
+
+        var pass = await Run(service, handler, new DateOnly(2026, 10, 7));
+        var nextDay = await Run(service, handler, new DateOnly(2026, 10, 8));
+
+        pass.Should().Be(new SessionResultsRepairPass(1, 1, null));
+        nextDay.Should().Be(SessionResultsRepairPass.Idle);
+        handler.Requests.Should().ContainSingle().Which.Query.Should().Contain("date=01-01-2020");
+        Marker(db, newYear).IsinCount.Should().Be(0);
+        db.Prices(orlen.Id).Should().ContainSingle().Which.Date.Should().Be(October2);
+        db.Prices(pzu.Id).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task APlaceholderPutBackOnAMarkedClosedDate_IsRemovedByTheNextDaysSweep_WithoutARequest()
+    {
+        var db = new DelayedTradeDbFixture();
+        var holiday = new DateOnly(2020, 5, 1);
+        var session = new DateOnly(2020, 1, 3);
+        var orlen = Listing(db, "PKN", Orlen);
+        SeedMarker(db, holiday, isinCount: 0);
+        SeedMarker(db, session, isinCount: 460);
+        db.SeedPrice(orlen, session, close: 86.00m, sourceTicker: "PKN", volume: 0);
+        var (service, handler) = Repairer(db, [], horizonDays: 0);
+
+        db.SeedPrice(orlen, holiday, close: 70.00m, sourceTicker: "PKN", volume: 0);
+        await Run(service, handler, new DateOnly(2026, 10, 7));
+        db.Prices(orlen.Id).Select(row => row.Date).Should().Equal(session);
+
+        // The feed replaces the listing's history and the holiday's placeholder comes back.
+        db.SeedPrice(orlen, holiday, close: 70.00m, sourceTicker: "PKN", volume: 0);
+        var pass = await Run(service, handler, new DateOnly(2026, 10, 8));
+
+        pass.Should().Be(SessionResultsRepairPass.Idle);
+        handler.Requests.Should().BeEmpty();
+        db.Prices(orlen.Id)
+            .Select(row => row.Date)
+            .Should()
+            .Equal([session], "a session's untraded bar stays and is never asked again");
+    }
+
+    [Fact]
+    public async Task AnOldClosedDateThatWasASession_IsRepaired_AndAnUntradedLineKeepsItsBar()
+    {
+        var db = new DelayedTradeDbFixture();
+        var january2 = new DateOnly(2020, 1, 2);
+        var orlen = Listing(db, "PKN", Orlen);
+        var magna = Listing(db, "06N", "PLNFI0600010");
+        db.SeedPrice(
+            orlen,
+            new DateOnly(2019, 12, 31),
+            close: 85.82m,
+            sourceTicker: "PKN",
+            volume: 900_000
+        );
+        db.SeedPrice(orlen, january2, close: 85.82m, sourceTicker: "PKN", volume: 0);
+        db.SeedPrice(magna, january2, close: 0.20m, sourceTicker: "06N", volume: 0);
+        var (service, handler) = Repairer(
+            db,
+            [Page("archive.2020-01-02.excerpt.html")],
+            horizonDays: 0
+        );
+
+        var pass = await Run(service, handler, new DateOnly(2026, 10, 7));
+
+        pass.Should().Be(new SessionResultsRepairPass(1, 1, null));
+        var repaired = db.Prices(orlen.Id).Single(row => row.Date == january2);
+        VenuePriceSource.IsVenueOwned(repaired).Should().BeTrue();
+        repaired.Close.Should().Be(86.96m);
+        repaired.Volume.Should().BePositive();
+        var untraded = db.Prices(magna.Id).Single();
+        (untraded.SourceTicker, untraded.Volume).Should().Be(("06N", 0L));
+        var marker = Marker(db, january2);
+        marker.IsinCount.Should().Be(2);
+        marker.BarsOverwroteFeedBar.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task HorizonDatesAndClosedDates_ShareThePassCap_HorizonFirstThenNewest()
+    {
+        var db = new DelayedTradeDbFixture();
+        var orlen = Listing(db, "PKN", Orlen);
+        var oldest = new DateOnly(2019, 5, 1);
+        var middle = new DateOnly(2020, 1, 1);
+        var newest = new DateOnly(2020, 5, 1);
+        foreach (var date in new[] { oldest, middle, newest })
+            db.SeedPrice(orlen, date, close: 80.00m, sourceTicker: "PKN", volume: 0);
+        var (service, handler) = Repairer(
+            db,
+            [Page("archive.2026-10-04.no-session.excerpt.html"), NoSessionPage(newest)],
+            sessionsPerPass: 2
+        );
+
+        var pass = await Run(service, handler, new DateOnly(2026, 10, 7));
+
+        pass.Should().Be(new SessionResultsRepairPass(2, 2, null));
+        handler
+            .Requests.Select(uri => uri.Query)
+            .Should()
+            .SatisfyRespectively(
+                first => first.Should().Contain("date=04-10-2026"),
+                second => second.Should().Contain("date=01-05-2020")
+            );
+        Marker(db, middle).Should().BeNull();
+        Marker(db, oldest).Should().BeNull();
+        db.Prices(orlen.Id).Select(row => row.Date).Should().Equal(oldest, middle);
+    }
+
+    [Fact]
+    public async Task TheClosedDateSweep_RunsOnceALocalDay()
+    {
+        var db = new DelayedTradeDbFixture();
+        var holiday = new DateOnly(2020, 5, 1);
+        var orlen = Listing(db, "PKN", Orlen);
+        SeedMarker(db, holiday, isinCount: 0);
+        var (service, handler) = Repairer(db, [], horizonDays: 0);
+        db.SeedPrice(orlen, holiday, close: 70.00m, sourceTicker: "PKN", volume: 0);
+        await Run(service, handler, new DateOnly(2026, 10, 7));
+        db.Prices(orlen.Id).Should().BeEmpty();
+
+        db.SeedPrice(orlen, holiday, close: 70.00m, sourceTicker: "PKN", volume: 0);
+        var sameDay = await Run(service, handler, new DateOnly(2026, 10, 7));
+
+        sameDay.Should().Be(SessionResultsRepairPass.Idle);
+        db.Prices(orlen.Id)
+            .Should()
+            .ContainSingle("a second pass the same local day does not sweep");
+        handler.Requests.Should().BeEmpty();
     }
 }

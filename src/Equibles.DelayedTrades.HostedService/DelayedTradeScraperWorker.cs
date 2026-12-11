@@ -15,7 +15,8 @@ namespace Equibles.DelayedTrades.HostedService;
 // A quiet control loop: every catalog market with a delayed-trades source is polled inside its own session,
 // settled after midnight local and re-checked once a day (a venue publishing parts is polled more often from
 // earlier and never re-checked); every outcome lands on the market's registration row. A market whose catalog entry
-// names a session-results source has its settled sessions compared with the venue's own results on a slower cadence.
+// names a session-results source has its settled sessions compared with the venue's own results on a slower cadence,
+// and once a local day its closed dates of any age swept of the feed's placeholder bars (SessionResultsRepairService).
 public class DelayedTradeScraperWorker(
     IServiceScopeFactory scopeFactory,
     IOptions<DelayedTradeScraperOptions> options,
