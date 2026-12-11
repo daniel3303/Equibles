@@ -12,6 +12,7 @@ using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Mcp.Contracts;
 using Equibles.Sec.Repositories;
+using Equibles.Sec.Repositories.Models;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -99,7 +100,10 @@ public class NportTools
                     quarter = parsed;
                 }
 
-                IQueryable<NportHolding> holdings = null;
+                var recencyFloor = DateOnly.FromDateTime(
+                    DateTime.UtcNow - CurrentHolderRecencyFloor
+                );
+                IQueryable<FundPosition> currentPositions = null;
                 string safeTicker = null;
                 EquityIssuer stock = null;
                 EquityListing venue = null;
@@ -132,12 +136,16 @@ public class NportTools
                         var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                         safeTicker = MarkdownText(listedTicker);
 
-                        if (!await _nportRepository.HasCusipIdentity(stock, listedTicker))
+                        var identity = await _nportRepository.ResolveListingIdentity(
+                            stock,
+                            listedTicker
+                        );
+                        if (identity.IsEmpty)
                             return await WithListingsElsewhere(
                                 stock,
-                                $"No CUSIP is on record for {safeTicker}, so its fund ownership cannot be resolved from Form NPORT-P reports."
+                                $"No CUSIP or ISIN is on record for {safeTicker}, so its fund ownership cannot be resolved from Form NPORT-P reports."
                             );
-                        holdings = _nportRepository.GetHoldingsByListingCusip(stock, listedTicker);
+                        currentPositions = CurrentPositions(identity, recencyFloor);
                     }
                 }
 
@@ -164,30 +172,11 @@ public class NportTools
                         return $"periodEnd reads a fund regime read one quarter at a time, and this server holds none for {safeTicker}; leave periodEnd out to read Form NPORT-P.";
                     if (string.IsNullOrWhiteSpace(venue.Security.Isin))
                         return $"No ISIN is on record for {safeTicker}, so its fund ownership cannot be resolved from Form NPORT-P reports.";
-                    holdings = _nportRepository.GetHoldingsByIsin(venue.Security.Isin);
+                    currentPositions = Join(
+                        _nportRepository.GetHoldingsByIsin(venue.Security.Isin),
+                        recencyFloor
+                    );
                 }
-
-                var recencyFloor = DateOnly.FromDateTime(
-                    DateTime.UtcNow - CurrentHolderRecencyFloor
-                );
-                var currentPositions = holdings.Join(
-                    _nportRepository.GetLatestPerSeries(recencyFloor),
-                    h => h.NportFilingId,
-                    f => f.Id,
-                    (h, f) =>
-                        new
-                        {
-                            h.Id,
-                            f.RegistrantName,
-                            f.SeriesName,
-                            f.ReportPeriodDate,
-                            h.Balance,
-                            h.Units,
-                            h.ValueUsd,
-                            h.PercentValue,
-                            h.PayoffProfile,
-                        }
-                );
 
                 if (!string.IsNullOrWhiteSpace(registrantOrSeries))
                 {
@@ -254,6 +243,65 @@ public class NportTools
             "GetFundsHoldingStock",
             $"ticker: {ticker}, registrantOrSeries: {registrantOrSeries}, offset: {offset}, periodEnd: {periodEnd}"
         );
+    }
+
+    // A US listing's positions on each series' latest report: lines carrying one of its CUSIPs,
+    // plus lines carrying its ISIN with no real CUSIP stated (a security without a CUSIP takes
+    // every line carrying its ISIN). Each leg joins the latest reports on its own and the
+    // projections are concatenated, so no OR spans the history and the legs never overlap.
+    private IQueryable<FundPosition> CurrentPositions(
+        NportListingIdentity identity,
+        DateOnly recencyFloor
+    )
+    {
+        IQueryable<FundPosition> positions = null;
+        if (identity.Cusips.Count > 0)
+            positions = Join(_nportRepository.GetHoldingsByCusips(identity.Cusips), recencyFloor);
+        if (identity.Isin == null)
+            return positions;
+        var isinLeg = Join(
+            identity.Cusips.Count > 0
+                ? _nportRepository.GetHoldingsByIsinWithoutFiledCusip(identity.Isin)
+                : _nportRepository.GetHoldingsByIsin(identity.Isin),
+            recencyFloor
+        );
+        return positions == null ? isinLeg : positions.Concat(isinLeg);
+    }
+
+    private IQueryable<FundPosition> Join(
+        IQueryable<NportHolding> holdings,
+        DateOnly recencyFloor
+    ) =>
+        holdings.Join(
+            _nportRepository.GetLatestPerSeries(recencyFloor),
+            h => h.NportFilingId,
+            f => f.Id,
+            (h, f) =>
+                new FundPosition
+                {
+                    Id = h.Id,
+                    RegistrantName = f.RegistrantName,
+                    SeriesName = f.SeriesName,
+                    ReportPeriodDate = f.ReportPeriodDate,
+                    Balance = h.Balance,
+                    Units = h.Units,
+                    ValueUsd = h.ValueUsd,
+                    PercentValue = h.PercentValue,
+                    PayoffProfile = h.PayoffProfile,
+                }
+        );
+
+    private sealed class FundPosition
+    {
+        public Guid Id { get; init; }
+        public string RegistrantName { get; init; }
+        public string SeriesName { get; init; }
+        public DateOnly ReportPeriodDate { get; init; }
+        public decimal Balance { get; init; }
+        public string Units { get; init; }
+        public decimal ValueUsd { get; init; }
+        public decimal PercentValue { get; init; }
+        public string PayoffProfile { get; init; }
     }
 
     // A company listed outside the US too may have funds report holding it only there: a US read with no positions ends

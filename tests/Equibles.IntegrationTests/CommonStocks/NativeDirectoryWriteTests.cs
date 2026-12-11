@@ -133,7 +133,7 @@ public class NativeDirectoryWriteTests(ParadeDbFixture fixture) : ParadeDbMcpTes
         cusipOwner.Id.Should().Be(securityId);
         cusipOwner.EquityIssuerId.Should().Be(issuer.Id);
         (
-            await new Equibles.Sec.Repositories.NportFilingRepository(DbContext).HasCusipIdentity(
+            await new Equibles.Sec.Repositories.NportFilingRepository(DbContext).HasListingIdentity(
                 issuer,
                 "OLD"
             )
@@ -141,7 +141,7 @@ public class NativeDirectoryWriteTests(ParadeDbFixture fixture) : ParadeDbMcpTes
             .Should()
             .BeTrue();
         (
-            await new Equibles.Sec.Repositories.NportFilingRepository(DbContext).HasCusipIdentity(
+            await new Equibles.Sec.Repositories.NportFilingRepository(DbContext).HasListingIdentity(
                 issuer,
                 "NEW"
             )
