@@ -47,7 +47,13 @@ public static partial class GpwSessionArchiveParser
             $"Archiwum notowań ({sessionDate.ToString("dd-MM-yyyy", CultureInfo.InvariantCulture)})",
             Header
         );
-        return rows?.Select(cells => Row(cells, cells[0])).ToList();
+        // The bar repair reads a session by ISIN alone, so a row whose name cell is blank or is no short name keeps its
+        // figures and states no name; only the retired-line lane needs one.
+        return rows
+            ?.Select(cells =>
+                Row(cells, cells[0] is { Length: > 0 and <= MaxNameLength } name ? name : null)
+            )
+            .ToList();
     }
 
     // One instrument's whole history under its short name, oldest session first: every session the exchange listed it
@@ -133,14 +139,11 @@ public static partial class GpwSessionArchiveParser
         var isin = cells[1];
         var currency = cells[2];
         if (
-            name is not { Length: <= MaxNameLength }
-            || !InternationalSecurityIdentifiers.IsValidIsin(isin)
+            !InternationalSecurityIdentifiers.IsValidIsin(isin)
             || currency is not { Length: 3 }
             || !currency.All(character => character is >= 'A' and <= 'Z')
         )
-            throw new InvalidDataException(
-                "GPW archive row lacks a name, a valid ISIN or a currency."
-            );
+            throw new InvalidDataException("GPW archive row lacks a valid ISIN or a currency.");
         return new SessionResultRow(
             isin,
             currency,

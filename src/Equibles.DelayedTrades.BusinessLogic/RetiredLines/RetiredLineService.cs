@@ -30,9 +30,10 @@ namespace Equibles.DelayedTrades.BusinessLogic.RetiredLines;
 // archive of that name holds its every session. GLEIF confirms the LEI record before the issuer is created or joined.
 //
 // A line is read once: its marker (DelayedTradeDataset.RetiredLineHistory) is written when it is stored or refused for
-// good, so a rerun requests nothing. A request that fails ends the pass and leaves the line due; a page that reads wrong
-// is refused whole. A share the venue still lists is never read. A line is identity first, then history, each idempotent,
-// so a pass stopped between them completes the line next time.
+// good, so a rerun requests nothing. A page that cannot be read (a failed request, or a page that reads wrong and is
+// refused whole) ends the pass and leaves the line due, waiting for the market's next local day so the lines after it
+// are still read. A share the venue still lists is never read. A line is identity first, then history, each
+// idempotent, so a pass stopped between them completes the line next time.
 [Service]
 public class RetiredLineService(
     IServiceScopeFactory scopeFactory,
@@ -116,6 +117,7 @@ public class RetiredLineService(
             market,
             venue,
             candidates,
+            registerState.Waiting(market.Code, localToday),
             settings.RetiredLinesPerPass,
             cancellationToken
         );
@@ -139,7 +141,10 @@ public class RetiredLineService(
                 cancellationToken
             );
             if (outcome.Error != null)
+            {
+                registerState.Wait(market.Code, localToday, record.Isin);
                 return new RetiredLinePass(pass.Requested, stored, refused, outcome.Error);
+            }
             await Mark(outcome.Marker, cancellationToken);
             if (outcome.Marker.MatchedCount > 0)
                 stored++;
@@ -149,11 +154,13 @@ public class RetiredLineService(
         return new RetiredLinePass(pass.Requested, stored, refused, null);
     }
 
-    // The candidates no marker covers, whose share the venue does not list today, at most a pass's worth.
+    // The candidates no marker covers, whose share the venue does not list today and whose pages did not fail today, at
+    // most a pass's worth.
     private async Task<List<TerminatedLineRecord>> Due(
         EquityMarket market,
         string venue,
         IReadOnlyCollection<TerminatedLineRecord> candidates,
+        IReadOnlySet<string> waiting,
         int room,
         CancellationToken cancellationToken
     )
@@ -190,7 +197,7 @@ public class RetiredLineService(
             .Where(record =>
                 !marked.Contains(DelayedTradeDataset.RetiredLineScope(market.Code, record.Isin))
             )
-            .Where(record => !listed.Contains(record.Isin))
+            .Where(record => !listed.Contains(record.Isin) && !waiting.Contains(record.Isin))
             .Take(room)
             .ToList();
     }

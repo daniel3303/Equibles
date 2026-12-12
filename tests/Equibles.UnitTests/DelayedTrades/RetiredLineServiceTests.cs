@@ -123,10 +123,10 @@ public class RetiredLineServiceTests
             );
         }
 
-        public Task<RetiredLinePass> Run(DelayedTradeTestHandler handler)
+        public Task<RetiredLinePass> Run(DelayedTradeTestHandler handler, DateTime? utcNow = null)
         {
             var source = new GpwSessionResultsSource(new HttpClient(handler));
-            return Service.Run(Warsaw, source, source, Now, CancellationToken.None);
+            return Service.Run(Warsaw, source, source, utcNow ?? Now, CancellationToken.None);
         }
 
         public DelayedTradeImportPartition Marker()
@@ -322,9 +322,48 @@ public class RetiredLineServiceTests
         harness.Inputs.Should().BeEmpty();
         harness.Marker().Should().BeNull();
 
-        var retry = await harness.Run(Serving(SessionTable, History));
+        (await harness.Run(Serving()))
+            .Should()
+            .Be(RetiredLinePass.Idle, "the line waits out the day");
+
+        var retry = await harness.Run(Serving(SessionTable, History), Now.AddDays(1));
 
         retry.Stored.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task Run_ALineWhosePageFails_WaitsADaySoTheLinesAfterItAreRead()
+    {
+        var talanx = RetiredLineCandidatesTests
+            .Recorded()
+            .Single(record => record.Isin == "DE000TLX1005");
+        var harness = new Harness(talanx, Alumetal());
+        var failing = new DelayedTradeTestHandler([
+            (HttpStatusCode.InternalServerError, [], (Uri)null),
+        ]);
+
+        var stopped = await harness.Run(failing);
+
+        stopped.Error.Should().StartWith("DE000TLX1005", "the earlier termination is read first");
+        stopped.Stored.Should().Be(0);
+
+        var next = Serving(SessionTable, History);
+        var pass = await harness.Run(next);
+
+        pass.Should()
+            .Be(new RetiredLinePass(2, 1, 0, null), "the failed line no longer leads the pass");
+        next.Requests.Should().OnlyContain(uri => !uri.Query.Contains("10-06-2021"));
+        (await harness.Run(Serving()))
+            .Should()
+            .Be(RetiredLinePass.Idle, "the failed line waits out the day");
+
+        var tomorrow = new DelayedTradeTestHandler([
+            (HttpStatusCode.InternalServerError, [], (Uri)null),
+        ]);
+        var retried = await harness.Run(tomorrow, Now.AddDays(1));
+
+        retried.Error.Should().StartWith("DE000TLX1005");
+        tomorrow.Requests.Single().Query.Should().Contain("date=10-06-2021");
     }
 
     [Fact]

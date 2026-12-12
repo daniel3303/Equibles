@@ -160,6 +160,20 @@ public class GpwSessionArchiveParserTests
     }
 
     [Fact]
+    public void Read_ARowWithoutAShortName_KeepsItsFiguresAndStatesNoName()
+    {
+        var html = Fixture("archive.2023-11-27.excerpt.html")
+            .Replace(">ALUMETAL<", $">{new string('A', 33)}<", StringComparison.Ordinal);
+
+        var rows = GpwSessionArchiveParser.Read(html, new DateOnly(2023, 11, 27));
+
+        rows.Should().HaveCount(3, "the bar repair matches a session's rows by ISIN alone");
+        var unnamed = rows.Single(row => row.Isin == "PLALMTL00023");
+        unnamed.Name.Should().BeNull();
+        unnamed.Close.Should().Be(81.30m);
+    }
+
+    [Fact]
     public void ReadInstrument_ReadsEverySessionOldestFirst()
     {
         var rows = GpwSessionArchiveParser.ReadInstrument(
