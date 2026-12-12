@@ -164,7 +164,6 @@ public class FinancialFactRepositoryQueryTranslationTests
         }
     }
 
-    // The predicate alone: the projection lists every column, stamp included.
     [Fact]
     public void GetConsolidated_AsksTheOperatingIncomeVerdictOnlyOfAnOperatingIncomeRow()
     {
@@ -188,6 +187,7 @@ public class FinancialFactRepositoryQueryTranslationTests
         }
     }
 
+    // The predicate alone: the projection lists every column, stamp included.
     private static string WhereClause(string sql)
     {
         var flat = System.Text.RegularExpressions.Regex.Replace(sql, @"\s+", " ");
