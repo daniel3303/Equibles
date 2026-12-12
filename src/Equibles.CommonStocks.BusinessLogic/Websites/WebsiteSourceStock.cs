@@ -10,8 +10,8 @@ namespace Equibles.CommonStocks.BusinessLogic.Websites;
 /// <param name="SharesWebsiteHost">
 /// Set by the re-check when another issuer's stored website is on the same registrable domain as
 /// <paramref name="Website"/>: a site several issuers hold can be a third party's platform, so
-/// <see cref="IWebsiteSource.FindReplacements"/> may move or clear it on evidence that leaves a
-/// site one issuer holds alone untouched.
+/// <see cref="IWebsiteSource.FindReplacements"/> may move it, or report it for clearing, on
+/// evidence that leaves a site one issuer holds alone untouched.
 /// </param>
 public sealed record WebsiteSourceStock(
     Guid Id,

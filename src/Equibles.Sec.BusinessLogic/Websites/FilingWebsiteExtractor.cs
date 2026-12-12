@@ -202,9 +202,10 @@ public static partial class FilingWebsiteExtractor
 
     // Another party's possessive or pronoun inside the phrase: "our proxy agent’s website",
     // "our transfer agent is Computershare, whose website". The registrant's own nouns are
-    // exempt, so "the Trust’s NAV … on the Trust’s website" stays the registrant's.
+    // exempt, so "the Trust’s NAV … on the Trust’s website" stays the registrant's; fund, trust,
+    // partnership and bank only right after "the", since "our bank’s website" is a lender's.
     [GeneratedRegex(
-        @"\b(?!(?:company|registrant|corporation|fund|trust|partnership|bank)['’]s\b)[a-z]+['’]s\b|\b(?:whose|their)\b",
+        @"\b(?!(?:company|registrant|corporation)['’]s\b)(?!(?<=\bthe\s+)(?:fund|trust|partnership|bank)['’]s\b)[a-z]+['’]s\b|\b(?:whose|their)\b",
         RegexOptions.IgnoreCase
     )]
     private static partial Regex OtherPartyPossessiveRegex();

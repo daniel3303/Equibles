@@ -208,9 +208,10 @@ public class WebsiteDiscoveryService : IImporter
     /// Re-checks one batch of stored websites judged under older rules, in the current directory
     /// or not: each source in priority order may name a replacement, the first that survives the
     /// probe overwrites the website and cascades into IR discovery, a website that shares its host
-    /// and that a source disowns without naming another is cleared, and the rest are stamped with
-    /// the current version so each is re-checked once. A website the current rules change only
-    /// when it shares its host, and that holds its host alone, is stamped first without a source.
+    /// and that a source disowns without naming another is cleared once the host's other holders
+    /// moved away in the same pass, and the rest are stamped with the current version so each is
+    /// re-checked once. A website the current rules change only when it shares its host, and that
+    /// holds its host alone, is stamped first without a source.
     /// </summary>
     private async Task RecheckBatch(CancellationToken cancellationToken)
     {
@@ -227,7 +228,7 @@ public class WebsiteDiscoveryService : IImporter
 
         var remaining = batch;
         var anySourceFailed = false;
-        var deferred = new HashSet<Guid>();
+        var outcomes = new RecheckOutcomes(batch.Select(s => s.Id));
         foreach (var source in _sources)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -269,15 +270,13 @@ public class WebsiteDiscoveryService : IImporter
             {
                 if (replacements.TryGetValue(stock.Id, out var replacement))
                 {
-                    // A null answer disowns the stored site and names no other: a site another
-                    // issuer shares is cleared on it, one the company holds alone is kept.
+                    // A null answer disowns the stored site and names no other. A site another
+                    // issuer shares stays in the batch, so a later source may still replace it,
+                    // and is judged once every source ran; one the company holds alone is kept.
                     if (replacement == null)
                     {
-                        if (
-                            stock.SharesWebsiteHost
-                            && await ClearDisownedWebsite(stock, source.Name)
-                        )
-                            continue;
+                        if (stock.SharesWebsiteHost)
+                            outcomes.Disowned[stock.Id] = source.Name;
                     }
                     else
                     {
@@ -287,11 +286,14 @@ public class WebsiteDiscoveryService : IImporter
                         if (validated == null)
                         {
                             if (await DeferAfterFailedProbe(stock.Id))
-                                deferred.Add(stock.Id);
+                                outcomes.Deferred.Add(stock.Id);
                             continue;
                         }
                         if (await Replace(stock, validated, source.Name))
+                        {
+                            outcomes.Replaced[stock.Id] = validated;
                             continue;
+                        }
                     }
                 }
                 kept.Add(stock);
@@ -299,19 +301,70 @@ public class WebsiteDiscoveryService : IImporter
             remaining = kept;
         }
 
-        // A stock left unstamped after a source error is re-checked next cycle.
+        // A stock left unstamped after a source error is re-checked next cycle, and so is a
+        // disowned shared site waiting on another holder of its host.
+        var waiting = 0;
         if (!anySourceFailed)
         {
+            var unreplaced = remaining.Select(s => s.Id).ToHashSet();
             foreach (var stock in remaining)
-                await StampVersion(stock.Id);
+            {
+                var verdict = outcomes.Disowned.TryGetValue(stock.Id, out var sourceName)
+                    ? JudgeDisowned(stock, sharing, outcomes, unreplaced)
+                    : DisownedVerdict.Keep;
+                if (verdict == DisownedVerdict.Wait)
+                    waiting++;
+                else if (
+                    verdict != DisownedVerdict.Clear
+                    || !await ClearDisownedWebsite(stock, sourceName)
+                )
+                    await StampVersion(stock.Id);
+            }
         }
 
         _logger.LogInformation(
-            "Website re-check complete. {Settled} of {Count} stored websites settled, {Deferred} deferred after a failed replacement probe",
-            batch.Count - deferred.Count,
+            "Website re-check complete. {Settled} of {Count} stored websites settled, {Deferred} deferred after a failed replacement probe, {Waiting} waiting on another holder of their host",
+            batch.Count - outcomes.Deferred.Count - waiting,
             batch.Count,
-            deferred.Count
+            outcomes.Deferred.Count,
+            waiting
         );
+    }
+
+    // A disowned site several issuers hold reads as a third party's only once the host's other
+    // holders turn out to live elsewhere: a fund family's joint proxy can disown the family's own
+    // site in every fund's name. One holder staying on the host keeps it; one still being
+    // re-checked, with none staying, defers the decision.
+    private static DisownedVerdict JudgeDisowned(
+        WebsiteSourceStock stock,
+        HostSharing sharing,
+        RecheckOutcomes outcomes,
+        IReadOnlySet<Guid> unreplaced
+    )
+    {
+        var site = SiteOf(stock.Website);
+        var anyMoved = false;
+        var anyUnsettled = false;
+        foreach (var other in sharing.IssuersOn(stock.Website).Where(w => w.Id != stock.Id))
+        {
+            if (outcomes.Replaced.TryGetValue(other.Id, out var website) && SiteOf(website) != site)
+                anyMoved = true;
+            else if (
+                outcomes.Deferred.Contains(other.Id)
+                || (
+                    !outcomes.Batch.Contains(other.Id)
+                    && other.Version < WebsiteDiscoveryVersion.Current
+                    && other.HasPresentation
+                )
+            )
+                anyUnsettled = true;
+            else if (!(outcomes.Disowned.ContainsKey(other.Id) && unreplaced.Contains(other.Id)))
+                return DisownedVerdict.Keep;
+        }
+
+        if (anyUnsettled)
+            return DisownedVerdict.Wait;
+        return anyMoved ? DisownedVerdict.Clear : DisownedVerdict.Keep;
     }
 
     /// <summary>
@@ -494,7 +547,7 @@ public class WebsiteDiscoveryService : IImporter
             return false;
 
         _logger.LogInformation(
-            "Website re-check cleared {Website} for {Symbol}: another issuer shares its host and {Source} disowns it",
+            "Website re-check cleared {Website} for {Symbol}: {Source} disowns it and the other holders of its host moved away",
             stock.Website,
             stock.Symbol,
             sourceName
@@ -554,9 +607,15 @@ public class WebsiteDiscoveryService : IImporter
                 s.Id,
                 s.Website,
                 s.WebsiteDiscoveryVersion,
+                HasPresentation = s.Presentation != null,
             })
             .ToListAsync(cancellationToken);
-        return rows.Select(r => new StoredWebsite(r.Id, r.Website, r.WebsiteDiscoveryVersion))
+        return rows.Select(r => new StoredWebsite(
+                r.Id,
+                r.Website,
+                r.WebsiteDiscoveryVersion,
+                r.HasPresentation
+            ))
             .ToList();
     }
 
@@ -626,6 +685,7 @@ public class WebsiteDiscoveryService : IImporter
         var inBatch = batch.Select(s => s.Id).ToHashSet();
         var peers = batch
             .SelectMany(s => sharing.IssuersOn(s.Website))
+            .Select(w => w.Id)
             .Where(id => !inBatch.Contains(id))
             .Distinct()
             .ToList();
@@ -928,29 +988,51 @@ public class WebsiteDiscoveryService : IImporter
             : null;
     }
 
-    private sealed record StoredWebsite(Guid Id, string Website, int Version);
+    private sealed record StoredWebsite(Guid Id, string Website, int Version, bool HasPresentation);
 
-    // The issuers on each registrable domain at least two stored websites share.
+    // The stored websites on each registrable domain at least two of them share.
     private sealed class HostSharing
     {
-        private readonly Dictionary<string, List<Guid>> _issuersBySharedSite;
+        private readonly Dictionary<string, List<StoredWebsite>> _websitesBySharedSite;
 
         public HostSharing(IEnumerable<StoredWebsite> websites)
         {
-            _issuersBySharedSite = websites
-                .Select(w => (Site: SiteOf(w.Website), w.Id))
+            _websitesBySharedSite = websites
+                .Select(w => (Site: SiteOf(w.Website), Website: w))
                 .Where(w => w.Site != null)
-                .GroupBy(w => w.Site, w => w.Id)
+                .GroupBy(w => w.Site, w => w.Website)
                 .Where(g => g.Count() > 1)
                 .ToDictionary(g => g.Key, g => g.ToList());
         }
 
         public bool Shares(string website) =>
-            SiteOf(website) is { } site && _issuersBySharedSite.ContainsKey(site);
+            SiteOf(website) is { } site && _websitesBySharedSite.ContainsKey(site);
 
-        public IReadOnlyList<Guid> IssuersOn(string website) =>
-            SiteOf(website) is { } site && _issuersBySharedSite.TryGetValue(site, out var issuers)
-                ? issuers
+        public IReadOnlyList<StoredWebsite> IssuersOn(string website) =>
+            SiteOf(website) is { } site && _websitesBySharedSite.TryGetValue(site, out var websites)
+                ? websites
                 : [];
+    }
+
+    private enum DisownedVerdict
+    {
+        Keep,
+        Wait,
+        Clear,
+    }
+
+    // What one re-check pass did to its batch, read when judging a disowned site on a shared host.
+    private sealed class RecheckOutcomes
+    {
+        public RecheckOutcomes(IEnumerable<Guid> batch) => Batch = batch.ToHashSet();
+
+        public HashSet<Guid> Batch { get; }
+
+        public Dictionary<Guid, string> Replaced { get; } = [];
+
+        public HashSet<Guid> Deferred { get; } = [];
+
+        // The source that disowned each shared site without naming another.
+        public Dictionary<Guid, string> Disowned { get; } = [];
     }
 }

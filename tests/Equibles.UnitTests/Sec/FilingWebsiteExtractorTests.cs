@@ -158,6 +158,7 @@ public class FilingWebsiteExtractorTests
         "You may vote over the Internet on our proxy agent’s website at www.cstproxyvote.com, by following the instructions."
     )]
     [InlineData("We sell our products through the retailer’s website at Amazon.com and in stores.")]
+    [InlineData("payments are accepted through our bank’s website at www.examplebank.com")]
     [InlineData(
         "Our transfer agent is Continental Stock Transfer and Trust Company, whose website is www.continentalstock.com."
     )]

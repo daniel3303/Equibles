@@ -82,8 +82,8 @@ public class FilingsWebsiteSource : IWebsiteSource
             if (await FilingsDisown(stock.Id, storedHost, cancellationToken))
             {
                 var replacement = await ExtractForStock(stock.Id, cancellationToken);
-                // A disowned site several issuers hold is a third party's and is cleared; one
-                // the company holds alone stays until its filings name another.
+                // A disowned site several issuers hold is reported without a replacement, for the
+                // caller to judge; one the company holds alone stays until its filings name another.
                 if (replacement == null && stock.SharesWebsiteHost)
                     results[stock.Id] = null;
                 else if (

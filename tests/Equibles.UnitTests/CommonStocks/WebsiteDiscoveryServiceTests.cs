@@ -1006,7 +1006,7 @@ public class WebsiteDiscoveryServiceTests
     }
 
     [Fact]
-    public async Task Recheck_ClearsASharedHostItsSourceDisowns_SoDiscoveryLooksAgain()
+    public async Task Recheck_ClearsADisownedSharedHost_WhoseOtherHoldersMovedAway_SoDiscoveryLooksAgain()
     {
         var options = NewDbOptions();
         EquityIssuer stock = await SeedJudgedWebsite(
@@ -1017,9 +1017,15 @@ public class WebsiteDiscoveryServiceTests
             probeFailedAt: DateTime.UtcNow.AddDays(-2)
         );
         await SeedJudgedWebsite(options, "BBB", "https://platform.com", version: 1);
+        await SeedJudgedWebsite(options, "CCC", "https://vote.platform.com", version: 1);
         var source = new StubSource(
             10,
             new Dictionary<string, string> { ["AAA"] = "www.aaa.com" },
+            replacements: new Dictionary<string, string>
+            {
+                ["BBB"] = "www.bbb.com",
+                ["CCC"] = "www.ccc.com",
+            },
             clears: ["AAA"]
         );
         var sut = BuildSut(options, [source]);
@@ -1038,6 +1044,119 @@ public class WebsiteDiscoveryServiceTests
         await sut.Import(CancellationToken.None);
 
         (await Reload(options, stock.Id)).Website.Should().Be("https://www.aaa.com");
+    }
+
+    [Fact]
+    public async Task Recheck_KeepsASharedHostEveryHolderDisowns_WhenNoneMoved()
+    {
+        var options = NewDbOptions();
+        EquityIssuer first = await SeedJudgedWebsite(
+            options,
+            "AAA",
+            "https://www.family.com",
+            version: 1
+        );
+        EquityIssuer second = await SeedJudgedWebsite(
+            options,
+            "BBB",
+            "https://family.com/fund-b",
+            version: 1
+        );
+        var source = new StubSource(10, [], clears: ["AAA", "BBB"]);
+
+        await BuildSut(options, [source]).Import(CancellationToken.None);
+
+        foreach (
+            var (id, website) in new[] { (first.Id, first.Website), (second.Id, second.Website) }
+        )
+        {
+            EquityIssuer kept = await Reload(options, id);
+            kept.Website.Should().Be(website, "a joint proxy can disown a family's own site");
+            kept.WebsiteDiscoveryVersion.Should().Be(WebsiteDiscoveryVersion.Current);
+        }
+    }
+
+    [Fact]
+    public async Task Recheck_KeepsADisownedSharedHost_WhileAnotherHolderStaysOnIt()
+    {
+        var options = NewDbOptions();
+        await SeedJudgedWebsite(options, "AAA", "https://www.shared.com", version: 1);
+        EquityIssuer disowned = await SeedJudgedWebsite(
+            options,
+            "BBB",
+            "https://shared.com/b",
+            version: 1
+        );
+        await SeedJudgedWebsite(options, "CCC", "https://ir.shared.com", version: 1);
+        var source = new StubSource(
+            10,
+            [],
+            replacements: new Dictionary<string, string> { ["AAA"] = "www.aaa-own.com" },
+            clears: ["BBB"]
+        );
+
+        await BuildSut(options, [source]).Import(CancellationToken.None);
+
+        EquityIssuer kept = await Reload(options, disowned.Id);
+        kept.Website.Should().Be("https://shared.com/b");
+        kept.WebsiteDiscoveryVersion.Should().Be(WebsiteDiscoveryVersion.Current);
+    }
+
+    [Fact]
+    public async Task Recheck_DisownedSharedHost_WaitsForAHolderDeferredAfterAFailedProbe()
+    {
+        var options = NewDbOptions();
+        await SeedJudgedWebsite(options, "AAA", "https://www.shared.com", version: 1);
+        EquityIssuer disowned = await SeedJudgedWebsite(
+            options,
+            "BBB",
+            "https://shared.com/b",
+            version: 1
+        );
+        var source = new StubSource(
+            10,
+            [],
+            replacements: new Dictionary<string, string> { ["AAA"] = "www.dead-host.com" },
+            clears: ["BBB"]
+        );
+        var sut = BuildSut(options, [source], HttpStatusCode.NotFound);
+
+        await sut.Import(CancellationToken.None);
+        await sut.Import(CancellationToken.None);
+
+        EquityIssuer waiting = await Reload(options, disowned.Id);
+        waiting.Website.Should().Be("https://shared.com/b");
+        waiting
+            .WebsiteDiscoveryVersion.Should()
+            .Be(1, "its host's other holder is not settled yet");
+        source
+            .RecheckedStocks.Where(s => s.Ticker == "BBB")
+            .Select(s => s.SharesWebsiteHost)
+            .Should()
+            .Equal(true, true);
+    }
+
+    [Fact]
+    public async Task Recheck_ALaterSourceReplacingADisownedSharedHost_Stands()
+    {
+        var options = NewDbOptions();
+        EquityIssuer stock = await SeedJudgedWebsite(
+            options,
+            "AAA",
+            "https://www.shared.com",
+            version: 1
+        );
+        await SeedJudgedWebsite(options, "BBB", "https://shared.com/b", version: 1);
+        var disowning = new StubSource(10, [], clears: ["AAA"]);
+        var replacing = new StubSource(
+            20,
+            [],
+            replacements: new Dictionary<string, string> { ["AAA"] = "www.aaa-own.com" }
+        );
+
+        await BuildSut(options, [disowning, replacing]).Import(CancellationToken.None);
+
+        (await Reload(options, stock.Id)).Website.Should().Be("https://www.aaa-own.com");
     }
 
     [Fact]

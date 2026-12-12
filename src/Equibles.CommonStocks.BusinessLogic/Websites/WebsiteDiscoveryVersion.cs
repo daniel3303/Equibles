@@ -9,9 +9,10 @@ public static class WebsiteDiscoveryVersion
 {
     // 1: filing website extraction stopped taking a third party's site named next to the
     // company's own ("our website and Amazon.com", a transfer agent's "Its website is").
-    // 2: a website whose registrable domain another issuer's website shares is re-read: the
-    // company's own annual report naming its site on another domain moves it, and its own filings
-    // disowning it without naming another clear it (a proxy-voting platform, a retailer).
+    // 2: a website whose registrable domain another issuer's website shares is re-read, as a
+    // proxy-voting platform or a retailer can be: the company's own annual report naming its site
+    // on another domain moves it, and its own filings disowning it without naming another clear it
+    // once the host's other holders moved away.
     public const int Current = 2;
 
     /// <summary>

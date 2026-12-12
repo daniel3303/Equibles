@@ -39,8 +39,8 @@ public interface IWebsiteSource
     /// <see cref="WebsiteSourceStock.SharesWebsiteHost"/> is set, names the company's own site on
     /// another domain. A <c>null</c> value means this source's data disowns the stored site and
     /// names no other; a source returns one only for a stock that shares its host, and the caller
-    /// then clears the website so discovery looks again. A source that never stored a wrong
-    /// website keeps the default, which replaces nothing.
+    /// clears the website, so discovery looks again, when the host's other holders moved away. A
+    /// source that never stored a wrong website keeps the default, which replaces nothing.
     /// </summary>
     Task<IReadOnlyDictionary<Guid, string>> FindReplacements(
         IReadOnlyList<WebsiteSourceStock> stocks,
