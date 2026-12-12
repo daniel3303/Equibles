@@ -1032,7 +1032,7 @@ public class FinancialStatementTools
                 null,
                 hasAnyFacts
                     ? $"No {statementName} line items have been ingested for {EquityListingSymbol.Display(stock)}."
-                    : $"No structured financial facts have been ingested for {EquityListingSymbol.Display(stock)}."
+                    : NoStructuredFacts(stock)
             );
         }
 
@@ -1108,6 +1108,10 @@ public class FinancialStatementTools
                 return false;
         }
     }
+
+    // An issuer with no consolidated facts at all; GetFinancialFact says it in the same words.
+    internal static string NoStructuredFacts(EquityIssuer stock) =>
+        $"No structured financial facts have been ingested for {EquityListingSymbol.Display(stock)}.";
 
     // A defaulted request tries at most a year of periods before reporting the newest one's absence.
     private const int MaxDefaultPeriodAttempts = 5;

@@ -748,4 +748,114 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
 
         result.Should().Contain("A concept is required");
     }
+
+    [Fact]
+    public async Task GetFinancialFact_CompanyWithNoFacts_SaysNoneAreOnRecord()
+    {
+        DbContext.Set<EquityIssuer>().Add(Apple());
+        AddConcept("GrossProfit");
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetFinancialFact("AAPL", "gross-profit");
+
+        result
+            .Should()
+            .Be(
+                "No 'gross-profit' data found for AAPL with the given filters. "
+                    + "No structured financial facts have been ingested for AAPL."
+            );
+    }
+
+    // The lines named are the issuer's own tagged lines of the alias's statement, the first six
+    // in catalog order; a line on another statement is never named.
+    [Fact]
+    public async Task GetFinancialFact_AliasTheFilingsNeverTag_NamesTheStatementLinesTheyDoTag()
+    {
+        EquityIssuer stock = Apple();
+        DbContext.Set<EquityIssuer>().Add(stock);
+        AddConcept("GrossProfit");
+        string[] tags =
+        [
+            "Assets",
+            "EarningsPerShareDiluted",
+            "NetIncomeLoss",
+            "IncomeTaxExpenseBenefit",
+            "OperatingIncomeLoss",
+            "ResearchAndDevelopmentExpense",
+            "CostOfRevenue",
+            "Revenues",
+        ];
+        foreach (var tag in tags)
+        {
+            AddFact(
+                stock,
+                AddConcept(tag),
+                2024,
+                SecFiscalPeriod.FullYear,
+                1_000_000m,
+                new DateOnly(2025, 2, 1),
+                DocumentType.TenK,
+                tag
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetFinancialFact("AAPL", "gross-profit");
+
+        result
+            .Should()
+            .Be(
+                "No 'gross-profit' data found for AAPL with the given filters. "
+                    + "Its filings on record tag no 'gross-profit' line; the income statement lines they tag "
+                    + "include 'revenue', 'cost-of-revenue', 'research-and-development', 'operating-income', "
+                    + "'income-tax', 'net-income'."
+            );
+    }
+
+    [Theory]
+    [InlineData("2026-01-01", null, null, "")]
+    [InlineData(null, "Q1", null, "")]
+    [InlineData(null, null, "10-Q", ", filed on 10-K")]
+    public async Task GetFinancialFact_FiltersCutEveryRow_StatesWhatIsOnRecord(
+        string fromDate,
+        string fiscalPeriod,
+        string form,
+        string filedOn
+    )
+    {
+        EquityIssuer stock = Apple();
+        DbContext.Set<EquityIssuer>().Add(stock);
+        var revenues = AddConcept("Revenues");
+        foreach (var year in new[] { 2022, 2023, 2024 })
+        {
+            AddFact(
+                stock,
+                revenues,
+                year,
+                SecFiscalPeriod.FullYear,
+                100_000_000m * year,
+                new DateOnly(year + 1, 2, 1),
+                DocumentType.TenK,
+                $"revenue-{year}"
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut()
+            .GetFinancialFact(
+                "AAPL",
+                "revenue",
+                form: form,
+                fromDate: fromDate,
+                fiscalPeriod: fiscalPeriod
+            );
+
+        result
+            .Should()
+            .Be(
+                "No 'revenue' data found for AAPL with the given filters. "
+                    + "Rows on record for 'revenue' have period ends from 2022-12-31 to 2024-12-31 "
+                    + $"and fiscal periods FY{filedOn}."
+            );
+    }
 }
