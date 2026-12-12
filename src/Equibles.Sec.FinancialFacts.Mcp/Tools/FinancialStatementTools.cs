@@ -384,12 +384,13 @@ public class FinancialStatementTools
                 .ToListAsync();
 
         // The evidence keeps every dimension for the interim check below, so the consolidated
-        // lines pass the repository's cost-of-sales gate here instead of at the query.
-        var byNatureCostOfSales = (
-            await knownFacts.GetByNatureCostOfSalesIds(stock.Id).ToListAsync()
+        // lines pass the repository's gates (by-nature cost of sales, an operating income tagged
+        // with its expense total) here instead of at the query.
+        var withheld = (
+            await knownFacts.GetWithheldConsolidatedIds(stock.Id).ToListAsync()
         ).ToHashSet();
         var facts = allEvidence
-            .Where(f => f.DimensionsKey == "" && !byNatureCostOfSales.Contains(f.Id))
+            .Where(f => f.DimensionsKey == "" && !withheld.Contains(f.Id))
             .ToList();
         facts = StatementLineFacts.RejectAmbiguousInterimAnnualFacts(
             facts,

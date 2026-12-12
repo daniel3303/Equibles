@@ -15,6 +15,7 @@ public static class StatementQuarterDerivation
     private static readonly HashSet<string> NonNegativeAliases =
     [
         "depreciation-and-amortization",
+        "depreciation",
         "share-based-compensation",
         "capital-expenditures",
         "acquisitions",

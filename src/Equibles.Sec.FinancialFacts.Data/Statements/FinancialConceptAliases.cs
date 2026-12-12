@@ -127,6 +127,9 @@ public static class FinancialConceptAliases
             I("GeneralAndAdministrativeExpense"),
         ],
         ["amortization-of-intangibles"] = [G("AmortizationOfIntangibleAssets")],
+        // The depreciation a filer states on its own line, for a company that tags no D&A total. The same
+        // depreciation parts DepreciationTotal sums, so the two never disagree; one part alone is never the D&A total.
+        ["depreciation"] = [.. DepreciationTotal.DepreciationPartRefs],
         ["restructuring"] = [G("RestructuringCharges")],
         ["operating-expenses"] = [G("OperatingExpenses")],
         // Companies that present no gross-profit subtotal report this combined
@@ -581,6 +584,7 @@ public static class FinancialConceptAliases
         "pretax-income",
         "income-tax",
         "depreciation-and-amortization",
+        "depreciation",
         "share-based-compensation",
         "deferred-income-taxes",
         "operating-cash-flow",
