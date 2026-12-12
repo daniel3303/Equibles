@@ -98,8 +98,9 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     // operating income a filing tagged with its own expense total (OperatingIncomeMistag). Each
     // is a hashed subplan over the issuers' candidate rows. The operating-income verdict is asked
     // only of an operating-income row (a CASE, which Postgres evaluates lazily), so a batch
-    // reading P/E never builds it (53 ms on prod, 44 ms ungated), and a 500-issuer batch reading
-    // operating income builds it once (0.6 s, against 44 ms ungated; under 7 ms for one issuer).
+    // reading P/E never builds it (41 to 45 ms on prod, 44 ms ungated), and a 500-issuer batch
+    // reading operating income builds it once (0.15 to 0.19 s, against 44 ms ungated; about 1 ms
+    // for one issuer).
     // As a per-row condition instead, the read lost its index-only scan: the P/E batch took 719 ms.
     private IQueryable<FinancialFact> Withheld(IQueryable<FinancialFact> consolidated)
     {
