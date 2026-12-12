@@ -9,6 +9,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.BusinessLogic.Search;
@@ -54,6 +55,9 @@ public class RagSearchTools
     private readonly ILogger<RagSearchTools> _logger;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     // The excerpt link builder and listing filing source are optional by design — no framework
     // registration exists, and the container falls back to null on deployments without a public
     // viewer or non-US filing registers.
@@ -66,9 +70,11 @@ public class RagSearchTools
         ErrorManager errorManager,
         ILogger<RagSearchTools> logger,
         IDocumentExcerptLinkBuilder excerptLinkBuilder = null,
-        IListingFilingSource listingFilingSource = null
+        IListingFilingSource listingFilingSource = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _ragManager = ragManager;
         _secDocumentService = secDocumentService;
         _commonStockRepository = commonStockRepository;
@@ -113,111 +119,117 @@ public class RagSearchTools
             string match = "ranked"
     )
     {
+        RetiredTickerMatch retired = null;
         return _runner.Execute(
             async () =>
             {
-                var dateError = ValidateDateRange(startDate, endDate);
-                if (dateError != null)
-                    return dateError;
-
-                if (!TryParseSearchMatch(match, out var searchMatch))
-                    return $"Unknown match \"{match}\" — pass 'ranked' (default) or 'phrase'.";
-
-                if (!TryParseDocumentTypes(documentTypes, out var parsedTypes, out var typeError))
-                    return typeError;
-
-                if (!TryParseTickers(excludeTickers, out var parsedTickers, out var tickerError))
-                    return tickerError;
-
-                maxResults = McpLimit.Clamp(maxResults);
-                ChunkSearchOutcome outcome;
-                string filer = null;
-                if (!string.IsNullOrWhiteSpace(ticker))
-                {
-                    if (parsedTickers != null)
-                        return "ticker and excludeTickers cannot be combined.";
-
-                    (_, _, filer, _, var filerError) = await ResolveFiler(ticker);
-                    if (filerError != null)
-                        return filerError;
-
-                    outcome = await SearchOrTimeoutFault(
-                        () =>
-                            _ragManager.SearchRelevantChunksByCompanyDetailed(
-                                query,
-                                filer,
-                                maxResults,
-                                parsedTypes,
-                                ToDateOnly(startDate),
-                                ToDateOnly(endDate),
-                                broadenSparseResults: true,
-                                match: searchMatch
-                            ),
-                        scoped: true,
-                        match: searchMatch,
-                        query: query
-                    );
-                }
-                else
-                {
-                    outcome = await SearchOrTimeoutFault(
-                        () =>
-                            _ragManager.SearchRelevantChunksDetailed(
-                                query,
-                                maxResults,
-                                parsedTypes,
-                                ToDateOnly(startDate),
-                                ToDateOnly(endDate),
-                                parsedTickers,
-                                Math.Max(maxResultsPerCompany, 0),
-                                broadenSparseResults: true,
-                                match: searchMatch
-                            ),
-                        scoped: false,
-                        match: searchMatch,
-                        query: query
-                    );
-                }
-
-                if (outcome.Chunks.Count == 0)
-                {
-                    var hasFilters =
-                        startDate.HasValue || endDate.HasValue || parsedTypes is { Count: > 0 };
-                    var scopeNote =
-                        filer != null && hasFilters
-                            ? await DescribeEmptyFilteredScope(
-                                filer,
-                                startDate,
-                                endDate,
-                                parsedTypes
-                            )
-                            : null;
-                    if (scopeNote != null)
-                        return scopeNote;
-                    // A populated corpus that lacks an exact literal phrase is not missing data.
-                    if (searchMatch != SearchMatch.Phrase)
-                    {
-                        AnswerOutcome.Mark(AnswerOutcome.NoData, ticker);
-                        AnswerOutcome.MarkQuery(query);
-                    }
-                }
-
-                var context = await _ragManager.BuildContext(
-                    outcome.Chunks,
-                    includeDocumentIds: true,
-                    maxExcerptChars: maxExcerptChars,
-                    includeExcerptLinks: true
-                );
-                return AppendShortfallNote(
-                    context,
-                    outcome.Chunks.Count,
-                    maxResults,
-                    outcome.Incomplete
-                );
+                // The answer is read first: the read sets retired.
+                var answer = await Read();
+                return retired.Lead(answer);
             },
             "SearchDocuments",
             $"ticker: {ticker}, query: {query}"
         );
+
+        async Task<string> Read()
+        {
+            var dateError = ValidateDateRange(startDate, endDate);
+            if (dateError != null)
+                return dateError;
+
+            if (!TryParseSearchMatch(match, out var searchMatch))
+                return $"Unknown match \"{match}\" — pass 'ranked' (default) or 'phrase'.";
+
+            if (!TryParseDocumentTypes(documentTypes, out var parsedTypes, out var typeError))
+                return typeError;
+
+            if (!TryParseTickers(excludeTickers, out var parsedTickers, out var tickerError))
+                return tickerError;
+
+            maxResults = McpLimit.Clamp(maxResults);
+            ChunkSearchOutcome outcome;
+            string filer = null;
+            if (!string.IsNullOrWhiteSpace(ticker))
+            {
+                if (parsedTickers != null)
+                    return "ticker and excludeTickers cannot be combined.";
+
+                (_, _, filer, _, retired, var filerError) = await ResolveFiler(
+                    ticker,
+                    RetiredTickerRead.FilingSearch
+                );
+                if (filerError != null)
+                    return filerError;
+
+                outcome = await SearchOrTimeoutFault(
+                    () =>
+                        _ragManager.SearchRelevantChunksByCompanyDetailed(
+                            query,
+                            filer,
+                            maxResults,
+                            parsedTypes,
+                            ToDateOnly(startDate),
+                            ToDateOnly(endDate),
+                            broadenSparseResults: true,
+                            match: searchMatch
+                        ),
+                    scoped: true,
+                    match: searchMatch,
+                    query: query
+                );
+            }
+            else
+            {
+                outcome = await SearchOrTimeoutFault(
+                    () =>
+                        _ragManager.SearchRelevantChunksDetailed(
+                            query,
+                            maxResults,
+                            parsedTypes,
+                            ToDateOnly(startDate),
+                            ToDateOnly(endDate),
+                            parsedTickers,
+                            Math.Max(maxResultsPerCompany, 0),
+                            broadenSparseResults: true,
+                            match: searchMatch
+                        ),
+                    scoped: false,
+                    match: searchMatch,
+                    query: query
+                );
+            }
+
+            if (outcome.Chunks.Count == 0)
+            {
+                var hasFilters =
+                    startDate.HasValue || endDate.HasValue || parsedTypes is { Count: > 0 };
+                var scopeNote =
+                    filer != null && hasFilters
+                        ? await DescribeEmptyFilteredScope(filer, startDate, endDate, parsedTypes)
+                        : null;
+                if (scopeNote != null)
+                    return scopeNote;
+                // A populated corpus that lacks an exact literal phrase is not missing data.
+                if (searchMatch != SearchMatch.Phrase)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, ticker);
+                    AnswerOutcome.MarkQuery(query);
+                }
+            }
+
+            var context = await _ragManager.BuildContext(
+                outcome.Chunks,
+                includeDocumentIds: true,
+                maxExcerptChars: maxExcerptChars,
+                includeExcerptLinks: true
+            );
+            return AppendShortfallNote(
+                context,
+                outcome.Chunks.Count,
+                maxResults,
+                outcome.Incomplete
+            );
+        }
     }
 
     [McpServerTool(Name = "SearchDocument", Title = "Search Within One Filing", ReadOnly = true)]
@@ -403,203 +415,213 @@ public class RagSearchTools
             string regime = null
     )
     {
+        RetiredTickerMatch retired = null;
         return _runner.Execute(
             async () =>
             {
-                if (page < 1)
-                    return $"Invalid page {page} — pages are numbered from 1.";
-
-                var dateError = ValidateDateRange(startDate, endDate);
-                if (dateError != null)
-                    return dateError;
-
-                DocumentType parsedType = null;
-                if (!string.IsNullOrWhiteSpace(documentType))
-                {
-                    parsedType = ParseDocumentType(documentType);
-                    if (parsedType == null)
-                        return UnknownDocumentType("documentType", documentType);
-                }
-
-                var normalizedItemNumber = SecFilingItemNumber.Normalize(itemNumber);
-                if (!string.IsNullOrWhiteSpace(itemNumber) && normalizedItemNumber == null)
-                    return $"Invalid itemNumber '{itemNumber}'. Use an SEC item number such as 2.02, 5.02, or 1.01.";
-
-                var normalizedQuery = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
-                var normalizedRegime = string.IsNullOrWhiteSpace(regime) ? null : regime.Trim();
-
-                EquityIssuer stock = null;
-                EquityListing venue = null;
-                string filer = null;
-                string recordedLineNotice = null;
-                if (!string.IsNullOrWhiteSpace(ticker))
-                {
-                    (stock, venue, filer, recordedLineNotice, var filerError) = await ResolveFiler(
-                        ticker,
-                        allowRecordedLine: true
-                    );
-                    if (filerError != null)
-                        return filerError;
-                }
-
-                maxItems = McpLimit.Clamp(maxItems);
-                var offset = ((long)page - 1) * maxItems;
-                if (offset > McpLimit.MaxOffset)
-                    return $"Page {page} starts beyond the maximum supported offset of {McpFormat.WholeNumber(McpLimit.MaxOffset)} — lower page or narrow the filing filters.";
-
-                if (venue != null && _listingFilingSource != null)
-                {
-                    if (
-                        normalizedQuery != null
-                        || normalizedRegime != null
-                        || await _listingFilingSource.CoversListing(venue)
-                    )
-                    {
-                        return await _listingFilingSource.Read(
-                            new ListingFilingQuery(
-                                stock,
-                                venue,
-                                filer,
-                                page,
-                                maxItems,
-                                ToDateOnly(startDate),
-                                ToDateOnly(endDate),
-                                parsedType,
-                                normalizedItemNumber,
-                                normalizedQuery,
-                                normalizedRegime,
-                                recordedLineNotice
-                            )
-                        );
-                    }
-                }
-                else if (normalizedQuery != null || normalizedRegime != null)
-                {
-                    if (_listingFilingSource != null)
-                    {
-                        var filterError = await _listingFilingSource.ValidateStoredOnlyCall(
-                            stock,
-                            normalizedQuery,
-                            normalizedRegime
-                        );
-                        if (filterError != null)
-                            return filterError;
-                    }
-                    else
-                    {
-                        return normalizedQuery != null
-                            ? "query filters filing registers outside the US in deployments that configure a listing filing source; use SearchDocuments to search filing text."
-                            : "regime filters filing registers outside the US in deployments that configure a listing filing source; omit regime to read stored documents.";
-                    }
-                }
-
-                int totalCount;
-                List<SecDocumentInfo> documents;
-                try
-                {
-                    totalCount = await _secDocumentService.CountDocuments(
-                        filer,
-                        startDate,
-                        endDate,
-                        parsedType,
-                        normalizedItemNumber
-                    );
-                    documents = await _secDocumentService.GetRecentDocuments(
-                        filer,
-                        startDate,
-                        endDate,
-                        maxItems,
-                        page,
-                        parsedType,
-                        normalizedItemNumber
-                    );
-                }
-                catch (ApplicationException ex)
-                {
-                    return ex.Message;
-                }
-
-                if (totalCount == 0)
-                {
-                    // Distinguish "the filters excluded everything" from "nothing is
-                    // ingested for this company" — the ticker itself is already known good.
-                    var hasFilters =
-                        startDate.HasValue
-                        || endDate.HasValue
-                        || parsedType != null
-                        || normalizedItemNumber != null;
-                    if (!hasFilters)
-                    {
-                        AnswerOutcome.Mark(AnswerOutcome.NoData, filer);
-                        if (stock == null)
-                            return "No filings are stored.";
-                        var empty = $"No documents found for ticker {filer}";
-                        if (venue == null && _listingFilingSource != null)
-                        {
-                            var elsewhere = await _listingFilingSource.ListingsElsewhere(stock);
-                            if (!string.IsNullOrWhiteSpace(elsewhere))
-                                return $"{empty}\n\n{elsewhere}";
-                        }
-                        return empty;
-                    }
-
-                    var scope = stock == null ? "the market-wide corpus" : filer;
-                    var unfiltered = await _secDocumentService.CountDocuments(filer);
-                    return $"No documents match the given filters for {scope} — {McpFormat.WholeNumber(unfiltered)} document(s) exist without them. Relax documentType/itemNumber/startDate/endDate.";
-                }
-
-                var totalPages = (totalCount + maxItems - 1) / maxItems;
-                if (documents.Count == 0)
-                    return $"Page {page} is out of range — {McpFormat.WholeNumber(totalCount)} matching document(s) fill only {McpFormat.WholeNumber(totalPages)} page(s) of {maxItems}.";
-
-                // The Summary column appears only when a row on this page has one, so deployments
-                // without summaries keep the original table.
-                var withSummary = documents.Any(d => !string.IsNullOrWhiteSpace(d.Summary));
-                // The Link column follows the same rule: it needs a deployment link builder and
-                // a row on this page that has a public page.
-                var links = documents.ToDictionary(
-                    d => d.Id,
-                    d => _excerptLinkBuilder?.BuildDocumentUrl(d.Id, d.Ticker)
-                );
-                var withLink = links.Values.Any(url => !string.IsNullOrEmpty(url));
-                var result = MarkdownTable.Start(
-                    stock == null
-                        ? $"Market-wide filings — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):"
-                        : $"Financial documents for {MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(filer)}) — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):",
-                    "Ticker | Company | ID | Type | Filed | Reporting For | Items | Lines | Accession | Accepted (UTC)"
-                        + (withSummary ? " | Summary" : "")
-                        + (withLink ? " | Link" : ""),
-                    "-------|---------|----|------|-------|---------------|-------|-------|-----------|---------------"
-                        + (withSummary ? "|--------" : "")
-                        + (withLink ? "|-----" : "")
-                );
-
-                result.AppendRows(
-                    documents,
-                    doc =>
-                    {
-                        var items = string.Join(",", SecFilingItemNumber.ParseStored(doc.Items));
-                        var accepted = doc.AcceptedAt is { } at
-                            ? McpFormat.Invariant(at, "yyyy-MM-dd HH:mm:ss")
-                            : "—";
-                        var period = doc.ReportingForDate is { } date
-                            ? McpFormat.Invariant(date, "yyyy-MM-dd")
-                            : "—";
-                        var row =
-                            $"{MarkdownTable.EscapeCell(doc.Ticker)} | {MarkdownTable.EscapeCell(doc.CompanyName)} | {doc.Id} | {doc.DocumentType} | {McpFormat.Invariant(doc.ReportingDate, "yyyy-MM-dd")} | {period} | {MarkdownTable.EscapeCell(items, "—")} | {McpFormat.WholeNumber(doc.LineCount)} | {MarkdownTable.EscapeCell(doc.AccessionNumber, "—")} | {accepted}";
-                        if (withSummary)
-                            row += $" | {MarkdownTable.EscapeCell(doc.Summary, "—")}";
-                        if (withLink)
-                            row += $" | {MarkdownTable.EscapeCell(links[doc.Id], "—")}";
-                        return row;
-                    }
-                );
-
-                return result.ToString();
+                // The answer is read first: the read sets retired.
+                var answer = await Read();
+                return retired.Lead(answer);
             },
             "ListFilings",
             $"ticker: {ticker}, itemNumber: {itemNumber}, query: {query}, regime: {regime}"
         );
+
+        async Task<string> Read()
+        {
+            if (page < 1)
+                return $"Invalid page {page} — pages are numbered from 1.";
+
+            var dateError = ValidateDateRange(startDate, endDate);
+            if (dateError != null)
+                return dateError;
+
+            DocumentType parsedType = null;
+            if (!string.IsNullOrWhiteSpace(documentType))
+            {
+                parsedType = ParseDocumentType(documentType);
+                if (parsedType == null)
+                    return UnknownDocumentType("documentType", documentType);
+            }
+
+            var normalizedItemNumber = SecFilingItemNumber.Normalize(itemNumber);
+            if (!string.IsNullOrWhiteSpace(itemNumber) && normalizedItemNumber == null)
+                return $"Invalid itemNumber '{itemNumber}'. Use an SEC item number such as 2.02, 5.02, or 1.01.";
+
+            var normalizedQuery = string.IsNullOrWhiteSpace(query) ? null : query.Trim();
+            var normalizedRegime = string.IsNullOrWhiteSpace(regime) ? null : regime.Trim();
+
+            EquityIssuer stock = null;
+            EquityListing venue = null;
+            string filer = null;
+            string recordedLineNotice = null;
+            if (!string.IsNullOrWhiteSpace(ticker))
+            {
+                (stock, venue, filer, recordedLineNotice, retired, var filerError) =
+                    await ResolveFiler(
+                        ticker,
+                        RetiredTickerRead.FilingList,
+                        allowRecordedLine: true
+                    );
+                if (filerError != null)
+                    return filerError;
+            }
+
+            maxItems = McpLimit.Clamp(maxItems);
+            var offset = ((long)page - 1) * maxItems;
+            if (offset > McpLimit.MaxOffset)
+                return $"Page {page} starts beyond the maximum supported offset of {McpFormat.WholeNumber(McpLimit.MaxOffset)} — lower page or narrow the filing filters.";
+
+            if (venue != null && _listingFilingSource != null)
+            {
+                if (
+                    normalizedQuery != null
+                    || normalizedRegime != null
+                    || await _listingFilingSource.CoversListing(venue)
+                )
+                {
+                    return await _listingFilingSource.Read(
+                        new ListingFilingQuery(
+                            stock,
+                            venue,
+                            filer,
+                            page,
+                            maxItems,
+                            ToDateOnly(startDate),
+                            ToDateOnly(endDate),
+                            parsedType,
+                            normalizedItemNumber,
+                            normalizedQuery,
+                            normalizedRegime,
+                            recordedLineNotice
+                        )
+                    );
+                }
+            }
+            else if (normalizedQuery != null || normalizedRegime != null)
+            {
+                if (_listingFilingSource != null)
+                {
+                    var filterError = await _listingFilingSource.ValidateStoredOnlyCall(
+                        stock,
+                        normalizedQuery,
+                        normalizedRegime
+                    );
+                    if (filterError != null)
+                        return filterError;
+                }
+                else
+                {
+                    return normalizedQuery != null
+                        ? "query filters filing registers outside the US in deployments that configure a listing filing source; use SearchDocuments to search filing text."
+                        : "regime filters filing registers outside the US in deployments that configure a listing filing source; omit regime to read stored documents.";
+                }
+            }
+
+            int totalCount;
+            List<SecDocumentInfo> documents;
+            try
+            {
+                totalCount = await _secDocumentService.CountDocuments(
+                    filer,
+                    startDate,
+                    endDate,
+                    parsedType,
+                    normalizedItemNumber
+                );
+                documents = await _secDocumentService.GetRecentDocuments(
+                    filer,
+                    startDate,
+                    endDate,
+                    maxItems,
+                    page,
+                    parsedType,
+                    normalizedItemNumber
+                );
+            }
+            catch (ApplicationException ex)
+            {
+                return ex.Message;
+            }
+
+            if (totalCount == 0)
+            {
+                // Distinguish "the filters excluded everything" from "nothing is
+                // ingested for this company" — the ticker itself is already known good.
+                var hasFilters =
+                    startDate.HasValue
+                    || endDate.HasValue
+                    || parsedType != null
+                    || normalizedItemNumber != null;
+                if (!hasFilters)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, filer);
+                    if (stock == null)
+                        return "No filings are stored.";
+                    var empty = $"No documents found for ticker {filer}";
+                    if (venue == null && _listingFilingSource != null)
+                    {
+                        var elsewhere = await _listingFilingSource.ListingsElsewhere(stock);
+                        if (!string.IsNullOrWhiteSpace(elsewhere))
+                            return $"{empty}\n\n{elsewhere}";
+                    }
+                    return empty;
+                }
+
+                var scope = stock == null ? "the market-wide corpus" : filer;
+                var unfiltered = await _secDocumentService.CountDocuments(filer);
+                return $"No documents match the given filters for {scope} — {McpFormat.WholeNumber(unfiltered)} document(s) exist without them. Relax documentType/itemNumber/startDate/endDate.";
+            }
+
+            var totalPages = (totalCount + maxItems - 1) / maxItems;
+            if (documents.Count == 0)
+                return $"Page {page} is out of range — {McpFormat.WholeNumber(totalCount)} matching document(s) fill only {McpFormat.WholeNumber(totalPages)} page(s) of {maxItems}.";
+
+            // The Summary column appears only when a row on this page has one, so deployments
+            // without summaries keep the original table.
+            var withSummary = documents.Any(d => !string.IsNullOrWhiteSpace(d.Summary));
+            // The Link column follows the same rule: it needs a deployment link builder and
+            // a row on this page that has a public page.
+            var links = documents.ToDictionary(
+                d => d.Id,
+                d => _excerptLinkBuilder?.BuildDocumentUrl(d.Id, d.Ticker)
+            );
+            var withLink = links.Values.Any(url => !string.IsNullOrEmpty(url));
+            var result = MarkdownTable.Start(
+                stock == null
+                    ? $"Market-wide filings — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):"
+                    : $"Financial documents for {MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(filer)}) — page {page} of {McpFormat.WholeNumber(totalPages)} ({McpFormat.WholeNumber(totalCount)} documents):",
+                "Ticker | Company | ID | Type | Filed | Reporting For | Items | Lines | Accession | Accepted (UTC)"
+                    + (withSummary ? " | Summary" : "")
+                    + (withLink ? " | Link" : ""),
+                "-------|---------|----|------|-------|---------------|-------|-------|-----------|---------------"
+                    + (withSummary ? "|--------" : "")
+                    + (withLink ? "|-----" : "")
+            );
+
+            result.AppendRows(
+                documents,
+                doc =>
+                {
+                    var items = string.Join(",", SecFilingItemNumber.ParseStored(doc.Items));
+                    var accepted = doc.AcceptedAt is { } at
+                        ? McpFormat.Invariant(at, "yyyy-MM-dd HH:mm:ss")
+                        : "—";
+                    var period = doc.ReportingForDate is { } date
+                        ? McpFormat.Invariant(date, "yyyy-MM-dd")
+                        : "—";
+                    var row =
+                        $"{MarkdownTable.EscapeCell(doc.Ticker)} | {MarkdownTable.EscapeCell(doc.CompanyName)} | {doc.Id} | {doc.DocumentType} | {McpFormat.Invariant(doc.ReportingDate, "yyyy-MM-dd")} | {period} | {MarkdownTable.EscapeCell(items, "—")} | {McpFormat.WholeNumber(doc.LineCount)} | {MarkdownTable.EscapeCell(doc.AccessionNumber, "—")} | {accepted}";
+                    if (withSummary)
+                        row += $" | {MarkdownTable.EscapeCell(doc.Summary, "—")}";
+                    if (withLink)
+                        row += $" | {MarkdownTable.EscapeCell(links[doc.Id], "—")}";
+                    return row;
+                }
+            );
+
+            return result.ToString();
+        }
     }
 
     private static DocumentType ParseDocumentType(string documentType)
@@ -666,14 +688,16 @@ public class RagSearchTools
         );
 
     // A bare ticker is the US filer, as before. MIC:TICKER, or a provider suffix after a US miss, names
-    // a listing outside the US, scoped to that issuer's documents under the listing's display symbol.
+    // a listing outside the US, scoped to that issuer's documents under the listing's display symbol. After a
+    // plain US miss a host's retired US ticker answers for the company it stood for, before a provider suffix.
     private async Task<(
         EquityIssuer Stock,
         EquityListing Venue,
         string Filer,
         string RecordedLineNotice,
+        RetiredTickerMatch Retired,
         string Error
-    )> ResolveFiler(string ticker, bool allowRecordedLine = false)
+    )> ResolveFiler(string ticker, RetiredTickerRead retiredRead, bool allowRecordedLine = false)
     {
         if (EquityListingSymbol.TryParse(ticker, out _, out _))
         {
@@ -681,7 +705,7 @@ public class RagSearchTools
                 ticker
             );
             if (venue != null)
-                return (venueStock, venue, EquityListingSymbol.Display(venue), null, null);
+                return (venueStock, venue, EquityListingSymbol.Display(venue), null, null, null);
             if (allowRecordedLine && _listingFilingSource != null)
             {
                 var recorded = await _listingFilingSource.ResolveRecordedListing(ticker);
@@ -691,38 +715,53 @@ public class RagSearchTools
                         recorded.Listing,
                         recorded.Symbol,
                         recorded.RecordedLineNotice,
+                        null,
                         null
                     );
             }
             AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
-            return (null, null, null, null, venueError);
+            return (null, null, null, null, null, venueError);
         }
 
         var normalizedTicker = McpToolExecutor.NormalizeTicker(ticker);
         if (normalizedTicker == null)
-            return (null, null, null, null, McpToolExecutor.StockNotFound(ticker));
+            return (null, null, null, null, null, McpToolExecutor.StockNotFound(ticker));
         EquityIssuer stock = await _commonStockRepository.GetUsByTicker(normalizedTicker);
         if (stock != null)
-            return (stock, null, stock.Presentation.Listing.Ticker, null, null);
+            return (stock, null, stock.Presentation.Listing.Ticker, null, null, null);
+
+        var retired = await _retiredTickers.AfterMiss(ticker, retiredRead);
+        if (retired?.Refusal != null)
+            return (null, null, null, null, null, retired.Refusal);
+        if (retired?.Stock != null)
+            return (retired.Stock, null, retired.ReadTicker, null, retired, null);
 
         var (suffixStock, suffixVenue, _) = await _commonStockRepository.ResolveSuffixAfterUsMiss(
             ticker,
             McpToolExecutor.StockNotFoundText(ticker)
         );
         if (suffixVenue != null)
-            return (suffixStock, suffixVenue, EquityListingSymbol.Display(suffixVenue), null, null);
+            return (
+                suffixStock,
+                suffixVenue,
+                EquityListingSymbol.Display(suffixVenue),
+                null,
+                null,
+                null
+            );
 
         // A plain miss names what the ticker reads instead: a retired US listing, then MIC:TICKER spellings abroad.
         var notFound = McpToolExecutor.StockNotFound(ticker);
-        var retired = await _commonStockRepository.DescribeRetiredUsTicker(ticker);
+        var described = await _commonStockRepository.DescribeRetiredUsTicker(ticker);
         var (venues, more) = await _commonStockRepository.FindVenuesForBareTicker(ticker);
         return (
             null,
             null,
             null,
             null,
+            null,
             ListingSymbolResolutionExtensions.NameVenueSpellings(
-                retired.AnyRetired ? $"{notFound} {retired.Note}" : notFound,
+                described.AnyRetired ? $"{notFound} {described.Note}" : notFound,
                 ticker,
                 venues,
                 more

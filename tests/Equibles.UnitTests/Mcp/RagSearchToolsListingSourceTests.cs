@@ -5,6 +5,7 @@ using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data;
 using Equibles.Errors.Repositories;
+using Equibles.Mcp.Contracts;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Data;
 using Equibles.Sec.BusinessLogic.Search;
@@ -48,7 +49,8 @@ public class RagSearchToolsListingSourceTests
     private static RagSearchTools Sut(
         EquiblesFinancialDbContext db,
         ISecDocumentService docService = null,
-        IListingFilingSource source = null
+        IListingFilingSource source = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
         docService ??= EmptyDocService();
@@ -60,7 +62,8 @@ public class RagSearchToolsListingSourceTests
             Substitute.For<IFileManager>(),
             new ErrorManager(new ErrorRepository(db)),
             Substitute.For<ILogger<RagSearchTools>>(),
-            listingFilingSource: source
+            listingFilingSource: source,
+            retiredTickers: retiredTickers
         );
     }
 
@@ -273,6 +276,62 @@ public class RagSearchToolsListingSourceTests
             .Be(
                 "No documents found for ticker SHOP\n\nShopify Inc. also has filings under XTSE:SHOP."
             );
+    }
+
+    // A retired US ticker lists the filings of the company the host names, under the company's ticker, led by its
+    // note; the host's refusal is the answer; a ticker that trades never reaches the host.
+    [Fact]
+    public async Task RetiredTicker_ListsTheCompanysFilingsLedByTheNote()
+    {
+        await using var db = NewDb();
+        var gone = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "GONE",
+            Name: "Gone Corp",
+            Cik: "1",
+            Active: false
+        );
+        db.Add(gone);
+        await db.SaveChangesAsync();
+        var retired = Substitute.For<IRetiredTickerSource>();
+        retired
+            .Resolve("GONE", RetiredTickerRead.FilingList)
+            .Returns(
+                new RetiredTickerMatch(gone, gone.Presentation.Listing, "GONE", "Note: retired.")
+            );
+
+        var result = await Sut(db, retiredTickers: retired).ListFilings("GONE");
+
+        result
+            .Should()
+            .Be("Note: retired.\n\nNo documents found for ticker GONE".ReplaceLineEndings());
+    }
+
+    [Fact]
+    public async Task RetiredTicker_SearchRefusedByTheHost_AnswersTheRefusal()
+    {
+        await using var db = NewDb();
+        var retired = Substitute.For<IRetiredTickerSource>();
+        retired
+            .Resolve("GONE", RetiredTickerRead.FilingSearch)
+            .Returns(RetiredTickerMatch.Refused("Listed security 'GONE' is ambiguous."));
+
+        var result = await Sut(db, retiredTickers: retired).SearchDocuments("revenue", "GONE");
+
+        result.Should().Be("Listed security 'GONE' is ambiguous.");
+    }
+
+    [Fact]
+    public async Task TradingTicker_NeverReachesTheRetiredTickerSource()
+    {
+        await using var db = NewDb();
+        db.Add(Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "SHOP", Name: "Shopify Inc."));
+        await db.SaveChangesAsync();
+        var retired = Substitute.For<IRetiredTickerSource>();
+
+        var result = await Sut(db, retiredTickers: retired).ListFilings("SHOP");
+
+        result.Should().Be(await Sut(db).ListFilings("SHOP"));
+        await retired.DidNotReceiveWithAnyArgs().Resolve(default, default);
     }
 
     [Fact]

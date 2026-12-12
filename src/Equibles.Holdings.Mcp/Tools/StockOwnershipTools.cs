@@ -15,6 +15,7 @@ using Equibles.Holdings.BusinessLogic.Ownership.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Mcp.Contracts;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -45,6 +46,9 @@ public class StockOwnershipTools
     private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     // Optional: a deployment holding major-holding notifications outside the US reads a MIC:TICKER listing through it.
     private readonly IListingMajorHoldingSource _listingSource;
 
@@ -55,9 +59,11 @@ public class StockOwnershipTools
         ErrorManager errorManager,
         ILogger<StockOwnershipTools> logger,
         IInstitutionLinkBuilder institutionLinkBuilder = null,
-        IListingMajorHoldingSource listingSource = null
+        IListingMajorHoldingSource listingSource = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _listingSource = listingSource;
         _commonStockRepository = commonStockRepository;
         _ownershipReader = ownershipReader;
@@ -89,73 +95,89 @@ public class StockOwnershipTools
             int offset = 0
     )
     {
+        RetiredTickerMatch retired = null;
         return _runner.Execute(
             async () =>
             {
-                var sourceToken = StockHolderSourceFilter.Normalize(source);
-                if (sourceToken == null)
-                    return McpOutput.InvalidArgument(
-                        "source",
-                        source,
-                        string.Join(", ", StockHolderSourceFilter.Tokens)
-                    );
-                source = sourceToken;
-                view = (view ?? "default").Trim().ToLowerInvariant();
-                if (!Views.Contains(view))
-                    return McpOutput.InvalidArgument("view", view, string.Join(", ", Views));
-                var (typeFilter, typeError) = HolderBucketTokens.ParseEntityTypes(holderTypes);
-                if (typeError != null)
-                    return typeError;
-                if (view == "ultimate" && (source != "all" || typeFilter != null))
-                    return "view=ultimate groups every summed holder, so it takes no source or holderTypes filter.";
-
-                var (stock, readTicker, stockError) =
-                    await _commonStockRepository.ResolveByTickerForHistory(ticker);
-                if (stockError != null)
-                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
-                maxResults = McpLimit.Clamp(maxResults);
-                offset = McpLimit.ClampOffset(offset);
-                var cachedEnough =
-                    view == "default"
-                    && source == "all"
-                    && typeFilter == null
-                    && offset + maxResults <= StockOwnershipReader.CachedDefaultRows;
-                var read = await _ownershipReader.Read(stock, readTicker, complete: !cachedEnough);
-                var label = ListingLabel(stock, read.ListedTicker);
-                if (
-                    read.Summary.Institutional.Holders == 0
-                    && read.DefaultRowCount == 0
-                    && read.Rows.Count == 0
-                )
-                {
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, read.ListedTicker);
-                    return $"No holder disclosures (13F, 13D, 13G, Forms 3 to 5 or N-PORT) found for {label}.";
-                }
-
-                return view == "ultimate"
-                        ? RenderUltimate(read, label, maxResults, offset, _institutionLinkBuilder)
-                    : view == "default" && source == "all"
-                        ? RenderDefault(
-                            read,
-                            label,
-                            typeFilter,
-                            maxResults,
-                            offset,
-                            _institutionLinkBuilder
-                        )
-                    : RenderFlat(
-                        read,
-                        label,
-                        source,
-                        typeFilter,
-                        maxResults,
-                        offset,
-                        _institutionLinkBuilder
-                    );
+                // The answer is read first: the read sets retired.
+                var answer = await Read();
+                return retired.Lead(answer);
             },
             "GetAllHolders",
             $"ticker: {ticker}, source: {source}, view: {view}, holderTypes: {string.Join(",", holderTypes ?? [])}, maxResults: {maxResults}, offset: {offset}"
         );
+
+        async Task<string> Read()
+        {
+            var sourceToken = StockHolderSourceFilter.Normalize(source);
+            if (sourceToken == null)
+                return McpOutput.InvalidArgument(
+                    "source",
+                    source,
+                    string.Join(", ", StockHolderSourceFilter.Tokens)
+                );
+            source = sourceToken;
+            view = (view ?? "default").Trim().ToLowerInvariant();
+            if (!Views.Contains(view))
+                return McpOutput.InvalidArgument("view", view, string.Join(", ", Views));
+            var (typeFilter, typeError) = HolderBucketTokens.ParseEntityTypes(holderTypes);
+            if (typeError != null)
+                return typeError;
+            if (view == "ultimate" && (source != "all" || typeFilter != null))
+                return "view=ultimate groups every summed holder, so it takes no source or holderTypes filter.";
+
+            var (stock, readTicker, stockError) =
+                await _commonStockRepository.ResolveByTickerForHistory(ticker);
+            if (stockError != null)
+            {
+                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                if (retired?.Stock == null)
+                    return McpToolExecutor.MarkTickerResolutionError(
+                        ticker,
+                        retired?.Refusal ?? stockError
+                    );
+                (stock, readTicker) = (retired.Stock, retired.ReadTicker);
+            }
+            maxResults = McpLimit.Clamp(maxResults);
+            offset = McpLimit.ClampOffset(offset);
+            var cachedEnough =
+                view == "default"
+                && source == "all"
+                && typeFilter == null
+                && offset + maxResults <= StockOwnershipReader.CachedDefaultRows;
+            var read = await _ownershipReader.Read(stock, readTicker, complete: !cachedEnough);
+            var label = ListingLabel(stock, read.ListedTicker);
+            if (
+                read.Summary.Institutional.Holders == 0
+                && read.DefaultRowCount == 0
+                && read.Rows.Count == 0
+            )
+            {
+                AnswerOutcome.Mark(AnswerOutcome.NoData, read.ListedTicker);
+                return $"No holder disclosures (13F, 13D, 13G, Forms 3 to 5 or N-PORT) found for {label}.";
+            }
+
+            return view == "ultimate"
+                    ? RenderUltimate(read, label, maxResults, offset, _institutionLinkBuilder)
+                : view == "default" && source == "all"
+                    ? RenderDefault(
+                        read,
+                        label,
+                        typeFilter,
+                        maxResults,
+                        offset,
+                        _institutionLinkBuilder
+                    )
+                : RenderFlat(
+                    read,
+                    label,
+                    source,
+                    typeFilter,
+                    maxResults,
+                    offset,
+                    _institutionLinkBuilder
+                );
+        }
     }
 
     [McpServerTool(
@@ -172,32 +194,44 @@ public class StockOwnershipTools
             string view = "default"
     )
     {
+        RetiredTickerMatch retired = null;
         return _runner.Execute(
             async () =>
             {
-                view = (view ?? "default").Trim().ToLowerInvariant();
-                if (!SummaryViews.Contains(view))
-                    return McpOutput.InvalidArgument("view", view, string.Join(", ", SummaryViews));
-                var (stock, readTicker, stockError) =
-                    await _commonStockRepository.ResolveByTickerForHistory(ticker);
-                if (stockError != null)
-                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
-                var read = await _ownershipReader.Read(
-                    stock,
-                    readTicker,
-                    complete: view == "ultimate"
-                );
-                var label = ListingLabel(stock, read.ListedTicker);
-                if (read.Summary.Institutional.Holders == 0 && read.DefaultRowCount == 0)
-                {
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, read.ListedTicker);
-                    return $"No holder disclosures (13F, 13D, 13G, Forms 3 to 5 or N-PORT) found for {label}.";
-                }
-                return RenderSummary(read, label, view == "ultimate", _institutionLinkBuilder);
+                // The answer is read first: the read sets retired.
+                var answer = await Read();
+                return retired.Lead(answer);
             },
             "GetOwnershipSummary",
             $"ticker: {ticker}, view: {view}"
         );
+
+        async Task<string> Read()
+        {
+            view = (view ?? "default").Trim().ToLowerInvariant();
+            if (!SummaryViews.Contains(view))
+                return McpOutput.InvalidArgument("view", view, string.Join(", ", SummaryViews));
+            var (stock, readTicker, stockError) =
+                await _commonStockRepository.ResolveByTickerForHistory(ticker);
+            if (stockError != null)
+            {
+                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                if (retired?.Stock == null)
+                    return McpToolExecutor.MarkTickerResolutionError(
+                        ticker,
+                        retired?.Refusal ?? stockError
+                    );
+                (stock, readTicker) = (retired.Stock, retired.ReadTicker);
+            }
+            var read = await _ownershipReader.Read(stock, readTicker, complete: view == "ultimate");
+            var label = ListingLabel(stock, read.ListedTicker);
+            if (read.Summary.Institutional.Holders == 0 && read.DefaultRowCount == 0)
+            {
+                AnswerOutcome.Mark(AnswerOutcome.NoData, read.ListedTicker);
+                return $"No holder disclosures (13F, 13D, 13G, Forms 3 to 5 or N-PORT) found for {label}.";
+            }
+            return RenderSummary(read, label, view == "ultimate", _institutionLinkBuilder);
+        }
     }
 
     [McpServerTool(
@@ -223,63 +257,80 @@ public class StockOwnershipTools
             int offset = 0
     )
     {
+        RetiredTickerMatch retired = null;
         return _runner.Execute(
             async () =>
             {
-                maxResults = McpLimit.Clamp(maxResults);
-                offset = McpLimit.ClampOffset(offset);
-                // Schedules 13D and 13G are US filings: MIC:TICKER, or a provider suffix after a plain US miss, reads the
-                // notifications the host covers for that listing.
-                if (ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
-                {
-                    var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
-                        ticker
-                    );
-                    return venue == null
-                        ? McpToolExecutor.MarkTickerResolutionError(ticker, venueError)
-                        : await ReadListing(issuer, venue, maxResults, offset);
-                }
-                var (stock, readTicker, stockError) =
-                    await _commonStockRepository.ResolveByTickerForHistory(ticker);
-                if (stockError != null)
-                {
-                    var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
-                        ticker,
-                        stockError
-                    );
-                    return suffixed.Venue == null
-                        ? McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
-                        : await ReadListing(suffixed.Stock, suffixed.Venue, maxResults, offset);
-                }
-                var listedTicker =
-                    SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker)
-                    ?? stock.Presentation.Listing.Ticker;
-                var label = ListingLabel(stock, listedTicker);
-                var blocks = await _beneficialOwnershipReader.Read(stock, readTicker);
-                if (blocks.Count == 0)
-                {
-                    var none = $"No Schedule 13D or 13G filings found for {label}.";
-                    if (_listingSource == null)
-                        return none;
-                    // A company listed outside the US too may have its large holders notify only regulators there: point to
-                    // those listings, from the listing registry.
-                    var elsewhere = await _listingSource.ListingsElsewhere(stock);
-                    return string.IsNullOrWhiteSpace(elsewhere) ? none : $"{none} {elsewhere}";
-                }
-                var page = blocks.Skip(offset).Take(maxResults).ToList();
-                if (page.Count == 0)
-                    return McpOutput.PagedTruncationNote(0, blocks.Count, offset);
-                return RenderBeneficialOwnership(
-                    label,
-                    blocks.Count,
-                    page,
-                    offset,
-                    _institutionLinkBuilder
-                );
+                // The answer is read first: the read sets retired.
+                var answer = await Read();
+                return retired.Lead(answer);
             },
             "GetBeneficialOwnership",
             $"ticker: {ticker}, maxResults: {maxResults}, offset: {offset}"
         );
+
+        async Task<string> Read()
+        {
+            maxResults = McpLimit.Clamp(maxResults);
+            offset = McpLimit.ClampOffset(offset);
+            // Schedules 13D and 13G are US filings: MIC:TICKER, or a provider suffix after a plain US miss, reads the
+            // notifications the host covers for that listing.
+            if (ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
+            {
+                var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
+                    ticker
+                );
+                return venue == null
+                    ? McpToolExecutor.MarkTickerResolutionError(ticker, venueError)
+                    : await ReadListing(issuer, venue, maxResults, offset);
+            }
+            var (stock, readTicker, stockError) =
+                await _commonStockRepository.ResolveByTickerForHistory(ticker);
+            // After a plain US miss the retired US ticker is tried before a provider suffix, as prices are.
+            if (stockError != null)
+            {
+                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                if (retired?.Refusal != null)
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, retired.Refusal);
+                if (retired?.Stock != null)
+                    (stock, readTicker, stockError) = (retired.Stock, retired.ReadTicker, null);
+            }
+            if (stockError != null)
+            {
+                var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
+                    ticker,
+                    stockError
+                );
+                return suffixed.Venue == null
+                    ? McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
+                    : await ReadListing(suffixed.Stock, suffixed.Venue, maxResults, offset);
+            }
+            var listedTicker =
+                SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker)
+                ?? stock.Presentation.Listing.Ticker;
+            var label = ListingLabel(stock, listedTicker);
+            var blocks = await _beneficialOwnershipReader.Read(stock, readTicker);
+            if (blocks.Count == 0)
+            {
+                var none = $"No Schedule 13D or 13G filings found for {label}.";
+                if (_listingSource == null)
+                    return none;
+                // A company listed outside the US too may have its large holders notify only regulators there: point to
+                // those listings, from the listing registry.
+                var elsewhere = await _listingSource.ListingsElsewhere(stock);
+                return string.IsNullOrWhiteSpace(elsewhere) ? none : $"{none} {elsewhere}";
+            }
+            var page = blocks.Skip(offset).Take(maxResults).ToList();
+            if (page.Count == 0)
+                return McpOutput.PagedTruncationNote(0, blocks.Count, offset);
+            return RenderBeneficialOwnership(
+                label,
+                blocks.Count,
+                page,
+                offset,
+                _institutionLinkBuilder
+            );
+        }
     }
 
     // A listing outside the US reaches the host's source with the clamped arguments; without one, only US listings are
