@@ -96,6 +96,8 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
         var byNature = ByNatureCostOfSalesIds(consolidated);
         var incomeIds = OperatingIncomeMistag.IncomeConceptIds(GetConcepts());
         var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
+        // A conditional, not `!A || B`: EF translates that to the OR the query translation test
+        // forbids, and only the CASE is pinned there.
         return consolidated.Where(f =>
             !byNature.Contains(f.Id)
             && (incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true)
