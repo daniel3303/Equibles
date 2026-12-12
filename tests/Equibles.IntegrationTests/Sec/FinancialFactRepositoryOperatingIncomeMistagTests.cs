@@ -137,13 +137,13 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
     {
         var issuer = new EquityIssuer { Name = name };
         var concepts = new[]
-            {
-                "Revenues",
-                "OperatingIncomeLoss",
-                "OperatingCostsAndExpenses",
-                "OperatingExpenses",
-                "CostsAndExpenses",
-            }
+        {
+            "Revenues",
+            "OperatingIncomeLoss",
+            "OperatingCostsAndExpenses",
+            "OperatingExpenses",
+            "CostsAndExpenses",
+        }
             .Select(tag => new FinancialConcept
             {
                 Taxonomy = FactTaxonomy.UsGaap,
