@@ -100,11 +100,12 @@ public class EsmaTerminatedLineRegister(HttpClient httpClient) : ITerminatedLine
             var response = document.RootElement.GetProperty("response");
             var found = response.GetProperty("numFound").GetInt32();
             var docs = response.GetProperty("docs");
-            foreach (var entry in docs.EnumerateArray())
+            // An older version of a record the register has since replaced, as when its relevant venue moved, is no
+            // record of the line.
+            var latest = docs.EnumerateArray()
+                .Where(entry => Text(entry, "latest_received_flag") == "1");
+            foreach (var entry in latest)
             {
-                // An older version of a record the register has since replaced, as when its relevant venue moved.
-                if (Text(entry, "latest_received_flag") != "1")
-                    continue;
                 var isin = Text(entry, "isin");
                 var mic = Text(entry, "mic");
                 var cfi = Text(entry, "gnr_cfi_code");
