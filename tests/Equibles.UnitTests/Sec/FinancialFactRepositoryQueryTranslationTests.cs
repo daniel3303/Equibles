@@ -164,6 +164,29 @@ public class FinancialFactRepositoryQueryTranslationTests
         }
     }
 
+    [Fact]
+    public void GetConsolidated_AsksTheOperatingIncomeVerdictOnlyOfAnOperatingIncomeRow()
+    {
+        using var ctx = CreateContext();
+        var repository = new FinancialFactRepository(ctx);
+
+        foreach (
+            var sql in new[]
+            {
+                repository.GetConsolidatedByIssuerId(Stock.Id).ToQueryString(),
+                repository.GetConsolidatedByIssuerIds([Stock.Id]).ToQueryString(),
+            }
+        )
+        {
+            var where = WhereClause(sql);
+            // An unconditional verdict was built for every read: a 500-issuer P/E batch took 3.1 s
+            // on prod against 44 ms. Behind the CASE it is built only once an operating income
+            // reaches it.
+            where.Should().Contain("CASE WHEN f.\"FinancialConceptId\" IN (");
+            where.Should().Contain(" THEN f.\"Id\" NOT IN (");
+        }
+    }
+
     // The predicate alone: the projection lists every column, stamp included.
     private static string WhereClause(string sql)
     {
