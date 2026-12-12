@@ -85,9 +85,9 @@ public static class RetiredTickerSourceExtensions
 
     /// <summary>The answer led by the match's note; unchanged without one.</summary>
     public static string Lead(this RetiredTickerMatch match, string answer) =>
-        match?.Note == null
-            ? answer
-            : $"{match.Note}{Environment.NewLine}{Environment.NewLine}{answer}";
+        match is { Note: { } note }
+            ? $"{note}{Environment.NewLine}{Environment.NewLine}{answer}"
+            : answer;
 
     private static bool IsBareTicker(IRetiredTickerSource source, string ticker) =>
         source != null
