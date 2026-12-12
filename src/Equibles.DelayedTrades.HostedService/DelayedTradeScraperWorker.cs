@@ -1,6 +1,7 @@
 using Equibles.DelayedTrades.BusinessLogic.Configuration;
 using Equibles.DelayedTrades.BusinessLogic.Import;
 using Equibles.DelayedTrades.BusinessLogic.Schedule;
+using Equibles.DelayedTrades.BusinessLogic.SessionResults;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Repositories;
@@ -13,7 +14,9 @@ namespace Equibles.DelayedTrades.HostedService;
 
 // A quiet control loop: every catalog market with a delayed-trades source is polled inside its own session,
 // settled after midnight local and re-checked once a day (a venue publishing parts is polled more often from
-// earlier and never re-checked); every outcome lands on the market's registration row.
+// earlier and never re-checked); every outcome lands on the market's registration row. A market whose catalog entry
+// names a session-results source has its settled sessions compared with the venue's own results on a slower cadence,
+// and once a local day its closed dates of any age swept of the feed's placeholder bars (SessionResultsRepairService).
 public class DelayedTradeScraperWorker(
     IServiceScopeFactory scopeFactory,
     IOptions<DelayedTradeScraperOptions> options,
@@ -22,6 +25,9 @@ public class DelayedTradeScraperWorker(
 ) : BackgroundService
 {
     private readonly Dictionary<string, DelayedTradeMarketState> _states = new(
+        StringComparer.Ordinal
+    );
+    private readonly Dictionary<string, DateTime> _sessionResultsRunAt = new(
         StringComparer.Ordinal
     );
     private DateOnly? _prunedOn;
@@ -100,6 +106,22 @@ public class DelayedTradeScraperWorker(
             if (plan.IsEmpty)
                 continue;
             await RunMarket(market, plan, state, utcNow, stoppingToken);
+        }
+        var repairInterval = TimeSpan.FromMinutes(
+            Math.Max(1, options.Value.SessionResultsPassMinutes)
+        );
+        foreach (var market in EquityMarketCatalog.All)
+        {
+            stoppingToken.ThrowIfCancellationRequested();
+            if (market.SessionResultsSource == null)
+                continue;
+            if (
+                _sessionResultsRunAt.TryGetValue(market.Code, out var ranAt)
+                && utcNow - ranAt < repairInterval
+            )
+                continue;
+            _sessionResultsRunAt[market.Code] = utcNow;
+            await RunSessionResultsRepair(market, utcNow, stoppingToken);
         }
         if (_prunedOn != today)
         {
@@ -252,6 +274,54 @@ public class DelayedTradeScraperWorker(
         row.DelayedTradesLastError = error is { Length: > 1000 } ? error[..1000] : error;
         row.UpdatedAt = DateTime.UtcNow;
         await registrations.SaveChanges();
+    }
+
+    // An unreadable page or a refused session ends the pass and leaves its date due; only an unexpected fault is reported.
+    private async Task RunSessionResultsRepair(
+        EquityMarket market,
+        DateTime utcNow,
+        CancellationToken stoppingToken
+    )
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var source = scope
+            .ServiceProvider.GetServices<ISessionResultsSource>()
+            .FirstOrDefault(candidate => candidate.SourceKey == market.SessionResultsSource);
+        if (source == null)
+        {
+            logger.LogWarning(
+                "{Market} names session-results source {Source}, which is not registered",
+                market.Code,
+                market.SessionResultsSource
+            );
+            return;
+        }
+        try
+        {
+            var pass = await scope
+                .ServiceProvider.GetRequiredService<SessionResultsRepairService>()
+                .Repair(market, source, utcNow, stoppingToken);
+            if (pass.Error != null)
+                logger.LogWarning(
+                    "{Market} session-results repair stopped after {Requested} dates ({Marked} marked): {Error}",
+                    market.Code,
+                    pass.Requested,
+                    pass.Marked,
+                    pass.Error
+                );
+        }
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !stoppingToken.IsCancellationRequested
+            )
+        {
+            logger.LogError(exception, "{Market} session-results repair failed", market.Code);
+            await errorReporter.Report(
+                ErrorSource.DelayedTradeScraper,
+                $"SessionResultsRepair({market.Code})",
+                exception
+            );
+        }
     }
 
     // A companion file that failed is reported, and named on the market's row, while every other line of the session

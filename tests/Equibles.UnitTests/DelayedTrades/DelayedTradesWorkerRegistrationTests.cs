@@ -1,7 +1,9 @@
+using Equibles.DelayedTrades.BusinessLogic.SessionResults;
 using Equibles.DelayedTrades.HostedService.Extensions;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.DelayedTrades;
 using Equibles.Integrations.Euronext.DelayedTrades;
+using Equibles.Integrations.Gpw.SessionResults;
 using Equibles.Integrations.Xetra.DelayedTrades;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -40,5 +42,24 @@ public class DelayedTradesWorkerRegistrationTests
             .Distinct()
             .Should()
             .BeSubsetOf(sources.Select(source => source.SourceKey));
+        provider
+            .GetRequiredService<GpwSessionResultsSource>()
+            .Should()
+            .BeOfType<GpwSessionResultsSource>();
+        // The closed-date sweep's once-a-day memory must outlive the per-pass scope the repair service lives in.
+        using (var first = provider.CreateScope())
+        using (var second = provider.CreateScope())
+            first
+                .ServiceProvider.GetRequiredService<SessionResultsSweepState>()
+                .Should()
+                .BeSameAs(second.ServiceProvider.GetRequiredService<SessionResultsSweepState>());
+        var sessionResults = provider.GetServices<ISessionResultsSource>().ToList();
+        EquityMarketCatalog
+            .All.Select(market => market.SessionResultsSource)
+            .Where(key => key != null)
+            .Distinct()
+            .Should()
+            .NotBeEmpty()
+            .And.BeSubsetOf(sessionResults.Select(source => source.SourceKey));
     }
 }
