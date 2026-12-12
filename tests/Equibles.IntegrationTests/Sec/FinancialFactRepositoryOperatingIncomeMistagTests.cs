@@ -120,7 +120,12 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
     {
         var rows = await facts
             .Where(f => f.FinancialConcept.Tag == "OperatingIncomeLoss")
-            .Select(f => new { f.AccessionNumber, f.FiscalYear, f.Value })
+            .Select(f => new
+            {
+                f.AccessionNumber,
+                f.FiscalYear,
+                f.Value,
+            })
             .ToListAsync();
         return rows.Select(f => (f.AccessionNumber, f.FiscalYear, f.Value)).ToList();
     }
