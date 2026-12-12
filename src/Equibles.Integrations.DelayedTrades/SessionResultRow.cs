@@ -1,7 +1,8 @@
 namespace Equibles.Integrations.DelayedTrades;
 
 // One line of a session's results, in the currency the venue states. A line that did not trade carries zero volume and
-// zero open, high and low beside a reference close: it is not a bar.
+// zero open, high and low beside a reference close: it is not a bar. Name is the venue's own short name for the line,
+// where its table states one.
 public sealed record SessionResultRow(
     string Isin,
     string Currency,
@@ -11,7 +12,8 @@ public sealed record SessionResultRow(
     decimal Close,
     decimal? ChangePercent,
     long Volume,
-    int Trades
+    int Trades,
+    string Name = null
 )
 {
     public bool Traded => Volume > 0;

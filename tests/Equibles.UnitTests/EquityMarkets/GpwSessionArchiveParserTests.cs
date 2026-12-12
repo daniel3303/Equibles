@@ -136,4 +136,144 @@ public class GpwSessionArchiveParserTests
         page.Bytes.Should().Be(body.Length);
         page.Sha256.Should().HaveLength(64);
     }
+
+    [Fact]
+    public void Read_StatesEachLinesShortName()
+    {
+        var rows = GpwSessionArchiveParser.Read(
+            Fixture("archive.2023-11-27.excerpt.html"),
+            new DateOnly(2023, 11, 27)
+        );
+
+        rows.Select(row => (row.Name, row.Isin))
+            .Should()
+            .Equal(
+                ("11BIT", "PL11BTS00015"),
+                ("ALUMETAL", "PLALMTL00023"),
+                ("PKNORLEN", "PLPKN0000018")
+            );
+        var alumetal = rows.Single(row => row.Name == "ALUMETAL");
+        alumetal
+            .Traded.Should()
+            .BeFalse("its last listed session carried its close without a trade");
+        alumetal.Close.Should().Be(81.30m);
+    }
+
+    [Fact]
+    public void Read_ARowWithoutAShortName_KeepsItsFiguresAndStatesNoName()
+    {
+        var html = Fixture("archive.2023-11-27.excerpt.html")
+            .Replace(">ALUMETAL<", $">{new string('A', 33)}<", StringComparison.Ordinal);
+
+        var rows = GpwSessionArchiveParser.Read(html, new DateOnly(2023, 11, 27));
+
+        rows.Should().HaveCount(3, "the bar repair matches a session's rows by ISIN alone");
+        var unnamed = rows.Single(row => row.Isin == "PLALMTL00023");
+        unnamed.Name.Should().BeNull();
+        unnamed.Close.Should().Be(81.30m);
+    }
+
+    [Fact]
+    public void ReadInstrument_ReadsEverySessionOldestFirst()
+    {
+        var rows = GpwSessionArchiveParser.ReadInstrument(
+            Fixture("archive.instrument.ALUMETAL.excerpt.html"),
+            "ALUMETAL"
+        );
+
+        rows.Should().HaveCount(32);
+        rows.Select(row => row.SessionDate).Should().BeInAscendingOrder();
+        rows.Should()
+            .OnlyContain(row => row.Result.Isin == "PLALMTL00023" && row.Result.Currency == "PLN");
+        var first = rows[0];
+        first.SessionDate.Should().Be(new DateOnly(2014, 7, 17));
+        first.Result.Name.Should().Be("ALUMETAL");
+        first.Result.Open.Should().Be(34.90m);
+        first.Result.High.Should().Be(35.29m);
+        first.Result.Low.Should().Be(33.99m);
+        first.Result.Close.Should().Be(35.10m);
+        first.Result.ChangePercent.Should().Be(0.29m);
+        first.Result.Volume.Should().Be(115_600L);
+        first.Result.Trades.Should().Be(244);
+        var exDividend = rows.Single(row => row.SessionDate == new DateOnly(2023, 4, 26));
+        exDividend.Result.Close.Should().Be(79.30m);
+        exDividend.Result.ChangePercent.Should().Be(4.48m);
+        var last = rows[^1];
+        last.SessionDate.Should().Be(new DateOnly(2023, 11, 27));
+        last.Result.Traded.Should().BeFalse();
+        last.Result.Close.Should().Be(81.30m);
+    }
+
+    [Fact]
+    public void ReadInstrument_AnUnknownName_ReadsAsNoSession()
+    {
+        var html = Fixture("archive.2026-10-04.no-session.excerpt.html")
+            .Replace("(04-10-2026)", "(NOSUCHNAME)", StringComparison.Ordinal);
+
+        GpwSessionArchiveParser.ReadInstrument(html, "NOSUCHNAME").Should().BeEmpty();
+    }
+
+    [Fact]
+    public void ReadInstrument_APageOfAnotherInstrument_IsRefused()
+    {
+        var read = () =>
+            GpwSessionArchiveParser.ReadInstrument(
+                Fixture("archive.instrument.ALUMETAL.excerpt.html"),
+                "ALUMETALX"
+            );
+
+        read.Should().Throw<InvalidDataException>().WithMessage("*another date or instrument*");
+    }
+
+    [Fact]
+    public void ReadInstrument_RowsOutOfDateOrder_AreRefused()
+    {
+        var html = Fixture("archive.instrument.ALUMETAL.excerpt.html")
+            .Replace(
+                "data-value=\"20140718\">18-07-2014",
+                "data-value=\"20140716\">16-07-2014",
+                StringComparison.Ordinal
+            );
+
+        var read = () => GpwSessionArchiveParser.ReadInstrument(html, "ALUMETAL");
+
+        read.Should().Throw<InvalidDataException>().WithMessage("*date order*");
+    }
+
+    [Fact]
+    public void ReadInstrument_ATruncatedPage_IsRefused()
+    {
+        var html = Fixture("archive.instrument.ALUMETAL.excerpt.html");
+        var cut = html[..html.IndexOf("20-11-2023", StringComparison.Ordinal)];
+
+        var read = () => GpwSessionArchiveParser.ReadInstrument(cut, "ALUMETAL");
+
+        read.Should().Throw<InvalidDataException>().WithMessage("*truncated*");
+    }
+
+    [Fact]
+    public async Task FetchHistory_AsksTheInstrumentsArchive()
+    {
+        var body = File.ReadAllBytes(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "EquityMarkets",
+                "Gpw",
+                "archive.instrument.ALUMETAL.excerpt.html"
+            )
+        );
+        var handler = new DelayedTradeTestHandler([(HttpStatusCode.OK, body, null)]);
+        var source = new GpwSessionResultsSource(new HttpClient(handler));
+
+        var page = await source.FetchHistory("ALUMETAL", CancellationToken.None);
+
+        handler
+            .Requests.Single()
+            .Should()
+            .Be(new Uri("https://www.gpw.pl/archiwum-notowan-full?type=10&instrument=ALUMETAL"));
+        page.Rows.Should().HaveCount(32);
+        page.SourceUrl.Should().Be(source.HistoryUrl("ALUMETAL"));
+        page.Bytes.Should().Be(body.Length);
+    }
 }

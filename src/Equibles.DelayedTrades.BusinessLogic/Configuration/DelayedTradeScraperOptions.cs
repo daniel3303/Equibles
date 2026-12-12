@@ -65,4 +65,16 @@ public class DelayedTradeScraperOptions
 
     /// <summary>Pause between two session-results requests of one pass.</summary>
     public int SessionResultsRequestDelaySeconds { get; set; } = 5;
+
+    /// <summary>Cadence of the retired-line pass of a market whose catalog entry names a retired-line source.</summary>
+    public int RetiredLinesPassMinutes { get; set; } = 60;
+
+    /// <summary>The most retired lines one pass reads (each costs a session table or a few, one history page and one GLEIF lookup); zero disables the pass.</summary>
+    public int RetiredLinesPerPass { get; set; } = 4;
+
+    /// <summary>Pause between two venue requests of one retired-line pass.</summary>
+    public int RetiredLinesRequestDelaySeconds { get; set; } = 5;
+
+    /// <summary>How many days before its termination date a retired line's last session table is looked for, to read the venue's short name.</summary>
+    public int RetiredLineNameLookbackDays { get; set; } = 10;
 }

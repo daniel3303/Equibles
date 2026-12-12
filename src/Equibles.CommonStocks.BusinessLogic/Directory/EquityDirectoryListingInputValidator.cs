@@ -67,7 +67,19 @@ internal static class EquityDirectoryListingInputValidator
     {
         if (!Identifier(input.MarketIdentifierCode, 4) || !Identifier(input.MarketCountryCode, 2))
             return false;
-        return Text(input.Ticker, 32) && input.Ticker == input.Ticker.Trim();
+        return Text(input.Ticker, 32) && input.Ticker == input.Ticker.Trim() && Withdrawal(input);
+    }
+
+    // A retired line comes from no directory snapshot, is no home line, and was listed before it was delisted.
+    private static bool Withdrawal(EquityDirectoryListingInput input)
+    {
+        if (input.DelistedOn is not { } delistedOn)
+            return true;
+        var listedFirst = input.ListedOn is not { } listedOn || listedOn <= delistedOn;
+        return delistedOn != DateOnly.MinValue
+            && input.DirectorySnapshotId == null
+            && !input.HomeListing
+            && listedFirst;
     }
 
     private static bool Quotation(EquityDirectoryListingInput input) =>

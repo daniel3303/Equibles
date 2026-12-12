@@ -13,3 +13,10 @@
 - `archive.2026-10-02.excerpt.html`, `archive.2026-10-05.excerpt.html` and `archive.2026-10-06.excerpt.html` keep the rows of CDPROJEKT (`PLOPTTC00011`), ENERGA (`PLENERG00022`, not traded on those days: zero open, high and low, a reference close, volume 0), PKNORLEN (`PLPKN0000018`), PZU (`PLPZU0000011`) and TALEX (`PLTALEX00017`, single-priced on 2026-10-05). The full tables held 402 rows each.
 - `archive.2020-01-02.excerpt.html` keeps 06MAGNA (`PLNFI0600010`, not traded) and PKNORLEN, of 460 rows.
 - `archive.2026-10-04.no-session.excerpt.html` is a Sunday: the section has no table and reads `Brak danych dla wybranych kryteriów.`
+
+## Retired-line captures
+
+- Captured on 2026-12-11 with plain GETs (user agent `Equibles/1.0`, no cookies), trimmed like the session archive captures above: the `section.quotations-archive` element verbatim inside a minimal document, trailing whitespace stripped, and within the table only whole rows kept, each verbatim.
+- `archive.2023-11-27.excerpt.html` is the session table of 27-11-2023 (421 rows) keeping 11BIT, ALUMETAL (`PLALMTL00023`, its last listed session: no trades, a carried close of 81.30) and PKNORLEN, with the `Nazwa` column naming each line.
+- `archive.instrument.ALUMETAL.excerpt.html` is `/archiwum-notowan-full?type=10&instrument=ALUMETAL`, one delisted instrument's whole history (1.7 MB, about 36 seconds to answer) headed `Archiwum notowań (ALUMETAL)` with `Data sesji` in place of the name. It keeps 32 rows: the first three sessions (17-07-2014 to 21-07-2014), 18-04-2023 to 12-05-2023 (the ex-dividend session of 26-04-2023, a reference price of 75.90 against a previous close of 86.40), 03-08-2023 to 10-08-2023 and 20-11-2023 to 27-11-2023 (sessions without trades carrying 81.30, ending on the last). The cut from 2014 to 2023 reads as one more reference step; the cuts among the 81.30 rows read as none.
+- An unknown instrument name answers the same section with `Brak danych dla wybranych kryteriów.` (checked with a made-up name, not kept).
