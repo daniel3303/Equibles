@@ -25,7 +25,7 @@ Equibles scrapes several public and free-tier data sources automatically. Each s
 | **SEC EDGAR FTD** | Failure-to-Deliver data | Every 24 hours |
 | **SEC EDGAR 13F** | Institutional holdings (who owns what) | Every 24 hours (daily backfill) plus a 6-hour incremental check |
 | **Your Equibles account** | Daily stock prices (OHLCV), dividends and splits | Every 6 hours |
-| **FRED** | U.S. economic indicators (GDP, unemployment, CPI, …) | Every 24 hours (requires a [free API key](how-to-set-up-fred-api-key.md)) |
+| **FRED** | U.S. economic indicators (GDP, unemployment, CPI, …) | Every 24 hours, and within minutes of a major scheduled release such as jobs, CPI or GDP (requires a [free API key](how-to-set-up-fred-api-key.md)) |
 | **FINRA** | Short-sale volume data | Every 24 hours (requires a [free API key](how-to-set-up-finra-api-key.md)) |
 | **U.S. Congress** | Congressional securities transactions (House disclosures) | Every 12 hours |
 | **CBOE** | Options and volatility data | Every 24 hours |

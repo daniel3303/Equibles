@@ -22,6 +22,20 @@ public class FredSeriesRepository : BaseRepository<FredSeries>
         return GetAll().Where(s => s.Category == category);
     }
 
+    // FRED's own series whose release is scheduled on the date at the given importance or above.
+    public IQueryable<FredSeries> GetReleasingOn(
+        DateOnly date,
+        FredReleaseImportance minimumImportance
+    )
+    {
+        return GetAll()
+            .Where(s =>
+                s.Source == IndicatorSource.Fred
+                && s.FredRelease.Importance >= minimumImportance
+                && s.FredRelease.ReleaseDates.Any(d => d.Date == date)
+            );
+    }
+
     public IQueryable<FredSeries> Search(string query)
     {
         var tokens = SearchTerms.Tokenize(query);
