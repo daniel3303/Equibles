@@ -321,36 +321,15 @@ public class FinancialFactsTools
                 // the year) is worked out from that fiscal year's own figures and marked; a form filter
                 // or the as-originally-reported reading asks for filed figures only.
                 var derived = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
-                List<FinancialFact> picked;
-                if (FinancialConceptAliases.IsInstant(concept))
-                    picked = PickInstantRows(
-                        facts,
-                        conceptPriority,
-                        asOriginallyReported,
-                        formFilter
-                    );
-                else if (hostNetIncome != null)
-                {
-                    // The host's own worked-out quarters stand for the ones this tool would work
-                    // out, so a quarter the host holds back stays absent; a form filter drops them.
-                    picked = PickFlowRows(facts, conceptPriority, false, formFilter);
-                    derived.UnionWith(picked.Where(hostNetIncome.Derived.Contains));
-                }
-                else if (
-                    formFilter == null
-                    && !asOriginallyReported
-                    && FinancialConceptAliases.IsAdditiveFlow(concept)
-                )
-                    picked = PickFlowRowsWithDerivedQuarters(
-                        facts,
-                        conceptPriority,
-                        StatementQuarterDerivation.IsNonNegative(
-                            FinancialConceptAliases.Canonical(concept)
-                        ),
-                        derived
-                    );
-                else
-                    picked = PickFlowRows(facts, conceptPriority, asOriginallyReported, formFilter);
+                var picked = PickRows(
+                    concept,
+                    facts,
+                    conceptPriority,
+                    hostNetIncome,
+                    asOriginallyReported,
+                    formFilter,
+                    derived
+                );
                 var perPeriod = picked
                     .Where(f =>
                         (fromBound == null || f.PeriodEnd >= fromBound.Value)
@@ -412,7 +391,28 @@ public class FinancialFactsTools
                             AnswerOutcome.NoData,
                             EquityListingSymbol.Display(stock)
                         );
+                    // The rows the alias holds under the default reading, which the filters cut.
+                    var onRecord =
+                        formFilter == null && !asOriginallyReported
+                            ? picked
+                            : PickRows(
+                                concept,
+                                facts,
+                                conceptPriority,
+                                hostNetIncome,
+                                false,
+                                null,
+                                new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance)
+                            );
                     return $"No '{concept}' data found for {EquityListingSymbol.Display(stock)} with the given filters."
+                        + await EmptyAnswerReason(
+                            stock,
+                            concept,
+                            facts.Count > 0,
+                            onRecord,
+                            formFilter != null,
+                            companyLatestPeriodEnd
+                        )
                         + releaseNote;
                 }
 
@@ -497,6 +497,141 @@ public class FinancialFactsTools
 
     private const string OwnersProfitSignCardNote =
         "Net income takes the sign the filing's own totals prove.";
+
+    // How many of a statement's tagged lines an empty answer names; GetFinancialStatement shows them all.
+    private const int MaxTaggedLinesNamed = 6;
+
+    // One reading of the alias's rows, before the date and fiscal-period filters. A quarter the
+    // reading works out from cumulative figures lands in derived; a form filter or the
+    // as-originally-reported reading asks for filed figures only.
+    private static List<FinancialFact> PickRows(
+        string concept,
+        List<FinancialFact> facts,
+        IReadOnlyDictionary<Guid, int> conceptPriority,
+        NetIncomeReading hostNetIncome,
+        bool asOriginallyReported,
+        DocumentType formFilter,
+        HashSet<FinancialFact> derived
+    )
+    {
+        if (FinancialConceptAliases.IsInstant(concept))
+            return PickInstantRows(facts, conceptPriority, asOriginallyReported, formFilter);
+        if (hostNetIncome != null)
+        {
+            // The host's own worked-out quarters stand for the ones this tool would work
+            // out, so a quarter the host holds back stays absent; a form filter drops them.
+            var picked = PickFlowRows(facts, conceptPriority, false, formFilter);
+            derived.UnionWith(picked.Where(hostNetIncome.Derived.Contains));
+            return picked;
+        }
+        if (
+            formFilter == null
+            && !asOriginallyReported
+            && FinancialConceptAliases.IsAdditiveFlow(concept)
+        )
+            return PickFlowRowsWithDerivedQuarters(
+                facts,
+                conceptPriority,
+                StatementQuarterDerivation.IsNonNegative(
+                    FinancialConceptAliases.Canonical(concept)
+                ),
+                derived
+            );
+        return PickFlowRows(facts, conceptPriority, asOriginallyReported, formFilter);
+    }
+
+    // Why an alias answered no rows, read only then: the filters cut every row it holds, the
+    // company has no structured facts at all, or its filings tag no line under the alias.
+    private async Task<string> EmptyAnswerReason(
+        EquityIssuer stock,
+        string concept,
+        bool aliasHasFacts,
+        IReadOnlyCollection<FinancialFact> onRecord,
+        bool formFiltered,
+        DateOnly? companyLatestPeriodEnd
+    )
+    {
+        var alias = FinancialConceptAliases.Canonical(concept);
+        if (aliasHasFacts)
+            return OnRecordNote(alias, onRecord, formFiltered);
+        if (companyLatestPeriodEnd == null)
+            return " " + FinancialStatementTools.NoStructuredFacts(stock);
+        return await TaggedLinesNote(stock, alias);
+    }
+
+    // The span and fiscal periods of the rows the filters cut, so the caller can widen them; the
+    // forms they were filed on when a form filter cut them.
+    private static string OnRecordNote(
+        string alias,
+        IReadOnlyCollection<FinancialFact> rows,
+        bool formFiltered
+    )
+    {
+        if (rows.Count == 0)
+            return "";
+        var periods = rows.Select(f => f.FiscalPeriod)
+            .Distinct()
+            .Order()
+            .Select(period => period.NameForHumans());
+        var forms = formFiltered
+            ? rows.Select(f => StatementTableForms.Filed(f.Form)?.DisplayName)
+                .Where(name => name != null)
+                .Distinct()
+                .Order(StringComparer.Ordinal)
+                .ToList()
+            : [];
+        return $" Rows on record for '{alias}' have period ends from {rows.Min(f => f.PeriodEnd):yyyy-MM-dd} "
+            + $"to {rows.Max(f => f.PeriodEnd):yyyy-MM-dd} and fiscal periods {string.Join(", ", periods)}"
+            + (forms.Count > 0 ? $", filed on {string.Join(", ", forms)}" : "")
+            + ".";
+    }
+
+    // The issuer's own tagged lines of the statement that holds the alias, in the statement's
+    // catalog order; what its tags show, never a claim about its business.
+    private async Task<string> TaggedLinesNote(EquityIssuer stock, string alias)
+    {
+        var note = $" Its filings on record tag no '{alias}' line";
+        var statementType = Enum.GetValues<FinancialStatementType>()
+            .Where(type => FinancialStatementConcepts.For(type).Any(line => line.Alias == alias))
+            .Cast<FinancialStatementType?>()
+            .FirstOrDefault();
+        if (statementType == null)
+            return note + ".";
+
+        var lines = FinancialStatementConcepts.For(statementType.Value);
+        var (taxonomies, tags) = StatementLineFacts.CollectConceptPairs(lines);
+        var concepts = await _financialConceptRepository
+            .GetMatching(taxonomies, tags)
+            .Select(c => new
+            {
+                c.Id,
+                c.Taxonomy,
+                c.Tag,
+            })
+            .ToListAsync();
+        var conceptIdByKey = concepts.ToDictionary(c => (c.Taxonomy, c.Tag), c => c.Id);
+        var conceptIds = concepts.Select(c => c.Id).ToList();
+        var reported = (
+            await _financialFactRepository
+                .GetConsolidatedByIssuerId(stock.Id)
+                .Where(f => conceptIds.Contains(f.FinancialConceptId))
+                .Select(f => f.FinancialConceptId)
+                .Distinct()
+                .ToListAsync()
+        ).ToHashSet();
+        var tagged = lines
+            .Where(line =>
+                line.Alias != alias
+                && StatementLineFacts.IsEverReported(line, conceptIdByKey, reported)
+            )
+            .Take(MaxTaggedLinesNamed)
+            .Select(line => $"'{line.Alias}'")
+            .ToList();
+        return tagged.Count == 0
+            ? note + "."
+            : $"{note}; the {statementType.Value.NameForHumans().ToLowerInvariant()} lines they tag include "
+                + $"{string.Join(", ", tagged)}.";
+    }
 
     // A flow is one row per fiscal period. Reported discrete fourth quarters hide under fp=FY, so
     // they are promoted first; the alias's full history is the transition-stub corroboration context.
