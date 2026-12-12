@@ -376,7 +376,7 @@ public class DocumentScraper : IDocumentScraper
 
     private bool DepartedFilerPassesDue() =>
         _options.MaxDepartedFilerPassesPerCycle > 0
-        && !(_workerOptions.TickersToSync?.Count > 0)
+        && _workerOptions.TickersToSync is not { Count: > 0 }
         && DateTime.UtcNow - _lastDepartedFilerPassesAtUtc
             >= TimeSpan.FromMinutes(_options.DepartedFilerPassIntervalMinutes);
 
@@ -494,9 +494,12 @@ public class DocumentScraper : IDocumentScraper
     {
         var undated = neverEnumerated.Count(candidate => candidate.DelistedOn == null);
         var bounded = neverEnumerated
-            .Where(candidate => candidate.DelistedOn != null)
+            .Where(candidate => candidate.DelistedOn.HasValue)
             .Select(candidate =>
-                (candidate, FiledThrough: candidate.DelistedOn.Value.AddDays(graceDays))
+                (
+                    candidate,
+                    FiledThrough: candidate.DelistedOn.GetValueOrDefault().AddDays(graceDays)
+                )
             )
             .ToList();
         var due = bounded
