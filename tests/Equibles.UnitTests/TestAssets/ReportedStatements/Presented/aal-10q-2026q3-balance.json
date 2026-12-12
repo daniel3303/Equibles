@@ -1,0 +1,1029 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Current assets",
+   "Values": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "AssetsCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Cash",
+   "Values": [
+    1124.0,
+    null,
+    null,
+    954.0,
+    835.0,
+    null,
+    null,
+    null
+   ],
+   "Concept": "Cash",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Short-term investments",
+   "Values": [
+    7163.0,
+    null,
+    null,
+    4882.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "AvailableForSaleSecuritiesDebtSecuritiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Restricted cash and short-term investments",
+   "Values": [
+    555.0,
+    null,
+    null,
+    735.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "RestrictedCashAndInvestmentsCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accounts receivable, net",
+   "Values": [
+    1928.0,
+    null,
+    null,
+    2075.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "AccountsReceivableNetCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Aircraft fuel, spare parts and supplies, net",
+   "Values": [
+    3171.0,
+    null,
+    null,
+    2792.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "AirlineRelatedInventoryNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Prepaid expenses and other",
+   "Values": [
+    800.0,
+    null,
+    null,
+    767.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "PrepaidExpenseAndOtherAssetsCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current assets",
+   "Values": [
+    14741.0,
+    null,
+    null,
+    12205.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "AssetsCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Operating property and equipment",
+   "Values": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "PropertyPlantAndEquipmentNetAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Flight equipment",
+   "Values": [
+    48715.0,
+    null,
+    null,
+    46597.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "FlightEquipmentGross",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Ground property and equipment",
+   "Values": [
+    10808.0,
+    null,
+    null,
+    10479.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "GroundPropertyAndEquipmentGross",
+   "IsTotal": false,
+   "Taxonomy": "aal",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Equipment purchase deposits",
+   "Values": [
+    633.0,
+    null,
+    null,
+    656.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "DepositsOnFlightEquipment",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total property and equipment, at cost",
+   "Values": [
+    60156.0,
+    null,
+    null,
+    57732.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetBeforeAccumulatedDepreciationAndAmortization",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Less accumulated depreciation and amortization",
+   "Values": [
+    -26530.0,
+    null,
+    null,
+    -25192.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAccumulatedDepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total property and equipment, net",
+   "Values": [
+    33626.0,
+    null,
+    null,
+    32540.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Operating lease right-of-use assets",
+   "Values": [
+    6744.0,
+    null,
+    null,
+    7091.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OperatingLeaseRightOfUseAsset",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other assets",
+   "Values": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OtherAssetsNoncurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Goodwill",
+   "Values": [
+    4091.0,
+    null,
+    null,
+    4091.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "Goodwill",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Intangibles, net of accumulated amortization of $855 and $848, respectively",
+   "Values": [
+    2067.0,
+    null,
+    null,
+    2066.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "IntangibleAssetsNetExcludingGoodwill",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Deferred tax asset",
+   "Values": [
+    2477.0,
+    null,
+    null,
+    2368.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "DeferredIncomeTaxAssetsNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other assets",
+   "Values": [
+    1272.0,
+    null,
+    null,
+    1413.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OtherAssetsMiscellaneousNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total other assets",
+   "Values": [
+    9907.0,
+    null,
+    null,
+    9938.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OtherAssetsNoncurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total assets",
+   "Values": [
+    65018.0,
+    null,
+    null,
+    61774.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "Assets",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Current liabilities",
+   "Values": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Current maturities of long-term debt and finance leases",
+   "Values": [
+    3692.0,
+    null,
+    null,
+    3753.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "LongTermDebtAndCapitalLeaseObligationsCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accounts payable",
+   "Values": [
+    3334.0,
+    null,
+    null,
+    2840.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "AccountsPayableCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accrued salaries and wages",
+   "Values": [
+    2175.0,
+    null,
+    null,
+    2128.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "EmployeeRelatedLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Operating lease liabilities",
+   "Values": [
+    1032.0,
+    null,
+    null,
+    1058.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OperatingLeaseLiabilityCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Fuel financing",
+   "Values": [
+    933.0,
+    null,
+    null,
+    914.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "ShortTermBankLoansAndNotesPayable",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other accrued liabilities",
+   "Values": [
+    2997.0,
+    null,
+    null,
+    2916.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OtherAccruedLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current liabilities",
+   "Values": [
+    28023.0,
+    null,
+    null,
+    24492.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Noncurrent liabilities",
+   "Values": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesNoncurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Long-term debt and finance leases, net of current maturities",
+   "Values": [
+    25943.0,
+    null,
+    null,
+    25254.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "LongTermDebtAndCapitalLeaseObligations",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Pension and postretirement benefits",
+   "Values": [
+    1099.0,
+    null,
+    null,
+    1568.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "PensionAndOtherPostretirementDefinedBenefitPlansLiabilitiesNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Loyalty program liability",
+   "Values": [
+    7068.0,
+    null,
+    null,
+    6839.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "ContractWithCustomerLiabilityNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Operating lease liabilities",
+   "Values": [
+    5607.0,
+    null,
+    null,
+    5905.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OperatingLeaseLiabilityNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other liabilities",
+   "Values": [
+    1502.0,
+    null,
+    null,
+    1443.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "OtherLiabilitiesNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total noncurrent liabilities",
+   "Values": [
+    41219.0,
+    null,
+    null,
+    41009.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesNoncurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Commitments and contingencies",
+   "Values": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "CommitmentsAndContingencies",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Stockholder\u2019s equity",
+   "Values": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "StockholdersEquityAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Common stock, $0.01 par value; 1,750,000,000 shares authorized, 662,618,434 shares issued and outstanding at September 30, 2026; 660,301,080 shares issued and outstanding at December 31, 2025",
+   "Values": [
+    7.0,
+    null,
+    null,
+    7.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "CommonStockValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Additional paid-in capital",
+   "Values": [
+    7424.0,
+    null,
+    null,
+    7387.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "AdditionalPaidInCapitalCommonStock",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accumulated other comprehensive loss",
+   "Values": [
+    -4343.0,
+    null,
+    null,
+    -4389.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "AccumulatedOtherComprehensiveIncomeLossNetOfTax",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Retained deficit",
+   "Values": [
+    -7312.0,
+    null,
+    null,
+    -6732.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "RetainedEarningsAccumulatedDeficit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total stockholders' equity (deficit)",
+   "Values": [
+    -4224.0,
+    -3972.0,
+    -4077.0,
+    -3727.0,
+    -3962.0,
+    -3870.0,
+    -4508.0,
+    -3977.0
+   ],
+   "Concept": "StockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total liabilities and stockholders\u2019 equity (deficit)",
+   "Values": [
+    65018.0,
+    null,
+    null,
+    61774.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesAndStockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Current liabilities",
+   "Values": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": "defref_srt_ProductOrServiceAxis=aal_AirTrafficMember"
+  },
+  {
+   "Depth": 0,
+   "Label": "Deferred revenue, current",
+   "Values": [
+    9414.0,
+    null,
+    null,
+    7158.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "ContractWithCustomerLiabilityCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_srt_ProductOrServiceAxis=aal_AirTrafficMember"
+  },
+  {
+   "Depth": 0,
+   "Label": "Current liabilities",
+   "Values": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": "defref_srt_ProductOrServiceAxis=aal_LoyaltyProgramMember"
+  },
+  {
+   "Depth": 0,
+   "Label": "Deferred revenue, current",
+   "Values": [
+    4446.0,
+    null,
+    null,
+    3725.0,
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "ContractWithCustomerLiabilityCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_srt_ProductOrServiceAxis=aal_LoyaltyProgramMember"
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Sep. 30, 2026",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2026-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Jun. 30, 2026",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2026-06-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Mar. 31, 2026",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2026-03-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2025-12-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2025-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Jun. 30, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2025-06-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Mar. 31, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2025-03-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2024",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2024-12-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) $ in Millions"
+}

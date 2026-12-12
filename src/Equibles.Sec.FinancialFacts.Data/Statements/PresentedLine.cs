@@ -1,0 +1,228 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+
+namespace Equibles.Sec.FinancialFacts.Data.Statements;
+
+/// <summary>What a presented line measures, which decides the rows that may stand beside it.</summary>
+public enum PresentedLineMeasure
+{
+    /// <summary>Interest expense: a row of any taxonomy whose element names interest expense.</summary>
+    InterestExpense,
+
+    /// <summary>Property, plant and equipment: the us-gaap rows that state a class of it.</summary>
+    PropertyPlantAndEquipment,
+
+    /// <summary>Non-current debt: the one debt row among the non-current liabilities.</summary>
+    NoncurrentDebt,
+}
+
+/// <summary>
+/// A newer or combined us-gaap tag that stands in for an alias only where the filing's own statement presents it as
+/// the alias's line (<see cref="AnchoredStandIn.Presented"/>). The tag alone proves nothing: Walmart's
+/// <c>InterestExpenseDebt</c> (FY2025: 2,249M) leaves out the 479M of finance-lease interest on the next face row,
+/// and ConocoPhillips tags <c>InterestExpenseDebt</c> in a note beside its <c>InterestAndDebtExpense</c> face line.
+/// So the statement must present exactly one row of the tag, on its primary basis, and no other row of the same
+/// measure beside it except a part the row totals or a total the row is part of.
+/// </summary>
+/// <param name="Kind">The statement that must present the line.</param>
+/// <param name="Tags">The us-gaap tags that may stand in, each judged on its own.</param>
+/// <param name="Measure">What the line measures.</param>
+public sealed record PresentedLine(
+    ReportedStatementKind Kind,
+    IReadOnlyList<string> Tags,
+    PresentedLineMeasure Measure
+)
+{
+    /// <summary>How a statement holds a tag.</summary>
+    public enum Presence
+    {
+        /// <summary>The statement presents no row of the tag.</summary>
+        Absent,
+
+        /// <summary>The statement presents the tag as the line.</summary>
+        Presented,
+
+        /// <summary>The statement holds the tag, but not as the line.</summary>
+        Refused,
+    }
+
+    /// <summary>
+    /// The us-gaap tags whose same-date figure, when equal, shows the line is something else: Xeriant presents its
+    /// operating lease liability (30 June 2025: 3,105) under long-term debt and lease obligations.
+    /// </summary>
+    public IReadOnlyList<string> RefusingEqualTags { get; init; } = [];
+
+    private const string UsGaap = "us-gaap";
+
+    // The classes of property, plant and equipment a balance sheet may state beside the line, such as oil and gas
+    // properties under the full cost method (SandRidge, 2025: other property, plant and equipment of 75.649M beside
+    // them). A company's own row never refuses: Alamo states its rental equipment beside its total.
+    private static readonly HashSet<string> PropertyPlantAndEquipmentClasses = new(
+        StringComparer.Ordinal
+    )
+    {
+        "PropertyPlantAndEquipmentNet",
+        "PropertyPlantAndEquipmentOther",
+        "PropertyPlantAndEquipmentOtherNet",
+        "PublicUtilitiesPropertyPlantAndEquipmentNet",
+        "PublicUtilitiesPropertyPlantAndEquipmentPlantInService",
+        "OilAndGasPropertyFullCostMethodNet",
+        "OilAndGasPropertyFullCostMethodGross",
+        "OilAndGasPropertySuccessfulEffortMethodNet",
+        "OilAndGasPropertySuccessfulEffortMethodGross",
+        "ProvedOilAndGasPropertySuccessfulEffortMethod",
+        "UnprovedOilAndGasPropertySuccessfulEffortMethod",
+        "CapitalizedCostsProvedProperties",
+        "CapitalizedCostsUnprovedProperties",
+        "CapitalizedCostsOfUnprovedPropertiesExcludedFromAmortizationCumulative",
+        "MineralPropertiesNet",
+        "MineralPropertiesGross",
+        "FlightEquipmentNet",
+        "FlightEquipmentGross",
+        "RealEstateInvestmentPropertyNet",
+    };
+
+    /// <summary>How <paramref name="payload"/> holds <paramref name="tag"/>.</summary>
+    public Presence PresenceOf(ReportedStatementPayload payload, string tag)
+    {
+        var rows = payload?.Rows ?? [];
+        var candidates = Enumerable
+            .Range(0, rows.Count)
+            .Where(i => IsLine(rows[i]) && rows[i].Taxonomy == UsGaap && rows[i].Concept == tag)
+            .ToList();
+        if (candidates.Count == 0)
+            return Presence.Absent;
+        if (candidates.Count > 1)
+            return Presence.Refused;
+        var presented =
+            Measure == PresentedLineMeasure.NoncurrentDebt
+                ? IsNoncurrentDebtLine(rows, candidates[0])
+                : !HasStrayLineOfMeasure(rows, candidates[0]);
+        return presented ? Presence.Presented : Presence.Refused;
+    }
+
+    /// <summary>
+    /// True when <paramref name="payload"/>'s row of <paramref name="tag"/> shows <paramref name="fact"/>: a column
+    /// ending on the fact's date holds its figure, at the column's scale (else <paramref name="scale"/>, the
+    /// statement's) and either sign, as a statement may print an expense in parentheses. A figure the filing states
+    /// only in a note, for a date its statement has no column for, is never the line's: Chevron's 2025 10-K tags its
+    /// property at 31 December 2023 beside a balance sheet of 2025 and 2024.
+    /// </summary>
+    public static bool Shows(
+        ReportedStatementPayload payload,
+        string tag,
+        FinancialFact fact,
+        long scale
+    )
+    {
+        var row = payload?.Rows.FirstOrDefault(r =>
+            IsLine(r) && r.Taxonomy == UsGaap && r.Concept == tag
+        );
+        if (row == null)
+            return false;
+        for (var i = 0; i < Math.Min(row.Values.Count, payload.Columns.Count); i++)
+        {
+            var column = payload.Columns[i];
+            var unit = column.Scale ?? scale;
+            if (
+                column.PeriodEnd == fact.PeriodEnd
+                && row.Values[i] is { } shown
+                && Math.Abs(Math.Abs(shown) * unit - Math.Abs(fact.Value)) * 2 <= unit
+            )
+                return true;
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// <paramref name="presented"/> less each figure equal to one of <paramref name="refusing"/>, the facts of
+    /// <see cref="RefusingEqualTags"/>, for the same issuer and date.
+    /// </summary>
+    public static List<FinancialFact> WithoutEqualFigures(
+        IEnumerable<FinancialFact> presented,
+        IEnumerable<FinancialFact> refusing
+    )
+    {
+        var taken = refusing.Select(f => (f.EquityIssuerId, f.PeriodEnd, f.Value)).ToHashSet();
+        return presented
+            .Where(f => !taken.Contains((f.EquityIssuerId, f.PeriodEnd, f.Value)))
+            .ToList();
+    }
+
+    // Another row of the measure beside the line, unless the line totals it (it sits above the line, under the same
+    // section header: American Airlines' flight equipment above its total property and equipment) or it totals the
+    // line (it comes after it). Vroom's interest on corporate debt sits under an interest total stated above it, so
+    // it is a part, never the whole.
+    private bool HasStrayLineOfMeasure(List<ReportedStatementRow> rows, int at)
+    {
+        var line = rows[at];
+        for (var i = 0; i < rows.Count; i++)
+        {
+            var row = rows[i];
+            if (i == at || !IsLine(row) || !IsOfMeasure(row) || !HasNonzeroValue(row))
+                continue;
+            var partOfLine =
+                line.IsTotal
+                && !row.IsTotal
+                && i < at
+                && !Enumerable.Range(i + 1, at - i - 1).Any(k => rows[k].IsAbstract);
+            var totalOfLine = row.IsTotal && i > at;
+            if (!partOfLine && !totalOfLine)
+                return true;
+        }
+        return false;
+    }
+
+    private bool IsOfMeasure(ReportedStatementRow row) =>
+        row.Concept != null
+        && Measure switch
+        {
+            // Interest rows only refuse, so a company's own element counts: Walmart states its finance-lease
+            // interest under its own tag.
+            PresentedLineMeasure.InterestExpense => row.Concept.Contains(
+                "InterestExpense",
+                StringComparison.Ordinal
+            ) || row.Concept.Contains("InterestAndDebtExpense", StringComparison.Ordinal),
+            PresentedLineMeasure.PropertyPlantAndEquipment => row.Taxonomy == UsGaap
+                && PropertyPlantAndEquipmentClasses.Contains(row.Concept),
+            _ => false,
+        };
+
+    // The line stands among the non-current liabilities, after current liabilities and before total liabilities, as
+    // their one debt row: a second debt row there means the line holds only part of the debt, or none of it.
+    private static bool IsNoncurrentDebtLine(List<ReportedStatementRow> rows, int at)
+    {
+        var start = rows.FindLastIndex(at, row => IsUsGaap(row, "LiabilitiesCurrent"));
+        if (start < 0)
+            return false;
+        var end = rows.FindIndex(start + 1, IsLiabilitiesTotal);
+        if (end < at)
+            return false;
+        for (var i = start + 1; i < end; i++)
+        {
+            var row = rows[i];
+            if (
+                i != at
+                && IsLine(row)
+                && row.Taxonomy == UsGaap
+                && BalanceSheetDebtConcepts.Debt.Contains(row.Concept ?? "")
+                && HasNonzeroValue(row)
+            )
+                return false;
+        }
+        return true;
+    }
+
+    private static bool IsLiabilitiesTotal(ReportedStatementRow row) =>
+        IsUsGaap(row, "Liabilities") || IsUsGaap(row, "LiabilitiesAndStockholdersEquity");
+
+    private static bool IsUsGaap(ReportedStatementRow row, string concept) =>
+        row.Taxonomy == UsGaap && row.Concept == concept && row.PresentationContext == null;
+
+    // A line of the statement's primary basis, with a figure: a member-qualified row states one segment or class.
+    private static bool IsLine(ReportedStatementRow row) =>
+        row.PresentationContext == null && !row.IsAbstract && row.Values.Any(v => v != null);
+
+    private static bool HasNonzeroValue(ReportedStatementRow row) =>
+        row.Values.Any(v => v is { } value && value != 0m);
+}

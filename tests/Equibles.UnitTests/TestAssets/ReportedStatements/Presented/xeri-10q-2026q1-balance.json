@@ -1,0 +1,428 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Current assets",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "AssetsCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Cash",
+   "Values": [
+    24560.0,
+    44850.0
+   ],
+   "Concept": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Prepaids",
+   "Values": [
+    9227.0,
+    11827.0
+   ],
+   "Concept": "PrepaidExpenseCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current assets",
+   "Values": [
+    33787.0,
+    56677.0
+   ],
+   "Concept": "AssetsCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Property & equipment, net",
+   "Values": [
+    5763.0,
+    4158.0
+   ],
+   "Concept": "PropertyPlantAndEquipmentNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Operating lease right-of-use asset, net",
+   "Values": [
+    4215.0,
+    7384.0
+   ],
+   "Concept": "OperatingLeaseRightOfUseAsset",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total assets",
+   "Values": [
+    43765.0,
+    68219.0
+   ],
+   "Concept": "Assets",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Current liabilities",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accounts payable and accrued liabilities",
+   "Values": [
+    451808.0,
+    1000975.0
+   ],
+   "Concept": "AccountsPayableAndAccruedLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Shares to be issued",
+   "Values": [
+    5250.0,
+    7000.0
+   ],
+   "Concept": "SharesToBeIssuedCurrent",
+   "IsTotal": false,
+   "Taxonomy": "xeri",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Convertible notes payable, net of discount - in default",
+   "Values": [
+    0.0,
+    5900000.0
+   ],
+   "Concept": "ConvertibleNotesPayableNetOfDiscountInDefault",
+   "IsTotal": false,
+   "Taxonomy": "xeri",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Convertible notes payable, net of discount",
+   "Values": [
+    1792815.0,
+    1853323.0
+   ],
+   "Concept": "ConvertibleNotesPayableNetOfDiscount",
+   "IsTotal": false,
+   "Taxonomy": "xeri",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Settlement liability",
+   "Values": [
+    3500000.0,
+    0.0
+   ],
+   "Concept": "SettlementLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Taxes payable",
+   "Values": [
+    84458.0,
+    0.0
+   ],
+   "Concept": "AccruedIncomeTaxesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Lease liability, current",
+   "Values": [
+    4215.0,
+    4279.0
+   ],
+   "Concept": "OperatingLeaseLiabilityCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current liabilities",
+   "Values": [
+    5838546.0,
+    8765577.0
+   ],
+   "Concept": "LiabilitiesCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Lease liability, long-term",
+   "Values": [
+    0.0,
+    3105.0
+   ],
+   "Concept": "LongTermDebtAndCapitalLeaseObligations",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total liabilities",
+   "Values": [
+    5838546.0,
+    8768682.0
+   ],
+   "Concept": "Liabilities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Stockholders' deficit",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "StockholdersEquityAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Common stock, $0.00001 par value; 5,000,000,000 shares authorized; 914,611,480 and 695,746,625 shares issued and outstanding at March 31, 2026, and June 30, 2025, respectively",
+   "Values": [
+    9148.0,
+    6958.0
+   ],
+   "Concept": "CommonStockValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Common stock to be issued",
+   "Values": [
+    97900.0,
+    97900.0
+   ],
+   "Concept": "CommonStockToBeIssued",
+   "IsTotal": false,
+   "Taxonomy": "xeri",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Additional paid in capital",
+   "Values": [
+    23804823.0,
+    22410416.0
+   ],
+   "Concept": "AdditionalPaidInCapital",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accumulated deficit",
+   "Values": [
+    -26829520.0,
+    -28338606.0
+   ],
+   "Concept": "RetainedEarningsAccumulatedDeficit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total stockholders' deficit",
+   "Values": [
+    -2917633.0,
+    -5823315.0
+   ],
+   "Concept": "StockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Non-controlling interest",
+   "Values": [
+    -2877148.0,
+    -2877148.0
+   ],
+   "Concept": "MinorityInterest",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total stockholders' deficit",
+   "Values": [
+    -5794781.0,
+    -8700463.0
+   ],
+   "Concept": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total liabilities and stockholders' deficit",
+   "Values": [
+    43765.0,
+    68219.0
+   ],
+   "Concept": "LiabilitiesAndStockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Stockholders' deficit",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "StockholdersEquityAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=us-gaap_SeriesAPreferredStockMember"
+  },
+  {
+   "Depth": 0,
+   "Label": "Preferred Stock, Value",
+   "Values": [
+    6.0,
+    7.0
+   ],
+   "Concept": "PreferredStockValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=us-gaap_SeriesAPreferredStockMember"
+  },
+  {
+   "Depth": 0,
+   "Label": "Stockholders' deficit",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "StockholdersEquityAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=us-gaap_SeriesBPreferredStockMember"
+  },
+  {
+   "Depth": 0,
+   "Label": "Preferred Stock, Value",
+   "Values": [
+    10.0,
+    10.0
+   ],
+   "Concept": "PreferredStockValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_us-gaap_StatementClassOfStockAxis=us-gaap_SeriesBPreferredStockMember"
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Mar. 31, 2026",
+   "Scale": 1,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2026-03-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Jun. 30, 2025",
+   "Scale": 1,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2025-06-30",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($)"
+}

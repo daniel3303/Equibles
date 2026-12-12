@@ -52,6 +52,16 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     public virtual IQueryable<FinancialDimensionSetMember> GetDimensionMembers() =>
         DbContext.Set<FinancialDimensionSetMember>();
 
+    /// <summary>
+    /// The as-reported statements, for a reader that judges a fact by the line its own filing presents it as
+    /// (<see cref="AnchoredStandIn.Presented"/>). A copy read as of a day holds only the statements filed by then.
+    /// </summary>
+    public virtual IQueryable<ReportedFinancialStatement> GetReportedStatements()
+    {
+        var statements = DbContext.Set<ReportedFinancialStatement>().AsQueryable();
+        return _knownOn is { } day ? statements.Where(s => s.FiledDate <= day) : statements;
+    }
+
     public IQueryable<FinancialFact> GetByIssuerId(Guid issuerId)
     {
         return GetAll().Where(f => f.EquityIssuerId == issuerId);

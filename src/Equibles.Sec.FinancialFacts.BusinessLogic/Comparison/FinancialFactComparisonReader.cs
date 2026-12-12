@@ -176,32 +176,39 @@ public class FinancialFactComparisonReader
                     )
                     .ToList();
             }
-            // An alias with an anchored stand-in is judged on each issuer's whole history too, as GetFinancialFact
-            // reads it (AnchoredStandIn).
+            // An alias with anchored stand-ins is judged on each issuer's whole history too, as GetFinancialFact
+            // reads it, each definition filling what the ones before it leave (AnchoredStandIn).
             else if (
-                AnchoredStandIns.For(conceptRefs) is { } anchoredStandIn
-                && AnchoredStandInFacts.CanLoad(
-                    anchoredStandIn,
-                    _financialConceptAnchorRepository,
-                    _standInSources
-                )
+                AnchoredStandIns
+                    .ForAll(conceptRefs)
+                    .Where(s =>
+                        AnchoredStandInFacts.CanLoad(
+                            s,
+                            _financialConceptAnchorRepository,
+                            _standInSources
+                        )
+                    )
+                    .ToList() is
+                { Count: > 0 } anchoredStandIns
             )
             {
-                var standIns = await AnchoredStandInFacts.Load(
-                    anchoredStandIn,
-                    _financialFactRepository,
-                    _financialConceptRepository,
-                    _financialConceptAnchorRepository,
-                    stockIds,
-                    sources: _standInSources,
-                    financialConceptCalculationRepository: _financialConceptCalculationRepository
-                );
-                var history = await _financialFactRepository
+                var folded = await _financialFactRepository
                     .GetConsolidatedByIssuerIds(stockIds)
                     .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
                     .ToListAsync();
-                var (folded, foldedPriority) = standIns.Fold(history, conceptPriority);
-                conceptPriority = foldedPriority;
+                foreach (var anchoredStandIn in anchoredStandIns)
+                {
+                    var standIns = await AnchoredStandInFacts.Load(
+                        anchoredStandIn,
+                        _financialFactRepository,
+                        _financialConceptRepository,
+                        _financialConceptAnchorRepository,
+                        stockIds,
+                        sources: _standInSources,
+                        financialConceptCalculationRepository: _financialConceptCalculationRepository
+                    );
+                    (folded, conceptPriority) = standIns.Fold(folded, conceptPriority);
+                }
                 facts = folded
                     .Where(f =>
                         f.FiscalYear == year

@@ -56,6 +56,11 @@
 
   <ItemGroup>
     <Content
+      Include="../Equibles.UnitTests/TestAssets/ReportedStatements/Presented/*.json"
+      Link="TestAssets/ReportedStatements/Presented/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Sec/CombinedCovers/*.gz"
       Link="TestAssets/Sec/CombinedCovers/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"

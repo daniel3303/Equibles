@@ -142,7 +142,8 @@ public static class FinancialConceptAliases
         // InterestExpense was deprecated from the 2024 taxonomy; banks continue the
         // series under the operating variant (nonfinancial filers moved to the
         // nonoperating one), so without the fallback a bank's interest-expense
-        // series ends mid-2024 (JPM stops at 2024-03-31 without it).
+        // series ends mid-2024 (JPM stops at 2024-03-31 without it). The interest-on-debt tags stand in only where
+        // a filing's income statement presents them as its interest line (AnchoredStandIns.InterestExpense).
         ["interest-expense"] =
         [
             G("InterestExpense"),
@@ -261,6 +262,8 @@ public static class FinancialConceptAliases
         ],
         ["inventory"] = [G("InventoryNet"), I("Inventories")],
         ["current-assets"] = [G("AssetsCurrent"), I("CurrentAssets")],
+        // The line combined with finance lease assets stands in, labelled, where a balance sheet presents it
+        // (AnchoredStandIns.PropertyPlantAndEquipment).
         ["property-plant-and-equipment"] =
         [
             G("PropertyPlantAndEquipmentNet"),
@@ -286,6 +289,8 @@ public static class FinancialConceptAliases
             G("DeferredRevenueCurrent"),
             I("CurrentContractLiabilities"),
         ],
+        // On a date the filer reclassifies current debt as long-term, the balance sheet's own line reads first
+        // (AnchoredStandIns.ShortTermDebtAsPresented).
         ["short-term-debt"] =
         [
             G("DebtCurrent"),
@@ -301,7 +306,9 @@ public static class FinancialConceptAliases
         ["current-liabilities"] = [G("LiabilitiesCurrent"), I("CurrentLiabilities")],
         // LongTermDebt (the total including the current portion) last: it only
         // fills filers that never split out the noncurrent portion. The IFRS non-current loans line is one type
-        // of borrowing, read under the by-type rule (AnchoredStandIns.LongTermDebt).
+        // of borrowing, read under the by-type rule (AnchoredStandIns.LongTermDebt). The line combined with finance
+        // lease obligations stands in, labelled, where a balance sheet presents it
+        // (AnchoredStandIns.LongTermDebtWithLeases).
         ["long-term-debt"] =
         [
             G("LongTermDebtNoncurrent"),

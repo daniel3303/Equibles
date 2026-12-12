@@ -1014,7 +1014,7 @@ public class StockTabService
                     row.Derived = StatementQuarterDerivation.IsDerived(fact);
                     row.Summed = DepreciationTotal.IsSum(fact);
                     row.WithImpairment = DepreciationTotal.IsImpairmentInclusive(fact);
-                    row.StandIn = AnchoredStandIns.Of(fact);
+                    row.StandIn = AnchoredStandIns.LabelOf(fact);
                 }
                 return row;
             })

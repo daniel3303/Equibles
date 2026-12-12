@@ -90,8 +90,7 @@ public static class StatementQuarterDerivation
             ids.UnionWith(DepreciationTotal.StandInConceptIds);
         ids.UnionWith(
             nonNegative
-                .Select(line => AnchoredStandIns.For(line.Concepts))
-                .OfType<AnchoredStandIn>()
+                .SelectMany(line => AnchoredStandIns.ForAll(line.Concepts))
                 .Select(standIn => standIn.ConceptId)
         );
         return ids;
