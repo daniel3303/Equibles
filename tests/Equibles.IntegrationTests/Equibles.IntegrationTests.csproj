@@ -146,7 +146,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/latest.json;../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/instrument-list.etfs.trimmed.xlsx"
+      Include="../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/latest.json;../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/instrument-list.etfs.trimmed.xlsx;../Equibles.UnitTests/TestAssets/EquityMarkets/Lse/instrument-list.etcs-etns.trimmed.xlsx"
       Link="TestAssets/EquityMarkets/Lse/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />

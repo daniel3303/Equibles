@@ -300,6 +300,62 @@ public class EquityMarketDirectoryImporterInputTests
         create.Should().Throw<InvalidDataException>();
     }
 
+    // Another register's line decides the issuer only where GLEIF maps the ISIN to none, and only for the same ISIN
+    // against a different LEI from another register; the line's own register never disputes itself.
+    [Theory]
+    [InlineData(null)]
+    [InlineData("gleif-maps-the-isin")]
+    [InlineData("same-register")]
+    [InlineData("same-lei")]
+    [InlineData("other-isin")]
+    public void ADisputedIssuer_IsTakenOnlyFromAnotherRegisterNamingAnotherIssuer(string scenario)
+    {
+        const string held = "213800AKSTYRLHY3X497";
+        var original = new GleifIssuerIdentity { RequestedIsin = Row().Isin };
+        var confirmed = new GleifIssuerIdentity
+        {
+            RequestedLei = held,
+            LegalEntityIdentifier = held,
+            LegalName = "Held issuer",
+            EntityStatus = "ACTIVE",
+            RegistrationStatus = "ISSUED",
+        };
+        var line = Firds(lei: held);
+        line.Authority = "FCA";
+        var issuerId = Guid.NewGuid();
+        var product = Product();
+        product.SourceIssuerIdentifier = Lei;
+        if (scenario == "gleif-maps-the-isin")
+            (original.LegalEntityIdentifier, confirmed) = (held, null);
+        if (scenario == "same-register")
+            line.Authority = "ESMA";
+        if (scenario == "same-lei")
+            line.Lei = confirmed.RequestedLei = confirmed.LegalEntityIdentifier = Lei;
+        if (scenario == "other-isin")
+            line.Isin = "US89151E1091";
+        var create = () =>
+            EquityMarketDirectoryImporter.CreateInput(
+                Paris,
+                "euronext",
+                Row(),
+                product,
+                Firds(),
+                original,
+                confirmed,
+                disputed: new DisputedIssuerEvidence(line, issuerId)
+            );
+
+        if (scenario != null)
+        {
+            create.Should().Throw<InvalidDataException>();
+            return;
+        }
+        var input = create();
+        (input.LegalEntityIdentifier, input.SourceIssuerIdentifier, input.ProvenIssuerId)
+            .Should()
+            .Be((held, held, (Guid?)issuerId));
+    }
+
     [Fact]
     public void FirdsAndGleifDisagreeingOnTheIssuer_FailsTheRow()
     {
