@@ -59,8 +59,9 @@ public class RevenueBreakdownTools
             + "product/service — plus operating income by segment when the issuer tags it, so "
             + "segment profitability and margins are answerable — from the dimensional XBRL "
             + "facts the issuer tags in its own "
-            + "filings. Annual fiscal years only, latest restated values, one table per axis "
-            + "the company reports; source values are as-reported and never estimated, while "
+            + "filings, on US GAAP or IFRS axes. Annual fiscal years only, latest restated "
+            + "values in the reporting currency as filed (each table names it, never converted), "
+            + "one table per axis the company reports; source values are never estimated, while "
             + "segment operating margin is derived as operating income divided by revenue for "
             + "the same folded raw member QName and exact period. Rows within "
             + "one table can OVERLAP when the issuer tags several granularities on the same "
@@ -118,7 +119,8 @@ public class RevenueBreakdownTools
                 var rows = await LoadSingleAxisRows(
                     stock,
                     conceptIds,
-                    RevenueBreakdownCore.AllAxes
+                    RevenueBreakdownCore.AllAxes,
+                    priorityById
                 );
 
                 // Consolidated (no-dimension) total revenue — the figure each axis's members
@@ -165,7 +167,7 @@ public class RevenueBreakdownTools
                 // family, only for periods with no single-axis cut; the core picks ONE
                 // partner family per period against the consolidated totals so the same
                 // revenue is never counted once per partner axis.
-                var crossCuts = await LoadCrossCutRows(stock, conceptIds);
+                var crossCuts = await LoadCrossCutRows(stock, conceptIds, priorityById);
                 foreach (var family in RevenueBreakdownCore.AxisFamilies)
                 {
                     rows.AddRange(
@@ -265,11 +267,12 @@ public class RevenueBreakdownTools
     private async Task<List<DimensionalRevenueRow>> LoadSingleAxisRows(
         EquityIssuer stock,
         List<Guid> conceptIds,
-        string[] axes
+        string[] axes,
+        IReadOnlyDictionary<Guid, int> rankByConceptId = null
     )
     {
         var members = _financialFactRepository.GetDimensionMembers();
-        return await _financialFactRepository
+        var facts = await _financialFactRepository
             .GetByIssuerId(stock.Id)
             .Where(f =>
                 conceptIds.Contains(f.FinancialConceptId)
@@ -284,17 +287,18 @@ public class RevenueBreakdownTools
                     .All(d =>
                         axes.Contains(d.Axis)
                         || (
-                            d.Axis == RevenueBreakdownCore.ConsolidationItemsAxis
-                            && d.Member == RevenueBreakdownCore.OperatingSegmentsMember
+                            RevenueBreakdownCore.QualifierAxes.Contains(d.Axis)
+                            && RevenueBreakdownCore.QualifierMembers.Contains(d.Member)
                         )
                     )
             )
-            .Select(f => new DimensionalRevenueRow(
-                members
+            .Select(f => new
+            {
+                Axis = members
                     .Where(d => d.DimensionSetKey == f.DimensionsKey && axes.Contains(d.Axis))
                     .Select(d => d.Axis)
                     .First(),
-                members
+                Member = members
                     .Where(d => d.DimensionSetKey == f.DimensionsKey && axes.Contains(d.Axis))
                     .Select(d => d.Member)
                     .First(),
@@ -303,16 +307,36 @@ public class RevenueBreakdownTools
                 f.Unit,
                 f.FiledDate,
                 f.PeriodStart,
-                f.FiscalYear
-            ))
+                f.FiscalYear,
+                f.FinancialConceptId,
+            })
             .ToListAsync();
+        return facts
+            .Select(f => new DimensionalRevenueRow(
+                f.Axis,
+                f.Member,
+                f.PeriodEnd,
+                f.Value,
+                f.Unit,
+                f.FiledDate,
+                f.PeriodStart,
+                f.FiscalYear,
+                ConceptRank(rankByConceptId, f.FinancialConceptId)
+            ))
+            .ToList();
     }
+
+    private static int ConceptRank(
+        IReadOnlyDictionary<Guid, int> rankByConceptId,
+        Guid conceptId
+    ) => rankByConceptId != null && rankByConceptId.TryGetValue(conceptId, out var rank) ? rank : 0;
 
     // Annual facts carrying exactly TWO dimensions on known breakdown axes (a cross-cut
     // like product × segment), qualifier tolerated like the single-axis query.
     private async Task<List<CrossCutRevenueRow>> LoadCrossCutRows(
         EquityIssuer stock,
-        List<Guid> conceptIds
+        List<Guid> conceptIds,
+        IReadOnlyDictionary<Guid, int> rankByConceptId
     )
     {
         var members = _financialFactRepository.GetDimensionMembers();
@@ -333,8 +357,8 @@ public class RevenueBreakdownTools
                     .All(d =>
                         RevenueBreakdownCore.AllAxes.Contains(d.Axis)
                         || (
-                            d.Axis == RevenueBreakdownCore.ConsolidationItemsAxis
-                            && d.Member == RevenueBreakdownCore.OperatingSegmentsMember
+                            RevenueBreakdownCore.QualifierAxes.Contains(d.Axis)
+                            && RevenueBreakdownCore.QualifierMembers.Contains(d.Member)
                         )
                     )
             )
@@ -346,6 +370,7 @@ public class RevenueBreakdownTools
                 f.FiledDate,
                 f.PeriodStart,
                 f.FiscalYear,
+                f.FinancialConceptId,
                 Dims = members
                     .Where(d =>
                         d.DimensionSetKey == f.DimensionsKey
@@ -367,7 +392,8 @@ public class RevenueBreakdownTools
                 f.Unit,
                 f.FiledDate,
                 f.PeriodStart,
-                f.FiscalYear
+                f.FiscalYear,
+                ConceptRank(rankByConceptId, f.FinancialConceptId)
             ))
             .ToList();
     }

@@ -46,6 +46,16 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
         decimal value,
         DateOnly filed,
         params (string Axis, string Member)[] dimensions
+    ) => AddDimensionalFact(stock, concept, fy, value, filed, "USD", dimensions);
+
+    private void AddDimensionalFact(
+        EquityIssuer stock,
+        FinancialConcept concept,
+        int fy,
+        decimal value,
+        DateOnly filed,
+        string unit,
+        params (string Axis, string Member)[] dimensions
     )
     {
         var fact = new FinancialFact
@@ -53,7 +63,7 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
             Id = Guid.NewGuid(),
             EquityIssuerId = stock.Id,
             FinancialConceptId = concept.Id,
-            Unit = "USD",
+            Unit = unit,
             PeriodType = FactPeriodType.Duration,
             PeriodStart = new DateOnly(fy, 1, 1),
             PeriodEnd = new DateOnly(fy, 12, 31),
@@ -141,5 +151,96 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
         result
             .Should()
             .NotContain("Corporate", "the corporate/non-segment cut is not an operating segment");
+    }
+
+    // IFRS filers tag revenue on the IFRS 8 axes, with ifrs-full:SegmentConsolidationItemsAxis
+    // as the consolidation qualifier. Values are Nokia's FY2025 Form 20-F facts. The
+    // operating-segments member is a transparent qualifier; eliminations and reconciling
+    // items never surface, and the table keeps the reporting currency.
+    [Fact]
+    public async Task GetRevenueBreakdown_IfrsAxes_BreaksDownInReportingCurrencyWithoutEliminations()
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "IFRSN",
+            Name: "IFRS Networks Oyj",
+            Cik: "0009830004"
+        );
+        DbContext.Set<EquityIssuer>().Add(stock);
+        var revenue = new FinancialConcept
+        {
+            Id = Guid.NewGuid(),
+            Taxonomy = FactTaxonomy.IfrsFull,
+            Tag = "RevenueFromContractsWithCustomers",
+            Label = "RevenueFromContractsWithCustomers",
+        };
+        DbContext.Set<FinancialConcept>().Add(revenue);
+        var filed = new DateOnly(2026, 3, 5);
+        const string segments = "ifrs-full:SegmentsAxis";
+        const string consolidation = "ifrs-full:SegmentConsolidationItemsAxis";
+        const string operating = "ifrs-full:OperatingSegmentsMember";
+
+        AddDimensionalFact(stock, revenue, 2025, 19_889_000_000m, filed, "EUR");
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            7_800_000_000m,
+            filed,
+            "EUR",
+            (segments, "ifrsn:MobileNetworksMember"),
+            (consolidation, operating)
+        );
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            2_606_000_000m,
+            filed,
+            "EUR",
+            (segments, "ifrsn:CloudAndNetworkServicesMember"),
+            (consolidation, operating)
+        );
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            -12_000_000m,
+            filed,
+            "EUR",
+            (segments, "ifrsn:OtherSegmentsMember"),
+            (consolidation, "ifrs-full:MaterialReconcilingItemsMember")
+        );
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            6_000_000m,
+            filed,
+            "EUR",
+            (segments, "ifrsn:EliminatedSegmentMember"),
+            (consolidation, "ifrs-full:EliminationOfIntersegmentAmountsMember")
+        );
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            5_871_000_000m,
+            filed,
+            "EUR",
+            ("ifrs-full:GeographicalAreasAxis", "country:US")
+        );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetRevenueBreakdown("IFRSN");
+
+        result.Should().Contain("**By segment** (EUR)");
+        result.Should().Contain("| Mobile Networks | 7,800,000,000 |");
+        result.Should().Contain("Cloud And Network Services");
+        result.Should().Contain("**By geography** (EUR)");
+        result.Should().Contain("| United States | 5,871,000,000 |");
+        result.Should().NotContain("Other Segments", "a reconciling item is not a segment");
+        result.Should().NotContain("Eliminated Segment", "an elimination is not a segment");
+        result.Should().NotContain("$", "figures stay in the reporting currency, never converted");
     }
 }
