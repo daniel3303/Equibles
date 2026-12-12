@@ -61,6 +61,16 @@ public static partial class FilingWebsiteExtractor
         return mentions.Count > 0 && !mentions.Any(d => d.NamesUrl);
     }
 
+    /// <summary>
+    /// True when the filing names <paramref name="host"/>'s site as the company's own anywhere,
+    /// even beside another site it also calls its own.
+    /// </summary>
+    public static bool Names(string filingText, string host)
+    {
+        var site = RegistrableDomain.Of(host.ToLowerInvariant());
+        return Disclosures(filingText).Any(d => d.NamesUrl && RegistrableDomain.Of(d.Host) == site);
+    }
+
     // Every URL that follows a self-reference within the context window, with whether that
     // self-reference names it (see NamesThisUrl).
     private static IEnumerable<(string Host, bool NamesUrl, bool InvestorRelations)> Disclosures(
@@ -166,14 +176,16 @@ public static partial class FilingWebsiteExtractor
 
     // The company referring to its own website just before the URL: "our website
     // address is", "on its corporate website,", "the Company's investor relations
-    // website at", "We maintain a website at", "the Registrant maintains a website at", …
+    // website at", "We maintain a website at", "the Registrant maintains a website at",
+    // "the Trust’s website, …". A registrant noun must end its word, so "the Trustee’s
+    // website" stays a third party's.
     // The phrase holds no second anchor, so the one nearest "website" is the one judged: "our
     // transfer agent, and its website" is an "its" phrase.
     // The middle loop must stay greedy: the generated matcher for a lazy loop around that
     // lookahead returns a match ending before its anchor when a "website" token precedes the
     // anchor, and Matches() then never advances (pinned by FilingWebsiteExtractorTests).
     [GeneratedRegex(
-        @"(?<anchor>\bour\b|\bits\b|\bwe\b|\bthe\s+(?:company|registrant|corporation)(?:['’]s)?)(?<middle>(?:(?!\b(?:our|its|we)\b)[a-z\s,'’-]){0,40})(?:websites?|web\s+sites?|internet\s+(?:web\s+)?(?:site|address))",
+        @"(?<anchor>\bour\b|\bits\b|\bwe\b|\bthe\s+(?:company|registrant|corporation|fund|trust|partnership|bank)\b(?:['’]s)?)(?<middle>(?:(?!\b(?:our|its|we)\b)[a-z\s,'’-]){0,40})(?:websites?|web\s+sites?|internet\s+(?:web\s+)?(?:site|address))",
         RegexOptions.IgnoreCase
     )]
     private static partial Regex SelfReferenceRegex();
@@ -189,9 +201,11 @@ public static partial class FilingWebsiteExtractor
     private static partial Regex ConnectorRegex();
 
     // Another party's possessive or pronoun inside the phrase: "our proxy agent’s website",
-    // "our transfer agent is Computershare, whose website".
+    // "our transfer agent is Computershare, whose website". The registrant's own nouns are
+    // exempt, so "the Trust’s NAV … on the Trust’s website" stays the registrant's; fund, trust,
+    // partnership and bank only right after "the", since "our bank’s website" is a lender's.
     [GeneratedRegex(
-        @"\b(?!(?:company|registrant|corporation)['’]s\b)[a-z]+['’]s\b|\b(?:whose|their)\b",
+        @"\b(?!(?:company|registrant|corporation)['’]s\b)(?!(?<=\bthe\s+)(?:fund|trust|partnership|bank)['’]s\b)[a-z]+['’]s\b|\b(?:whose|their)\b",
         RegexOptions.IgnoreCase
     )]
     private static partial Regex OtherPartyPossessiveRegex();

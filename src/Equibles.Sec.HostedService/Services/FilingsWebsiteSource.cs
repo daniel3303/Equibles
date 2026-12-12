@@ -72,25 +72,61 @@ public class FilingsWebsiteSource : IWebsiteSource
     )
     {
         var results = new Dictionary<Guid, string>();
-        foreach (var stock in stocks)
+        var readable = stocks
+            .Select(stock => (Stock: stock, StoredHost: HostOf(stock.Website)))
+            .Where(s => !string.IsNullOrWhiteSpace(s.Stock.Cik) && s.StoredHost != null);
+        foreach (var (stock, storedHost) in readable)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            var storedHost = HostOf(stock.Website);
-            if (string.IsNullOrWhiteSpace(stock.Cik) || storedHost == null)
-                continue;
-            if (!await FilingsDisown(stock.Id, storedHost, cancellationToken))
-                continue;
-
-            var replacement = await ExtractForStock(stock.Id, cancellationToken);
-            if (
-                replacement != null
-                && RegistrableDomain.Of(replacement) != RegistrableDomain.Of(storedHost)
-            )
-                results[stock.Id] = replacement;
+            if (await FilingsDisown(stock.Id, storedHost, cancellationToken))
+            {
+                var replacement = await ExtractForStock(stock.Id, cancellationToken);
+                // A disowned site several issuers hold is reported without a replacement, for the
+                // caller to judge; one the company holds alone stays until its filings name another.
+                if (replacement == null && stock.SharesWebsiteHost)
+                    results[stock.Id] = null;
+                else if (
+                    replacement != null
+                    && RegistrableDomain.Of(replacement) != RegistrableDomain.Of(storedHost)
+                )
+                    results[stock.Id] = replacement;
+            }
+            else if (stock.SharesWebsiteHost)
+            {
+                var ownSite = await AnnualReportSiteElsewhere(
+                    stock.Id,
+                    storedHost,
+                    cancellationToken
+                );
+                if (ownSite != null)
+                    results[stock.Id] = ownSite;
+            }
         }
 
         return results;
+    }
+
+    // Only the annual report moves a site another issuer shares: a proxy routinely calls both the
+    // voting platform and the real site "our website", so it would move a fund off its own site.
+    private async Task<string> AnnualReportSiteElsewhere(
+        Guid stockId,
+        string storedHost,
+        CancellationToken cancellationToken
+    )
+    {
+        var annualReport = await LoadLatestFilingText(
+            stockId,
+            DocumentType.TenK,
+            cancellationToken
+        );
+        var ownSite = FilingWebsiteExtractor.Extract(annualReport);
+        return
+            ownSite != null
+            && RegistrableDomain.Of(ownSite) != RegistrableDomain.Of(storedHost)
+            && !FilingWebsiteExtractor.Names(annualReport, storedHost)
+            ? ownSite
+            : null;
     }
 
     // Reads only the chunks that mention the stored site: every mention that could disown or

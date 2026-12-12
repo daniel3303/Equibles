@@ -9,5 +9,17 @@ public static class WebsiteDiscoveryVersion
 {
     // 1: filing website extraction stopped taking a third party's site named next to the
     // company's own ("our website and Amazon.com", a transfer agent's "Its website is").
-    public const int Current = 1;
+    // 2: a website whose registrable domain another issuer's website shares is re-read, as a
+    // proxy-voting platform or a retailer can be: the company's own annual report naming its site
+    // on another domain moves it, and its own filings disowning it without naming another clear it
+    // once the host's other holders moved away.
+    public const int Current = 2;
+
+    /// <summary>
+    /// The oldest version whose stored website the current rules change only when it shares its
+    /// host (<see cref="WebsiteSourceStock.SharesWebsiteHost"/>): one judged at or after it that
+    /// holds its host alone is stamped <see cref="Current"/> without asking a source. Set it to
+    /// <see cref="Current"/> when a bump changes the rules for every website.
+    /// </summary>
+    public const int UnsharedSettledFrom = 1;
 }

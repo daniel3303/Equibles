@@ -492,6 +492,12 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     public override Task<EquityIssuer> Get(params object[] key) =>
         GetAll().FirstOrDefaultAsync(issuer => issuer.Id == (Guid)key.Single());
 
+    /// <summary>
+    /// Issuer rows without the listing graph <see cref="GetAll"/> loads, for a bulk write to the
+    /// issuer's own columns.
+    /// </summary>
+    public IQueryable<EquityIssuer> GetIssuerRows() => GetDbSet();
+
     public IQueryable<EquityIssuer> GetByIds(IEnumerable<Guid> ids) =>
         GetAll().Where(stock => ids.Contains(stock.Id));
 
