@@ -20,6 +20,9 @@ public class FredReleaseCheckService
 {
     public const FredReleaseImportance MinimumImportance = FredReleaseImportance.Medium;
 
+    // FRED's short frequency code for a daily series, as FredImportService stores it.
+    private const string DailyFrequency = "D";
+
     private static readonly HashSet<string> CuratedFredSeries = CuratedSeriesRegistry
         .Series.Where(s => s.Source == IndicatorSource.Fred)
         .Select(s => s.SeriesId)
@@ -88,7 +91,15 @@ public class FredReleaseCheckService
                 if (await Refresh(series, windowOpens, cancellationToken))
                     refreshed.Add(series.SeriesId);
             }
-            catch (HttpRequestException ex) when (ex is not FredUnavailableException)
+            // One series' failure (a timeout, a bad body, a database fault in its import) must not keep the series
+            // after it from being asked, so it is logged and the pass goes on; only an outage page ends the pass.
+            catch (Exception ex)
+                when (ex is not FredUnavailableException
+                    && (
+                        ex is not OperationCanceledException
+                        || !cancellationToken.IsCancellationRequested
+                    )
+                )
             {
                 _logger.LogWarning(
                     ex,
@@ -125,6 +136,8 @@ public class FredReleaseCheckService
             series.SeriesId,
             modification.LastModified
         );
-        return modification.LastModified >= windowOpens;
+        // A daily series changes every day, so a change in the window need not be the scheduled print (the target
+        // range moves at 14:00, after its routine morning value): it is checked until the window closes.
+        return modification.LastModified >= windowOpens && series.Frequency != DailyFrequency;
     }
 }

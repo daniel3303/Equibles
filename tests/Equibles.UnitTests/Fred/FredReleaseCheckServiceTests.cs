@@ -194,6 +194,66 @@ public class FredReleaseCheckServiceTests
     }
 
     [Fact]
+    public async Task Check_OneSeriesFailsWithANonHttpError_TheOthersAreStillAsked()
+    {
+        // Every series fails, so whichever comes first, the old pass would have stopped after one.
+        _fredClient
+            .GetSeriesModification(default, default)
+            .ReturnsForAnyArgs<Task<FredSeriesModification>>(_ =>
+                throw new InvalidOperationException("database fault")
+            );
+        var refreshed = new HashSet<string>();
+
+        var waiting = await _sut.Check(ReleaseDay, refreshed, CancellationToken.None);
+
+        var asked = _fredClient
+            .ReceivedCalls()
+            .Select(call => (string)call.GetArguments()[0])
+            .ToList();
+        asked.Should().BeEquivalentTo("PAYEMS", "UNRATE", "ICSA");
+        waiting.Should().BeTrue();
+        refreshed.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task Check_DailySeriesChangedInTheWindow_ImportsButKeepsChecking()
+    {
+        var release = new FredRelease
+        {
+            ReleaseId = 101,
+            Name = "Release 101",
+            Importance = FredReleaseImportance.High,
+        };
+        release.ReleaseDates.Add(new FredReleaseDate { Date = ReleaseDay });
+        release.Series.Add(
+            new FredSeries
+            {
+                SeriesId = "DFEDTARU",
+                Title = "DFEDTARU",
+                Frequency = "D",
+                LastUpdated = LastImport,
+            }
+        );
+        _context.Add(release);
+        await _context.SaveChangesAsync();
+        _fredClient
+            .GetSeriesModification("DFEDTARU", Arg.Any<DateTimeOffset?>())
+            .Returns(new FredSeriesModification(true, Utc(12, 4, 14, 5)));
+        var refreshed = new HashSet<string>();
+
+        var waiting = await _sut.Check(ReleaseDay, refreshed, CancellationToken.None);
+
+        await _importService
+            .Received(1)
+            .ImportRecent(
+                Arg.Is<FredSeries>(s => s.SeriesId == "DFEDTARU"),
+                Arg.Any<CancellationToken>()
+            );
+        refreshed.Should().NotContain("DFEDTARU", "its morning value need not be the 14:00 print");
+        waiting.Should().BeTrue();
+    }
+
+    [Fact]
     public async Task ReleaseDays_ListsDaysWithAHighOrMediumRelease()
     {
         var days = await _sut.ReleaseDays(
