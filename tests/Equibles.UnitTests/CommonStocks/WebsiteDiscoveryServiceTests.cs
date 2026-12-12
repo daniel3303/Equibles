@@ -191,6 +191,19 @@ public class WebsiteDiscoveryServiceTests
     }
 
     [Fact]
+    public async Task DefinitiveMiss_OnABlankStoredWebsite_StoresNoWebsite()
+    {
+        var options = NewDbOptions();
+        EquityIssuer stock = await SeedStock(options, "AAA", website: "");
+
+        await BuildSut(options, [new StubSource(10, [])]).Import(CancellationToken.None);
+
+        EquityIssuer reloaded = await Reload(options, stock.Id);
+        reloaded.Website.Should().BeNull("an empty string is a missing website, stored as none");
+        reloaded.WebsiteCheckedAt.Should().NotBeNull();
+    }
+
+    [Fact]
     public async Task FailedProbe_FallsThroughToNextSource()
     {
         var options = NewDbOptions();
