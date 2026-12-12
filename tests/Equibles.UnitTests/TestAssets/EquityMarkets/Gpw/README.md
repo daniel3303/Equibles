@@ -6,3 +6,10 @@
 - `company-factsheet.PL11BTS00015.excerpt.html` keeps the two elements of `/company-factsheet?isin=PL11BTS00015` the parser reads, the `h1#setH1` heading "NAME (ISIN)" and the hidden `input#glsSkrot` shortcut, inside a minimal document.
 - `quotations.empty.derived.html` is `quotations.fix1.html` with its three rows removed (the only derived file here): the header with the column classes the parser reads over an empty body, the shape a single-price auction table takes on a day no line is quoted in it.
 - Both endpoints declare `Content-Type: text/html; charset=UTF-8`.
+
+## Session archive captures
+
+- Captured on 2026-12-11 with plain GETs (user agent `Equibles/1.0`, no cookies) of `https://www.gpw.pl/archiwum-notowan-full?type=10&instrument=&date=DD-MM-YYYY`, declared `Content-Type: text/html; charset=UTF-8`. Each full page (about 340 KB, 380 KB for 2020) is trimmed to its `section.quotations-archive` element, kept verbatim, inside a minimal document carrying the page's title, with trailing whitespace stripped; within the table only the rows named below are kept, each verbatim.
+- `archive.2026-10-02.excerpt.html`, `archive.2026-10-05.excerpt.html` and `archive.2026-10-06.excerpt.html` keep the rows of CDPROJEKT (`PLOPTTC00011`), ENERGA (`PLENERG00022`, not traded on those days: zero open, high and low, a reference close, volume 0), PKNORLEN (`PLPKN0000018`), PZU (`PLPZU0000011`) and TALEX (`PLTALEX00017`, single-priced on 2026-10-05). The full tables held 402 rows each.
+- `archive.2020-01-02.excerpt.html` keeps 06MAGNA (`PLNFI0600010`, not traded) and PKNORLEN, of 460 rows.
+- `archive.2026-10-04.no-session.excerpt.html` is a Sunday: the section has no table and reads `Brak danych dla wybranych kryteriów.`
