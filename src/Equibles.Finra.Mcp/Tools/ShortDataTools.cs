@@ -17,6 +17,7 @@ using Equibles.Finra.Mcp.Contracts;
 using Equibles.Finra.Mcp.Models;
 using Equibles.Finra.Repositories;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Extensions;
 using Equibles.Mcp.Helpers;
 using Microsoft.EntityFrameworkCore;
@@ -49,6 +50,9 @@ public class ShortDataTools
     // Optional: a deployment holding short-interest regimes outside the US reads a MIC:TICKER listing through it.
     private readonly IListingShortSource _listingSource;
 
+    // Optional: a host that resolves a retired US ticker answers it from the line's own history, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     public ShortDataTools(
         DailyShortVolumeRepository shortVolumeRepository,
         ShortInterestRepository shortInterestRepository,
@@ -59,10 +63,12 @@ public class ShortDataTools
         IEnumerable<IShortInterestEstimateSource> estimateSources,
         ErrorManager errorManager,
         ILogger<ShortDataTools> logger,
-        IListingShortSource listingSource = null
+        IListingShortSource listingSource = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
         _listingSource = listingSource;
+        _retiredTickers = retiredTickers;
         _shortVolumeRepository = shortVolumeRepository;
         _shortInterestRepository = shortInterestRepository;
         _commonStockRepository = commonStockRepository;
@@ -93,12 +99,19 @@ public class ShortDataTools
             async () =>
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
-                if (stockError != null)
+                var retired =
+                    stockError == null
+                        ? null
+                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                if (stockError != null && retired?.Stock == null)
                 {
-                    McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
-                    return WithListingPointer(ticker, stockError);
+                    var missError = retired?.Refusal ?? stockError;
+                    McpToolExecutor.MarkTickerResolutionError(ticker, missError);
+                    return WithListingPointer(ticker, missError);
                 }
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                stock = retired?.Stock ?? stock;
+                var listedTicker =
+                    retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
                     startDate,
@@ -132,8 +145,12 @@ public class ShortDataTools
                         .Select(d => (DateOnly?)d.Date)
                         .FirstOrDefaultAsync();
                     if (earliest != null && end < earliest.Value)
-                        return $"No short volume data for {listedTicker} before {earliest:yyyy-MM-dd} — coverage starts on {earliest:yyyy-MM-dd}. Adjust the date range.";
-                    return $"No short volume data found for {listedTicker} in the specified date range.";
+                        return retired.Lead(
+                            $"No short volume data for {listedTicker} before {earliest:yyyy-MM-dd} — coverage starts on {earliest:yyyy-MM-dd}. Adjust the date range."
+                        );
+                    return retired.Lead(
+                        $"No short volume data found for {listedTicker} in the specified date range."
+                    );
                 }
 
                 // Restate each day's volumes onto today's split basis so the series is
@@ -174,7 +191,9 @@ public class ShortDataTools
                         )
                 );
 
-                return AppendNote(table, NewestKeptNote(records.Count, total, "trading days"));
+                return retired.Lead(
+                    AppendNote(table, NewestKeptNote(records.Count, total, "trading days"))
+                );
             },
             "GetShortVolume",
             $"ticker: {ticker}"
@@ -226,8 +245,15 @@ public class ShortDataTools
                 }
 
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
-                if (stockError != null)
+                // After a plain US miss the retired US line is tried before a provider suffix, as prices are.
+                var retired =
+                    stockError == null
+                        ? null
+                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                if (stockError != null && retired?.Stock == null)
                 {
+                    if (retired?.Refusal != null)
+                        return McpToolExecutor.MarkTickerResolutionError(ticker, retired.Refusal);
                     var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
                         ticker,
                         stockError
@@ -243,7 +269,9 @@ public class ShortDataTools
                             endDate
                         );
                 }
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                stock = retired?.Stock ?? stock;
+                var listedTicker =
+                    retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
 
                 var (start, end, rangeError) = ParseStrictDateRange(
                     startDate,
@@ -266,7 +294,9 @@ public class ShortDataTools
                     .Take(maxResults)
                     .ToListAsync();
                 if (display.Count == 0 && offset > 0)
-                    return $"No results at offset {offset} - only {total} settlements in the range for {listedTicker}; lower offset.";
+                    return retired.Lead(
+                        $"No results at offset {offset} - only {total} settlements in the range for {listedTicker}; lower offset."
+                    );
                 var calculationRows = display.ToList();
                 if (display.Count > 0)
                 {
@@ -297,7 +327,9 @@ public class ShortDataTools
                         )
                     )
                 )
-                    return $"Split-adjusted short interest for {listedTicker} is unavailable for this range because historical split attribution is unresolved. Original FINRA observations are retained.";
+                    return retired.Lead(
+                        $"Split-adjusted short interest for {listedTicker} is unavailable for this range because historical split attribution is unresolved. Original FINRA observations are retained."
+                    );
                 splits = ShareCountSplitScope.ForListedSeries(
                     splits,
                     stock.Presentation.Listing.Ticker,
@@ -359,9 +391,10 @@ public class ShortDataTools
                     if (!string.IsNullOrWhiteSpace(elsewhere))
                         answer = $"{answer.TrimEnd('\n')} {elsewhere}";
                 }
-                // The estimate answers where short interest stands now: only the first page of a window reaching today.
-                if (offset > 0 || !WindowReachesPresent(end))
-                    return answer;
+                // The estimate answers where short interest stands now: only the first page of a window reaching today,
+                // and never for a retired ticker, which no estimate covers.
+                if (retired != null || offset > 0 || !WindowReachesPresent(end))
+                    return retired.Lead(answer);
                 if (SecondaryTickerPolicy.RequiresExactListingScope(stock, listedTicker))
                     return answer;
 

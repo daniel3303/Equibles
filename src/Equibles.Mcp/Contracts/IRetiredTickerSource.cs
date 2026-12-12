@@ -1,0 +1,96 @@
+using Equibles.CommonStocks.Data.Helpers;
+using Equibles.CommonStocks.Data.Models;
+
+namespace Equibles.Mcp.Contracts;
+
+/// <summary>
+/// Optional reader of a bare US ticker no company trades anymore: a delisted company's ticker, a former ticker of
+/// a company that trades under another one now, or another security of a company. A tool consults it only after
+/// its own current-ticker lookup misses, so a ticker that trades, a <c>MIC:TICKER</c> symbol and every answer that
+/// resolves today read exactly as before, with no extra work on a hit.
+///
+/// Nothing is registered by default and none is required: without a source, every tool answers a retired ticker
+/// with its own miss. The host owns the rule (which stored listing, security and registration data make a ticker
+/// retired, and two former claimants fail closed) and the wording of the note an answer leads with.
+/// </summary>
+public interface IRetiredTickerSource
+{
+    /// <summary>
+    /// The retired ticker's answer for one kind of read, or <c>null</c> when the ticker is not one retired US
+    /// ticker (the tool's own miss stands). A match with a <see cref="RetiredTickerMatch.Refusal"/> is the answer.
+    /// </summary>
+    Task<RetiredTickerMatch> Resolve(string ticker, RetiredTickerRead read);
+
+    /// <summary>
+    /// Why a read only a trading listing can answer (<paramref name="what"/>, such as "fund holders") has no answer
+    /// for a retired ticker, naming only the stored reads that do answer it; <c>null</c> when the ticker is not one.
+    /// </summary>
+    Task<string> DescribeLiveOnlyMiss(string ticker, string what);
+}
+
+/// <summary>What a read takes from a retired ticker.</summary>
+public enum RetiredTickerRead
+{
+    /// <summary>History kept per symbol (prices, dividends, short data, fails-to-deliver, congressional trades): the retired line's own.</summary>
+    Listing,
+
+    /// <summary>The company's data (holdings, ownership, holder signals): the company the ticker stood for.</summary>
+    Company,
+
+    /// <summary>
+    /// A company's filing list, scoped by its ticker string: the host returns a
+    /// <see cref="RetiredTickerMatch.ReadTicker"/> that selects only that company's documents, or refuses.
+    /// </summary>
+    FilingList,
+
+    /// <summary>A company's filing search, scoped by its ticker string under the same rule as the list.</summary>
+    FilingSearch,
+}
+
+/// <summary>
+/// A retired ticker's answer. <see cref="Listing"/> is the retired US line; <see cref="ReadTicker"/> is the ticker the
+/// read takes (the line's own for a <see cref="RetiredTickerRead.Listing"/> read, the company's for the others);
+/// <see cref="Note"/> is the line the answer leads with. A non-null <see cref="Refusal"/> is the whole answer.
+/// </summary>
+public sealed record RetiredTickerMatch(
+    EquityIssuer Stock,
+    EquityListing Listing,
+    string ReadTicker,
+    string Note,
+    string Refusal = null
+)
+{
+    public static RetiredTickerMatch Refused(string refusal) =>
+        new(null, null, null, null, refusal);
+}
+
+public static class RetiredTickerSourceExtensions
+{
+    /// <summary>
+    /// The retired answer after the tool's own miss, or <c>null</c> without a source. A <c>MIC:TICKER</c> symbol
+    /// names a venue, never a retired US ticker, so it never reaches the source.
+    /// </summary>
+    public static async Task<RetiredTickerMatch> AfterMiss(
+        this IRetiredTickerSource source,
+        string ticker,
+        RetiredTickerRead read
+    ) => !IsBareTicker(source, ticker) ? null : await source.Resolve(ticker, read);
+
+    /// <summary>The live-only refusal after the tool's own miss, or <c>null</c> without a source.</summary>
+    public static async Task<string> LiveOnlyMiss(
+        this IRetiredTickerSource source,
+        string ticker,
+        string what
+    ) => !IsBareTicker(source, ticker) ? null : await source.DescribeLiveOnlyMiss(ticker, what);
+
+    /// <summary>The answer led by the match's note; unchanged without one.</summary>
+    public static string Lead(this RetiredTickerMatch match, string answer) =>
+        match is { Note: { } note }
+            ? $"{note}{Environment.NewLine}{Environment.NewLine}{answer}"
+            : answer;
+
+    private static bool IsBareTicker(IRetiredTickerSource source, string ticker) =>
+        source != null
+        && !string.IsNullOrWhiteSpace(ticker)
+        && !EquityListingSymbol.TryParse(ticker, out _, out _);
+}

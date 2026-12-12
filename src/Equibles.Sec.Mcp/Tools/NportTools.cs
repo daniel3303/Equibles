@@ -8,6 +8,7 @@ using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Mcp.Contracts;
@@ -26,6 +27,9 @@ public class NportTools
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     // Optional: a deployment holding other countries' fund portfolios reads a listing outside the US through it.
     private readonly IListingFundOwnerSource _listingSource;
 
@@ -34,9 +38,11 @@ public class NportTools
         EquityIssuerRepository commonStockRepository,
         ErrorManager errorManager,
         ILogger<NportTools> logger,
-        IListingFundOwnerSource listingSource = null
+        IListingFundOwnerSource listingSource = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _listingSource = listingSource;
         _nportRepository = nportRepository;
         _commonStockRepository = commonStockRepository;
@@ -126,8 +132,12 @@ public class NportTools
                             ticker,
                             stockError
                         );
+                        // Current fund holders need a listing that trades: a retired ticker keeps refusing, saying why.
                         if (venue == null)
-                            return MarkdownText(stockError);
+                            return MarkdownText(
+                                await _retiredTickers.LiveOnlyMiss(ticker, "current fund holders")
+                                    ?? stockError
+                            );
                     }
                     else
                     {

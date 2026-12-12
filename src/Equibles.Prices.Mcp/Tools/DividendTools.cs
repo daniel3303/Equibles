@@ -11,6 +11,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -26,6 +27,9 @@ public class DividendTools
     private readonly McpToolRunner _runner;
     private readonly IFiledDividendEvidence _filedDividends;
 
+    // Optional: a host that resolves a retired US ticker reads its retired line's dividends, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     // The filed-dividend evidence comes from the financial-facts module; a host without it marks
     // every empty answer, as before.
     public DividendTools(
@@ -33,9 +37,11 @@ public class DividendTools
         EquityIssuerRepository commonStockRepository,
         ErrorManager errorManager,
         ILogger<DividendTools> logger,
-        IFiledDividendEvidence filedDividends = null
+        IFiledDividendEvidence filedDividends = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _cashDividendRepository = cashDividendRepository;
         _commonStockRepository = commonStockRepository;
         _filedDividends = filedDividends;
@@ -69,7 +75,9 @@ public class DividendTools
                     return $"startDate {McpFormat.Invariant(startDate.Value, "yyyy-MM-dd")} is after endDate {McpFormat.Invariant(endDate.Value, "yyyy-MM-dd")} — swap the values.";
                 }
 
-                var (issuer, listing, label, venue, error) = await ResolveDividendListing(ticker);
+                var (issuer, listing, label, venue, error, retired) = await ResolveDividendListing(
+                    ticker
+                );
                 if (listing == null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, error);
 
@@ -97,9 +105,11 @@ public class DividendTools
                             AnswerOutcome.NoData,
                             EquityListingSymbol.Display(listing)
                         );
-                    return start.HasValue || end.HasValue
-                        ? $"No stored cash-dividend records match the ex-date range for {EquityListingSymbol.Display(listing)}."
-                        : $"No cash-dividend records are stored for {EquityListingSymbol.Display(listing)}.";
+                    return retired.Lead(
+                        start.HasValue || end.HasValue
+                            ? $"No stored cash-dividend records match the ex-date range for {EquityListingSymbol.Display(listing)}."
+                            : $"No cash-dividend records are stored for {EquityListingSymbol.Display(listing)}."
+                    );
                 }
 
                 // Record and payment dates are stated only where the capturing source declares them,
@@ -181,7 +191,7 @@ public class DividendTools
                     result.AppendLine(pagingNote);
                 }
 
-                return result.ToString();
+                return retired.Lead(result.ToString());
             },
             "GetDividendHistory",
             $"ticker: {ticker}"
@@ -257,7 +267,8 @@ public class DividendTools
         EquityListing Listing,
         string Label,
         bool Venue,
-        string Error
+        string Error,
+        RetiredTickerMatch Retired
     )> ResolveDividendListing(string ticker)
     {
         if (!ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
@@ -277,11 +288,24 @@ public class DividendTools
                         usListing.Id == stock.Presentation?.EquityListingId
                             ? $"{MarkdownTable.EscapeCell(stock.Name)} ({MarkdownTable.EscapeCell(usListing.Ticker)})"
                             : MarkdownTable.EscapeCell(usListing.Ticker);
-                    return (stock, usListing, usLabel, false, null);
+                    return (stock, usListing, usLabel, false, null, null);
                 }
             }
+            // After a plain US miss the retired US line is tried before a provider suffix, as prices are.
+            var retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+            if (retired?.Refusal != null)
+                return (null, null, null, false, retired.Refusal, null);
+            if (retired?.Listing != null)
+                return (
+                    retired.Stock,
+                    retired.Listing,
+                    $"{MarkdownTable.EscapeCell(retired.Stock.Name)} ({MarkdownTable.EscapeCell(retired.Listing.Ticker)})",
+                    false,
+                    null,
+                    retired
+                );
             if (ticker == null || !ticker.Contains('.'))
-                return (null, null, null, false, await NotFoundNamingVenues(ticker));
+                return (null, null, null, false, await NotFoundNamingVenues(ticker), null);
         }
 
         var (venueStock, venue, error) = await _commonStockRepository.ResolveListing(ticker);
@@ -293,13 +317,15 @@ public class DividendTools
                 false,
                 ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _)
                     ? error
-                    : await NotFoundNamingVenues(ticker)
+                    : await NotFoundNamingVenues(ticker),
+                null
             );
         return (
             venueStock,
             venue,
             $"{MarkdownTable.EscapeCell(venueStock.Name)} ({MarkdownTable.EscapeCell(EquityListingSymbol.Display(venue))})",
             true,
+            null,
             null
         );
     }

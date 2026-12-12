@@ -249,6 +249,103 @@ public class NativeDocumentTickerScopeTests(ParadeDbFixture fixture) : ParadeDbM
         }
     }
 
+    // A reused ticker never mixes two companies: the company that lists it now answers alone, with its recorded
+    // co-registrant, in the filing list and in every search arm; the company that left it is not read.
+    [Fact]
+    public async Task ReusedTicker_SelectsOnlyTheCompanyThatListsItNow()
+    {
+        var departed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SAME",
+            Name: "Departed issuer",
+            Active: false
+        );
+        var current = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SAME",
+            Name: "Current issuer"
+        );
+        var coRegistrant = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "COREG",
+            Name: "U.S. co-registrant",
+            SecondaryTickers: ["SAME"]
+        );
+        coRegistrant.Presentation = null;
+        AddDocument(departed);
+        var currentChunk = AddDocument(current);
+        var coRegistrantChunk = AddDocument(coRegistrant);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await AssertEveryArmSelects("SAME", currentChunk, coRegistrantChunk);
+    }
+
+    // With no company listing the ticker now, the one company that carried it still answers with its own filings.
+    [Fact]
+    public async Task RetiredTicker_SoleDepartedCompany_SelectsItsDocuments()
+    {
+        var departed = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SAME",
+            Name: "Departed issuer",
+            Active: false
+        );
+        var departedChunk = AddDocument(departed);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await AssertEveryArmSelects("SAME", departedChunk);
+    }
+
+    // Two departed companies that carried the ticker cannot be told apart by it: the scope fails closed.
+    [Fact]
+    public async Task RetiredTicker_TwoDepartedCompanies_SelectsNothing()
+    {
+        AddDocument(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "SAME",
+                Name: "First departed issuer",
+                Active: false
+            )
+        );
+        AddDocument(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "SAME",
+                Name: "Second departed issuer",
+                Active: false
+            )
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await AssertEveryArmSelects("SAME");
+    }
+
+    private async Task AssertEveryArmSelects(string ticker, params Chunk[] expected)
+    {
+        var documents = new DocumentRepository(DbContext);
+        var chunks = new ChunkRepository(DbContext);
+        var embeddings = new EmbeddingRepository(DbContext);
+        (await documents.GetByTicker(ticker).Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo(expected.Select(chunk => chunk.DocumentId));
+        (await chunks.HybridSearch("orbital revenue", 10, ticker: ticker))
+            .Select(c => c.Id)
+            .Should()
+            .BeEquivalentTo(expected.Select(chunk => chunk.Id));
+        (await chunks.HybridSearchScopedFallback("orbital revenue", 10, ticker: ticker))
+            .Select(c => c.Id)
+            .Should()
+            .BeEquivalentTo(expected.Select(chunk => chunk.Id));
+        (
+            await embeddings.SearchSimilarChunks(
+                [1f, 0f, 0f],
+                "native-ticker-test",
+                10,
+                ticker: ticker
+            )
+        )
+            .Should()
+            .BeEquivalentTo(expected.Select(chunk => chunk.Id));
+    }
+
     private Chunk AddDocument(EquityIssuer issuer, string chunkTicker = "SAME")
     {
         var file = new File

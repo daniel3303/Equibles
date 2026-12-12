@@ -6,6 +6,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Extensions;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.Repositories;
@@ -24,14 +25,19 @@ public class FailToDeliverTools
     private readonly IMemoryCache _memoryCache;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     public FailToDeliverTools(
         FailToDeliverRepository ftdRepository,
         EquityIssuerRepository commonStockRepository,
         IMemoryCache memoryCache,
         ErrorManager errorManager,
-        ILogger<FailToDeliverTools> logger
+        ILogger<FailToDeliverTools> logger,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _ftdRepository = ftdRepository;
         _commonStockRepository = commonStockRepository;
         _memoryCache = memoryCache;
@@ -58,9 +64,15 @@ public class FailToDeliverTools
             async () =>
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
-                if (stockError != null)
-                    return stockError;
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                var retired =
+                    stockError == null
+                        ? null
+                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                if (stockError != null && retired?.Stock == null)
+                    return retired?.Refusal ?? stockError;
+                stock = retired?.Stock ?? stock;
+                var listedTicker =
+                    retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 if (listedTicker == null)
                     return $"Stock '{ticker}' not found.";
 
@@ -119,7 +131,9 @@ public class FailToDeliverTools
                     }
                 );
 
-                return AppendNote(table, NewestKeptNote(records.Count, total, "settlement dates"));
+                return retired.Lead(
+                    AppendNote(table, NewestKeptNote(records.Count, total, "settlement dates"))
+                );
             },
             "GetFailsToDeliver",
             $"ticker: {ticker}"

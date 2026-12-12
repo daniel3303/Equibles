@@ -33,6 +33,7 @@ using Equibles.Holdings.Repositories;
 using Equibles.Holdings.Repositories.Extensions;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Extensions;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Models;
@@ -103,6 +104,9 @@ public class InstitutionalHoldingsTools
     private readonly FundOwnershipReader _fundOwnershipReader;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     // Injected as a sequence so the dependency stays optional: a deployment without a stated-strategy
     // source registers nothing and resolves an empty one.
     private readonly IHolderStrategyStatements _strategyStatements;
@@ -132,9 +136,11 @@ public class InstitutionalHoldingsTools
         HolderPositionFactsReader positionFactsReader = null,
         FundOwnershipReader fundOwnershipReader = null,
         HolderBeneficialOwnershipReader holderBeneficialOwnershipReader = null,
-        IInstitutionLinkBuilder institutionLinkBuilder = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _strategyStatements = strategyStatements?.FirstOrDefault();
         _holderSignalsReader = holderSignalsReader;
         _positionFactsReader = positionFactsReader;
@@ -190,271 +196,275 @@ public class InstitutionalHoldingsTools
         [Description(StyleParameter)] string[] styles = null
     )
     {
+        RetiredTickerMatch retired = null;
         return _runner.Execute(
             async () =>
             {
-                var (typeFilter, typeFilterError) = HolderBucketTokens.ParseEntityTypes(
-                    holderTypes
-                );
-                if (typeFilterError != null)
-                    return typeFilterError;
-                var (styleFilter, styleFilterError) = HolderBucketTokens.ParseStyles(styles);
-                if (styleFilterError != null)
-                    return styleFilterError;
-
-                var (stock, readTicker, stockError) =
-                    await _commonStockRepository.ResolveByTickerForHistory(ticker);
-                if (stockError != null)
-                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
-
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
-                var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
-                    stock,
-                    listedTicker
-                );
-
-                var reportDates = exactListingScope
-                    ? await _holdingRepository.Get13FReportDatesByListingSnapshotBacked(
-                        stock,
-                        listedTicker
-                    )
-                    : await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(stock);
-                if (reportDates.Count == 0)
-                {
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
-                    return $"No institutional holdings data available for {ticker}.";
-                }
-
-                var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
-                    ? CurrentReportDate(stock, reportDates)
-                    : ResolveReportDateStrict(reportDate, reportDates);
-                if (dateError != null)
-                    return dateError;
-
-                // Combined carry-forward is filer-wide. It can stabilize an operating company's
-                // primary stock but would merge sibling ETF series, so ETFs stay exact/as-filed.
-                var isPrimaryListing = string.Equals(
-                    listedTicker,
-                    stock.Presentation.Listing.Ticker,
-                    StringComparison.OrdinalIgnoreCase
-                );
-                var anchor =
-                    isPrimaryListing && !exactListingScope
-                        ? await _combinedQuarterService.Resolve(stock)
-                        : null;
-                var presentCombined =
-                    anchor is { IsCombined: true } && targetDate == anchor.ReportDate;
-                var allHoldings =
-                    presentCombined
-                        ? _holdingRepository.GetCombinedQuarterByStockWithHolder(
-                            stock,
-                            anchor.ReportDate,
-                            RequirePreviousReportDate(anchor)
-                        )
-                    : exactListingScope
-                        ? _holdingRepository.Get13FByListingWithHolder(
-                            stock,
-                            listedTicker,
-                            targetDate
-                        )
-                    : _holdingRepository.Get13FByStockWithHolder(stock, targetDate);
-                // Materialise one compact projection. Exact-listing split factors can change
-                // both rank and denominator, so a separate raw aggregate/page query would scan
-                // the combined-quarter view twice and could rank a sibling class incorrectly.
-                var holdings = await allHoldings
-                    .Where(h => h.ShareType == ShareType.Shares)
-                    .AsNoTracking()
-                    .Select(h => new TopHolderRow
-                    {
-                        Id = h.Id,
-                        InstitutionalHolderId = h.InstitutionalHolderId,
-                        InstitutionName = h.InstitutionalHolder.Name,
-                        Cik = h.InstitutionalHolder.Cik,
-                        Shares = h.Shares,
-                        Value = h.Value,
-                        ReportDate = h.ReportDate,
-                        ListedTicker = h.ListedTicker,
-                        OptionType = h.OptionType,
-                        ShareType = h.ShareType,
-                    })
-                    .ToListAsync();
-                if (holdings.Count == 0)
-                {
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
-                    return $"No institutional holdings found for {ticker} as of {FormatDate(targetDate)}.";
-                }
-
-                var splits = await _stockSplitRepository
-                    .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
-                    .ToListAsync();
-                foreach (var holding in holdings)
-                {
-                    var listing = holding.ListedTicker ?? stock.Presentation.Listing.Ticker;
-                    holding.Shares = SplitAdjustment.AdjustShareCount(
-                        holding.Shares,
-                        holding.ReportDate,
-                        ShareCountSplitScope.ForListedSeries(
-                            splits,
-                            stock.Presentation.Listing.Ticker,
-                            listing
-                        )
-                    );
-                }
-
-                // Named beside the list: their positions are undisclosed, neither sold nor ranked.
-                var withheld = await HoldingsComparisonCoverage.WithheldFilers(
-                    _holdingRepository,
-                    stock,
-                    targetDate,
-                    splits,
-                    exactListingScope ? listedTicker : null
-                );
-
-                // Totals and percentages stay over every institution; a filter only selects rows.
-                var totalShares = holdings.Sum(h => h.Shares);
-                var totalValue = holdings.Sum(h => h.Value);
-                var totalCallShares = holdings
-                    .Where(h => h.OptionType == OptionType.Call)
-                    .Sum(h => h.Shares);
-                var totalPutShares = holdings
-                    .Where(h => h.OptionType == OptionType.Put)
-                    .Sum(h => h.Shares);
-                var totalComposition = OptionShareComposition(
-                    totalShares,
-                    totalCallShares,
-                    totalPutShares
-                );
-                if (typeFilter != null)
-                {
-                    await LoadEntityTypes(holdings);
-                    holdings = holdings
-                        .Where(h => typeFilter.Contains(h.EntityType ?? HolderEntityType.Unknown))
-                        .ToList();
-                }
-                // One measured quarter for every row, so the column compares like with like.
-                var styleAsOf = await _holderRepository.GetLatestMetricsReportDate(targetDate);
-                if (styleFilter != null && styleAsOf == null)
-                    return $"No quarter on or before {FormatDate(targetDate)} is measured, so no holder can match a style filter; {StyleMeasuredWhen}.";
-                if (styleFilter != null)
-                {
-                    await LoadStyleBands(holdings, styleAsOf);
-                    holdings = holdings
-                        .Where(h => h.StyleBand is { } band && styleFilter.Contains(band))
-                        .ToList();
-                }
-                var totalInstitutions = holdings
-                    .Select(h => h.InstitutionalHolderId)
-                    .Distinct()
-                    .Count();
-                var totalRows = holdings.Count;
-                maxResults = McpLimit.Clamp(maxResults);
-                offset = McpLimit.ClampOffset(offset);
-                holdings = holdings
-                    .OrderByDescending(h => h.Shares)
-                    .ThenBy(h => h.Id)
-                    .Skip(offset)
-                    .Take(maxResults)
-                    .ToList();
-                if (holdings.Count == 0 && offset > 0)
-                    return $"No results at offset {offset} - only {totalRows} holding rows exist; lower offset.";
-                var filterDescription = DescribeTopHolderFilters(typeFilter, styleFilter);
-                if (holdings.Count == 0)
-                    return $"No institutional holders of {ticker}{(filterDescription == null ? "" : $" with {filterDescription}")} as of {FormatDate(targetDate)}.";
-                if (typeFilter == null)
-                    await LoadEntityTypes(holdings);
-                if (styleFilter == null)
-                    await LoadStyleBands(holdings, styleAsOf);
-
-                var carriedFrom = presentCombined
-                    ? RequirePreviousReportDate(anchor)
-                    : (DateOnly?)null;
-                var withheldCarried = presentCombined
-                    ? await HoldingsComparisonCoverage.WithheldHolderIds(
-                        _holdingRepository,
-                        targetDate,
-                        holdings
-                            .Where(h => h.ReportDate != targetDate)
-                            .Select(h => h.InstitutionalHolderId)
-                            .Distinct()
-                            .ToList()
-                    )
-                    : null;
-                McpResultCapture.Record(
-                    new TopHoldersCapture(
-                        stock,
-                        listedTicker,
-                        exactListingScope,
-                        targetDate,
-                        carriedFrom,
-                        reportDates,
-                        totalInstitutions,
-                        totalRows,
-                        offset,
-                        totalShares,
-                        totalValue,
-                        totalCallShares,
-                        totalPutShares,
-                        filterDescription,
-                        styleAsOf,
-                        holdings
-                            .Select(h => new TopHoldersCaptureRow(
-                                h.Id,
-                                h.InstitutionalHolderId,
-                                h.InstitutionName,
-                                h.Cik,
-                                h.Shares,
-                                h.Value,
-                                Percentage.Of(h.Shares, totalShares),
-                                h.ReportDate,
-                                h.ListedTicker,
-                                h.OptionType,
-                                h.ShareType,
-                                h.EntityType,
-                                h.StyleBand,
-                                IsCarried(h, carriedFrom),
-                                IsCarried(h, carriedFrom)
-                                    && withheldCarried != null
-                                    && withheldCarried.Contains(h.InstitutionalHolderId)
-                            ))
-                            .ToList(),
-                        carriedFrom == null ? withheld : []
-                    )
-                );
-
-                var table = RenderAdjustedTopHoldersTable(
-                    stock,
-                    ticker,
-                    targetDate,
-                    totalInstitutions,
-                    totalShares,
-                    totalValue,
-                    holdings,
-                    totalRows,
-                    offset,
-                    JoinNotes(
-                        dateNote,
-                        presentCombined ? CombinedViewNote(targetDate, anchor) : null
-                    ),
-                    filterDescription,
-                    styleAsOf,
-                    totalComposition,
-                    carriedFrom,
-                    withheld,
-                    withheldCarried,
-                    _institutionLinkBuilder
-                );
-                var advisedNote = await AdvisedFundsNote(
-                    stock,
-                    listedTicker,
-                    exactListingScope,
-                    targetDate,
-                    holdings
-                );
-                return advisedNote == null ? table : $"{table.TrimEnd()}\n\n{advisedNote}\n";
+                // The answer is read first: the read sets retired.
+                var answer = await Read();
+                return retired.Lead(answer);
             },
             "GetTopHolders",
             $"ticker: {ticker}, reportDate: {reportDate}, offset: {offset}, holderTypes: {JoinTokens(holderTypes)}, styles: {JoinTokens(styles)}"
         );
+
+        async Task<string> Read()
+        {
+            var (typeFilter, typeFilterError) = HolderBucketTokens.ParseEntityTypes(holderTypes);
+            if (typeFilterError != null)
+                return typeFilterError;
+            var (styleFilter, styleFilterError) = HolderBucketTokens.ParseStyles(styles);
+            if (styleFilterError != null)
+                return styleFilterError;
+
+            var (stock, readTicker, stockError) =
+                await _commonStockRepository.ResolveByTickerForHistory(ticker);
+            if (stockError != null)
+            {
+                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                if (retired?.Stock == null)
+                    return McpToolExecutor.MarkTickerResolutionError(
+                        ticker,
+                        retired?.Refusal ?? stockError
+                    );
+                (stock, readTicker) = (retired.Stock, retired.ReadTicker);
+            }
+
+            var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
+            var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
+                stock,
+                listedTicker
+            );
+
+            var reportDates = exactListingScope
+                ? await _holdingRepository.Get13FReportDatesByListingSnapshotBacked(
+                    stock,
+                    listedTicker
+                )
+                : await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(stock);
+            if (reportDates.Count == 0)
+            {
+                AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
+                return $"No institutional holdings data available for {ticker}.";
+            }
+
+            var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
+                ? CurrentReportDate(stock, reportDates)
+                : ResolveReportDateStrict(reportDate, reportDates);
+            if (dateError != null)
+                return dateError;
+
+            // Combined carry-forward is filer-wide. It can stabilize an operating company's
+            // primary stock but would merge sibling ETF series, so ETFs stay exact/as-filed.
+            var isPrimaryListing = string.Equals(
+                listedTicker,
+                stock.Presentation.Listing.Ticker,
+                StringComparison.OrdinalIgnoreCase
+            );
+            var anchor =
+                isPrimaryListing && !exactListingScope
+                    ? await _combinedQuarterService.Resolve(stock)
+                    : null;
+            var presentCombined = anchor is { IsCombined: true } && targetDate == anchor.ReportDate;
+            var allHoldings =
+                presentCombined
+                    ? _holdingRepository.GetCombinedQuarterByStockWithHolder(
+                        stock,
+                        anchor.ReportDate,
+                        RequirePreviousReportDate(anchor)
+                    )
+                : exactListingScope
+                    ? _holdingRepository.Get13FByListingWithHolder(stock, listedTicker, targetDate)
+                : _holdingRepository.Get13FByStockWithHolder(stock, targetDate);
+            // Materialise one compact projection. Exact-listing split factors can change
+            // both rank and denominator, so a separate raw aggregate/page query would scan
+            // the combined-quarter view twice and could rank a sibling class incorrectly.
+            var holdings = await allHoldings
+                .Where(h => h.ShareType == ShareType.Shares)
+                .AsNoTracking()
+                .Select(h => new TopHolderRow
+                {
+                    Id = h.Id,
+                    InstitutionalHolderId = h.InstitutionalHolderId,
+                    InstitutionName = h.InstitutionalHolder.Name,
+                    Cik = h.InstitutionalHolder.Cik,
+                    Shares = h.Shares,
+                    Value = h.Value,
+                    ReportDate = h.ReportDate,
+                    ListedTicker = h.ListedTicker,
+                    OptionType = h.OptionType,
+                    ShareType = h.ShareType,
+                })
+                .ToListAsync();
+            if (holdings.Count == 0)
+            {
+                AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
+                return $"No institutional holdings found for {ticker} as of {FormatDate(targetDate)}.";
+            }
+
+            var splits = await _stockSplitRepository
+                .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
+                .ToListAsync();
+            foreach (var holding in holdings)
+            {
+                var listing = holding.ListedTicker ?? stock.Presentation.Listing.Ticker;
+                holding.Shares = SplitAdjustment.AdjustShareCount(
+                    holding.Shares,
+                    holding.ReportDate,
+                    ShareCountSplitScope.ForListedSeries(
+                        splits,
+                        stock.Presentation.Listing.Ticker,
+                        listing
+                    )
+                );
+            }
+
+            // Named beside the list: their positions are undisclosed, neither sold nor ranked.
+            var withheld = await HoldingsComparisonCoverage.WithheldFilers(
+                _holdingRepository,
+                stock,
+                targetDate,
+                splits,
+                exactListingScope ? listedTicker : null
+            );
+
+            // Totals and percentages stay over every institution; a filter only selects rows.
+            var totalShares = holdings.Sum(h => h.Shares);
+            var totalValue = holdings.Sum(h => h.Value);
+            var totalCallShares = holdings
+                .Where(h => h.OptionType == OptionType.Call)
+                .Sum(h => h.Shares);
+            var totalPutShares = holdings
+                .Where(h => h.OptionType == OptionType.Put)
+                .Sum(h => h.Shares);
+            var totalComposition = OptionShareComposition(
+                totalShares,
+                totalCallShares,
+                totalPutShares
+            );
+            if (typeFilter != null)
+            {
+                await LoadEntityTypes(holdings);
+                holdings = holdings
+                    .Where(h => typeFilter.Contains(h.EntityType ?? HolderEntityType.Unknown))
+                    .ToList();
+            }
+            // One measured quarter for every row, so the column compares like with like.
+            var styleAsOf = await _holderRepository.GetLatestMetricsReportDate(targetDate);
+            if (styleFilter != null && styleAsOf == null)
+                return $"No quarter on or before {FormatDate(targetDate)} is measured, so no holder can match a style filter; {StyleMeasuredWhen}.";
+            if (styleFilter != null)
+            {
+                await LoadStyleBands(holdings, styleAsOf);
+                holdings = holdings
+                    .Where(h => h.StyleBand is { } band && styleFilter.Contains(band))
+                    .ToList();
+            }
+            var totalInstitutions = holdings
+                .Select(h => h.InstitutionalHolderId)
+                .Distinct()
+                .Count();
+            var totalRows = holdings.Count;
+            maxResults = McpLimit.Clamp(maxResults);
+            offset = McpLimit.ClampOffset(offset);
+            holdings = holdings
+                .OrderByDescending(h => h.Shares)
+                .ThenBy(h => h.Id)
+                .Skip(offset)
+                .Take(maxResults)
+                .ToList();
+            if (holdings.Count == 0 && offset > 0)
+                return $"No results at offset {offset} - only {totalRows} holding rows exist; lower offset.";
+            var filterDescription = DescribeTopHolderFilters(typeFilter, styleFilter);
+            if (holdings.Count == 0)
+                return $"No institutional holders of {ticker}{(filterDescription == null ? "" : $" with {filterDescription}")} as of {FormatDate(targetDate)}.";
+            if (typeFilter == null)
+                await LoadEntityTypes(holdings);
+            if (styleFilter == null)
+                await LoadStyleBands(holdings, styleAsOf);
+
+            var carriedFrom = presentCombined ? RequirePreviousReportDate(anchor) : (DateOnly?)null;
+            var withheldCarried = presentCombined
+                ? await HoldingsComparisonCoverage.WithheldHolderIds(
+                    _holdingRepository,
+                    targetDate,
+                    holdings
+                        .Where(h => h.ReportDate != targetDate)
+                        .Select(h => h.InstitutionalHolderId)
+                        .Distinct()
+                        .ToList()
+                )
+                : null;
+            McpResultCapture.Record(
+                new TopHoldersCapture(
+                    stock,
+                    listedTicker,
+                    exactListingScope,
+                    targetDate,
+                    carriedFrom,
+                    reportDates,
+                    totalInstitutions,
+                    totalRows,
+                    offset,
+                    totalShares,
+                    totalValue,
+                    totalCallShares,
+                    totalPutShares,
+                    filterDescription,
+                    styleAsOf,
+                    holdings
+                        .Select(h => new TopHoldersCaptureRow(
+                            h.Id,
+                            h.InstitutionalHolderId,
+                            h.InstitutionName,
+                            h.Cik,
+                            h.Shares,
+                            h.Value,
+                            Percentage.Of(h.Shares, totalShares),
+                            h.ReportDate,
+                            h.ListedTicker,
+                            h.OptionType,
+                            h.ShareType,
+                            h.EntityType,
+                            h.StyleBand,
+                            IsCarried(h, carriedFrom),
+                            IsCarried(h, carriedFrom)
+                                && withheldCarried != null
+                                && withheldCarried.Contains(h.InstitutionalHolderId)
+                        ))
+                        .ToList(),
+                    carriedFrom == null ? withheld : []
+                )
+            );
+
+            var table = RenderAdjustedTopHoldersTable(
+                stock,
+                ticker,
+                targetDate,
+                totalInstitutions,
+                totalShares,
+                totalValue,
+                holdings,
+                totalRows,
+                offset,
+                JoinNotes(dateNote, presentCombined ? CombinedViewNote(targetDate, anchor) : null),
+                filterDescription,
+                styleAsOf,
+                totalComposition,
+                carriedFrom,
+                withheld,
+                withheldCarried,
+                _institutionLinkBuilder
+            );
+            var advisedNote = await AdvisedFundsNote(
+                stock,
+                listedTicker,
+                exactListingScope,
+                targetDate,
+                holdings
+            );
+            return advisedNote == null ? table : $"{table.TrimEnd()}\n\n{advisedNote}\n";
+        }
     }
 
     // The total and the percent column count option rows at their underlying share count, so the
@@ -817,103 +827,115 @@ public class InstitutionalHoldingsTools
             int maxPeriods = 8
     )
     {
+        RetiredTickerMatch retired = null;
         return _runner.Execute(
             async () =>
             {
-                var (stock, readTicker, stockError) =
-                    await _commonStockRepository.ResolveByTickerForHistory(ticker);
-                if (stockError != null)
-                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
-
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
-                var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
-                    stock,
-                    listedTicker
-                );
-
-                var activity = exactListingScope
-                    ? await _holdingRepository.GetListingActivityHistory(stock, listedTicker)
-                    : await _holdingRepository.GetStockActivitySnapshotsByStockSnapshotBacked(
-                        stock
-                    );
-                if (activity.All(row => row.CurrentFilerCount <= 0))
-                {
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
-                    return $"No institutional holdings history available for {ticker}.";
-                }
-
-                var isPrimaryListing = string.Equals(
-                    listedTicker,
-                    stock.Presentation.Listing.Ticker,
-                    StringComparison.OrdinalIgnoreCase
-                );
-                var anchor =
-                    isPrimaryListing && !exactListingScope
-                        ? await _combinedQuarterService.Resolve(stock)
-                        : null;
-                if (anchor is { IsCombined: true })
-                {
-                    var combined = await _holdingRepository.GetCombinedStockActivitySnapshotBacked(
-                        stock,
-                        anchor.ReportDate,
-                        RequirePreviousReportDate(anchor)
-                    );
-                    if (combined == null)
-                    {
-                        throw new InvalidOperationException(
-                            $"Combined holdings activity is unavailable for {stock.Presentation.Listing.Ticker} on {anchor.ReportDate:yyyy-MM-dd}."
-                        );
-                    }
-
-                    var index = activity.FindIndex(row => row.ReportDate == anchor.ReportDate);
-                    if (index >= 0)
-                        activity[index] = combined;
-                    else
-                        activity.Add(combined);
-                }
-
-                var selected = activity
-                    .Where(row => row.CurrentFilerCount > 0)
-                    .OrderByDescending(row => row.ReportDate)
-                    .Take(McpLimit.Clamp(maxPeriods))
-                    .OrderBy(row => row.ReportDate)
-                    .ToList();
-                await _marketActivityShareRestater.RestateStockActivity(stock, selected);
-                var splits = await _marketActivityShareRestater.EffectiveSplits(stock);
-                var coverage = await HoldingsComparisonCoverage.History(
-                    _holdingRepository,
-                    stock,
-                    selected.Select(row => row.ReportDate).ToList(),
-                    splits,
-                    exactListingScope ? listedTicker : null,
-                    anchor is { IsCombined: true } ? anchor.ReportDate : null
-                );
-                var withheld = await HoldingsComparisonCoverage.WithheldFilersByQuarter(
-                    _holdingRepository,
-                    stock,
-                    selected
-                        .Select(row => row.ReportDate)
-                        // The combined row carries a withheld filer like any filer yet to file.
-                        .Where(date =>
-                            anchor is not { IsCombined: true } || date != anchor.ReportDate
-                        )
-                        .ToList(),
-                    splits,
-                    exactListingScope ? listedTicker : null
-                );
-                return RenderOwnershipHistoryWithLinks(
-                    stock,
-                    ticker,
-                    selected,
-                    anchor,
-                    coverage,
-                    withheld,
-                    _institutionLinkBuilder
-                );
+                // The answer is read first: the read sets retired.
+                var answer = await Read();
+                return retired.Lead(answer);
             },
             "GetInstitutionalOwnershipHistory",
             $"ticker: {ticker}"
         );
+
+        async Task<string> Read()
+        {
+            var (stock, readTicker, stockError) =
+                await _commonStockRepository.ResolveByTickerForHistory(ticker);
+            if (stockError != null)
+            {
+                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                if (retired?.Stock == null)
+                    return McpToolExecutor.MarkTickerResolutionError(
+                        ticker,
+                        retired?.Refusal ?? stockError
+                    );
+                (stock, readTicker) = (retired.Stock, retired.ReadTicker);
+            }
+
+            var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
+            var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
+                stock,
+                listedTicker
+            );
+
+            var activity = exactListingScope
+                ? await _holdingRepository.GetListingActivityHistory(stock, listedTicker)
+                : await _holdingRepository.GetStockActivitySnapshotsByStockSnapshotBacked(stock);
+            if (activity.All(row => row.CurrentFilerCount <= 0))
+            {
+                AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
+                return $"No institutional holdings history available for {ticker}.";
+            }
+
+            var isPrimaryListing = string.Equals(
+                listedTicker,
+                stock.Presentation.Listing.Ticker,
+                StringComparison.OrdinalIgnoreCase
+            );
+            var anchor =
+                isPrimaryListing && !exactListingScope
+                    ? await _combinedQuarterService.Resolve(stock)
+                    : null;
+            if (anchor is { IsCombined: true })
+            {
+                var combined = await _holdingRepository.GetCombinedStockActivitySnapshotBacked(
+                    stock,
+                    anchor.ReportDate,
+                    RequirePreviousReportDate(anchor)
+                );
+                if (combined == null)
+                {
+                    throw new InvalidOperationException(
+                        $"Combined holdings activity is unavailable for {stock.Presentation.Listing.Ticker} on {anchor.ReportDate:yyyy-MM-dd}."
+                    );
+                }
+
+                var index = activity.FindIndex(row => row.ReportDate == anchor.ReportDate);
+                if (index >= 0)
+                    activity[index] = combined;
+                else
+                    activity.Add(combined);
+            }
+
+            var selected = activity
+                .Where(row => row.CurrentFilerCount > 0)
+                .OrderByDescending(row => row.ReportDate)
+                .Take(McpLimit.Clamp(maxPeriods))
+                .OrderBy(row => row.ReportDate)
+                .ToList();
+            await _marketActivityShareRestater.RestateStockActivity(stock, selected);
+            var splits = await _marketActivityShareRestater.EffectiveSplits(stock);
+            var coverage = await HoldingsComparisonCoverage.History(
+                _holdingRepository,
+                stock,
+                selected.Select(row => row.ReportDate).ToList(),
+                splits,
+                exactListingScope ? listedTicker : null,
+                anchor is { IsCombined: true } ? anchor.ReportDate : null
+            );
+            var withheld = await HoldingsComparisonCoverage.WithheldFilersByQuarter(
+                _holdingRepository,
+                stock,
+                selected
+                    .Select(row => row.ReportDate)
+                    // The combined row carries a withheld filer like any filer yet to file.
+                    .Where(date => anchor is not { IsCombined: true } || date != anchor.ReportDate)
+                    .ToList(),
+                splits,
+                exactListingScope ? listedTicker : null
+            );
+            return RenderOwnershipHistoryWithLinks(
+                stock,
+                ticker,
+                selected,
+                anchor,
+                coverage,
+                withheld,
+                _institutionLinkBuilder
+            );
+        }
     }
 
     // Names, per quarter, the holders whose 13F withholds its positions under
@@ -1054,37 +1076,49 @@ public class InstitutionalHoldingsTools
             int maxPeriods = HolderMixReader.DefaultPeriods
     )
     {
+        RetiredTickerMatch retired = null;
         return _runner.Execute(
             async () =>
             {
-                var (parsed, fundType, dimensionError) = HolderBucketTokens.ParseHolderMixDimension(
-                    dimension
-                );
-                if (dimensionError != null)
-                    return dimensionError;
-                var mixDimension = parsed ?? HolderMixDimension.EntityType;
-
-                var (stock, readTicker, stockError) =
-                    await _commonStockRepository.ResolveByTickerForHistory(ticker);
-                if (stockError != null)
-                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
-                if (fundType)
-                {
-                    if (_fundOwnershipReader == null)
-                        return "Registered-fund ownership by fund type is not available on this server.";
-                    var funds = await _fundOwnershipReader.ReadRecent(
-                        stock,
-                        readTicker,
-                        maxPeriods
-                    );
-                    return funds.Unavailable ?? RenderFundOwnership(stock, ticker, funds);
-                }
-                var history = await _holderMixReader.ReadRecent(stock, readTicker, maxPeriods);
-                return history.Unavailable ?? RenderHolderMix(stock, ticker, mixDimension, history);
+                // The answer is read first: the read sets retired.
+                var answer = await Read();
+                return retired.Lead(answer);
             },
             "GetHolderMix",
             $"ticker: {ticker}, dimension: {dimension}, maxPeriods: {maxPeriods}"
         );
+
+        async Task<string> Read()
+        {
+            var (parsed, fundType, dimensionError) = HolderBucketTokens.ParseHolderMixDimension(
+                dimension
+            );
+            if (dimensionError != null)
+                return dimensionError;
+            var mixDimension = parsed ?? HolderMixDimension.EntityType;
+
+            var (stock, readTicker, stockError) =
+                await _commonStockRepository.ResolveByTickerForHistory(ticker);
+            if (stockError != null)
+            {
+                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                if (retired?.Stock == null)
+                    return McpToolExecutor.MarkTickerResolutionError(
+                        ticker,
+                        retired?.Refusal ?? stockError
+                    );
+                (stock, readTicker) = (retired.Stock, retired.ReadTicker);
+            }
+            if (fundType)
+            {
+                if (_fundOwnershipReader == null)
+                    return "Registered-fund ownership by fund type is not available on this server.";
+                var funds = await _fundOwnershipReader.ReadRecent(stock, readTicker, maxPeriods);
+                return funds.Unavailable ?? RenderFundOwnership(stock, ticker, funds);
+            }
+            var history = await _holderMixReader.ReadRecent(stock, readTicker, maxPeriods);
+            return history.Unavailable ?? RenderHolderMix(stock, ticker, mixDimension, history);
+        }
     }
 
     private static string RenderHolderMix(
@@ -1862,376 +1896,386 @@ public class InstitutionalHoldingsTools
             int maxResults = 10
     )
     {
+        RetiredTickerMatch retired = null;
         return _runner.Execute(
             async () =>
             {
-                maxResults = McpLimit.Clamp(maxResults);
-
-                var (stock, readTicker, stockError) =
-                    await _commonStockRepository.ResolveByTickerForHistory(ticker);
-                if (stockError != null)
-                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
-
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
-                var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
-                    stock,
-                    listedTicker
-                );
-
-                var reportDates = exactListingScope
-                    ? await _holdingRepository.Get13FReportDatesByListingSnapshotBacked(
-                        stock,
-                        listedTicker
-                    )
-                    : await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(stock);
-                if (reportDates.Count == 0)
-                {
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
-                    return $"No institutional holdings data available for {ticker}.";
-                }
-
-                var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
-                    ? CurrentReportDate(stock, reportDates)
-                    : ResolveReportDateStrict(reportDate, reportDates);
-                if (dateError != null)
-                    return dateError;
-
-                var previousDate = GetPriorReportDate(reportDates, targetDate);
-                var activity = await (
-                    exactListingScope
-                        ? _holdingRepository.Get13FHolderActivityByListing(
-                            stock,
-                            listedTicker,
-                            targetDate,
-                            previousDate
-                        )
-                        : _holdingRepository.Get13FHolderActivityByStock(
-                            stock,
-                            targetDate,
-                            previousDate
-                        )
-                ).ToListAsync();
-
-                // A previous holder with no current row only PROVES an exit when it filed a
-                // 13F for the target quarter elsewhere. While the filing window is open the
-                // missing row usually means "hasn't filed yet"; on closed quarters it usually
-                // means the filer stopped filing under that CIK (entity migration,
-                // deregistration) — Vanguard's CIK move would otherwise rank as a 2.3B-share
-                // NVDA seller. Both cases restrict the comparison to REPORTERS: the quarter's
-                // filers plus previous holders who filed elsewhere (proven exits).
-                var windowOpen =
-                    previousDate.HasValue
-                    && targetDate == reportDates[0]
-                    && CombinedQuarterHelper.IsFilingWindowOpen(targetDate);
-                var comparison = previousDate.HasValue
-                    ? await HoldingsComparisonCoverage.Activity(
-                        _holdingRepository,
-                        activity,
-                        targetDate,
-                        previousDate.Value
-                    )
-                    : null;
-
-                // Restate each quarter's share counts onto today's split basis (the two
-                // quarters sit on different bases if a split fell between them) so Δ Shares
-                // and the Prior → New column reflect a real position change, not the split.
-                // Δ Value is a dollar figure and is split-invariant — leave the stored value.
-                var splits = await _stockSplitRepository
-                    .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
-                    .ToListAsync();
-                decimal ShareFactor(DateOnly asOf, string listedTicker) =>
-                    SplitAdjustment.ShareCountFactor(
-                        asOf,
-                        ShareCountSplitScope.ForListedSeries(
-                            splits,
-                            stock.Presentation.Listing.Ticker,
-                            listedTicker ?? stock.Presentation.Listing.Ticker
-                        )
-                    );
-                long AdjustShares(long shares, DateOnly asOf, string listedTicker) =>
-                    SplitAdjustment.AdjustShareCount(shares, ShareFactor(asOf, listedTicker));
-
-                // A filer continued by one successor under a new CIK is compared through it.
-                var movers = activity
-                    .GroupBy(row =>
-                        comparison?.ComparisonKey(row.InstitutionalHolderId)
-                        ?? row.InstitutionalHolderId
-                    )
-                    .Where(g => comparison != null && comparison.CanCompareHolder(g.Key))
-                    .Select(g =>
-                    {
-                        var currentShares = g.Sum(row =>
-                            AdjustShares(row.CurrentShares, targetDate, row.ListedTicker)
-                        );
-                        var previousShares = g.Sum(row =>
-                            AdjustShares(
-                                row.PreviousShares,
-                                previousDate ?? targetDate,
-                                row.ListedTicker
-                            )
-                        );
-                        return (
-                            Id: g.Key,
-                            CurrentShares: currentShares,
-                            PreviousShares: previousShares,
-                            DeltaShares: currentShares - previousShares,
-                            DeltaValue: g.Sum(row => row.CurrentValue - row.PreviousValue)
-                        );
-                    })
-                    .ToList();
-
-                var topBuyers = movers
-                    .Where(m => m.DeltaShares > 0)
-                    .OrderByDescending(m => m.DeltaShares)
-                    .Take(maxResults)
-                    .ToList();
-                var topSellers = movers
-                    .Where(m => m.DeltaShares < 0)
-                    .OrderBy(m => m.DeltaShares)
-                    .Take(maxResults)
-                    .ToList();
-
-                // The note names the largest filers left out, so their shares use the same
-                // restatement as the ranked movers.
-                if (comparison != null)
-                    comparison = comparison with
-                    {
-                        ExcludedFilers = activity
-                            .GroupBy(row => row.InstitutionalHolderId)
-                            .Where(g =>
-                                comparison.MissingPreviousFilers.Contains(g.Key)
-                                || comparison.MissingCurrentFilers.Contains(g.Key)
-                            )
-                            .Select(g => new HoldingsExcludedFiler(
-                                g.Key,
-                                null,
-                                comparison.MissingPreviousFilers.Contains(g.Key)
-                                    ? g.Sum(row =>
-                                        AdjustShares(
-                                            row.CurrentShares,
-                                            targetDate,
-                                            row.ListedTicker
-                                        )
-                                    )
-                                    : g.Sum(row =>
-                                        AdjustShares(
-                                            row.PreviousShares,
-                                            previousDate ?? targetDate,
-                                            row.ListedTicker
-                                        )
-                                    )
-                            ))
-                            .ToList(),
-                    };
-
-                var topHolderIds = topBuyers
-                    .Select(m => m.Id)
-                    .Concat(topSellers.Select(m => m.Id))
-                    .Concat(
-                        comparison?.LargestExcludedFilers.Select(f => f.InstitutionalHolderId) ?? []
-                    )
-                    .Distinct()
-                    .ToList();
-                var holders = await _holderRepository
-                    .GetAll()
-                    .Where(h => topHolderIds.Contains(h.Id))
-                    .Select(h => new
-                    {
-                        h.Id,
-                        h.Name,
-                        h.Cik,
-                    })
-                    .ToDictionaryAsync(h => h.Id);
-                string HolderName(Guid id) =>
-                    holders.TryGetValue(id, out var holder) ? holder.Name : "Unknown";
-                if (comparison != null)
-                    comparison = comparison with
-                    {
-                        ExcludedFilers = comparison
-                            .ExcludedFilers.Select(f =>
-                                f with
-                                {
-                                    Name = holders.GetValueOrDefault(f.InstitutionalHolderId)?.Name,
-                                }
-                            )
-                            .ToList(),
-                    };
-
-                if (topBuyers.Count == 0 && topSellers.Count == 0)
-                    return $"No comparable quarter-over-quarter movement found for {StockListingLabel(stock, ticker)} as of {FormatDate(targetDate)}. {(comparison == null ? "No prior quarter is available." : comparison.Note)}";
-
-                // Flag first-time filers among whole-position buyers: a filer whose FIRST 13F
-                // is the target quarter shows its entire book as "new positions", which is
-                // often the receiving entity of a CIK migration rather than fresh buying.
-                var firstTimeFilerIds = new HashSet<Guid>();
-                var newPositionBuyerIds = topBuyers
-                    .Where(m => m.PreviousShares == 0)
-                    .Select(m => m.Id)
-                    .ToList();
-                if (newPositionBuyerIds.Count > 0)
-                {
-                    firstTimeFilerIds = (
-                        await _holdingRepository
-                            .GetEarliest13FReportDates(newPositionBuyerIds)
-                            .ToListAsync()
-                    )
-                        .Where(kv => kv.Value == targetDate)
-                        .Select(kv => kv.Key)
-                        .ToHashSet();
-                }
-
-                // A successor compared with the filers it continues is named with them.
-                string Remark(Guid id, bool buyer) =>
-                    comparison?.ContinuedFrom(id) is { } predecessors ? $"continues {predecessors}"
-                    : buyer && firstTimeFilerIds.Contains(id) ? "first 13F this quarter"
-                    : null;
-                string RowName(Guid id, bool buyer) =>
-                    Remark(id, buyer) is { } remark
-                        ? $"{HolderName(id)} ({remark})"
-                        : HolderName(id);
-                var buyerRows = topBuyers
-                    .Select(m =>
-                        (
-                            m.Id,
-                            Name: RowName(m.Id, buyer: true),
-                            m.CurrentShares,
-                            m.PreviousShares,
-                            m.DeltaShares,
-                            m.DeltaValue
-                        )
-                    )
-                    .ToList();
-                var sellerRows = topSellers
-                    .Select(m =>
-                        (
-                            m.Id,
-                            Name: RowName(m.Id, buyer: false),
-                            m.CurrentShares,
-                            m.PreviousShares,
-                            m.DeltaShares,
-                            m.DeltaValue
-                        )
-                    )
-                    .ToList();
-
-                // Over every filer the ranking draws from, so the counts stand beside the same
-                // exclusions. A reverse or fractional split restates a count to a rounded share,
-                // so a holder that did nothing can read one share up or down: the counts are
-                // stated only when both quarters restate by whole multiples.
-                var restatesExactly = activity
-                    .Select(row => row.ListedTicker)
-                    .Distinct()
-                    .All(series =>
-                    {
-                        // Whole to today, and whole between the quarters: a later split can make
-                        // the earlier quarter's factor whole again without undoing its rounding.
-                        var current = ShareFactor(targetDate, series);
-                        var previous = ShareFactor(previousDate ?? targetDate, series);
-                        return current % 1m == 0m && previous / current % 1m == 0m;
-                    });
-                var counts = restatesExactly
-                    ? new InstitutionalActivityCounts(
-                        movers.Count(m => m.DeltaShares > 0),
-                        movers.Count(m => m.DeltaShares > 0 && m.PreviousShares == 0),
-                        movers.Count(m => m.DeltaShares < 0),
-                        movers.Count(m => m.DeltaShares < 0 && m.CurrentShares == 0)
-                    )
-                    : null;
-                InstitutionalActivityCaptureRow Captured(
-                    (
-                        Guid Id,
-                        string Name,
-                        long CurrentShares,
-                        long PreviousShares,
-                        long DeltaShares,
-                        long DeltaValue
-                    ) row,
-                    bool buyer
-                ) =>
-                    new(
-                        row.Id,
-                        HolderName(row.Id),
-                        Remark(row.Id, buyer),
-                        holders.GetValueOrDefault(row.Id)?.Cik,
-                        row.PreviousShares,
-                        row.CurrentShares,
-                        row.DeltaShares,
-                        row.DeltaValue
-                    );
-                // A ranked mover implies a comparison, which carries the prior quarter.
-                if (comparison != null)
-                    McpResultCapture.Record(
-                        new InstitutionalActivityCapture(
-                            stock,
-                            listedTicker,
-                            exactListingScope,
-                            targetDate,
-                            comparison.PreviousReportDate,
-                            reportDates,
-                            maxResults,
-                            windowOpen,
-                            counts,
-                            buyerRows.Select(row => Captured(row, buyer: true)).ToList(),
-                            sellerRows.Select(row => Captured(row, buyer: false)).ToList(),
-                            comparison
-                        )
-                    );
-
-                var comparisonNote =
-                    windowOpen
-                        ? $"Note: the {FormatDate(targetDate)} filing window is still open — "
-                            + "movement requires observed filings in both compared quarters."
-                    : previousDate.HasValue
-                        ? $"Note: buyers and sellers require observed 13F filings in both compared quarters — "
-                            + "funds that stopped filing under this CIK are excluded unless their filings tie them to a successor whose 13F book matches theirs."
-                    : null;
-
-                string HolderPage(Guid id) =>
-                    holders.TryGetValue(id, out var holder)
-                        ? _institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name)
-                        : null;
-
-                return RenderBuyersSellersTableWithLinks(
-                    stock,
-                    ticker,
-                    targetDate,
-                    previousDate,
-                    buyerRows
-                        .Select(row =>
-                            (
-                                row.Name,
-                                Page: HolderPage(row.Id),
-                                row.CurrentShares,
-                                row.PreviousShares,
-                                row.DeltaShares,
-                                row.DeltaValue
-                            )
-                        )
-                        .ToList(),
-                    sellerRows
-                        .Select(row =>
-                            (
-                                row.Name,
-                                Page: HolderPage(row.Id),
-                                row.CurrentShares,
-                                row.PreviousShares,
-                                row.DeltaShares,
-                                row.DeltaValue
-                            )
-                        )
-                        .ToList(),
-                    JoinNotes(
-                        JoinNotes(dateNote, comparisonNote),
-                        comparison?.Note,
-                        counts == null
-                            ? null
-                            : $"Among the filers compared, {McpFormat.WholeNumber(counts.Adding)} added shares ({McpFormat.WholeNumber(counts.NewPositions)} new {(counts.NewPositions == 1 ? "position" : "positions")}) and {McpFormat.WholeNumber(counts.Cutting)} cut ({McpFormat.WholeNumber(counts.SoldOut)} sold out)."
-                    )
-                );
+                // The answer is read first: the read sets retired.
+                var answer = await Read();
+                return retired.Lead(answer);
             },
             "GetTopInstitutionalBuyersSellers",
             $"ticker: {ticker}"
         );
+
+        async Task<string> Read()
+        {
+            maxResults = McpLimit.Clamp(maxResults);
+
+            var (stock, readTicker, stockError) =
+                await _commonStockRepository.ResolveByTickerForHistory(ticker);
+            if (stockError != null)
+            {
+                retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+                if (retired?.Stock == null)
+                    return McpToolExecutor.MarkTickerResolutionError(
+                        ticker,
+                        retired?.Refusal ?? stockError
+                    );
+                (stock, readTicker) = (retired.Stock, retired.ReadTicker);
+            }
+
+            var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, readTicker);
+            var exactListingScope = SecondaryTickerPolicy.RequiresExactListingScope(
+                stock,
+                listedTicker
+            );
+
+            var reportDates = exactListingScope
+                ? await _holdingRepository.Get13FReportDatesByListingSnapshotBacked(
+                    stock,
+                    listedTicker
+                )
+                : await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(stock);
+            if (reportDates.Count == 0)
+            {
+                AnswerOutcome.Mark(AnswerOutcome.NoData, listedTicker);
+                return $"No institutional holdings data available for {ticker}.";
+            }
+
+            var (targetDate, dateNote, dateError) = string.IsNullOrWhiteSpace(reportDate)
+                ? CurrentReportDate(stock, reportDates)
+                : ResolveReportDateStrict(reportDate, reportDates);
+            if (dateError != null)
+                return dateError;
+
+            var previousDate = GetPriorReportDate(reportDates, targetDate);
+            var activity = await (
+                exactListingScope
+                    ? _holdingRepository.Get13FHolderActivityByListing(
+                        stock,
+                        listedTicker,
+                        targetDate,
+                        previousDate
+                    )
+                    : _holdingRepository.Get13FHolderActivityByStock(
+                        stock,
+                        targetDate,
+                        previousDate
+                    )
+            ).ToListAsync();
+
+            // A previous holder with no current row only PROVES an exit when it filed a
+            // 13F for the target quarter elsewhere. While the filing window is open the
+            // missing row usually means "hasn't filed yet"; on closed quarters it usually
+            // means the filer stopped filing under that CIK (entity migration,
+            // deregistration) — Vanguard's CIK move would otherwise rank as a 2.3B-share
+            // NVDA seller. Both cases restrict the comparison to REPORTERS: the quarter's
+            // filers plus previous holders who filed elsewhere (proven exits).
+            var windowOpen =
+                previousDate.HasValue
+                && targetDate == reportDates[0]
+                && CombinedQuarterHelper.IsFilingWindowOpen(targetDate);
+            var comparison = previousDate.HasValue
+                ? await HoldingsComparisonCoverage.Activity(
+                    _holdingRepository,
+                    activity,
+                    targetDate,
+                    previousDate.Value
+                )
+                : null;
+
+            // Restate each quarter's share counts onto today's split basis (the two
+            // quarters sit on different bases if a split fell between them) so Δ Shares
+            // and the Prior → New column reflect a real position change, not the split.
+            // Δ Value is a dollar figure and is split-invariant — leave the stored value.
+            var splits = await _stockSplitRepository
+                .GetEffectiveByStock(stock.Id, DateOnly.FromDateTime(DateTime.UtcNow))
+                .ToListAsync();
+            decimal ShareFactor(DateOnly asOf, string listedTicker) =>
+                SplitAdjustment.ShareCountFactor(
+                    asOf,
+                    ShareCountSplitScope.ForListedSeries(
+                        splits,
+                        stock.Presentation.Listing.Ticker,
+                        listedTicker ?? stock.Presentation.Listing.Ticker
+                    )
+                );
+            long AdjustShares(long shares, DateOnly asOf, string listedTicker) =>
+                SplitAdjustment.AdjustShareCount(shares, ShareFactor(asOf, listedTicker));
+
+            // A filer continued by one successor under a new CIK is compared through it.
+            var movers = activity
+                .GroupBy(row =>
+                    comparison?.ComparisonKey(row.InstitutionalHolderId)
+                    ?? row.InstitutionalHolderId
+                )
+                .Where(g => comparison != null && comparison.CanCompareHolder(g.Key))
+                .Select(g =>
+                {
+                    var currentShares = g.Sum(row =>
+                        AdjustShares(row.CurrentShares, targetDate, row.ListedTicker)
+                    );
+                    var previousShares = g.Sum(row =>
+                        AdjustShares(
+                            row.PreviousShares,
+                            previousDate ?? targetDate,
+                            row.ListedTicker
+                        )
+                    );
+                    return (
+                        Id: g.Key,
+                        CurrentShares: currentShares,
+                        PreviousShares: previousShares,
+                        DeltaShares: currentShares - previousShares,
+                        DeltaValue: g.Sum(row => row.CurrentValue - row.PreviousValue)
+                    );
+                })
+                .ToList();
+
+            var topBuyers = movers
+                .Where(m => m.DeltaShares > 0)
+                .OrderByDescending(m => m.DeltaShares)
+                .Take(maxResults)
+                .ToList();
+            var topSellers = movers
+                .Where(m => m.DeltaShares < 0)
+                .OrderBy(m => m.DeltaShares)
+                .Take(maxResults)
+                .ToList();
+
+            // The note names the largest filers left out, so their shares use the same
+            // restatement as the ranked movers.
+            if (comparison != null)
+                comparison = comparison with
+                {
+                    ExcludedFilers = activity
+                        .GroupBy(row => row.InstitutionalHolderId)
+                        .Where(g =>
+                            comparison.MissingPreviousFilers.Contains(g.Key)
+                            || comparison.MissingCurrentFilers.Contains(g.Key)
+                        )
+                        .Select(g => new HoldingsExcludedFiler(
+                            g.Key,
+                            null,
+                            comparison.MissingPreviousFilers.Contains(g.Key)
+                                ? g.Sum(row =>
+                                    AdjustShares(row.CurrentShares, targetDate, row.ListedTicker)
+                                )
+                                : g.Sum(row =>
+                                    AdjustShares(
+                                        row.PreviousShares,
+                                        previousDate ?? targetDate,
+                                        row.ListedTicker
+                                    )
+                                )
+                        ))
+                        .ToList(),
+                };
+
+            var topHolderIds = topBuyers
+                .Select(m => m.Id)
+                .Concat(topSellers.Select(m => m.Id))
+                .Concat(
+                    comparison?.LargestExcludedFilers.Select(f => f.InstitutionalHolderId) ?? []
+                )
+                .Distinct()
+                .ToList();
+            var holders = await _holderRepository
+                .GetAll()
+                .Where(h => topHolderIds.Contains(h.Id))
+                .Select(h => new
+                {
+                    h.Id,
+                    h.Name,
+                    h.Cik,
+                })
+                .ToDictionaryAsync(h => h.Id);
+            string HolderName(Guid id) =>
+                holders.TryGetValue(id, out var holder) ? holder.Name : "Unknown";
+            if (comparison != null)
+                comparison = comparison with
+                {
+                    ExcludedFilers = comparison
+                        .ExcludedFilers.Select(f =>
+                            f with
+                            {
+                                Name = holders.GetValueOrDefault(f.InstitutionalHolderId)?.Name,
+                            }
+                        )
+                        .ToList(),
+                };
+
+            if (topBuyers.Count == 0 && topSellers.Count == 0)
+                return $"No comparable quarter-over-quarter movement found for {StockListingLabel(stock, ticker)} as of {FormatDate(targetDate)}. {(comparison == null ? "No prior quarter is available." : comparison.Note)}";
+
+            // Flag first-time filers among whole-position buyers: a filer whose FIRST 13F
+            // is the target quarter shows its entire book as "new positions", which is
+            // often the receiving entity of a CIK migration rather than fresh buying.
+            var firstTimeFilerIds = new HashSet<Guid>();
+            var newPositionBuyerIds = topBuyers
+                .Where(m => m.PreviousShares == 0)
+                .Select(m => m.Id)
+                .ToList();
+            if (newPositionBuyerIds.Count > 0)
+            {
+                firstTimeFilerIds = (
+                    await _holdingRepository
+                        .GetEarliest13FReportDates(newPositionBuyerIds)
+                        .ToListAsync()
+                )
+                    .Where(kv => kv.Value == targetDate)
+                    .Select(kv => kv.Key)
+                    .ToHashSet();
+            }
+
+            // A successor compared with the filers it continues is named with them.
+            string Remark(Guid id, bool buyer) =>
+                comparison?.ContinuedFrom(id) is { } predecessors ? $"continues {predecessors}"
+                : buyer && firstTimeFilerIds.Contains(id) ? "first 13F this quarter"
+                : null;
+            string RowName(Guid id, bool buyer) =>
+                Remark(id, buyer) is { } remark ? $"{HolderName(id)} ({remark})" : HolderName(id);
+            var buyerRows = topBuyers
+                .Select(m =>
+                    (
+                        m.Id,
+                        Name: RowName(m.Id, buyer: true),
+                        m.CurrentShares,
+                        m.PreviousShares,
+                        m.DeltaShares,
+                        m.DeltaValue
+                    )
+                )
+                .ToList();
+            var sellerRows = topSellers
+                .Select(m =>
+                    (
+                        m.Id,
+                        Name: RowName(m.Id, buyer: false),
+                        m.CurrentShares,
+                        m.PreviousShares,
+                        m.DeltaShares,
+                        m.DeltaValue
+                    )
+                )
+                .ToList();
+
+            // Over every filer the ranking draws from, so the counts stand beside the same
+            // exclusions. A reverse or fractional split restates a count to a rounded share,
+            // so a holder that did nothing can read one share up or down: the counts are
+            // stated only when both quarters restate by whole multiples.
+            var restatesExactly = activity
+                .Select(row => row.ListedTicker)
+                .Distinct()
+                .All(series =>
+                {
+                    // Whole to today, and whole between the quarters: a later split can make
+                    // the earlier quarter's factor whole again without undoing its rounding.
+                    var current = ShareFactor(targetDate, series);
+                    var previous = ShareFactor(previousDate ?? targetDate, series);
+                    return current % 1m == 0m && previous / current % 1m == 0m;
+                });
+            var counts = restatesExactly
+                ? new InstitutionalActivityCounts(
+                    movers.Count(m => m.DeltaShares > 0),
+                    movers.Count(m => m.DeltaShares > 0 && m.PreviousShares == 0),
+                    movers.Count(m => m.DeltaShares < 0),
+                    movers.Count(m => m.DeltaShares < 0 && m.CurrentShares == 0)
+                )
+                : null;
+            InstitutionalActivityCaptureRow Captured(
+                (
+                    Guid Id,
+                    string Name,
+                    long CurrentShares,
+                    long PreviousShares,
+                    long DeltaShares,
+                    long DeltaValue
+                ) row,
+                bool buyer
+            ) =>
+                new(
+                    row.Id,
+                    HolderName(row.Id),
+                    Remark(row.Id, buyer),
+                    holders.GetValueOrDefault(row.Id)?.Cik,
+                    row.PreviousShares,
+                    row.CurrentShares,
+                    row.DeltaShares,
+                    row.DeltaValue
+                );
+            // A ranked mover implies a comparison, which carries the prior quarter.
+            if (comparison != null)
+                McpResultCapture.Record(
+                    new InstitutionalActivityCapture(
+                        stock,
+                        listedTicker,
+                        exactListingScope,
+                        targetDate,
+                        comparison.PreviousReportDate,
+                        reportDates,
+                        maxResults,
+                        windowOpen,
+                        counts,
+                        buyerRows.Select(row => Captured(row, buyer: true)).ToList(),
+                        sellerRows.Select(row => Captured(row, buyer: false)).ToList(),
+                        comparison
+                    )
+                );
+
+            var comparisonNote =
+                windowOpen
+                    ? $"Note: the {FormatDate(targetDate)} filing window is still open — "
+                        + "movement requires observed filings in both compared quarters."
+                : previousDate.HasValue
+                    ? $"Note: buyers and sellers require observed 13F filings in both compared quarters — "
+                        + "funds that stopped filing under this CIK are excluded unless their filings tie them to a successor whose 13F book matches theirs."
+                : null;
+
+            string HolderPage(Guid id) =>
+                holders.TryGetValue(id, out var holder)
+                    ? _institutionLinkBuilder?.BuildInstitutionUrl(holder.Cik, holder.Name)
+                    : null;
+
+            return RenderBuyersSellersTableWithLinks(
+                stock,
+                ticker,
+                targetDate,
+                previousDate,
+                buyerRows
+                    .Select(row =>
+                        (
+                            row.Name,
+                            Page: HolderPage(row.Id),
+                            row.CurrentShares,
+                            row.PreviousShares,
+                            row.DeltaShares,
+                            row.DeltaValue
+                        )
+                    )
+                    .ToList(),
+                sellerRows
+                    .Select(row =>
+                        (
+                            row.Name,
+                            Page: HolderPage(row.Id),
+                            row.CurrentShares,
+                            row.PreviousShares,
+                            row.DeltaShares,
+                            row.DeltaValue
+                        )
+                    )
+                    .ToList(),
+                JoinNotes(
+                    JoinNotes(dateNote, comparisonNote),
+                    comparison?.Note,
+                    counts == null
+                        ? null
+                        : $"Among the filers compared, {McpFormat.WholeNumber(counts.Adding)} added shares ({McpFormat.WholeNumber(counts.NewPositions)} new {(counts.NewPositions == 1 ? "position" : "positions")}) and {McpFormat.WholeNumber(counts.Cutting)} cut ({McpFormat.WholeNumber(counts.SoldOut)} sold out)."
+                )
+            );
+        }
     }
 
     private static string RenderBuyersSellersTable(
