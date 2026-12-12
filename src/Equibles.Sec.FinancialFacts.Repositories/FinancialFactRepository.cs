@@ -127,18 +127,15 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     )
     {
         var list = facts.ToList();
-        var withheldLines = list.Where(f => withheldIds.Contains(f.Id))
-            .Select(f => (f.FinancialConceptId, f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit))
-            .ToHashSet();
-        return withheldLines.Count == 0
-            ? list
-            : list.Where(f =>
-                    !withheldLines.Contains(
-                        (f.FinancialConceptId, f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit)
-                    )
-                )
-                .ToList();
+        var withheldLines = list.Where(f => withheldIds.Contains(f.Id)).Select(LineOf).ToHashSet();
+        if (withheldLines.Count == 0)
+            return list;
+        return list.Where(f => !withheldLines.Contains(LineOf(f))).ToList();
     }
+
+    // One filing's line and span: a withheld fact's own dimensional cuts share it.
+    private static (Guid, string, DateOnly, DateOnly, string) LineOf(FinancialFact f) =>
+        (f.FinancialConceptId, f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit);
 
     /// <summary>
     /// The IFRS <c>CostOfSales</c> facts dropped because the same filing states no function-of-expense

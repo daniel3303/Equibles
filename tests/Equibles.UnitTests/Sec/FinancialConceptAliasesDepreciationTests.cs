@@ -27,8 +27,9 @@ public class FinancialConceptAliasesDepreciationTests
     [Fact]
     public void TryResolve_DepreciationAndAmortization_StillHoldsNoDepreciationPart()
     {
-        FinancialConceptAliases.TryResolve("depreciation-and-amortization", out var refs).Should().BeTrue();
+        var resolved = FinancialConceptAliases.TryResolve(DepreciationTotal.Alias, out var refs);
 
+        resolved.Should().BeTrue();
         refs.Should().NotIntersectWith(DepreciationTotal.DepreciationPartRefs);
         DepreciationTotal.IsFamily(refs).Should().BeTrue();
         FinancialConceptAliases.TryResolve("depreciation", out var depreciation);

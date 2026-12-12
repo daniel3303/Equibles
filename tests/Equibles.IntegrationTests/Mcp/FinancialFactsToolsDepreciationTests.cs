@@ -72,10 +72,46 @@ public class FinancialFactsToolsDepreciationTests : ParadeDbMcpTestBase
             Label = "Depreciation",
         };
         DbContext.Set<FinancialConcept>().Add(depreciation);
-        Add(stock, depreciation, "2025-03-31", SecFiscalPeriod.Q1, 4_487m, DocumentType.TenQ, "2025-04-25", "0001652044-25-000043");
-        Add(stock, depreciation, "2025-06-30", SecFiscalPeriod.Q2, 9_485m, DocumentType.TenQ, "2025-07-24", "0001652044-25-000062");
-        Add(stock, depreciation, "2025-09-30", SecFiscalPeriod.Q3, 15_096m, DocumentType.TenQ, "2025-10-30", "0001652044-25-000091");
-        Add(stock, depreciation, "2025-12-31", SecFiscalPeriod.FullYear, 21_136m, DocumentType.TenK, "2026-02-05", "0001652044-26-000018");
+        Add(
+            stock,
+            depreciation,
+            "2025-03-31",
+            SecFiscalPeriod.Q1,
+            4_487m,
+            DocumentType.TenQ,
+            "2025-04-25",
+            "0001652044-25-000043"
+        );
+        Add(
+            stock,
+            depreciation,
+            "2025-06-30",
+            SecFiscalPeriod.Q2,
+            9_485m,
+            DocumentType.TenQ,
+            "2025-07-24",
+            "0001652044-25-000062"
+        );
+        Add(
+            stock,
+            depreciation,
+            "2025-09-30",
+            SecFiscalPeriod.Q3,
+            15_096m,
+            DocumentType.TenQ,
+            "2025-10-30",
+            "0001652044-25-000091"
+        );
+        Add(
+            stock,
+            depreciation,
+            "2025-12-31",
+            SecFiscalPeriod.FullYear,
+            21_136m,
+            DocumentType.TenK,
+            "2026-02-05",
+            "0001652044-26-000018"
+        );
         await DbContext.SaveChangesAsync();
     }
 

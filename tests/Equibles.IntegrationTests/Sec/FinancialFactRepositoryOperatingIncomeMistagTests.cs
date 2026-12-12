@@ -75,9 +75,11 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         );
         await SaveAsync();
 
-        (await Incomes(new FinancialFactRepository(DbContext).GetConsolidatedByIssuerId(seed.Issuer.Id)))
-            .Should()
-            .ContainSingle();
+        var incomes = await Incomes(
+            new FinancialFactRepository(DbContext).GetConsolidatedByIssuerId(seed.Issuer.Id)
+        );
+
+        incomes.Should().ContainSingle();
     }
 
     // Andeavor Logistics' 2018 10-K recast Q4 2017 to 179M of operating income beside 179M of
@@ -90,9 +92,11 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         seed.Year("andx-10k", 2018, revenue: 1_200, operatingCosts: 170, income: 190);
         await SaveAsync();
 
-        (await Incomes(new FinancialFactRepository(DbContext).GetConsolidatedByIssuerId(seed.Issuer.Id)))
-            .Should()
-            .HaveCount(2);
+        var incomes = await Incomes(
+            new FinancialFactRepository(DbContext).GetConsolidatedByIssuerId(seed.Issuer.Id)
+        );
+
+        incomes.Should().HaveCount(2);
     }
 
     // A loss equal to a negative "expense total" is that total's mis-tag (Palatin FY2020), and a
@@ -105,9 +109,11 @@ public class FinancialFactRepositoryOperatingIncomeMistagTests(ParadeDbFixture f
         seed.Year("no-revenue-10k", 2021, revenue: null, operatingExpenses: 9_868, income: 9_868);
         await SaveAsync();
 
-        (await Incomes(new FinancialFactRepository(DbContext).GetConsolidatedByIssuerId(seed.Issuer.Id)))
-            .Should()
-            .HaveCount(2);
+        var incomes = await Incomes(
+            new FinancialFactRepository(DbContext).GetConsolidatedByIssuerId(seed.Issuer.Id)
+        );
+
+        incomes.Should().HaveCount(2);
     }
 
     private static async Task<List<(string, int, decimal)>> Incomes(IQueryable<FinancialFact> facts)
