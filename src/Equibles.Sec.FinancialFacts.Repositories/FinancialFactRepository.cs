@@ -85,13 +85,21 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     }
 
     // The consolidated read gates: an IFRS cost of sales a by-nature statement states, and an
-    // operating income a filing tagged with its own expense total (OperatingIncomeMistag).
-    // Each gate is its own hashed subplan over the issuer's few candidate rows.
+    // operating income a filing tagged with its own expense total (OperatingIncomeMistag). Each
+    // is a hashed subplan over the issuers' candidate rows. The operating-income verdict is asked
+    // only of an operating-income row (a CASE, which Postgres evaluates lazily), so a batch
+    // reading P/E never builds it (53 ms on prod, 44 ms ungated), and a 500-issuer batch reading
+    // operating income builds it once (0.6 s, against 44 ms ungated; under 7 ms for one issuer).
+    // As a per-row condition instead, the read lost its index-only scan: the P/E batch took 719 ms.
     private IQueryable<FinancialFact> Withheld(IQueryable<FinancialFact> consolidated)
     {
         var byNature = ByNatureCostOfSalesIds(consolidated);
+        var incomeIds = OperatingIncomeMistag.IncomeConceptIds(GetConcepts());
         var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
-        return consolidated.Where(f => !byNature.Contains(f.Id) && !mistagged.Contains(f.Id));
+        return consolidated.Where(f =>
+            !byNature.Contains(f.Id)
+            && (incomeIds.Contains(f.FinancialConceptId) ? !mistagged.Contains(f.Id) : true)
+        );
     }
 
     private IQueryable<Guid> WithheldIds(IQueryable<FinancialFact> consolidated) =>
@@ -112,6 +120,16 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     public IQueryable<Guid> GetWithheldConsolidatedIds(Guid issuerId)
     {
         return WithheldIds(ConsolidatedByIssuerId(issuerId));
+    }
+
+    /// <summary>
+    /// The operating-income facts <see cref="OperatingIncomeMistag"/> refuses for an issuer, alone:
+    /// for a dimensional read that never applied the by-nature cost-of-sales gate and must not start
+    /// to (the agent's statement card).
+    /// </summary>
+    public IQueryable<Guid> GetOperatingIncomeMistagIds(Guid issuerId)
+    {
+        return OperatingIncomeMistag.Ids(ConsolidatedByIssuerId(issuerId), GetAll(), GetConcepts());
     }
 
     /// <summary>

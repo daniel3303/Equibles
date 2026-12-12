@@ -129,7 +129,16 @@ public static class OperatingIncomeMistag
             .Select(c => c.Id);
     }
 
-    // The aliases' concepts as one id query. The aliases name only US GAAP and IFRS concepts.
+    /// <summary>
+    /// The operating-income concepts as one id query: a read asks the verdict only of a fact whose
+    /// concept is one of these, so a batch that reads no operating income never builds its set.
+    /// </summary>
+    public static IQueryable<Guid> IncomeConceptIds(IQueryable<FinancialConcept> concepts) =>
+        ConceptIds(concepts, [OperatingIncomeAlias]);
+
+    // The aliases' concepts as one id query. The aliases name only US GAAP and IFRS concepts, each
+    // taxonomy its own branch of a UNION ALL: an OR across taxonomies is what the consolidated
+    // read's translation test forbids.
     private static IQueryable<Guid> ConceptIds(
         IQueryable<FinancialConcept> concepts,
         IEnumerable<string> aliases
@@ -142,11 +151,15 @@ public static class OperatingIncomeMistag
             .ToList();
         var usGaap = refs.Where(r => r.Taxonomy == FactTaxonomy.UsGaap).Select(r => r.Tag).ToList();
         var ifrs = refs.Where(r => r.Taxonomy == FactTaxonomy.IfrsFull).Select(r => r.Tag).ToList();
-        return concepts
-            .Where(c =>
-                (c.Taxonomy == FactTaxonomy.UsGaap && usGaap.Contains(c.Tag))
-                || (c.Taxonomy == FactTaxonomy.IfrsFull && ifrs.Contains(c.Tag))
-            )
+        var usGaapIds = concepts
+            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && usGaap.Contains(c.Tag))
             .Select(c => c.Id);
+        if (ifrs.Count == 0)
+            return usGaapIds;
+        return usGaapIds.Concat(
+            concepts
+                .Where(c => c.Taxonomy == FactTaxonomy.IfrsFull && ifrs.Contains(c.Tag))
+                .Select(c => c.Id)
+        );
     }
 }
