@@ -17,6 +17,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Data.Prices;
@@ -57,6 +58,9 @@ public class StockPriceTools
     // Markets besides stocks the indicator tool reads; empty unless a deployment registers one.
     private readonly IReadOnlyList<ITechnicalIndicatorMarket> _markets;
 
+    // Optional: a host that resolves a retired US ticker reads its retired line's stored bars, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     public StockPriceTools(
         EquityDailyStockPriceRepository priceRepository,
         EquityIssuerRepository commonStockRepository,
@@ -64,9 +68,11 @@ public class StockPriceTools
         ErrorManager errorManager,
         ILogger<StockPriceTools> logger,
         IEnumerable<IDailyBarRelease> releases = null,
-        IEnumerable<ITechnicalIndicatorMarket> markets = null
+        IEnumerable<ITechnicalIndicatorMarket> markets = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _priceRepository = priceRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
@@ -816,9 +822,10 @@ public class StockPriceTools
                         TechnicalIndicatorCalculator.WarmupBars(requests)
                     );
                 // Only a withdrawn line carries the notice, so a listed one costs no extra read.
-                var delistedNotice = listing?.Venue is { Active: false }
-                    ? await DelistedNotice(listing, await GetHold())
-                    : null;
+                var delistedNotice =
+                    listing?.Retired != null || listing?.Venue is { Active: false }
+                        ? await DelistedNotice(listing, await GetHold())
+                        : null;
                 if (error != null)
                     return listing == null && _markets.Count > 0
                         ? $"{error.TrimEnd()} For {MarketList()}, pass market."
@@ -1373,9 +1380,9 @@ public class StockPriceTools
         : $"units of {McpFormat.Invariant(venue.QuoteUnitMultiplier.Value, "0.######")} {venue.TradingCurrency}";
 
     private IQueryable<EquityDailyStockPrice> Traded(PricedListing listing) =>
-        listing.Venue == null
-            ? _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker)
-            : _priceRepository.GetTradedByListing(listing.Venue.Id);
+        listing.Venue != null ? _priceRepository.GetTradedByListing(listing.Venue.Id)
+        : listing.Retired != null ? _priceRepository.GetTradedByListing(listing.Retired.Listing.Id)
+        : _priceRepository.GetTradedByStock(listing.Stock, listing.PriceTicker);
 
     private IQueryable<EquityDailyStockPrice> Traded(
         PricedListing listing,
@@ -1387,7 +1394,8 @@ public class StockPriceTools
     // never falls through to the filer's primary bars; MIC:TICKER, or MC.PA after a US miss, names a venue.
     // A bare ticker no US issuer owns reads its one listing abroad, or is refused naming the candidates.
     // includeRetired is set only by readers of stored daily bars alone: a MIC:TICKER no active line claims may then
-    // read its one readable withdrawn venue line.
+    // read its one readable withdrawn venue line, and a bare ticker no US issuer trades the retired US line a host
+    // resolves.
     private async Task<(PricedListing Listing, string Error)> ResolveTicker(
         string ticker,
         bool includeRetired = false
@@ -1504,6 +1512,24 @@ public class StockPriceTools
             if (resolved.Stock != null)
                 return (new PricedListing(resolved.Stock, resolved.PriceTicker, null), null, false);
             var usMiss = resolved.UsError == CommonStockRepositoryExtensions.NotFound(ticker);
+            // A stored-bar reader takes a retired US line after a plain US miss, before a provider suffix.
+            var retired =
+                includeRetired && usMiss
+                    ? await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing)
+                    : null;
+            if (retired?.Refusal != null)
+                return (null, retired.Refusal, false);
+            if (retired?.Listing != null)
+                return (
+                    new PricedListing(
+                        retired.Stock,
+                        retired.Listing.Ticker,
+                        null,
+                        Retired: retired
+                    ),
+                    null,
+                    false
+                );
             if (ticker == null || !ticker.Contains('.'))
                 return (null, resolved.Error, usMiss);
 
@@ -1532,6 +1558,8 @@ public class StockPriceTools
     // delisting date when recorded, and its last stored session. Null for a line still listed.
     private async Task<string> DelistedNotice(PricedListing listing, DailyBarHold hold)
     {
+        if (listing?.Retired != null)
+            return listing.Retired.Note;
         if (listing?.Venue is not { Active: false } venue)
             return null;
         var lastSession = await Released(Traded(listing), hold)
@@ -1977,7 +2005,8 @@ public class StockPriceTools
         EquityIssuer Stock,
         string PriceTicker,
         EquityListing Venue,
-        string AutoResolvedFrom = null
+        string AutoResolvedFrom = null,
+        RetiredTickerMatch Retired = null
     )
     {
         public string Symbol => Venue == null ? PriceTicker : EquityListingSymbol.Display(Venue);

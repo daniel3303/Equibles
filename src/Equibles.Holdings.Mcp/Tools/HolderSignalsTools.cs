@@ -13,6 +13,7 @@ using Equibles.Holdings.BusinessLogic.Signals;
 using Equibles.Holdings.BusinessLogic.Signals.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -38,15 +39,20 @@ public class HolderSignalsTools
     private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     public HolderSignalsTools(
         EquityIssuerRepository commonStockRepository,
         HolderSignalsReader signalsReader,
         HolderTargetsReader targetsReader,
         ErrorManager errorManager,
         ILogger<HolderSignalsTools> logger,
-        IInstitutionLinkBuilder institutionLinkBuilder = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _commonStockRepository = commonStockRepository;
         _signalsReader = signalsReader;
         _targetsReader = targetsReader;
@@ -71,23 +77,43 @@ public class HolderSignalsTools
         return _runner.Execute(
             async () =>
             {
-                var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+                var (stock, readTicker, retired, stockError) = await ResolveCompany(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
-                var view = await _signalsReader.Read(stock, ticker, maxHolders);
+                var view = await _signalsReader.Read(stock, readTicker, maxHolders);
                 var label = Label(stock, view.ListedTicker);
-                return view.Unavailable != null
-                    ? $"{label}: {view.Unavailable}"
-                    : RenderSignals(
-                        label,
-                        view,
-                        Math.Clamp(maxPeers, 0, 20),
-                        _institutionLinkBuilder
-                    );
+                return retired.Lead(
+                    view.Unavailable != null
+                        ? $"{label}: {view.Unavailable}"
+                        : RenderSignals(
+                            label,
+                            view,
+                            Math.Clamp(maxPeers, 0, 20),
+                            _institutionLinkBuilder
+                        )
+                );
             },
             "GetOwnershipSignals",
             $"ticker: {ticker}, maxHolders: {maxHolders}, maxPeers: {maxPeers}"
         );
+    }
+
+    // The current owner of a ticker that trades, read under the ticker as asked; after its miss, the company a retired
+    // ticker stood for, read under the company's ticker, as the REST holder-signal routes do.
+    private async Task<(
+        EquityIssuer Stock,
+        string ReadTicker,
+        RetiredTickerMatch Retired,
+        string Error
+    )> ResolveCompany(string ticker)
+    {
+        var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+        if (stockError == null)
+            return (stock, ticker, null, null);
+        var retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Company);
+        return retired?.Stock == null
+            ? (null, null, null, retired?.Refusal ?? stockError)
+            : (retired.Stock, retired.ReadTicker, retired, null);
     }
 
     [McpServerTool(Name = "GetHolderTargets", Title = "Shareholder Targets", ReadOnly = true)]
@@ -110,21 +136,23 @@ public class HolderSignalsTools
                 var normalized = (sort ?? "peervalue").Trim().ToLowerInvariant();
                 if (!TargetSorts.Contains(normalized))
                     return McpOutput.InvalidArgument("sort", sort, "peerValue, peerWeight");
-                var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
+                var (stock, readTicker, retired, stockError) = await ResolveCompany(ticker);
                 if (stockError != null)
                     return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
                 var targets = await _targetsReader.Read(
                     stock,
-                    ticker,
+                    readTicker,
                     normalized == "peerweight"
                         ? StockHolderTargetSort.PeerWeight
                         : StockHolderTargetSort.PeerValue,
                     McpLimit.Clamp(maxResults)
                 );
-                var label = Label(stock, HolderSignalsReader.SignalsListing(stock, ticker));
-                return targets.Unavailable != null
-                    ? $"{label}: {targets.Unavailable}"
-                    : RenderTargets(label, targets, _institutionLinkBuilder);
+                var label = Label(stock, HolderSignalsReader.SignalsListing(stock, readTicker));
+                return retired.Lead(
+                    targets.Unavailable != null
+                        ? $"{label}: {targets.Unavailable}"
+                        : RenderTargets(label, targets, _institutionLinkBuilder)
+                );
             },
             "GetHolderTargets",
             $"ticker: {ticker}, sort: {sort}, maxResults: {maxResults}"

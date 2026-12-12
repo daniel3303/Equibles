@@ -1,0 +1,288 @@
+using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.CorporateActions.Data;
+using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Mcp.Contracts;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.Mcp.Tools;
+using Equibles.Sec.Repositories;
+using Equibles.TestSupport;
+using FluentAssertions;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
+using Xunit;
+
+namespace Equibles.UnitTests.Mcp;
+
+// A tool consults the optional IRetiredTickerSource only after its own current-ticker miss: a retired ticker then reads
+// the line the host names, led by the host's note; the host's refusal (two former claimants) is the answer; without a
+// source, or when it has no answer, the tool's own miss stands; a ticker that trades and a MIC:TICKER never reach it.
+public class RetiredTickerSourceToolTests
+{
+    private const string RetiredNote = "Note: 'GONE' no longer trades.";
+
+    [Fact]
+    public async Task ListingRead_RetiredTicker_ReadsTheRetiredLineLedByTheNote()
+    {
+        var (options, retired, listing) = SeedRetired();
+        var source = Source(
+            new RetiredTickerMatch(retired, listing, "GONE", RetiredNote),
+            RetiredTickerRead.Listing
+        );
+        using var ctx = NewContext(options);
+
+        var answer = await FailsToDeliver(ctx, source)
+            .GetFailsToDeliver("GONE", "2026-01-01", "2026-04-01");
+
+        answer.Should().StartWith(RetiredNote);
+        answer.Should().Contain("2026-03-02").And.Contain("1,000");
+    }
+
+    [Fact]
+    public async Task ListingRead_TwoFormerClaimants_AnswersTheHostRefusal()
+    {
+        var (options, _, _) = SeedRetired();
+        var source = Source(
+            RetiredTickerMatch.Refused("Listed security 'GONE' is ambiguous."),
+            RetiredTickerRead.Listing
+        );
+        using var ctx = NewContext(options);
+
+        var answer = await FailsToDeliver(ctx, source).GetFailsToDeliver("GONE");
+
+        answer.Should().Be("Listed security 'GONE' is ambiguous.");
+    }
+
+    [Fact]
+    public async Task ListingRead_NoSourceOrNoAnswer_KeepsTheToolsOwnMiss()
+    {
+        var (options, _, _) = SeedRetired();
+        using var ctx = NewContext(options);
+        var withoutSource = await FailsToDeliver(ctx, null).GetFailsToDeliver("GONE");
+        var silent = Substitute.For<IRetiredTickerSource>();
+
+        var withSilentSource = await FailsToDeliver(ctx, silent).GetFailsToDeliver("GONE");
+
+        withoutSource.Should().Be("Stock 'GONE' not found.");
+        withSilentSource.Should().Be(withoutSource);
+    }
+
+    [Theory]
+    [InlineData("LIVE")]
+    [InlineData("XPAR:AIR")]
+    public async Task ListingRead_TradingTickerOrVenueSymbol_NeverReachesTheSource(string ticker)
+    {
+        var (options, _, _) = SeedRetired();
+        var source = Substitute.For<IRetiredTickerSource>();
+        using var ctx = NewContext(options);
+
+        var withSource = await FailsToDeliver(ctx, source).GetFailsToDeliver(ticker);
+        var withoutSource = await FailsToDeliver(ctx, null).GetFailsToDeliver(ticker);
+
+        withSource.Should().Be(withoutSource);
+        await source.DidNotReceiveWithAnyArgs().Resolve(default, default);
+    }
+
+    [Fact]
+    public async Task LiveOnlyRead_RetiredTicker_KeepsRefusingWithTheHostsReason()
+    {
+        var (options, _, _) = SeedRetired();
+        var source = Substitute.For<IRetiredTickerSource>();
+        source
+            .DescribeLiveOnlyMiss("GONE", "current fund holders")
+            .Returns("'GONE' no longer trades, so it has no current fund holders.");
+        using var ctx = NewContext(options);
+
+        var answer = await new NportTools(
+            new NportFilingRepository(ctx),
+            new EquityIssuerRepository(ctx),
+            new ErrorManager(null),
+            NullLogger<NportTools>.Instance,
+            retiredTickers: source
+        ).GetFundsHoldingStock("GONE");
+
+        answer.Should().Contain("no longer trades, so it has no current fund holders");
+        await source.DidNotReceiveWithAnyArgs().Resolve(default, default);
+    }
+
+    // A stored-bar read takes the retired US line after a plain US miss and before a provider suffix: GONE.PA reads the
+    // line the host names although a Paris listing GONE exists, from that line's own bars.
+    [Fact]
+    public async Task PriceRead_RetiredLineIsTriedBeforeAProviderSuffix()
+    {
+        var options = NewOptions();
+        EquityIssuer retired;
+        EquityListing listing;
+        using (var seed = NewPriceContext(options))
+        {
+            retired = EquityIssuerSeed.Create(Ticker: "GONE-PA", Name: "Gone Corp", Active: false);
+            var paris = EquityIssuerSeed.Create(
+                Ticker: "GONE",
+                Name: "Paris Corp",
+                MarketCountryCode: "FR",
+                MarketIdentifierCode: "XPAR",
+                IdentityState: EquityIdentityState.Verified,
+                TradingCurrency: "EUR",
+                QuoteUnitMultiplier: 1m
+            );
+            paris.Presentation.Listing.IdentitySourceUrl = "https://example.test/exchange/gone";
+            seed.AddRange(retired, paris);
+            seed.SaveChanges();
+            listing = retired.Presentation.Listing;
+            seed.Add(Bar(listing.Id, new DateOnly(2026, 3, 2), 12.5m));
+            seed.Add(Bar(paris.Presentation.Listing.Id, new DateOnly(2026, 3, 2), 99.5m));
+            seed.SaveChanges();
+        }
+        var source = Substitute.For<IRetiredTickerSource>();
+        source
+            .Resolve("GONE.PA", RetiredTickerRead.Listing)
+            .Returns(new RetiredTickerMatch(retired, listing, "GONE-PA", RetiredNote));
+        using var ctx = NewPriceContext(options);
+
+        var retiredAnswer = await Prices(ctx, source)
+            .GetStockPrices("GONE.PA", "2026-03-01", "2026-03-03");
+
+        retiredAnswer.Should().StartWith(RetiredNote).And.Contain("12.5").And.NotContain("99.5");
+    }
+
+    private static EquityDailyStockPrice Bar(Guid listingId, DateOnly date, decimal close) =>
+        new()
+        {
+            EquityListingId = listingId,
+            Date = date,
+            Open = close,
+            High = close,
+            Low = close,
+            Close = close,
+            AdjustedClose = close,
+            Volume = 1000,
+        };
+
+    private static StockPriceTools Prices(
+        EquiblesFinancialDbContext ctx,
+        IRetiredTickerSource source
+    ) =>
+        new(
+            new EquityDailyStockPriceRepository(ctx),
+            new EquityIssuerRepository(ctx),
+            new StockSplitRepository(ctx),
+            new ErrorManager(null),
+            NullLogger<StockPriceTools>.Instance,
+            retiredTickers: source
+        );
+
+    private static EquiblesFinancialDbContext NewPriceContext(
+        DbContextOptions<EquiblesFinancialDbContext> options
+    )
+    {
+        var ctx = new EquiblesFinancialDbContext(
+            options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new CorporateActionsModuleConfiguration(),
+                new PricesModuleConfiguration(),
+            }
+        );
+        ctx.Database.EnsureCreated();
+        return ctx;
+    }
+
+    private static DbContextOptions<EquiblesFinancialDbContext> NewOptions() =>
+        new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString(), new InMemoryDatabaseRoot())
+            .EnableServiceProviderCaching(false)
+            .Options;
+
+    private static IRetiredTickerSource Source(RetiredTickerMatch match, RetiredTickerRead read)
+    {
+        var source = Substitute.For<IRetiredTickerSource>();
+        source.Resolve("GONE", read).Returns(match);
+        return source;
+    }
+
+    private static FailToDeliverTools FailsToDeliver(
+        EquiblesFinancialDbContext ctx,
+        IRetiredTickerSource source
+    ) =>
+        new(
+            new FailToDeliverRepository(ctx),
+            new EquityIssuerRepository(ctx),
+            new MemoryCache(new MemoryCacheOptions()),
+            new ErrorManager(null),
+            NullLogger<FailToDeliverTools>.Instance,
+            source
+        );
+
+    // A delisted company whose own line carried GONE, with one stored fail on it, beside a company that trades LIVE.
+    private static (
+        DbContextOptions<EquiblesFinancialDbContext> Options,
+        EquityIssuer Retired,
+        EquityListing Listing
+    ) SeedRetired()
+    {
+        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString(), new InMemoryDatabaseRoot())
+            .EnableServiceProviderCaching(false)
+            .Options;
+        using var seed = NewContext(options);
+        var retired = EquityIssuerSeed.Create(
+            Ticker: "GONE",
+            Name: "Gone Corp",
+            Cik: "1",
+            Active: false
+        );
+        var live = EquityIssuerSeed.Create(Ticker: "LIVE", Name: "Live Corp", Cik: "2");
+        seed.AddRange(retired, live);
+        seed.SaveChanges();
+        var listing = NativeListingSeed.ForStock(seed, retired);
+        seed.Add(
+            new FailToDeliver
+            {
+                EquityListingId = listing.Id,
+                ListedTicker = "GONE",
+                SettlementDate = new DateOnly(2026, 3, 2),
+                Quantity = 1000,
+                Price = 10m,
+            }
+        );
+        seed.SaveChanges();
+        return (options, retired, listing);
+    }
+
+    private static EquiblesFinancialDbContext NewContext(
+        DbContextOptions<EquiblesFinancialDbContext> options
+    )
+    {
+        var ctx = new EquiblesFinancialDbContext(
+            options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new FailToDeliverOnlyModule(),
+            }
+        );
+        ctx.Database.EnsureCreated();
+        return ctx;
+    }
+
+    // The full Sec module registers document entities the in-memory provider cannot bind; these reads need only the
+    // fails-to-deliver and N-PORT tables.
+    private sealed class FailToDeliverOnlyModule : IFinancialModule
+    {
+        public void ConfigureEntities(ModelBuilder builder)
+        {
+            builder.Entity<FailToDeliver>();
+        }
+    }
+}

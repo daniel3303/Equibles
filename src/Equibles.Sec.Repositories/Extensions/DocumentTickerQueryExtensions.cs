@@ -35,7 +35,10 @@ public static class DocumentTickerQueryExtensions
         return documents.Where(document => issuers.Contains(document.EquityIssuerId));
     }
 
-    // An unqualified symbol selects U.S. issuer claims, including recorded co-registrants.
+    // An unqualified symbol selects U.S. issuer claims, including recorded co-registrants. A reused ticker never
+    // mixes two companies: when a company lists it now, only current claimants answer; a departed company's
+    // documents answer only when no company lists it now and exactly one departed company carried it, and two
+    // departed claimants select nothing.
     public static IQueryable<Document> ForUsTicker(
         this IQueryable<Document> documents,
         string ticker,
@@ -46,23 +49,38 @@ public static class DocumentTickerQueryExtensions
         if (symbol == null)
             return documents.Where(document => false);
         // Resolve the small issuer set first. A correlated OR on each document can scan the corpus
-        // in filing-date order before finding a ticker, exhausting both list and search budgets.
-        var presentations = context
+        // in filing-date order before finding a ticker, exhausting both list and search budgets. A claim is
+        // an issuer's presentation listing or a directory or reference listing; Current is whether it trades.
+        var claims = context
             .Set<EquityIssuerPresentation>()
             .Where(presentation =>
                 presentation.Listing.MarketCountryCode == "US"
                 && presentation.Listing.Ticker == symbol
             )
-            .Select(presentation => presentation.EquityIssuerId);
-        var listed = context
-            .Set<EquityListing>()
-            .Where(listing =>
-                listing.MarketCountryCode == "US"
-                && (listing.IsDirectoryListed || listing.IsReferenceListed)
-                && listing.Ticker == symbol
-            )
-            .Select(listing => listing.Security.EquityIssuerId);
-        var issuers = presentations.Union(listed);
+            .Select(presentation => new
+            {
+                IssuerId = presentation.EquityIssuerId,
+                Current = presentation.Listing.Active,
+            })
+            .Concat(
+                context
+                    .Set<EquityListing>()
+                    .Where(listing =>
+                        listing.MarketCountryCode == "US"
+                        && (listing.IsDirectoryListed || listing.IsReferenceListed)
+                        && listing.Ticker == symbol
+                    )
+                    .Select(listing => new
+                    {
+                        IssuerId = listing.Security.EquityIssuerId,
+                        Current = listing.Active,
+                    })
+            );
+        var current = claims.Where(claim => claim.Current).Select(claim => claim.IssuerId);
+        var departed = claims.Where(claim => !claim.Current).Select(claim => claim.IssuerId);
+        var issuers = current.Union(
+            departed.Where(issuerId => !current.Any() && !departed.Any(other => other != issuerId))
+        );
         return documents.Where(document => issuers.Contains(document.EquityIssuerId));
     }
 }

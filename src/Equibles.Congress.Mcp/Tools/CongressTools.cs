@@ -12,6 +12,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -29,6 +30,9 @@ public class CongressTools
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     public CongressTools(
         CongressionalTradeRepository tradeRepository,
         CongressMemberRepository memberRepository,
@@ -36,9 +40,11 @@ public class CongressTools
         CongressMemberTermRepository termRepository,
         EquityIssuerRepository commonStockRepository,
         ErrorManager errorManager,
-        ILogger<CongressTools> logger
+        ILogger<CongressTools> logger,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _tradeRepository = tradeRepository;
         _memberRepository = memberRepository;
         _disclosureRepository = disclosureRepository;
@@ -74,8 +80,13 @@ public class CongressTools
             async () =>
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
-                if (stockError != null)
-                    return stockError;
+                var retired =
+                    stockError == null
+                        ? null
+                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                if (stockError != null && retired?.Stock == null)
+                    return retired?.Refusal ?? stockError;
+                stock = retired?.Stock ?? stock;
 
                 var (start, end, rangeError) = ParseTradeDateRange(startDate, endDate);
                 if (rangeError != null)
@@ -85,7 +96,8 @@ public class CongressTools
                 if (typeError != null)
                     return typeError;
 
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                var listedTicker =
+                    retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 var query = _tradeRepository.GetByListing(stock, listedTicker, start, end);
                 if (typeFilter != null)
                     query = query.Where(t => t.TransactionType == typeFilter);
@@ -121,7 +133,7 @@ public class CongressTools
                     }
                 );
                 var note = McpOutput.PagedTruncationNote(trades.Count, totalCount, offset);
-                return note.Length == 0 ? table : $"{table}\n{note}";
+                return retired.Lead(note.Length == 0 ? table : $"{table}\n{note}");
             },
             "GetCongressionalTrades",
             $"ticker: {ticker}, offset: {offset}"
@@ -174,15 +186,25 @@ public class CongressTools
 
                 EquityIssuer stock = null;
                 string listedTicker = null;
+                RetiredTickerMatch retired = null;
                 if (!string.IsNullOrWhiteSpace(ticker))
                 {
                     var (resolvedStock, stockError) = await _commonStockRepository.ResolveByTicker(
                         ticker
                     );
                     if (stockError != null)
-                        return stockError;
-                    stock = resolvedStock;
-                    listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                    {
+                        retired = await _retiredTickers.AfterMiss(
+                            ticker,
+                            RetiredTickerRead.Listing
+                        );
+                        if (retired?.Stock == null)
+                            return retired?.Refusal ?? stockError;
+                    }
+                    stock = retired?.Stock ?? resolvedStock;
+                    listedTicker =
+                        retired?.ReadTicker
+                        ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 }
 
                 var query = _tradeRepository
@@ -245,7 +267,7 @@ public class CongressTools
                     }
                 );
                 var note = McpOutput.PagedTruncationNote(trades.Count, totalCount, offset);
-                return note.Length == 0 ? table : $"{table}\n{note}";
+                return retired.Lead(note.Length == 0 ? table : $"{table}\n{note}");
             },
             "GetMemberTrades",
             $"memberName: {memberName}, ticker: {ticker}, offset: {offset}"
