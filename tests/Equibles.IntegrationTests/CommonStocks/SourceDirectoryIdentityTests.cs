@@ -439,4 +439,136 @@ public class SourceDirectoryIdentityTests(HistoricalEquityDbFixture fixture)
                 )
                 .ToListAsync()
         );
+
+    // A line the market's register records as terminated, as the retired-line pass describes it: the exchange's short
+    // name, the register's LEI confirmed by GLEIF, and the last archived session.
+    private static EquityDirectoryListingInput Retired(string ticker = "ALTRI")
+    {
+        var input = Input(ticker);
+        input.Source = "firds-terminated-lines";
+        input.SourceIssuerIdentifier = input.LegalEntityIdentifier;
+        input.RelatedIsins = [input.Isin];
+        input.ListedOn = new DateOnly(2005, 3, 1);
+        input.DelistedOn = new DateOnly(2023, 11, 27);
+        input.SourceUrl = "https://www.example-exchange.pt/archive?instrument=ALTRI";
+        return input;
+    }
+
+    [Fact]
+    public async Task ARetiredLine_IsStoredWithdrawnAndDelisted_AndPresentsItsNewCompany()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+
+        var id = await importer.ImportListing(Retired());
+        (await importer.ImportListing(Retired())).Should().Be(id);
+
+        DbContext.ChangeTracker.Clear();
+        var listing = await DbContext
+            .Set<EquityListing>()
+            .Include(row => row.Security)
+                .ThenInclude(row => row.Issuer)
+            .SingleAsync();
+        listing.Id.Should().Be(id);
+        listing.Active.Should().BeFalse();
+        listing.IsDirectoryListed.Should().BeFalse();
+        listing.DelistedOn.Should().Be(new DateOnly(2023, 11, 27));
+        listing.ListedOn.Should().Be(new DateOnly(2005, 3, 1));
+        listing.Ticker.Should().Be("ALTRI");
+        listing.IdentityState.Should().Be(EquityIdentityState.Verified);
+        listing.Security.Isin.Should().Be("PTALT0AE0002");
+        listing.Security.Issuer.LegalEntityIdentifier.Should().Be("213800AKSTYRLHY3X497");
+        (await DbContext.Set<EquityIssuerPresentation>().SingleAsync())
+            .EquityListingId.Should()
+            .Be(id);
+    }
+
+    [Fact]
+    public async Task ARetiredLine_JoinsTheCompanyHeldOnAnotherMarket_WithoutMovingItsPresentation()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var live = Input(mic: "XETR");
+        live.Source = "xetra";
+        live.MarketCountryCode = "DE";
+        live.SourceUrl = "https://www.xetra.com/PTALT0AE0002";
+        var liveId = await importer.ImportListing(live);
+
+        var retiredId = await importer.ImportListing(Retired());
+
+        DbContext.ChangeTracker.Clear();
+        retiredId.Should().NotBe(liveId);
+        (await DbContext.Set<EquityIssuer>().CountAsync()).Should().Be(1);
+        (await DbContext.Set<EquitySecurity>().CountAsync()).Should().Be(1);
+        (await DbContext.Set<EquityListing>().SingleAsync(row => row.Id == liveId))
+            .Active.Should()
+            .BeTrue();
+        (await DbContext.Set<EquityIssuerPresentation>().SingleAsync())
+            .EquityListingId.Should()
+            .Be(liveId);
+    }
+
+    [Fact]
+    public async Task ARetiredLine_GivesTheLineItsDirectoryWithdrew_OnlyItsDelistingDate()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var directoryId = await importer.ImportListing(Input());
+        var withdrawn = await DbContext.Set<EquityListing>().SingleAsync();
+        withdrawn.Active = false;
+        withdrawn.IsDirectoryListed = false;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        (await importer.ImportListing(Retired())).Should().Be(directoryId);
+
+        DbContext.ChangeTracker.Clear();
+        var listing = await DbContext.Set<EquityListing>().SingleAsync();
+        listing.DelistedOn.Should().Be(new DateOnly(2023, 11, 27));
+        listing.Ticker.Should().Be("ALTR", "the directory's symbol stays the line's");
+        listing.IdentitySourceUrl.Should().Be(Input().SourceUrl);
+        listing.Active.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ARetiredLine_OfAShareTheVenueStillLists_IsRefused()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        await importer.ImportListing(Input());
+
+        var retire = () => importer.ImportListing(Retired());
+
+        await retire.Should().ThrowAsync<InvalidDataException>().WithMessage("*still listed*");
+        DbContext.ChangeTracker.Clear();
+        var listing = await DbContext.Set<EquityListing>().SingleAsync();
+        listing.Active.Should().BeTrue();
+        listing.DelistedOn.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task ARetiredLine_IsNeverRestoredByALaterDirectoryRow()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var retiredId = await importer.ImportListing(Retired());
+
+        var relistedId = await importer.ImportListing(Input());
+
+        DbContext.ChangeTracker.Clear();
+        relistedId.Should().NotBe(retiredId);
+        var retired = await DbContext.Set<EquityListing>().SingleAsync(row => row.Id == retiredId);
+        retired.Active.Should().BeFalse();
+        retired.DelistedOn.Should().Be(new DateOnly(2023, 11, 27));
+    }
 }

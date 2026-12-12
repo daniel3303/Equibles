@@ -248,7 +248,8 @@ public static class EquityMarketCatalog
             HomeVenueCodes: ["XMAD", "DMAD"]
         ),
         // Session schedule per segment: https://www.gpw.pl/szczegoly-sesji
-        // The main market's session archive (https://www.gpw.pl/archiwum-notowan) repairs its daily bars.
+        // The main market's session archive (https://www.gpw.pl/archiwum-notowan) repairs its daily bars, and its
+        // per-instrument archive holds the history of the lines the register records as terminated since 2020.
         new(
             "gpw",
             "Warsaw Stock Exchange",
@@ -266,6 +267,8 @@ public static class EquityMarketCatalog
         )
         {
             SessionResultsSource = "gpw",
+            RetiredLineSource = "gpw",
+            RetiredLinesSince = new DateOnly(2020, 1, 1),
         },
         // These markets use official instrument identifiers, independently of the European FIRDS universe. The three
         // Chinese exchanges each trade 09:30 to 11:30 and 13:00 to 14:57, then run a closing call to 15:00.

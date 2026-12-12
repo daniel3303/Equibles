@@ -124,7 +124,10 @@ internal sealed class EquityDirectoryInstrumentIdentity(
         var candidates = security
             .Listings.Where(row => row.MarketIdentifierCode == input.MarketIdentifierCode)
             .Where(row =>
-                row.Active || input.DirectorySnapshotId.HasValue && row.DelistedOn == null
+                input.DelistedOn is { } delistedOn
+                    // A retired line is the venue's one line of the share not yet delisted otherwise.
+                    ? row.Active || row.DelistedOn == null || row.DelistedOn == delistedOn
+                    : row.Active || input.DirectorySnapshotId.HasValue && row.DelistedOn == null
             )
             .Where(row => input.SourceListingIdentifier == null || row.Ticker == input.Ticker)
             // A line the venue quotes in another unit is another line: prices in two units never share one history.

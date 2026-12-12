@@ -10,10 +10,13 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\Equibles.CommonStocks.BusinessLogic\Equibles.CommonStocks.BusinessLogic.csproj" />
     <ProjectReference Include="..\Equibles.CommonStocks.Repositories\Equibles.CommonStocks.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.DelayedTrades.Repositories\Equibles.DelayedTrades.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.EquityMarkets.Repositories\Equibles.EquityMarkets.Repositories.csproj" />
     <ProjectReference Include="..\Equibles.Integrations.DelayedTrades\Equibles.Integrations.DelayedTrades.csproj" />
+    <ProjectReference Include="..\Equibles.Integrations.Esma\Equibles.Integrations.Esma.csproj" />
+    <ProjectReference Include="..\Equibles.Integrations.Gleif\Equibles.Integrations.Gleif.csproj" />
     <ProjectReference Include="..\Equibles.Prices.Repositories\Equibles.Prices.Repositories.csproj" />
   </ItemGroup>
 </Project>

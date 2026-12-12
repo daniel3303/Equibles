@@ -2,7 +2,9 @@ using Equibles.DelayedTrades.BusinessLogic.SessionResults;
 using Equibles.DelayedTrades.HostedService.Extensions;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.Integrations.DelayedTrades;
+using Equibles.Integrations.Esma;
 using Equibles.Integrations.Euronext.DelayedTrades;
+using Equibles.Integrations.Gleif;
 using Equibles.Integrations.Gpw.SessionResults;
 using Equibles.Integrations.Xetra.DelayedTrades;
 using Microsoft.Extensions.DependencyInjection;
@@ -61,5 +63,27 @@ public class DelayedTradesWorkerRegistrationTests
             .Should()
             .NotBeEmpty()
             .And.BeSubsetOf(sessionResults.Select(source => source.SourceKey));
+        // A retired-line source serves both the session tables that name a line and its per-instrument archive.
+        var histories = provider.GetServices<IInstrumentHistorySource>().ToList();
+        var retiredSources = EquityMarketCatalog
+            .All.Select(market => market.RetiredLineSource)
+            .Where(key => key != null)
+            .Distinct()
+            .ToList();
+        retiredSources
+            .Should()
+            .NotBeEmpty()
+            .And.BeSubsetOf(histories.Select(source => source.SourceKey))
+            .And.BeSubsetOf(sessionResults.Select(source => source.SourceKey));
+        provider
+            .GetServices<ITerminatedLineRegister>()
+            .Select(register => register.Authority)
+            .Should()
+            .Contain(
+                EquityMarketCatalog
+                    .All.Where(market => market.RetiredLineSource != null)
+                    .Select(market => market.FirdsAuthority)
+            );
+        provider.GetRequiredService<GleifIdentityClient>().Should().NotBeNull();
     }
 }

@@ -11,5 +11,13 @@ public static class DelayedTradeDataset
     // table. The closed-date sweep reads it to remove placeholder bars the feed puts back, without asking again.
     public const string SessionResultsRepair = "session-results-repair-v1";
 
+    // One marker per market and ISIN of a line its register records as terminated, written once the line is stored
+    // withdrawn with its history (MatchedCount one) or refused for good (MatchedCount zero); the scope key is
+    // MARKET:ISIN and the date the line's last session, or the register's termination date for a refused line. Bump the
+    // suffix to read every retired line again.
+    public const string RetiredLineHistory = "retired-line-history-v1";
+
+    public static string RetiredLineScope(string marketCode, string isin) => $"{marketCode}:{isin}";
+
     public static bool IsNoSessionMarker(int isinCount) => isinCount == 0;
 }

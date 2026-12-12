@@ -59,6 +59,13 @@ public sealed record EquityMarket(
     // repairs the daily price feed's bars of the market's settled sessions; null where the venue publishes none.
     public string SessionResultsSource { get; init; }
 
+    // The source key of the venue's archive of one instrument's every session (IInstrumentHistorySource), from which the
+    // lines the market's register records as terminated since RetiredLinesSince are stored as withdrawn listings with
+    // their daily history; null where the market keeps no retired lines.
+    public string RetiredLineSource { get; init; }
+
+    public DateOnly? RetiredLinesSince { get; init; }
+
     // The operating code people write for a market whose lines are stored under segment codes only (Milan's XMIL);
     // it names the market for a reader and is never stored on a listing.
     public string OperatingCode { get; init; }

@@ -2,6 +2,7 @@ using System.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.DelayedTrades.BusinessLogic.RetiredLines;
 using Equibles.DelayedTrades.BusinessLogic.Sessions;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
@@ -372,6 +373,138 @@ public class DelayedTradeBarWriter(
         await prices.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
         return outcome;
+    }
+
+    // Writes a retired line's whole history from the venue's archive as the series the venue owns: every traded session
+    // up to the line's delisting is a venue-owned bar, its adjusted close on the basis of the line's last session
+    // (RetiredLineAdjustment). A session without trades is no bar, and no bar is written after DelistedOn. A series
+    // holding any daily price feed bar is left as it is, since the feed's basis is its own. One transaction under the
+    // issuer's lock, so a history is stored whole or not at all, and a rerun of the same page changes nothing.
+    public async Task<RetiredHistoryWrite> WriteRetiredHistory(
+        DelayedTradeListingReference target,
+        IReadOnlyList<InstrumentSessionRow> rows,
+        DateOnly localToday,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = scopeFactory.CreateScope();
+        var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var prices = scope.ServiceProvider.GetRequiredService<EquityDailyStockPriceRepository>();
+        await using var transaction = await prices.CreateTransaction(
+            IsolationLevel.ReadCommitted,
+            cancellationToken
+        );
+        var issuer = await issuers.GetForUpdate(target.EquityIssuerId, cancellationToken);
+        var listing = RetiredLine(issuer, target);
+        var currencies = rows.Select(row => row.Result.Currency).Distinct().ToList();
+        if (
+            listing is not { DelistedOn: { } delistedOn }
+            || currencies.Any(currency =>
+                !EquityQuotationUnits.Matches(
+                    currency,
+                    listing.TradingCurrency,
+                    listing.QuoteUnitMultiplier
+                )
+            )
+        )
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return RetiredHistoryWrite.Refused;
+        }
+
+        var stored = await prices.GetByListing(listing.Id).ToListAsync(cancellationToken);
+        if (stored.Any(price => !VenuePriceSource.IsVenueOwned(price)))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new RetiredHistoryWrite(0, 0, 0, 0, 0, false, true);
+        }
+        var byDate = stored.ToDictionary(price => price.Date);
+        var (adjusted, events) = RetiredLineAdjustment.Read(rows);
+        var sourceKey = VenuePriceSource.Key(listing.MarketIdentifierCode, target.Isin);
+        int inserted = 0,
+            rederived = 0,
+            unchanged = 0,
+            invalid = 0;
+        foreach (var (date, row) in rows.Where(row => row.Result.Traded))
+        {
+            var due = date <= delistedOn && DailyBarGuards.IsSettledDailyBar(date, localToday);
+            if (
+                !due
+                || !DailyBarGuards.IsValidCandle(row.Open, row.High, row.Low, row.Close, row.Volume)
+            )
+            {
+                invalid++;
+                continue;
+            }
+            var adjustedClose = adjusted[date];
+            if (!byDate.TryGetValue(date, out var bar))
+            {
+                prices.Add(
+                    new EquityDailyStockPrice
+                    {
+                        EquityListingId = listing.Id,
+                        SourceTicker = sourceKey,
+                        Date = date,
+                        Open = row.Open,
+                        High = row.High,
+                        Low = row.Low,
+                        Close = row.Close,
+                        AdjustedClose = adjustedClose,
+                        Volume = row.Volume,
+                    }
+                );
+                inserted++;
+            }
+            else if (IsSameBar(bar, row) && bar.AdjustedClose == adjustedClose)
+                unchanged++;
+            else
+            {
+                Overwrite(
+                    bar,
+                    row.Open,
+                    row.High,
+                    row.Low,
+                    row.Close,
+                    adjustedClose,
+                    row.Volume,
+                    sourceKey
+                );
+                rederived++;
+            }
+        }
+        await prices.SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
+        return new RetiredHistoryWrite(
+            inserted,
+            rederived,
+            unchanged,
+            invalid,
+            events.Count,
+            false,
+            false
+        );
+    }
+
+    // The locked graph must still carry exactly the withdrawn, verified, delisted line of the ISIN on the venue the
+    // history was matched to.
+    internal static EquityListing RetiredLine(
+        EquityIssuer issuer,
+        DelayedTradeListingReference target
+    )
+    {
+        var claims = issuer
+            ?.Securities.Where(security => security.Isin == target.Isin)
+            .SelectMany(security => security.Listings)
+            .Where(listing => listing.MarketIdentifierCode == target.MarketIdentifierCode)
+            .Where(listing => listing.DelistedOn != null)
+            .ToList();
+        if (claims is not [var listing])
+            return null;
+        var matches =
+            listing.Id == target.EquityListingId
+            && !listing.Active
+            && listing.IdentityState == EquityIdentityState.Verified;
+        return matches ? listing : null;
     }
 
     // A zero-volume bar is a placeholder the feed carried from the previous close; a traded bar whose open, high, low

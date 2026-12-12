@@ -36,6 +36,11 @@ public class EquityDirectoryListingInput
     public bool IsinSupersedesRecorded { get; set; }
     public EquitySecurityKind? SecurityType { get; set; }
     public DateOnly? ListedOn { get; set; }
+
+    // A line its market's register records as terminated, read from a source of retired lines rather than a directory:
+    // the line is stored withdrawn, delisted on this date (its last session), claims no symbol, joins an unlisted line
+    // of its share on the venue the directory withdrew, and never moves a company presented elsewhere.
+    public DateOnly? DelistedOn { get; set; }
     public string Ticker { get; set; }
     public string MarketIdentifierCode { get; set; }
     public string MarketCountryCode { get; set; }

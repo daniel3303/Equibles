@@ -105,6 +105,13 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             .ToList();
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
+        var retired = input.DelistedOn.HasValue;
+        // The register's terminated record and a live line of the share on the venue disagree: a suspension, a return
+        // or a reused code, never a delisting to record.
+        if (retired && listing is { Active: true })
+            throw new InvalidDataException(
+                "A line the register records as terminated is still listed on this venue."
+            );
         // A home line is offered the presentation only in the pass that makes it presentable (created, re-admitted or
         // verified), so a company already presented beside its home line is never moved by a later pass.
         var presentable =
@@ -115,15 +122,18 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 input.ExtendedSessionMarketIdentifierCodes
             );
         var existingListingId = listing?.Id ?? Guid.Empty;
-        var owners = await listings
-            .GetAll()
-            .Where(row =>
-                row.Active
-                && row.MarketIdentifierCode == input.MarketIdentifierCode
-                && row.Ticker == input.Ticker
-                && row.Id != existingListingId
-            )
-            .ToListAsync(cancellationToken);
+        // A withdrawn line claims no symbol, so it never contends with the venue's live lines for one.
+        var owners = retired
+            ? []
+            : await listings
+                .GetAll()
+                .Where(row =>
+                    row.Active
+                    && row.MarketIdentifierCode == input.MarketIdentifierCode
+                    && row.Ticker == input.Ticker
+                    && row.Id != existingListingId
+                )
+                .ToListAsync(cancellationToken);
         // The venue's own directory capture requoted this security's line in another unit: that line ends here and
         // this row is its successor. Any other owner of the symbol, and a unit conflict from any other input, still
         // refuses the write, or two sources disagreeing on a unit would end each other's line every pass.
@@ -143,7 +153,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             ended.Active = false;
             ended.IsDirectoryListed = false;
         }
-        if (listing == null)
+        var created = listing == null;
+        if (created)
         {
             listing = new EquityListing
             {
@@ -166,8 +177,11 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             throw new InvalidDataException(
                 "Directory quotation units conflict with the existing listing."
             );
+        // A register's admission date for a retired line may count from another event than a directory's, so it only fills
+        // a gap.
         if (
-            input.ListedOn.HasValue
+            !retired
+            && input.ListedOn.HasValue
             && listing.ListedOn.HasValue
             && input.ListedOn != listing.ListedOn
         )
@@ -176,32 +190,41 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             );
         listing.ListedOn ??= input.ListedOn;
         listing.MarketCountryCode ??= input.MarketCountryCode;
-        listing.Ticker = input.Ticker;
         listing.TradingCurrency ??= input.TradingCurrency;
         listing.QuoteUnitMultiplier ??= input.QuoteUnitMultiplier;
-        listing.Active = true;
-        listing.IsDirectoryListed = true;
-        listing.IdentitySourceUrl = input.SourceUrl;
-        if (listing.TradingCurrency != null && listing.QuoteUnitMultiplier != null)
-            listing.IdentityState = EquityIdentityState.Verified;
-        // The first directory row seen sets the presentation; the rule moves it only off a line that cannot present.
+        if (retired)
+            Withdraw(listing, input, created);
+        else
+        {
+            listing.Ticker = input.Ticker;
+            listing.Active = true;
+            listing.IsDirectoryListed = true;
+            listing.IdentitySourceUrl = input.SourceUrl;
+            if (listing.TradingCurrency != null && listing.QuoteUnitMultiplier != null)
+                listing.IdentityState = EquityIdentityState.Verified;
+        }
+        // The first directory row seen sets the presentation; the rule moves it only off a line that cannot present. A
+        // company known only by a retired line is presented by it, as a withdrawn line presents its company today.
         if (issuer.Presentation == null)
             issuer.Presentation = new EquityIssuerPresentation
             {
                 Issuer = issuer,
                 Listing = listing,
             };
-        if (input.HomeListing && !presentable)
-            EquityPresentationRule.PresentHomeLine(
-                issuer,
-                listing,
-                input.ExtendedSessionMarketIdentifierCodes
+        if (!retired)
+        {
+            if (input.HomeListing && !presentable)
+                EquityPresentationRule.PresentHomeLine(
+                    issuer,
+                    listing,
+                    input.ExtendedSessionMarketIdentifierCodes
+                );
+            EquityPresentationRule.Apply(
+                [issuer],
+                input.ExtendedSessionMarketIdentifierCodes,
+                input.MarketCurrencies
             );
-        EquityPresentationRule.Apply(
-            [issuer],
-            input.ExtendedSessionMarketIdentifierCodes,
-            input.MarketCurrencies
-        );
+        }
         var recordId = await evidence.Append(
             input.Source,
             input.SourceUrl,
@@ -222,6 +245,34 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         await issuers.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
         return listing.Id;
+    }
+
+    // A retired line is stored withdrawn on its last session. A line of the share the directory withdrew keeps its ticker,
+    // its source and its identity state and only gains the date; a new line takes the source's short name. Either is
+    // verified only with its quotation unit and a confirmed legal identity, the evidence a live line is admitted on.
+    private static void Withdraw(
+        EquityListing listing,
+        EquityDirectoryListingInput input,
+        bool created
+    )
+    {
+        if (listing.DelistedOn is { } recorded && recorded != input.DelistedOn)
+            throw new InvalidDataException(
+                "The register's delisting date conflicts with the recorded one."
+            );
+        listing.Active = false;
+        listing.IsDirectoryListed = false;
+        listing.DelistedOn = input.DelistedOn;
+        if (!created)
+            return;
+        listing.Ticker = input.Ticker;
+        listing.IdentitySourceUrl = input.SourceUrl;
+        if (
+            listing.TradingCurrency != null
+            && listing.QuoteUnitMultiplier != null
+            && input.LegalEntityIdentifier != null
+        )
+            listing.IdentityState = EquityIdentityState.Verified;
     }
 
     private static async Task<EquityIssuer> ResolveIssuer(
