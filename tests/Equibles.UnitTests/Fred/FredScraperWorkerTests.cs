@@ -176,6 +176,132 @@ public class FredScraperWorkerTests
         sut.InvokeWorkerName().Should().Be("FRED scraper");
     }
 
+    // 06:00 Eastern on a Friday in standard time; the window runs 13:25 to 23:00 UTC.
+    private static readonly DateTimeOffset BeforeTheWindow = new(
+        2026,
+        12,
+        4,
+        11,
+        0,
+        0,
+        TimeSpan.Zero
+    );
+    private static readonly DateOnly ReleaseDay = new(2026, 12, 4);
+
+    [Fact]
+    public async Task WaitForNextCycle_ReleaseDayBeforeTheSweep_ChecksEveryTwoMinutesUntilTheSeriesLandThenSleepsToTheSweep()
+    {
+        var sut = ScheduledWorker([ReleaseDay], passesWaiting: 2);
+
+        await sut.InvokeWaitForNextCycle(TimeSpan.FromHours(24));
+
+        sut.Passes.Should()
+            .Equal(
+                new DateTimeOffset(2026, 12, 4, 13, 25, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 12, 4, 13, 27, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 12, 4, 13, 29, 0, TimeSpan.Zero)
+            );
+        sut.Now.Should().Be(BeforeTheWindow.AddHours(24));
+    }
+
+    [Fact]
+    public async Task WaitForNextCycle_SeriesStillWaiting_StopsCheckingWhenTheWindowCloses()
+    {
+        var sut = ScheduledWorker([ReleaseDay], passesWaiting: int.MaxValue);
+
+        await sut.InvokeWaitForNextCycle(TimeSpan.FromHours(24));
+
+        sut.Passes.Should().HaveCount(288);
+        sut.Passes[^1].Should().Be(new DateTimeOffset(2026, 12, 4, 22, 59, 0, TimeSpan.Zero));
+        sut.Now.Should().Be(BeforeTheWindow.AddHours(24));
+    }
+
+    [Fact]
+    public async Task WaitForNextCycle_SweepDueBeforeTheWindow_SleepsOnlyToTheSweep()
+    {
+        var sut = ScheduledWorker([ReleaseDay], passesWaiting: int.MaxValue);
+
+        await sut.InvokeWaitForNextCycle(TimeSpan.FromHours(1));
+
+        sut.Passes.Should().BeEmpty();
+        sut.Waits.Should().Equal(TimeSpan.FromHours(1));
+    }
+
+    [Fact]
+    public async Task WaitForNextCycle_NoReleaseDay_SleepsTheWholeInterval()
+    {
+        var sut = ScheduledWorker([], passesWaiting: int.MaxValue);
+
+        await sut.InvokeWaitForNextCycle(TimeSpan.FromHours(24));
+
+        sut.Passes.Should().BeEmpty();
+        sut.Waits.Should().Equal(TimeSpan.FromHours(24));
+    }
+
+    private static ScheduledFredScraperWorker ScheduledWorker(
+        IReadOnlyList<DateOnly> releaseDays,
+        int passesWaiting
+    ) =>
+        new(
+            Substitute.For<ILogger<FredScraperWorker>>(),
+            Substitute.For<IServiceScopeFactory>(),
+            Substitute.For<ErrorReporter>(
+                Substitute.For<IServiceScopeFactory>(),
+                Substitute.For<ILogger<ErrorReporter>>()
+            ),
+            Options.Create(new FredScraperOptions())
+        )
+        {
+            Now = BeforeTheWindow,
+            ReleaseDays = releaseDays,
+            PassesWaiting = passesWaiting,
+        };
+
+    // A clock that the waits advance, a fixed calendar, and passes that report waiting series
+    // for the first PassesWaiting calls.
+    private sealed class ScheduledFredScraperWorker : FredScraperWorker
+    {
+        public ScheduledFredScraperWorker(
+            ILogger<FredScraperWorker> logger,
+            IServiceScopeFactory scopeFactory,
+            ErrorReporter errorReporter,
+            IOptions<FredScraperOptions> options
+        )
+            : base(logger, scopeFactory, errorReporter, options) { }
+
+        public DateTimeOffset Now { get; set; }
+        public IReadOnlyList<DateOnly> ReleaseDays { get; init; } = [];
+        public int PassesWaiting { get; init; }
+        public List<DateTimeOffset> Passes { get; } = [];
+        public List<TimeSpan> Waits { get; } = [];
+
+        public Task InvokeWaitForNextCycle(TimeSpan interval) =>
+            WaitForNextCycle(interval, CancellationToken.None);
+
+        protected override DateTimeOffset UtcNow() => Now;
+
+        protected override Task Delay(TimeSpan wait, CancellationToken stoppingToken)
+        {
+            Waits.Add(wait);
+            Now += wait;
+            return Task.CompletedTask;
+        }
+
+        protected override Task<IReadOnlyList<DateOnly>> ReadReleaseDays(
+            DateTimeOffset sweepAt,
+            CancellationToken stoppingToken
+        ) => Task.FromResult(ReleaseDays);
+
+        protected override Task<bool> CheckReleaseSeries(
+            DateOnly releaseDay,
+            CancellationToken stoppingToken
+        )
+        {
+            Passes.Add(Now);
+            return Task.FromResult(Passes.Count <= PassesWaiting);
+        }
+    }
+
     private sealed class TestableFredScraperWorker : FredScraperWorker
     {
         public TestableFredScraperWorker(

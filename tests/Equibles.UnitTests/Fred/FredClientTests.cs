@@ -1,3 +1,5 @@
+using System.Net;
+using System.Text;
 using Equibles.Integrations.Fred;
 using Equibles.Integrations.Fred.Configuration;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -54,5 +56,125 @@ public class FredClientTests
         var sut = new FredClient(new HttpClient(), NullLogger<FredClient>.Instance, options);
 
         sut.IsConfigured.Should().BeTrue();
+    }
+
+    // Recorded from fred/series?series_id=PAYEMS on 2026-12-12: FRED sent this body with
+    // Last-Modified: Fri, 04 Dec 2026 13:50:38 GMT, and a bodiless 304 when asked
+    // If-Modified-Since that time or later.
+    private static readonly string PayemsSeries = File.ReadAllText(
+        Path.Combine(
+            AppContext.BaseDirectory,
+            "Fred",
+            "Fixtures",
+            "fred-series-payems-2026-12-12.json"
+        )
+    );
+
+    private static readonly DateTimeOffset PayemsLastModified = new(
+        2026,
+        12,
+        4,
+        13,
+        50,
+        38,
+        TimeSpan.Zero
+    );
+
+    [Fact]
+    public async Task GetSeriesModification_NotModified_ReturnsUnchangedWithoutReadingTheBody()
+    {
+        // A body that would fail as JSON and trip the outage check if it were read.
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.NotModified)
+        {
+            Content = new StringContent("<html>not read</html>", Encoding.UTF8, "text/html"),
+        });
+        var sut = NewClient(handler);
+
+        var result = await sut.GetSeriesModification("PAYEMS", PayemsLastModified);
+
+        result.Modified.Should().BeFalse();
+        result.LastModified.Should().BeNull();
+        handler.Requests.Should().ContainSingle();
+        handler.Requests[0].Headers.IfModifiedSince.Should().Be(PayemsLastModified);
+        handler.Requests[0].RequestUri!.Query.Should().Contain("series_id=PAYEMS");
+    }
+
+    [Fact]
+    public async Task GetSeriesModification_Changed_ReadsLastModifiedHeader()
+    {
+        var handler = new StubHandler(_ => SeriesResponse(PayemsLastModified));
+        var sut = NewClient(handler);
+
+        var result = await sut.GetSeriesModification(
+            "PAYEMS",
+            new DateTimeOffset(2026, 12, 3, 0, 0, 0, TimeSpan.Zero)
+        );
+
+        result.Modified.Should().BeTrue();
+        result.LastModified.Should().Be(PayemsLastModified);
+    }
+
+    [Fact]
+    public async Task GetSeriesModification_ChangedWithoutLastModifiedHeader_ReadsTheBodysLastUpdated()
+    {
+        // The body states 2026-12-04 07:50:38-06, the same instant as the header.
+        var handler = new StubHandler(_ => SeriesResponse(lastModified: null));
+        var sut = NewClient(handler);
+
+        var result = await sut.GetSeriesModification("PAYEMS", ifModifiedSince: null);
+
+        result.Modified.Should().BeTrue();
+        result.LastModified.Should().Be(PayemsLastModified);
+        handler.Requests[0].Headers.IfModifiedSince.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetSeriesModification_OutagePage_ThrowsFredUnavailable()
+    {
+        var handler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent("<html>maintenance</html>", Encoding.UTF8, "text/html"),
+        });
+        var sut = NewClient(handler);
+
+        var act = () => sut.GetSeriesModification("PAYEMS", PayemsLastModified);
+
+        await act.Should().ThrowAsync<FredUnavailableException>();
+    }
+
+    private static HttpResponseMessage SeriesResponse(DateTimeOffset? lastModified)
+    {
+        var response = new HttpResponseMessage(HttpStatusCode.OK)
+        {
+            Content = new StringContent(PayemsSeries, Encoding.UTF8, "application/json"),
+        };
+        response.Content.Headers.LastModified = lastModified;
+        return response;
+    }
+
+    private static FredClient NewClient(HttpMessageHandler handler) =>
+        new(
+            new HttpClient(handler),
+            NullLogger<FredClient>.Instance,
+            Options.Create(new FredOptions { ApiKey = "abcdef0123456789abcdef0123456789" })
+        );
+
+    private sealed class StubHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, HttpResponseMessage> _respond;
+
+        public StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) =>
+            _respond = respond;
+
+        public List<HttpRequestMessage> Requests { get; } = [];
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            Requests.Add(request);
+            return Task.FromResult(_respond(request));
+        }
     }
 }
