@@ -795,7 +795,10 @@ public partial class DelayedTradeImportService(
             .Select(group => (DateOnly?)group.Key)
             .FirstOrDefault();
 
-    private static void Count(DelayedTradeImportPartition partition, DelayedTradeBarOutcome outcome)
+    internal static void Count(
+        DelayedTradeImportPartition partition,
+        DelayedTradeBarOutcome outcome
+    )
     {
         switch (outcome)
         {

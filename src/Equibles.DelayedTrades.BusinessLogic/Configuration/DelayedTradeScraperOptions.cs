@@ -50,4 +50,19 @@ public class DelayedTradeScraperOptions
 
     /// <summary>Where the parts read intraday are kept until their session settles; the system temp directory when unset.</summary>
     public string PartCacheDirectory { get; set; }
+
+    /// <summary>Cadence of the session-results repair of a market whose catalog entry names a session-results source.</summary>
+    public int SessionResultsPassMinutes { get; set; } = 15;
+
+    /// <summary>A session is compared with the venue's results this many days after its date, so the daily price feed's own later answers come first.</summary>
+    public int SessionResultsSettleDays { get; set; } = 3;
+
+    /// <summary>How far back the session-results repair reaches, in days before the local date.</summary>
+    public int SessionResultsHorizonDays { get; set; } = 120;
+
+    /// <summary>The most session dates one repair pass asks for, oldest first; zero disables the repair.</summary>
+    public int SessionResultsSessionsPerPass { get; set; } = 10;
+
+    /// <summary>Pause between two session-results requests of one pass.</summary>
+    public int SessionResultsRequestDelaySeconds { get; set; } = 5;
 }

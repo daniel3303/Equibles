@@ -10,4 +10,7 @@ public enum DelayedTradeBarOutcome
     SkippedInvalid,
     SkippedIdentity,
     Unsettled,
+
+    // A healthy daily price feed bar the venue's session results leave as it is.
+    KeptFeedBar,
 }
