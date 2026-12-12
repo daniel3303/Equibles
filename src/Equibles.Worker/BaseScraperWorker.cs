@@ -468,8 +468,8 @@ public abstract class BaseScraperWorker : BackgroundService
     /// <see cref="WorkerCycle"/> row) is younger than the interval, since deploys restart the
     /// worker far more often than most lanes sleep. Only a cycle that would sleep the full
     /// interval is recorded; a not-ready retry or a queued continuation is not a completion.
-    /// The skip waits with a plain delay, not <see cref="WaitForNextCycle"/>, so a lane that
-    /// wakes on a signal must not opt in.
+    /// The skip waits through <see cref="WaitForNextCycle"/>, so work a lane does between cycles
+    /// goes on during it, and a lane that wakes early on a signal runs its first cycle then.
     /// </summary>
     protected virtual bool SkipStartupCycleWhenFresh => false;
 
@@ -537,7 +537,7 @@ public abstract class BaseScraperWorker : BackgroundService
             FormatInterval(age),
             FormatInterval(remaining)
         );
-        await Task.Delay(remaining, stoppingToken);
+        await WaitForNextCycle(remaining, stoppingToken);
     }
 
     private async Task RecordCycleCompletion(CancellationToken stoppingToken)

@@ -103,7 +103,7 @@ public class FredImportService : IImporter
         if (series == null)
             return;
 
-        await ImportRecent(curated, series, cancellationToken);
+        await ImportRecent(series, cancellationToken);
         await BackfillHistory(curated, series, cancellationToken);
     }
 
@@ -182,11 +182,9 @@ public class FredImportService : IImporter
         await seriesRepo.SaveChanges();
     }
 
-    private async Task ImportRecent(
-        CuratedSeries curated,
-        FredSeries series,
-        CancellationToken cancellationToken
-    )
+    // Re-reads a stored series from its latest observation back over the revision window. Virtual as the release
+    // checks' test seam.
+    public virtual async Task ImportRecent(FredSeries series, CancellationToken cancellationToken)
     {
         DateOnly startDate;
         using (var scope = _scopeFactory.CreateScope())
@@ -210,7 +208,7 @@ public class FredImportService : IImporter
 
             _logger.LogDebug(
                 "FRED series {SeriesId}: latest stored={LatestDate}, startDate={StartDate}",
-                curated.SeriesId,
+                series.SeriesId,
                 latestDate,
                 startDate
             );
@@ -220,23 +218,23 @@ public class FredImportService : IImporter
         {
             _logger.LogDebug(
                 "FRED series {SeriesId} is up to date (startDate {StartDate} > today)",
-                curated.SeriesId,
+                series.SeriesId,
                 startDate
             );
             return;
         }
 
-        var records = await _fredClient.GetObservations(curated.SeriesId, startDate);
+        var records = await _fredClient.GetObservations(series.SeriesId, startDate);
         _logger.LogDebug(
             "FRED API returned {Count} observations for {SeriesId} from {StartDate}",
             records.Count,
-            curated.SeriesId,
+            series.SeriesId,
             startDate
         );
 
         if (records.Count == 0)
         {
-            _logger.LogDebug("No new observations for FRED series {SeriesId}", curated.SeriesId);
+            _logger.LogDebug("No new observations for FRED series {SeriesId}", series.SeriesId);
             return;
         }
 
@@ -246,7 +244,7 @@ public class FredImportService : IImporter
         {
             _logger.LogDebug(
                 "No parseable dates in FRED API response for {SeriesId}",
-                curated.SeriesId
+                series.SeriesId
             );
             return;
         }
@@ -272,7 +270,7 @@ public class FredImportService : IImporter
 
             _logger.LogDebug(
                 "FRED series {SeriesId}: API returned {ApiCount} observations ({MinDate} to {MaxDate}), {ExistingCount} already in DB",
-                curated.SeriesId,
+                series.SeriesId,
                 records.Count,
                 minApiDate,
                 maxApiDate,
@@ -323,7 +321,7 @@ public class FredImportService : IImporter
         {
             _logger.LogDebug(
                 "FRED series {SeriesId}: skipped {Skipped} unchanged observations",
-                curated.SeriesId,
+                series.SeriesId,
                 skipped
             );
         }
@@ -331,7 +329,7 @@ public class FredImportService : IImporter
         _logger.LogInformation(
             "Imported {Count} observations for FRED series {SeriesId} ({Revised} revised)",
             totalInserted,
-            curated.SeriesId,
+            series.SeriesId,
             revised
         );
     }

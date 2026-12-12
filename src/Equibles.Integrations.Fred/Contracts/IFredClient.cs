@@ -6,6 +6,15 @@ public interface IFredClient
 {
     bool IsConfigured { get; }
     Task<FredSeriesRecord> GetSeriesMetadata(string seriesId);
+
+    /// <summary>
+    /// Reads the series' metadata only if FRED changed the series after
+    /// <paramref name="ifModifiedSince"/>; null asks unconditionally.
+    /// </summary>
+    Task<FredSeriesModification> GetSeriesModification(
+        string seriesId,
+        DateTimeOffset? ifModifiedSince
+    );
     Task<List<FredSeriesRecord>> SearchSeries(string searchText, int limit = 25);
     Task<List<FredObservationRecord>> GetObservations(
         string seriesId,
