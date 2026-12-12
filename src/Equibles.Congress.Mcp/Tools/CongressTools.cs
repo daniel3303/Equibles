@@ -113,7 +113,9 @@ public class CongressTools
                     .Take(maxResults)
                     .ToListAsync();
                 if (trades.Count == 0 && offset > 0)
-                    return $"No results at offset {offset} - only {totalCount} trades match; lower offset.";
+                    return retired.Lead(
+                        $"No results at offset {offset} - only {totalCount} trades match; lower offset."
+                    );
 
                 var table = MarkdownTable.Render(
                     trades,
@@ -235,7 +237,9 @@ public class CongressTools
                     .Take(maxResults)
                     .ToListAsync();
                 if (trades.Count == 0 && offset > 0)
-                    return $"No results at offset {offset} - only {totalCount} trades match; lower offset.";
+                    return retired.Lead(
+                        $"No results at offset {offset} - only {totalCount} trades match; lower offset."
+                    );
 
                 // One set-based lookup for the whole page: the party comes from the term that
                 // covered each transaction date, so a mid-career switch splits the rows.

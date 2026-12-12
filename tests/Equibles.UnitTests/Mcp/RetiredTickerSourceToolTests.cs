@@ -1,6 +1,9 @@
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Congress.Data;
+using Equibles.Congress.Mcp.Tools;
+using Equibles.Congress.Repositories;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Data;
@@ -46,6 +49,53 @@ public class RetiredTickerSourceToolTests
 
         answer.Should().StartWith(RetiredNote);
         answer.Should().Contain("2026-03-02").And.Contain("1,000");
+    }
+
+    // A page past the retired line's rows is still an answer about that ticker, so it says the ticker no longer trades.
+    [Fact]
+    public async Task ListingRead_RetiredTickerPagedPastItsRows_StillLeadsWithTheNote()
+    {
+        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString(), new InMemoryDatabaseRoot())
+            .EnableServiceProviderCaching(false)
+            .Options;
+        using var ctx = new EquiblesFinancialDbContext(
+            options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new CongressModuleConfiguration(),
+            }
+        );
+        ctx.Database.EnsureCreated();
+        var retired = EquityIssuerSeed.Create(
+            Ticker: "GONE",
+            Name: "Gone Corp",
+            Cik: "1",
+            Active: false
+        );
+        ctx.Add(retired);
+        ctx.SaveChanges();
+        var listing = NativeListingSeed.ForStock(ctx, retired);
+        var source = Source(
+            new RetiredTickerMatch(retired, listing, "GONE", RetiredNote),
+            RetiredTickerRead.Listing
+        );
+        var tools = new CongressTools(
+            new CongressionalTradeRepository(ctx),
+            new CongressMemberRepository(ctx),
+            new CongressionalAnnualDisclosureRepository(ctx),
+            new CongressMemberTermRepository(ctx),
+            new EquityIssuerRepository(ctx),
+            new ErrorManager(null),
+            NullLogger<CongressTools>.Instance,
+            source
+        );
+
+        var answer = await tools.GetCongressionalTrades("GONE", offset: 5);
+
+        answer.Should().StartWith(RetiredNote);
+        answer.Should().Contain("No results at offset 5");
     }
 
     [Fact]

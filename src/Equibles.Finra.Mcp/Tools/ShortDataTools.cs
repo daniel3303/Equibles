@@ -294,7 +294,9 @@ public class ShortDataTools
                     .Take(maxResults)
                     .ToListAsync();
                 if (display.Count == 0 && offset > 0)
-                    return $"No results at offset {offset} - only {total} settlements in the range for {listedTicker}; lower offset.";
+                    return retired.Lead(
+                        $"No results at offset {offset} - only {total} settlements in the range for {listedTicker}; lower offset."
+                    );
                 var calculationRows = display.ToList();
                 if (display.Count > 0)
                 {
@@ -325,7 +327,9 @@ public class ShortDataTools
                         )
                     )
                 )
-                    return $"Split-adjusted short interest for {listedTicker} is unavailable for this range because historical split attribution is unresolved. Original FINRA observations are retained.";
+                    return retired.Lead(
+                        $"Split-adjusted short interest for {listedTicker} is unavailable for this range because historical split attribution is unresolved. Original FINRA observations are retained."
+                    );
                 splits = ShareCountSplitScope.ForListedSeries(
                     splits,
                     stock.Presentation.Listing.Ticker,

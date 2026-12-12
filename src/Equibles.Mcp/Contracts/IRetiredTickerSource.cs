@@ -37,10 +37,13 @@ public enum RetiredTickerRead
     /// <summary>The company's data (holdings, ownership, holder signals): the company the ticker stood for.</summary>
     Company,
 
-    /// <summary>A company's filing list, scoped by its ticker string.</summary>
+    /// <summary>
+    /// A company's filing list, scoped by its ticker string: the host returns a
+    /// <see cref="RetiredTickerMatch.ReadTicker"/> that selects only that company's documents, or refuses.
+    /// </summary>
     FilingList,
 
-    /// <summary>A company's filing search, scoped by its ticker string.</summary>
+    /// <summary>A company's filing search, scoped by its ticker string under the same rule as the list.</summary>
     FilingSearch,
 }
 
