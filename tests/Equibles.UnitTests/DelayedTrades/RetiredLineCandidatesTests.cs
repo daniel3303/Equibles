@@ -27,7 +27,8 @@ public class RetiredLineCandidatesTests
             ),
             new Uri("https://registers.esma.europa.eu/solr/esma_registers_firds/select"),
             ["XWAR"],
-            records
+            records,
+            []
         );
         return records;
     }

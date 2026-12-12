@@ -6,12 +6,15 @@ using Equibles.Integrations.Esma.Models;
 namespace Equibles.Integrations.Esma;
 
 // ESMA's FIRDS register core, the one its public register search reads: one record per (ISIN, venue) and version. The
-// query is narrowed by filters, which the core caches, and paged by ISIN; a single query combining them once timed out
-// at the gateway. Only the latest version of a terminated record counts.
+// query is narrowed by filters, which the core caches, and left unsorted: a listing sorted by ISIN or document id times
+// out at the register's gateway, while the unsorted one answers at once. An unsorted listing has no order that holds
+// from one page to the next, so a page is sized to hold a venue's whole listing, and a listing read over several pages
+// is kept only when the register's total held and its distinct documents count that total. Only the latest version of
+// a terminated record counts.
 public class EsmaTerminatedLineRegister(HttpClient httpClient) : ITerminatedLineRegister
 {
-    private const int PageSize = 100;
-    private const int MaxPages = 50;
+    private const int PageSize = 500;
+    private const int MaxPages = 20;
     private const int MaxResponseBytes = 8_000_000;
     private static readonly Uri Origin = new("https://registers.esma.europa.eu");
 
@@ -49,8 +52,6 @@ public class EsmaTerminatedLineRegister(HttpClient httpClient) : ITerminatedLine
                 + Uri.EscapeDataString("gnr_cfi_code:(ES* OR EP*)")
                 + "&fq="
                 + Uri.EscapeDataString($"mrkt_trdng_trmination_date:[{since}T00:00:00Z TO *]")
-                + "&sort="
-                + Uri.EscapeDataString("isin asc,id asc")
                 + $"&rows={PageSize}&start={start}&wt=json"
         );
     }
@@ -62,6 +63,8 @@ public class EsmaTerminatedLineRegister(HttpClient httpClient) : ITerminatedLine
     )
     {
         var records = new List<TerminatedLineRecord>();
+        var documents = new HashSet<string>(StringComparer.Ordinal);
+        int? stated = null;
         var start = 0;
         for (var page = 0; ; page++)
         {
@@ -74,24 +77,33 @@ public class EsmaTerminatedLineRegister(HttpClient httpClient) : ITerminatedLine
                 await Read(url, cancellationToken),
                 url,
                 venueCodes,
-                records
+                records,
+                documents
             );
+            if (stated is { } total && total != found)
+                throw new InvalidDataException("ESMA register changed while it was listed.");
+            stated = found;
             // The register may answer fewer rows than asked; the cursor advances by what it returned.
             start += returned;
             if (returned == 0 && start < found)
                 throw new InvalidDataException("ESMA register stopped short of its stated total.");
-            if (start >= found)
-                return records;
+            if (start < found)
+                continue;
+            if (documents.Count != found)
+                throw new InvalidDataException("ESMA register listing repeated a record.");
+            return records;
         }
     }
 
-    // Adds the page's latest terminated share records and returns the stated total and the documents read. A record
-    // whose identifiers or dates are unreadable refuses the page: a listing is read whole or not at all.
+    // Adds the page's latest terminated share records and the id of every document it holds, and returns the stated
+    // total and the documents read. A record whose identifiers or dates are unreadable refuses the page: a listing is
+    // read whole or not at all.
     internal static (int Found, int Returned) Parse(
         string body,
         Uri url,
         IReadOnlyCollection<string> venueCodes,
-        List<TerminatedLineRecord> records
+        List<TerminatedLineRecord> records,
+        HashSet<string> documents
     )
     {
         try
@@ -100,6 +112,10 @@ public class EsmaTerminatedLineRegister(HttpClient httpClient) : ITerminatedLine
             var response = document.RootElement.GetProperty("response");
             var found = response.GetProperty("numFound").GetInt32();
             var docs = response.GetProperty("docs");
+            var ids = docs.EnumerateArray().Select(entry => Text(entry, "id")).ToList();
+            if (ids.Contains(null))
+                throw new InvalidDataException("ESMA register record lacks its document id.");
+            documents.UnionWith(ids);
             // An older version of a record the register has since replaced, as when its relevant venue moved, is no
             // record of the line.
             var latest = docs.EnumerateArray()
