@@ -115,7 +115,9 @@ public sealed record PresentedLine(
         long scale
     )
     {
-        var row = payload?.Rows.FirstOrDefault(r =>
+        if (payload == null)
+            return false;
+        var row = payload.Rows.FirstOrDefault(r =>
             IsLine(r) && r.Taxonomy == UsGaap && r.Concept == tag
         );
         if (row == null)
