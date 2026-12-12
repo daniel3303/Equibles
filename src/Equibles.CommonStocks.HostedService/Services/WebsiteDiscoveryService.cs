@@ -899,6 +899,10 @@ public class WebsiteDiscoveryService : IImporter
         if (stock == null)
             return;
 
+        // A blank the SEC metadata once left as "" is stored as no website, so readers send
+        // null rather than an empty string.
+        if (stock.Website == "")
+            stock.Website = null;
         stock.WebsiteCheckedAt = DateTime.UtcNow;
         await repo.SaveChanges();
     }
