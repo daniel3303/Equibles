@@ -248,6 +248,7 @@ public static class EquityMarketCatalog
             HomeVenueCodes: ["XMAD", "DMAD"]
         ),
         // Session schedule per segment: https://www.gpw.pl/szczegoly-sesji
+        // The main market's session archive (https://www.gpw.pl/archiwum-notowan) repairs its daily bars.
         new(
             "gpw",
             "Warsaw Stock Exchange",
@@ -262,7 +263,10 @@ public static class EquityMarketCatalog
             DirectorySource: "gpw",
             DelayedTradeSource: null,
             DelayedTradeLocationCode: null
-        ),
+        )
+        {
+            SessionResultsSource = "gpw",
+        },
         // These markets use official instrument identifiers, independently of the European FIRDS universe. The three
         // Chinese exchanges each trade 09:30 to 11:30 and 13:00 to 14:57, then run a closing call to 15:00.
         // Shanghai: https://english.sse.com.cn/start/trading/schedule/
