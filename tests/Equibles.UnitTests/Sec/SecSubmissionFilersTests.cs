@@ -50,6 +50,20 @@ public class SecSubmissionFilersTests
         header.FileNumberOf("320193").Should().BeNull();
     }
 
+    // A tender offer lists its target as the subject company; only a FILER block makes a filer.
+    [Fact]
+    public void ListsFiler_NamesOnlyFilerBlocks_ComparedWithoutPadding()
+    {
+        var header = SecSubmissionFilers.Parse(
+            "<SEC-HEADER>\nSUBJECT COMPANY:\n\tCOMPANY DATA:\n\t\tCENTRAL INDEX KEY:\t\t\t0000111111\n"
+                + "FILER:\n\tCOMPANY DATA:\n\t\tCENTRAL INDEX KEY:\t\t\t0000999999\n</SEC-HEADER>\n"
+        );
+
+        header.ListsFiler("999999").Should().BeTrue();
+        header.ListsFiler("0000111111").Should().BeFalse();
+        header.ListsFiler(null).Should().BeFalse();
+    }
+
     [Fact]
     public void Parse_IgnoresBlocksOtherThanFilers()
     {
