@@ -13,6 +13,21 @@ namespace Equibles.Sec.FinancialFacts.Repositories;
 public static class AnchoredStandInFacts
 {
     /// <summary>
+    /// The fiscal stamps a reader of one period asks for. A presented line or a reclassification date then reads only
+    /// the statements of facts stamped with one of <see cref="FiscalYears"/> and one of <see cref="FiscalPeriods"/>:
+    /// each period folds on its own (<see cref="AnchoredStandIn.Fold"/>), so those periods read the figures a
+    /// whole-history load gives them, while a comparison of many issuers reads no other filing's statement.
+    /// </summary>
+    public sealed record FiscalStamps(
+        IReadOnlyCollection<int> FiscalYears,
+        IReadOnlyCollection<SecFiscalPeriod> FiscalPeriods
+    )
+    {
+        internal bool Holds(FinancialFact fact) =>
+            FiscalYears.Contains(fact.FiscalYear) && FiscalPeriods.Contains(fact.FiscalPeriod);
+    }
+
+    /// <summary>
     /// The stand-ins the issuers' anchored lines give, and the stored ids of the alias's IFRS line that states the
     /// wider measure, which <see cref="AnchoredStandIn.Fold"/> relabels.
     /// </summary>
@@ -72,7 +87,8 @@ public static class AnchoredStandInFacts
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default,
         IEnumerable<IStandInFactSource> sources = null,
-        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
+        FiscalStamps stamps = null
     )
     {
         var stated = new List<FinancialFact>();
@@ -105,6 +121,7 @@ public static class AnchoredStandInFacts
                 financialFactRepository,
                 financialConceptRepository,
                 issuerIds,
+                stamps,
                 cancellationToken
             )
             : [];
@@ -114,6 +131,7 @@ public static class AnchoredStandInFacts
                 financialFactRepository,
                 financialConceptRepository,
                 issuerIds,
+                stamps,
                 cancellationToken
             )
             : [];
@@ -146,13 +164,14 @@ public static class AnchoredStandInFacts
 
     // The facts of the tags each filing's own statement presents as the alias's line (PresentedLine), in the periods
     // the alias's own lines leave empty, which are the only ones the fold fills: reading every filing's statement
-    // for a comparison of many issuers would load them all. A figure equal to a refusing tag's on the same date is
-    // that tag's, never the line's.
+    // for a comparison of many issuers would load them all. With stamps, only the facts of those periods are judged
+    // (FiscalStamps). A figure equal to a refusing tag's on the same date is that tag's, never the line's.
     private static async Task<List<FinancialFact>> LoadPresented(
         AnchoredStandIn standIn,
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
+        FiscalStamps stamps,
         CancellationToken cancellationToken
     )
     {
@@ -169,11 +188,20 @@ public static class AnchoredStandInFacts
         var lineIds = concepts.Where(c => line.Tags.Contains(c.Tag)).Select(c => c.Id).ToList();
         if (lineIds.Count == 0)
             return [];
-        var candidates = await financialFactRepository
+        var candidateQuery = financialFactRepository
             .GetConsolidatedByIssuerIds(issuerIds)
             .Where(f =>
                 lineIds.Contains(f.FinancialConceptId) && f.PeriodType == standIn.PeriodType
-            )
+            );
+        if (stamps != null)
+        {
+            var years = stamps.FiscalYears.ToList();
+            var periods = stamps.FiscalPeriods.ToList();
+            candidateQuery = candidateQuery.Where(f =>
+                years.Contains(f.FiscalYear) && periods.Contains(f.FiscalPeriod)
+            );
+        }
+        var candidates = await candidateQuery
             // Read only: a stand-in is a copy, and a reader of many issuers in one scope would hold every fact.
             .AsNoTracking()
             .ToListAsync(cancellationToken);
@@ -262,12 +290,14 @@ public static class AnchoredStandInFacts
 
     // The alias's figures a filing does not present on its balance sheet, on a date where one of them is a presented
     // figure plus the reclassified amount (AnchoredStandIn.UnpresentedOnReclassification): Chevron's DebtCurrent
-    // (10,918M = 977M + 9,941M) and LongTermDebtCurrent leave, its ShortTermBorrowings stays.
+    // (10,918M = 977M + 9,941M) and LongTermDebtCurrent leave, its ShortTermBorrowings stays. With stamps, only the
+    // dates a fact of those periods ends on are judged, each with every figure of its date (FiscalStamps).
     private static async Task<HashSet<AnchoredStandIn.FactKey>> LoadReclassifiedDrops(
         AnchoredStandIn standIn,
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
+        FiscalStamps stamps,
         CancellationToken cancellationToken
     )
     {
@@ -318,6 +348,14 @@ public static class AnchoredStandInFacts
         )
             .Where(f => dates.Contains((f.EquityIssuerId, f.PeriodEnd)))
             .ToList();
+        if (stamps != null)
+        {
+            var asked = facts
+                .Where(stamps.Holds)
+                .Select(f => (f.EquityIssuerId, f.PeriodEnd))
+                .ToHashSet();
+            facts = facts.Where(f => asked.Contains((f.EquityIssuerId, f.PeriodEnd))).ToList();
+        }
         if (facts.Count == 0)
             return [];
         var balanceSheets = (

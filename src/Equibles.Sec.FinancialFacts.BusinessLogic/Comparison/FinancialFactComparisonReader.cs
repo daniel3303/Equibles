@@ -196,6 +196,11 @@ public class FinancialFactComparisonReader
                     .GetConsolidatedByIssuerIds(stockIds)
                     .Where(f => loadedConceptIds.Contains(f.FinancialConceptId))
                     .ToListAsync();
+                // Only this slice's periods read their filings' statements (AnchoredStandInFacts.FiscalStamps).
+                var stamps = new AnchoredStandInFacts.FiscalStamps(
+                    [year],
+                    includeFullYearForQ4 ? [period, SecFiscalPeriod.FullYear] : [period]
+                );
                 foreach (var anchoredStandIn in anchoredStandIns)
                 {
                     var standIns = await AnchoredStandInFacts.Load(
@@ -205,7 +210,8 @@ public class FinancialFactComparisonReader
                         _financialConceptAnchorRepository,
                         stockIds,
                         sources: _standInSources,
-                        financialConceptCalculationRepository: _financialConceptCalculationRepository
+                        financialConceptCalculationRepository: _financialConceptCalculationRepository,
+                        stamps: stamps
                     );
                     (folded, conceptPriority) = standIns.Fold(folded, conceptPriority);
                 }

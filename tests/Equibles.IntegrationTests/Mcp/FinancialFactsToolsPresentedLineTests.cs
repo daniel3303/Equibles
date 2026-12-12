@@ -302,4 +302,32 @@ public class FinancialFactsToolsPresentedLineTests : ParadeDbMcpTestBase
 
         result.Should().Contain("1,217,000,000");
     }
+
+    // A comparison reads only the asked year's statements (AnchoredStandInFacts.FiscalStamps), and that year still
+    // folds as the whole history does: the face short-term debt on the reclassification date, and the debt line
+    // combined with finance leases, labelled.
+    [Fact]
+    public async Task CompareFinancialFact_ShortTermDebtOnAReclassificationDate_ComparesTheBalanceSheetLine()
+    {
+        await Seed();
+
+        var result = await FactsSut()
+            .CompareFinancialFact(["CVX"], "short-term-debt", fiscalYear: 2025, fiscalPeriod: "FY");
+
+        result.Should().Contain("977,000,000").And.NotContain("10,918,000,000");
+    }
+
+    [Fact]
+    public async Task CompareFinancialFact_DebtWithLeases_ComparesItLabelled()
+    {
+        await Seed();
+
+        var result = await FactsSut()
+            .CompareFinancialFact(["CVX"], "long-term-debt", fiscalYear: 2025, fiscalPeriod: "FY");
+
+        result
+            .Should()
+            .Contain("39,781,000,000")
+            .And.Contain(AnchoredStandIns.LongTermDebtWithLeases.Marker);
+    }
 }

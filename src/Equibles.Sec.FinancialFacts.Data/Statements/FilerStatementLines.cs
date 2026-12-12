@@ -161,15 +161,22 @@ public static class FilerStatementLines
             .ToDictionary(picked => picked.Key, picked => picked.Value);
     }
 
-    // Zero and per-share or count figures coincide between unrelated lines; an equal non-zero
-    // amount of money on one exact period is the same figure under a second concept.
     private static bool RepeatsAShownFigure(
         FinancialFact fact,
         HashSet<(string Unit, decimal Value)> shown
-    ) =>
-        fact.Value != 0
-        && CurrencyUnits.IsCurrency(fact.Unit)
-        && shown.Contains((fact.Unit, fact.Value));
+    ) => RepeatsAShownFigure(fact.Unit, fact.Value, shown);
+
+    /// <summary>
+    /// True when a filer line's figure repeats one of <paramref name="shown"/>, the figures the statement's own lines
+    /// show for the same exact period, so the line leaves that period empty. Zero and per-share or count figures
+    /// coincide between unrelated lines; an equal non-zero amount of money on one exact period is the same figure
+    /// under a second concept.
+    /// </summary>
+    public static bool RepeatsAShownFigure(
+        string unit,
+        decimal value,
+        IReadOnlySet<(string Unit, decimal Value)> shown
+    ) => value != 0 && CurrencyUnits.IsCurrency(unit) && shown.Contains((unit, value));
 
     /// <summary>The period most of a statement's lines show, null for a statement with no line.</summary>
     public static (DateOnly Start, DateOnly End)? StatementSpan(
