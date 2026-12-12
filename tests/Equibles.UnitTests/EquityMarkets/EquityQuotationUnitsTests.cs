@@ -13,6 +13,7 @@ public class EquityQuotationUnitsTests
     [InlineData("INR", "INR", 1)]
     [InlineData("BRL", "BRL", 1)]
     [InlineData("KRW", "KRW", 1)]
+    [InlineData("AUD", "AUD", 1)]
     [InlineData("CZK", "CZK", 1)]
     [InlineData("HUF", "HUF", 1)]
     [InlineData("GBp", "GBP", 0.01)]

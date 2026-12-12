@@ -113,7 +113,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `RevenueBreakdownTools`:
 
-- `GetRevenueBreakdown` — revenue disaggregated by business segment, geography, and product/service from the dimensional XBRL facts the issuer tags in its own filings, plus reported segment operating income and a mechanically derived same-folded-member/exact-period operating-margin table: annual fiscal years only, latest restated source values, one table per axis the company reports; missing cells are never estimated.
+- `GetRevenueBreakdown` — revenue disaggregated by business segment, geography, and product/service from the dimensional XBRL facts the issuer tags in its own filings (US GAAP or IFRS axes, amounts in the reporting currency as filed), plus reported segment operating income and a mechanically derived same-folded-member/exact-period operating-margin table: annual fiscal years only, latest restated source values, one table per axis the company reports; missing cells are never estimated.
 
 ### `mcp.AddCongress()` — congressional trading
 

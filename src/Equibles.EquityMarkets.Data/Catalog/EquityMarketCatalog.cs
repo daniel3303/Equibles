@@ -429,6 +429,28 @@ public static class EquityMarketCatalog
         Korean("kospi", "KOSPI", "XKRX", ".KS"),
         Korean("kosdaq", "KOSDAQ", "XKOS", ".KQ"),
         Korean("konex", "KONEX", "XKON", suffix: null),
+        // Australia has no FIRDS register either; a host-owned directory states the ASX's listings. Normal trading
+        // opens at 10:00 Sydney time (groups of codes open in turn over the first ten minutes) and runs to 16:00, then
+        // the closing single price auction uncrosses at a random moment between 16:10 and 16:11, written here as the
+        // window's end like Hong Kong's random close. Typed from ASX's published trading hours, not read from its
+        // prints: https://www.asx.com.au/markets/market-resources/trading-hours-calendar/cash-market-trading-hours
+        // ASX lines precede London, so a Sydney line holds the presentation over a London line of its share.
+        new(
+            "asx",
+            "Australian Securities Exchange",
+            "AU",
+            ["XASX"],
+            "AUD",
+            ".AX",
+            "Australia/Sydney",
+            new(10, 0),
+            new(16, 0),
+            new(16, 11),
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            FirdsAuthority: null
+        ),
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs

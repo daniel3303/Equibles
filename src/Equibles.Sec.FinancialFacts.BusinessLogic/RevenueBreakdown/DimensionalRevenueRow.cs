@@ -5,7 +5,9 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown;
 /// revenue-breakdown selection. <paramref name="PeriodStart"/> keeps the exact duration
 /// so a downstream ratio cannot join same-end/different-span facts;
 /// <paramref name="FiscalYear"/> carries the filer's own period stamp for consumers that
-/// label columns by fiscal year.
+/// label columns by fiscal year. <paramref name="ConceptRank"/> is the concept's position in
+/// its alias (0 = preferred): one filing can tag a member under two revenue concepts of
+/// different scope (IFRS revenue and contract-only revenue), and the lower rank wins.
 /// </summary>
 public sealed record DimensionalRevenueRow(
     string Axis,
@@ -15,5 +17,6 @@ public sealed record DimensionalRevenueRow(
     string Unit,
     DateOnly FiledDate,
     DateOnly? PeriodStart = null,
-    int FiscalYear = 0
+    int FiscalYear = 0,
+    int ConceptRank = 0
 );

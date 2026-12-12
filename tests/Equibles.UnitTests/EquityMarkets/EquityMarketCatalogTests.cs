@@ -197,6 +197,7 @@ public class EquityMarketCatalogTests
     [InlineData("kospi", "XKRX", "KR", "KRW", ".KS", "Asia/Seoul")]
     [InlineData("kosdaq", "XKOS", "KR", "KRW", ".KQ", "Asia/Seoul")]
     [InlineData("konex", "XKON", "KR", "KRW", null, "Asia/Seoul")]
+    [InlineData("asx", "XASX", "AU", "AUD", ".AX", "Australia/Sydney")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
         string mic,
@@ -476,5 +477,22 @@ public class EquityMarketCatalogTests
         codes.IndexOf("kospi").Should().BeLessThan(codes.IndexOf("kosdaq"));
         codes.IndexOf("kosdaq").Should().BeLessThan(codes.IndexOf("konex"));
         codes.IndexOf("konex").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("asx").Should().BeLessThan(codes.IndexOf("lse"));
+    }
+
+    // ASX normal trading runs 10:00 to 16:00 Sydney time with no midday break, and the closing single price auction
+    // uncrosses by 16:11; tickers are letters, so no numeric padding applies.
+    [Fact]
+    public void AsxSession_MatchesThePublishedTradingHours()
+    {
+        var market = EquityMarketCatalog.TryGet("asx");
+        market.SessionOpen.Should().Be(new TimeOnly(10, 0));
+        market.SessionClose.Should().Be(new TimeOnly(16, 0));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(16, 11));
+        market.MiddayBreakStart.Should().BeNull();
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode("XASX").Should().BeSameAs(market);
+        EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Should().Contain("AU");
     }
 }
