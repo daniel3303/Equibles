@@ -75,16 +75,28 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     /// </summary>
     public IQueryable<FinancialFact> GetConsolidatedByIssuerId(Guid issuerId)
     {
-        return WithoutByNatureCostOfSales(ConsolidatedByIssuerId(issuerId));
+        return Withheld(ConsolidatedByIssuerId(issuerId));
     }
 
     /// <inheritdoc cref="GetConsolidatedByIssuerId"/>
     public IQueryable<FinancialFact> GetConsolidatedByIssuerIds(IReadOnlyCollection<Guid> issuerIds)
     {
-        return WithoutByNatureCostOfSales(
-            GetByIssuerIds(issuerIds).Where(f => f.DimensionsKey == "")
-        );
+        return Withheld(GetByIssuerIds(issuerIds).Where(f => f.DimensionsKey == ""));
     }
+
+    // The consolidated read gates: an IFRS cost of sales a by-nature statement states, and an
+    // operating income a filing tagged with its own expense total (OperatingIncomeMistag).
+    // Each gate is its own hashed subplan over the issuer's few candidate rows.
+    private IQueryable<FinancialFact> Withheld(IQueryable<FinancialFact> consolidated)
+    {
+        var byNature = ByNatureCostOfSalesIds(consolidated);
+        var mistagged = OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts());
+        return consolidated.Where(f => !byNature.Contains(f.Id) && !mistagged.Contains(f.Id));
+    }
+
+    private IQueryable<Guid> WithheldIds(IQueryable<FinancialFact> consolidated) =>
+        ByNatureCostOfSalesIds(consolidated)
+            .Concat(OperatingIncomeMistag.Ids(consolidated, GetAll(), GetConcepts()));
 
     // Sheet dating reads spans, not a cost line, so it skips the cost-of-sales gate and keeps
     // its index-friendly predicate.
@@ -94,26 +106,44 @@ public class FinancialFactRepository : BaseRepository<FinancialFact>
     }
 
     /// <summary>
-    /// Drops an IFRS <c>CostOfSales</c> fact unless the same filing states a function-of-expense
-    /// line for the same period, since only that presentation (IAS 1.103) makes it the whole cost of revenue.
-    /// </summary>
-    private IQueryable<FinancialFact> WithoutByNatureCostOfSales(
-        IQueryable<FinancialFact> consolidated
-    )
-    {
-        var byNature = ByNatureCostOfSalesIds(consolidated);
-        return consolidated.Where(f => !byNature.Contains(f.Id));
-    }
-
-    /// <summary>
     /// The consolidated facts <see cref="GetConsolidatedByIssuerId"/> drops for an issuer, for a
     /// read that must load every dimension and so cannot start from the gated accessor.
     /// </summary>
-    public IQueryable<Guid> GetByNatureCostOfSalesIds(Guid issuerId)
+    public IQueryable<Guid> GetWithheldConsolidatedIds(Guid issuerId)
     {
-        return ByNatureCostOfSalesIds(ConsolidatedByIssuerId(issuerId));
+        return WithheldIds(ConsolidatedByIssuerId(issuerId));
     }
 
+    /// <summary>
+    /// <paramref name="facts"/> without the withheld consolidated facts and their own filing's
+    /// dimensional cuts of the same line and span, for a reader that falls back to a dimensional
+    /// fact where a line has no consolidated one: VICI's FY2020 10-K tagged its two segments'
+    /// operating income with their expense totals too (299.771M and 21.247M, summing to the
+    /// refused 321.018M), and a segment must never stand in for a refused total.
+    /// </summary>
+    public static List<FinancialFact> WithoutWithheld(
+        IEnumerable<FinancialFact> facts,
+        IReadOnlySet<Guid> withheldIds
+    )
+    {
+        var list = facts.ToList();
+        var withheldLines = list.Where(f => withheldIds.Contains(f.Id))
+            .Select(f => (f.FinancialConceptId, f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit))
+            .ToHashSet();
+        return withheldLines.Count == 0
+            ? list
+            : list.Where(f =>
+                    !withheldLines.Contains(
+                        (f.FinancialConceptId, f.AccessionNumber, f.PeriodStart, f.PeriodEnd, f.Unit)
+                    )
+                )
+                .ToList();
+    }
+
+    /// <summary>
+    /// The IFRS <c>CostOfSales</c> facts dropped because the same filing states no function-of-expense
+    /// line for the same period, since only that presentation (IAS 1.103) makes it the whole cost of revenue.
+    /// </summary>
     private IQueryable<Guid> ByNatureCostOfSalesIds(IQueryable<FinancialFact> consolidated)
     {
         // Excluded ids are one hashed subplan over the scoped cost-of-sales rows, so no read
