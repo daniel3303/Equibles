@@ -35,8 +35,12 @@ public interface IWebsiteSource
     /// <summary>
     /// Re-judges stocks' stored <see cref="WebsiteSourceStock.Website"/> under this source's
     /// current rules and returns a replacement candidate only where its data now disowns the
-    /// stored site and names another; a source that never stored a wrong website keeps the
-    /// default, which replaces nothing.
+    /// stored site and names another, or, for a stock whose
+    /// <see cref="WebsiteSourceStock.SharesWebsiteHost"/> is set, names the company's own site on
+    /// another domain. A <c>null</c> value means this source's data disowns the stored site and
+    /// names no other; a source returns one only for a stock that shares its host, and the caller
+    /// then clears the website so discovery looks again. A source that never stored a wrong
+    /// website keeps the default, which replaces nothing.
     /// </summary>
     Task<IReadOnlyDictionary<Guid, string>> FindReplacements(
         IReadOnlyList<WebsiteSourceStock> stocks,

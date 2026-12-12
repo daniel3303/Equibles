@@ -21,7 +21,9 @@ namespace Equibles.UnitTests.Sec;
 /// mandated), then DEF 14A, then 10-Q — and reads the most recent filing of a
 /// type, since a company's website can change over its filing history. The filing
 /// body is stored as ordered <c>Chunk</c> rows (not on <c>Document.Content</c>), so
-/// the source reassembles the text from those chunks.
+/// the source reassembles the text from those chunks. Its re-check moves a site that
+/// shares its host only on the annual report, and reports one its own filings disown
+/// without naming another for clearing.
 /// </summary>
 public class FilingsWebsiteSourceTests
 {
@@ -254,8 +256,8 @@ public class FilingsWebsiteSourceTests
         results.Should().BeEmpty();
     }
 
-    private static WebsiteSourceStock Stored(Guid id, string website) =>
-        new(id, "EXM", "0000000002", Website: website);
+    private static WebsiteSourceStock Stored(Guid id, string website, bool sharesHost = false) =>
+        new(id, "EXM", "0000000002", Website: website, SharesWebsiteHost: sharesHost);
 
     [Fact]
     public async Task FindReplacements_ReplacesASiteTheFilingsDisown_WithTheOwnDisclosure()
@@ -346,5 +348,161 @@ public class FilingsWebsiteSourceTests
             .FindReplacements([Stored(stockId, "https://amazon.com")], CancellationToken.None);
 
         results.Should().BeEmpty("only a self-disclosed site replaces a stored one");
+    }
+
+    private static async Task<Guid> SeedTrustFilings(
+        DbContextOptions<EquiblesFinancialDbContext> options,
+        bool withAnnualReport = true
+    )
+    {
+        var stockId = Guid.NewGuid();
+        if (withAnnualReport)
+            await SeedFiling(
+                options,
+                stockId,
+                DocumentType.TenK,
+                new DateOnly(2026, 2, 25),
+                RecordedWebsitePassages.TrustAnnualReport
+            );
+        await SeedFiling(
+            options,
+            stockId,
+            DocumentType.Def14A,
+            new DateOnly(2024, 2, 23),
+            RecordedWebsitePassages.TrustProxy
+        );
+        return stockId;
+    }
+
+    [Fact]
+    public async Task FindReplacements_OnASharedHost_MovesToTheSiteTheAnnualReportNames()
+    {
+        var options = NewDbOptions();
+        var stockId = await SeedTrustFilings(options);
+
+        var results = await BuildSut(options)
+            .FindReplacements(
+                [Stored(stockId, "https://www.proxyvote.com", sharesHost: true)],
+                CancellationToken.None
+            );
+
+        results[stockId].Should().Be("etfs.grayscale.com");
+    }
+
+    [Fact]
+    public async Task FindReplacements_OnAHostHeldAlone_NeverMovesOnTheAnnualReport()
+    {
+        var options = NewDbOptions();
+        var stockId = await SeedTrustFilings(options);
+
+        var results = await BuildSut(options)
+            .FindReplacements(
+                [Stored(stockId, "https://www.proxyvote.com")],
+                CancellationToken.None
+            );
+
+        results.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task FindReplacements_OnASharedHost_NeverMovesOnAProxyNamingTheVotingPlatformFirst()
+    {
+        var options = NewDbOptions();
+        var stockId = await SeedTrustFilings(options, withAnnualReport: false);
+
+        var results = await BuildSut(options)
+            .FindReplacements(
+                [Stored(stockId, "https://etfs.grayscale.com", sharesHost: true)],
+                CancellationToken.None
+            );
+
+        results.Should().BeEmpty();
+    }
+
+    private static async Task<Guid> SeedCompanyProxy(
+        DbContextOptions<EquiblesFinancialDbContext> options
+    )
+    {
+        var stockId = Guid.NewGuid();
+        await SeedFiling(
+            options,
+            stockId,
+            DocumentType.Def14A,
+            new DateOnly(2022, 12, 19),
+            RecordedWebsitePassages.CompanyProxy
+        );
+        return stockId;
+    }
+
+    [Fact]
+    public async Task FindReplacements_OnASharedHost_ReportsASiteItsOwnFilingsDisownForClearing()
+    {
+        var options = NewDbOptions();
+        var stockId = await SeedCompanyProxy(options);
+
+        var results = await BuildSut(options)
+            .FindReplacements(
+                [Stored(stockId, "https://proxyvote.com", sharesHost: true)],
+                CancellationToken.None
+            );
+
+        results.Should().ContainKey(stockId).WhoseValue.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task FindReplacements_OnAHostHeldAlone_KeepsASiteItsOwnFilingsDisown()
+    {
+        var options = NewDbOptions();
+        var stockId = await SeedCompanyProxy(options);
+
+        var results = await BuildSut(options)
+            .FindReplacements([Stored(stockId, "https://proxyvote.com")], CancellationToken.None);
+
+        results.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task FindReplacements_OnASharedHost_KeepsTheSiteTheCompanysOwnAnnualReportNames()
+    {
+        var options = NewDbOptions();
+        var stockId = Guid.NewGuid();
+        await SeedFiling(
+            options,
+            stockId,
+            DocumentType.TenK,
+            new DateOnly(2026, 2, 6),
+            RecordedWebsitePassages.RetailerAnnualReport
+        );
+
+        var results = await BuildSut(options)
+            .FindReplacements(
+                [Stored(stockId, "https://amazon.com", sharesHost: true)],
+                CancellationToken.None
+            );
+
+        results.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task FindReplacements_OnASharedHost_ReplacesAResellerTheAnnualReportDisowns()
+    {
+        var options = NewDbOptions();
+        var stockId = Guid.NewGuid();
+        await SeedFiling(
+            options,
+            stockId,
+            DocumentType.TenK,
+            new DateOnly(2025, 3, 31),
+            RecordedWebsitePassages.DelistedSalesChannels,
+            RecordedWebsitePassages.DelistedWebsiteAddress
+        );
+
+        var results = await BuildSut(options)
+            .FindReplacements(
+                [Stored(stockId, "https://amazon.com", sharesHost: true)],
+                CancellationToken.None
+            );
+
+        results[stockId].Should().Be("www.logicmark.com");
     }
 }

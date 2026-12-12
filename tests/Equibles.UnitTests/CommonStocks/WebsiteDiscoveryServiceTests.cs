@@ -851,23 +851,301 @@ public class WebsiteDiscoveryServiceTests
         reloaded.WebsiteDiscoveryVersion.Should().Be(0);
     }
 
+    private static async Task<EquityIssuer> SeedJudgedWebsite(
+        DbContextOptions<EquiblesFinancialDbContext> options,
+        string ticker,
+        string website,
+        int version,
+        double marketCap = 0,
+        bool active = true,
+        DateTime? livenessCheckedAt = null,
+        DateTime? probeFailedAt = null
+    )
+    {
+        using var ctx = NewContext(options);
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: ticker,
+            Active: active,
+            Cik: ticker.PadLeft(10, '0'),
+            Name: ticker + " Inc",
+            Website: website,
+            WebsiteCheckedAt: Long,
+            MarketCapitalization: marketCap
+        );
+        stock.WebsiteDiscoveryVersion = version;
+        stock.WebsiteLivenessCheckedAt = livenessCheckedAt;
+        stock.WebsiteRecheckProbeFailedAt = probeFailedAt;
+        ctx.Set<EquityIssuer>().Add(stock);
+        await ctx.SaveChangesAsync();
+        return stock;
+    }
+
+    [Fact]
+    public void Recheck_CandidateQuery_TranslatesOnPostgres()
+    {
+        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+            .UseNpgsql("Host=localhost;Database=translation")
+            .Options;
+        using var ctx = new EquiblesFinancialDbContext(
+            options,
+            new IModuleConfiguration[] { new CommonStocksModuleConfiguration() }
+        );
+
+        var sql = WebsiteDiscoveryService
+            .RecheckCandidates(
+                ctx.Set<EquityIssuer>(),
+                WebsiteDiscoveryVersion.Current,
+                DateTime.UtcNow
+            )
+            .Take(500)
+            .ToQueryString();
+
+        sql.Should().Contain("WebsiteDiscoveryVersion");
+    }
+
+    [Fact]
+    public async Task Recheck_HandsOverWebsitesSharingAHost_Flagged_AndSettlesOneHeldAlone()
+    {
+        var options = NewDbOptions();
+        await SeedJudgedWebsite(options, "AAA", "https://www.shared.com", version: 1);
+        await SeedJudgedWebsite(options, "BBB", "https://ir.shared.com", version: 1);
+        var recentProbe = DateTime.UtcNow.AddDays(-1);
+        EquityIssuer alone = await SeedJudgedWebsite(
+            options,
+            "CCC",
+            "https://www.alone.com",
+            version: 1,
+            livenessCheckedAt: recentProbe
+        );
+        await SeedJudgedWebsite(options, "DDD", "https://www.unjudged.com", version: 0);
+        var source = new StubSource(10, []);
+
+        await BuildSut(options, [source]).Import(CancellationToken.None);
+
+        source
+            .RecheckedStocks.Select(s => (s.Ticker, s.SharesWebsiteHost))
+            .Should()
+            .BeEquivalentTo([("AAA", true), ("BBB", true), ("DDD", false)]);
+        EquityIssuer settled = await Reload(options, alone.Id);
+        settled.WebsiteDiscoveryVersion.Should().Be(WebsiteDiscoveryVersion.Current);
+        settled.Website.Should().Be("https://www.alone.com");
+        settled.WebsiteCheckedAt.Should().Be(Long);
+        settled.WebsiteLivenessCheckedAt.Should().Be(recentProbe);
+        settled.WebsiteRecheckProbeFailedAt.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Recheck_SettlesEveryWebsiteHeldAlone_InOneCycle()
+    {
+        var options = NewDbOptions();
+        var seeded = new List<EquityIssuer>();
+        foreach (var ticker in new[] { "aaa", "bbb", "ccc" })
+        {
+            seeded.Add(
+                await SeedJudgedWebsite(options, ticker, $"https://www.{ticker}.com", version: 1)
+            );
+        }
+        var source = new StubSource(10, []);
+
+        await BuildSut(options, [source], recheckBatchSize: 1).Import(CancellationToken.None);
+
+        source.RecheckedStocks.Should().BeEmpty();
+        foreach (var stock in seeded)
+        {
+            (await Reload(options, stock.Id))
+                .WebsiteDiscoveryVersion.Should()
+                .Be(WebsiteDiscoveryVersion.Current);
+        }
+    }
+
+    [Fact]
+    public async Task Recheck_TakesEveryPendingIssuerOnAHostTheBatchShares()
+    {
+        var options = NewDbOptions();
+        EquityIssuer mover = await SeedJudgedWebsite(
+            options,
+            "AAA",
+            "https://www.shared.com",
+            version: 1,
+            marketCap: 2e9
+        );
+        EquityIssuer stayer = await SeedJudgedWebsite(
+            options,
+            "BBB",
+            "https://shared.com/fund",
+            version: 1,
+            marketCap: 1e6
+        );
+        EquityIssuer waiting = await SeedJudgedWebsite(
+            options,
+            "CCC",
+            "https://www.other.com",
+            version: 0,
+            marketCap: 1e9
+        );
+        var source = new StubSource(
+            10,
+            [],
+            replacements: new Dictionary<string, string> { ["AAA"] = "www.aaa-own.com" }
+        );
+
+        await BuildSut(options, [source], recheckBatchSize: 1).Import(CancellationToken.None);
+
+        source
+            .RecheckedStocks.Select(s => s.Ticker)
+            .Should()
+            .BeEquivalentTo(
+                ["AAA", "BBB"],
+                "the host's other issuer is read while the host is still shared"
+            );
+        (await Reload(options, mover.Id)).Website.Should().Be("https://www.aaa-own.com");
+        (await Reload(options, stayer.Id))
+            .WebsiteDiscoveryVersion.Should()
+            .Be(WebsiteDiscoveryVersion.Current);
+        (await Reload(options, waiting.Id)).WebsiteDiscoveryVersion.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Recheck_ClearsASharedHostItsSourceDisowns_SoDiscoveryLooksAgain()
+    {
+        var options = NewDbOptions();
+        EquityIssuer stock = await SeedJudgedWebsite(
+            options,
+            "AAA",
+            "https://www.platform.com",
+            version: 1,
+            probeFailedAt: DateTime.UtcNow.AddDays(-2)
+        );
+        await SeedJudgedWebsite(options, "BBB", "https://platform.com", version: 1);
+        var source = new StubSource(
+            10,
+            new Dictionary<string, string> { ["AAA"] = "www.aaa.com" },
+            clears: ["AAA"]
+        );
+        var sut = BuildSut(options, [source]);
+
+        await sut.Import(CancellationToken.None);
+
+        EquityIssuer cleared = await Reload(options, stock.Id);
+        cleared.Website.Should().BeNull();
+        cleared.WebsiteCheckedAt.Should().BeNull();
+        cleared
+            .WebsiteLivenessCheckedAt.Should()
+            .NotBeNull("the SEC company sync reads an emptied website with this stamp as removed");
+        cleared.WebsiteRecheckProbeFailedAt.Should().BeNull();
+        cleared.WebsiteDiscoveryVersion.Should().Be(WebsiteDiscoveryVersion.Current);
+
+        await sut.Import(CancellationToken.None);
+
+        (await Reload(options, stock.Id)).Website.Should().Be("https://www.aaa.com");
+    }
+
+    [Fact]
+    public async Task Recheck_ClearingAnswerForAWebsiteHeldAlone_OnlyStampsIt()
+    {
+        var options = NewDbOptions();
+        var recentProbe = DateTime.UtcNow.AddDays(-1);
+        EquityIssuer stock = await SeedJudgedWebsite(
+            options,
+            "AAA",
+            "https://www.alone.com",
+            version: 0,
+            livenessCheckedAt: recentProbe
+        );
+        var source = new StubSource(10, [], clears: ["AAA"]);
+
+        await BuildSut(options, [source]).Import(CancellationToken.None);
+
+        source.RecheckedStocks.Should().ContainSingle().Which.SharesWebsiteHost.Should().BeFalse();
+        EquityIssuer kept = await Reload(options, stock.Id);
+        kept.Website.Should().Be("https://www.alone.com");
+        kept.WebsiteCheckedAt.Should().Be(Long);
+        kept.WebsiteLivenessCheckedAt.Should().Be(recentProbe);
+        kept.WebsiteDiscoveryVersion.Should().Be(WebsiteDiscoveryVersion.Current);
+    }
+
+    [Fact]
+    public async Task Recheck_OutsideTheDirectory_StoresAReplacement_WithoutAnEvent()
+    {
+        var options = NewDbOptions();
+        EquityIssuer retailer = await SeedJudgedWebsite(
+            options,
+            "RET",
+            "https://amazon.com",
+            version: 1,
+            marketCap: 2e12
+        );
+        EquityIssuer departed = await SeedJudgedWebsite(
+            options,
+            "OLD",
+            "https://www.amazon.com",
+            version: 0,
+            active: false
+        );
+        var source = new StubSource(
+            10,
+            [],
+            replacements: new Dictionary<string, string> { ["OLD"] = "www.old-own.com" }
+        );
+        var bus = Substitute.For<IBus>();
+
+        await BuildSut(options, [source], bus: bus).Import(CancellationToken.None);
+
+        source
+            .RecheckedStocks.Select(s => (s.Ticker, s.SharesWebsiteHost))
+            .Should()
+            .BeEquivalentTo([("RET", true), ("OLD", true)]);
+        EquityIssuer replaced = await Reload(options, departed.Id);
+        replaced.Website.Should().Be("https://www.old-own.com");
+        replaced.WebsiteDiscoveryVersion.Should().Be(WebsiteDiscoveryVersion.Current);
+        (await Reload(options, retailer.Id)).Website.Should().Be("https://amazon.com");
+        await bus.DidNotReceive()
+            .Publish(Arg.Any<StockWebsiteDiscovered>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
+    public async Task Recheck_OutsideTheDirectory_WithoutAReplacement_IsStampedOnce()
+    {
+        var options = NewDbOptions();
+        EquityIssuer departed = await SeedJudgedWebsite(
+            options,
+            "OLD",
+            "https://www.old.com",
+            version: 0,
+            active: false
+        );
+        var source = new StubSource(10, []);
+        var sut = BuildSut(options, [source]);
+
+        await sut.Import(CancellationToken.None);
+        await sut.Import(CancellationToken.None);
+
+        source.RecheckedStocks.Should().ContainSingle();
+        (await Reload(options, departed.Id))
+            .WebsiteDiscoveryVersion.Should()
+            .Be(WebsiteDiscoveryVersion.Current);
+    }
+
     private sealed class StubSource : IWebsiteSource
     {
         private readonly Dictionary<string, string> _answers;
         private readonly Dictionary<string, string> _replacements;
+        private readonly HashSet<string> _clears;
         private readonly bool _recheckFails;
 
         public StubSource(
             int priority,
             Dictionary<string, string> answers,
             Dictionary<string, string> replacements = null,
-            bool recheckFails = false
+            bool recheckFails = false,
+            IEnumerable<string> clears = null
         )
         {
             Priority = priority;
             _answers = answers;
             _replacements = replacements ?? [];
             _recheckFails = recheckFails;
+            _clears = clears?.ToHashSet() ?? [];
         }
 
         public List<string> SeenTickers { get; } = [];
@@ -902,8 +1180,11 @@ public class WebsiteDiscoveryServiceTests
                 throw new InvalidOperationException("filings store down");
             RecheckedStocks.AddRange(stocks);
             IReadOnlyDictionary<Guid, string> result = stocks
-                .Where(s => _replacements.ContainsKey(s.Ticker))
-                .ToDictionary(s => s.Id, s => _replacements[s.Ticker]);
+                .Where(s => _replacements.ContainsKey(s.Ticker) || _clears.Contains(s.Ticker))
+                .ToDictionary(
+                    s => s.Id,
+                    s => _clears.Contains(s.Ticker) ? null : _replacements[s.Ticker]
+                );
             return Task.FromResult(result);
         }
     }

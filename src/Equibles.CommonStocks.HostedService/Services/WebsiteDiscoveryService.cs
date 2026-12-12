@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.HostedService.Configuration;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Extensions;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Messaging.Contracts.CommonStocks;
@@ -23,8 +24,9 @@ namespace Equibles.CommonStocks.HostedService.Services;
 /// come from the registered <see cref="IWebsiteSource"/> implementations, consulted in priority
 /// order so each source only sees the issuers every more-authoritative source left unfilled;
 /// the first candidate that survives a reachability probe wins. A stored website judged under
-/// older rules is re-checked once (<see cref="WebsiteDiscoveryVersion"/>), and every stored website
-/// is probed periodically so a dead one leaves the company's pages. Upstream of IR discovery:
+/// older rules is re-checked once (<see cref="WebsiteDiscoveryVersion"/>), a departed company's
+/// too, and every stored website in the directory is probed periodically so a dead one leaves the
+/// company's pages. Upstream of IR discovery:
 /// issuers without a website can never get an IR page, news, events, or call artefacts.
 /// </summary>
 [Service]
@@ -40,6 +42,7 @@ public class WebsiteDiscoveryService : IImporter
 
     private static readonly TimeSpan RecheckProbeRetryDelay = TimeSpan.FromDays(1);
     private const int ControlRenders = 3;
+    private const int SettleChunkSize = 1000;
 
     public WebsiteDiscoveryService(
         IServiceScopeFactory scopeFactory,
@@ -202,14 +205,23 @@ public class WebsiteDiscoveryService : IImporter
     }
 
     /// <summary>
-    /// Re-checks one batch of stored websites judged under older rules: each source in priority
-    /// order may name a replacement, the first that survives the probe overwrites the website and
-    /// cascades into IR discovery, and the rest are stamped with the current version so each is
-    /// re-checked once.
+    /// Re-checks one batch of stored websites judged under older rules, in the current directory
+    /// or not: each source in priority order may name a replacement, the first that survives the
+    /// probe overwrites the website and cascades into IR discovery, a website that shares its host
+    /// and that a source disowns without naming another is cleared, and the rest are stamped with
+    /// the current version so each is re-checked once. A website the current rules change only
+    /// when it shares its host, and that holds its host alone, is stamped first without a source.
     /// </summary>
     private async Task RecheckBatch(CancellationToken cancellationToken)
     {
-        var batch = await LoadRecheckCandidates(cancellationToken);
+        var probeFailedBefore = DateTime.UtcNow - RecheckProbeRetryDelay;
+        if (!await AnyPendingRecheck(probeFailedBefore, cancellationToken))
+            return;
+
+        var websites = await LoadStoredWebsites(cancellationToken);
+        var sharing = new HostSharing(websites);
+        await SettleUnsharedWebsites(websites, sharing, cancellationToken);
+        var batch = await LoadRecheckCandidates(sharing, probeFailedBefore, cancellationToken);
         if (batch.Count == 0)
             return;
 
@@ -257,17 +269,30 @@ public class WebsiteDiscoveryService : IImporter
             {
                 if (replacements.TryGetValue(stock.Id, out var replacement))
                 {
-                    var validated = await _probeClient.Validate(replacement, cancellationToken);
-                    // A deferred or settled stock leaves the batch either way, so no later
-                    // source probes it again this cycle.
-                    if (validated == null)
+                    // A null answer disowns the stored site and names no other: a site another
+                    // issuer shares is cleared on it, one the company holds alone is kept.
+                    if (replacement == null)
                     {
-                        if (await DeferAfterFailedProbe(stock.Id))
-                            deferred.Add(stock.Id);
-                        continue;
+                        if (
+                            stock.SharesWebsiteHost
+                            && await ClearDisownedWebsite(stock, source.Name)
+                        )
+                            continue;
                     }
-                    if (await Replace(stock, validated, source.Name))
-                        continue;
+                    else
+                    {
+                        var validated = await _probeClient.Validate(replacement, cancellationToken);
+                        // A deferred or settled stock leaves the batch either way, so no later
+                        // source probes it again this cycle.
+                        if (validated == null)
+                        {
+                            if (await DeferAfterFailedProbe(stock.Id))
+                                deferred.Add(stock.Id);
+                            continue;
+                        }
+                        if (await Replace(stock, validated, source.Name))
+                            continue;
+                    }
                 }
                 kept.Add(stock);
             }
@@ -440,7 +465,12 @@ public class WebsiteDiscoveryService : IImporter
             }
         }
 
-        await ClearDeadWebsite(stock);
+        if (await ClearWebsite(stock))
+            _logger.LogInformation(
+                "Website liveness cleared dead website {Website} for {Symbol}",
+                stock.Website,
+                stock.Symbol
+            );
     }
 
     private async Task MarkLivenessChecked(WebsiteSourceStock stock)
@@ -458,30 +488,43 @@ public class WebsiteDiscoveryService : IImporter
         await repo.SaveChanges();
     }
 
-    private async Task ClearDeadWebsite(WebsiteSourceStock stock)
+    private async Task<bool> ClearDisownedWebsite(WebsiteSourceStock stock, string sourceName)
+    {
+        if (!await ClearWebsite(stock))
+            return false;
+
+        _logger.LogInformation(
+            "Website re-check cleared {Website} for {Symbol}: another issuer shares its host and {Source} disowns it",
+            stock.Website,
+            stock.Symbol,
+            sourceName
+        );
+        return true;
+    }
+
+    // Leaves the liveness stamp on the emptied website, which the SEC company sync reads as a
+    // removed site it must not restore raw; discovery looks for another on its next cycle.
+    private async Task<bool> ClearWebsite(WebsiteSourceStock stock)
     {
         using var scope = _scopeFactory.CreateScope();
         EquityIssuerRepository repo =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
 
-        EquityIssuer issuer = await repo.GetCurrentDirectoryIssuer(stock.Id);
+        EquityIssuer issuer = await repo.Get(stock.Id);
         if (issuer == null || issuer.Website != stock.Website)
-            return;
+            return false;
 
         issuer.Website = null;
         issuer.WebsiteCheckedAt = null;
-        // Left stamped so the EDGAR refill can tell this site was proven dead and not restore it.
         issuer.WebsiteLivenessCheckedAt = DateTime.UtcNow;
         issuer.WebsiteRecheckProbeFailedAt = null;
+        issuer.WebsiteDiscoveryVersion = WebsiteDiscoveryVersion.Current;
         await repo.SaveChanges();
-        _logger.LogInformation(
-            "Website liveness cleared dead website {Website} for {Symbol}",
-            stock.Website,
-            stock.Symbol
-        );
+        return true;
     }
 
-    private async Task<List<WebsiteSourceStock>> LoadRecheckCandidates(
+    private async Task<bool> AnyPendingRecheck(
+        DateTime probeFailedBefore,
         CancellationToken cancellationToken
     )
     {
@@ -489,18 +532,116 @@ public class WebsiteDiscoveryService : IImporter
         EquityIssuerRepository repo =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
 
-        var candidates = repo.GetCurrentDirectory()
-            .Where(
-                PendingRecheck(
-                    WebsiteDiscoveryVersion.Current,
-                    DateTime.UtcNow - RecheckProbeRetryDelay
-                )
+        return await RecheckCandidates(
+                repo.GetAll(),
+                WebsiteDiscoveryVersion.Current,
+                probeFailedBefore
             )
-            .OrderByDescending(s => s.Presentation.Listing.Security.MarketCapitalization)
-            .ThenBy(s => s.Presentation.Listing.MarketIdentifierCode ?? "")
-            .ThenBy(s => s.Presentation.Listing.Ticker)
-            .Take(_options.RecheckBatchSize);
-        return await ToStoredWebsites(candidates, cancellationToken);
+            .AnyAsync(cancellationToken);
+    }
+
+    // Every stored website, any issuer's, since a host is shared whoever else holds it.
+    private async Task<List<StoredWebsite>> LoadStoredWebsites(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        EquityIssuerRepository repo =
+            scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+
+        var rows = await repo.GetIssuerRows()
+            .Where(s => s.Website != null && s.Website != "")
+            .Select(s => new
+            {
+                s.Id,
+                s.Website,
+                s.WebsiteDiscoveryVersion,
+            })
+            .ToListAsync(cancellationToken);
+        return rows.Select(r => new StoredWebsite(r.Id, r.Website, r.WebsiteDiscoveryVersion))
+            .ToList();
+    }
+
+    // All in one pass rather than a batch a cycle: the liveness sweep skips a website until it
+    // carries the current version. Only the version changes, and a website another writer changed
+    // since the projection waits for the next cycle's judgement.
+    private async Task SettleUnsharedWebsites(
+        IReadOnlyList<StoredWebsite> websites,
+        HostSharing sharing,
+        CancellationToken cancellationToken
+    )
+    {
+        var settled = websites
+            .Where(w =>
+                w.Version >= WebsiteDiscoveryVersion.UnsharedSettledFrom
+                && w.Version < WebsiteDiscoveryVersion.Current
+                && !sharing.Shares(w.Website)
+            )
+            .ToDictionary(w => w.Id, w => w.Website);
+        var stamped = 0;
+        foreach (var chunk in settled.Keys.Chunk(SettleChunkSize))
+        {
+            using var scope = _scopeFactory.CreateScope();
+            EquityIssuerRepository repo =
+                scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+
+            // A website deferred after a failed replacement probe keeps its retry.
+            var issuers = await repo.GetIssuerRows()
+                .Where(s =>
+                    chunk.Contains(s.Id)
+                    && s.WebsiteDiscoveryVersion < WebsiteDiscoveryVersion.Current
+                    && s.WebsiteRecheckProbeFailedAt == null
+                )
+                .ToListAsync(cancellationToken);
+            foreach (var issuer in issuers.Where(i => i.Website == settled[i.Id]))
+            {
+                issuer.WebsiteDiscoveryVersion = WebsiteDiscoveryVersion.Current;
+                stamped++;
+            }
+            await repo.SaveChanges();
+        }
+
+        if (stamped > 0)
+            _logger.LogInformation(
+                "Website re-check settled {Count} stored websites that hold their host alone",
+                stamped
+            );
+    }
+
+    // A batch takes every pending issuer on a host it shares: once one of them moves off the host,
+    // the rest would hold it alone and be settled without the re-read.
+    private async Task<List<WebsiteSourceStock>> LoadRecheckCandidates(
+        HostSharing sharing,
+        DateTime probeFailedBefore,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = _scopeFactory.CreateScope();
+        EquityIssuerRepository repo =
+            scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+
+        var batch = await ToStoredWebsites(
+            RecheckCandidates(repo.GetAll(), WebsiteDiscoveryVersion.Current, probeFailedBefore)
+                .Take(_options.RecheckBatchSize),
+            cancellationToken
+        );
+        var inBatch = batch.Select(s => s.Id).ToHashSet();
+        var peers = batch
+            .SelectMany(s => sharing.IssuersOn(s.Website))
+            .Where(id => !inBatch.Contains(id))
+            .Distinct()
+            .ToList();
+        if (peers.Count > 0)
+            batch.AddRange(
+                await ToStoredWebsites(
+                    RecheckCandidates(
+                        repo.GetAll().Where(s => peers.Contains(s.Id)),
+                        WebsiteDiscoveryVersion.Current,
+                        probeFailedBefore
+                    ),
+                    cancellationToken
+                )
+            );
+
+        return batch.Select(s => s with { SharesWebsiteHost = sharing.Shares(s.Website) }).ToList();
     }
 
     private static async Task<List<WebsiteSourceStock>> ToStoredWebsites(
@@ -541,7 +682,7 @@ public class WebsiteDiscoveryService : IImporter
         EquityIssuerRepository repo =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
 
-        EquityIssuer issuer = await repo.GetCurrentDirectoryIssuer(stock.Id);
+        EquityIssuer issuer = await repo.Get(stock.Id);
         // Another writer may have changed the website since the batch loaded; only the website
         // the source re-judged is replaced.
         if (issuer == null || issuer.Website != stock.Website)
@@ -561,7 +702,9 @@ public class WebsiteDiscoveryService : IImporter
             sourceName
         );
 
-        await PublishDiscovered(issuer, website);
+        // IR discovery serves only the current directory; an issuer that left it gets no event.
+        if (EquityIssuerRepository.IsCurrentDirectoryIssuer(issuer))
+            await PublishDiscovered(issuer, website);
         return true;
     }
 
@@ -571,7 +714,7 @@ public class WebsiteDiscoveryService : IImporter
         EquityIssuerRepository repo =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
 
-        EquityIssuer stock = await repo.GetCurrentDirectoryIssuer(commonStockId);
+        EquityIssuer stock = await repo.Get(commonStockId);
         if (stock == null)
             return;
 
@@ -588,7 +731,7 @@ public class WebsiteDiscoveryService : IImporter
         EquityIssuerRepository repo =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
 
-        EquityIssuer stock = await repo.GetCurrentDirectoryIssuer(commonStockId);
+        EquityIssuer stock = await repo.Get(commonStockId);
         if (stock == null)
             return false;
 
@@ -753,5 +896,61 @@ public class WebsiteDiscoveryService : IImporter
                 s.WebsiteRecheckProbeFailedAt == null
                 || s.WebsiteRecheckProbeFailedAt < probeFailedBefore
             );
+    }
+
+    /// <summary>
+    /// The re-check's candidates among <paramref name="issuers"/>, largest companies first: every
+    /// issuer with a presentation listing whose website is <see cref="PendingRecheck"/>, in the
+    /// current directory or not, so a website stored before its company left is still re-judged.
+    /// </summary>
+    public static IQueryable<EquityIssuer> RecheckCandidates(
+        IQueryable<EquityIssuer> issuers,
+        int currentVersion,
+        DateTime probeFailedBefore
+    ) =>
+        issuers
+            .Where(s => s.Presentation != null)
+            .Where(PendingRecheck(currentVersion, probeFailedBefore))
+            .OrderByDescending(s => s.Presentation.Listing.Security.MarketCapitalization)
+            .ThenBy(s => s.Presentation.Listing.MarketIdentifierCode ?? "")
+            .ThenBy(s => s.Presentation.Listing.Ticker);
+
+    // A stored website may lack a scheme: the SEC company sync stores the filer's address raw.
+    private static string SiteOf(string website)
+    {
+        if (string.IsNullOrWhiteSpace(website))
+            return null;
+        var url = website.Trim();
+        if (!url.Contains("://", StringComparison.Ordinal))
+            url = "https://" + url;
+        return Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Host.Contains('.')
+            ? RegistrableDomain.Of(uri.Host.ToLowerInvariant())
+            : null;
+    }
+
+    private sealed record StoredWebsite(Guid Id, string Website, int Version);
+
+    // The issuers on each registrable domain at least two stored websites share.
+    private sealed class HostSharing
+    {
+        private readonly Dictionary<string, List<Guid>> _issuersBySharedSite;
+
+        public HostSharing(IEnumerable<StoredWebsite> websites)
+        {
+            _issuersBySharedSite = websites
+                .Select(w => (Site: SiteOf(w.Website), w.Id))
+                .Where(w => w.Site != null)
+                .GroupBy(w => w.Site, w => w.Id)
+                .Where(g => g.Count() > 1)
+                .ToDictionary(g => g.Key, g => g.ToList());
+        }
+
+        public bool Shares(string website) =>
+            SiteOf(website) is { } site && _issuersBySharedSite.ContainsKey(site);
+
+        public IReadOnlyList<Guid> IssuersOn(string website) =>
+            SiteOf(website) is { } site && _issuersBySharedSite.TryGetValue(site, out var issuers)
+                ? issuers
+                : [];
     }
 }

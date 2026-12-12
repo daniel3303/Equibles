@@ -244,6 +244,16 @@ public class FilingWebsiteExtractorTests
         FilingWebsiteExtractor.Extract(text).Should().Be("www.acme.com");
     }
 
+    // The trust's own possessive sits inside the phrase that names its website.
+    [Fact]
+    public void TrustNamingItsOwnWebsite_ReturnsHost()
+    {
+        FilingWebsiteExtractor
+            .Extract(RecordedWebsitePassages.TrustAnnualReport)
+            .Should()
+            .Be("etfs.grayscale.com");
+    }
+
     [Fact]
     public void ItsAfterASentenceNamingTheCompany_BelongsToTheThirdParty()
     {
