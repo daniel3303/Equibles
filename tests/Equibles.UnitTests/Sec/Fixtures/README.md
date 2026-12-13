@@ -20,5 +20,4 @@ Recorded 2026-12-13 UTC from `https://data.sec.gov/api/xbrl/companyfacts/CIK{cik
 | File | Source | SHA-256 |
 |---|---|---|
 | `companyfacts-solitron-long-term-debt.json` | Solitron Devices, CIK 91668, cut to `LongTermDebt` and `LongTermDebtNoncurrent` | `53a5be2393ffacef3ff56e86aae915cebc169083339aa650688843dd33833ca2` |
-| `companyfacts-xcel-brands-net-income.json` | Xcel Brands, CIK 1083220, cut to `NetIncomeLoss` and `ProfitLoss` from filings filed in 2025 or later | `0949e1d8aeb5189a69c341c3d9d76e2ffee97c65718179f8e3b08cdcbd34654e` |
 | `companyfacts-national-healthcare-general-and-administrative.json` | National HealthCare, CIK 1047335, cut to `GeneralAndAdministrativeExpense` from filings filed in 2024 or later, with no balance-sheet totals | `7f470fe4d4ce067f319569977ce1e801a2502656004a02b0deed900e5f16d945` |

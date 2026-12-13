@@ -13,7 +13,6 @@ namespace Equibles.UnitTests.Sec;
 public class FinancialFactImportQualityFilterScaleEvidenceTests
 {
     private const string SolitronTenK = "0001437749-26-018779";
-    private const string XcelTenK = "0001104659-26-043348";
     private const string NationalHealthCareTenK = "0001437749-26-005910";
 
     private static readonly Guid Issuer = Guid.NewGuid();
@@ -50,28 +49,6 @@ public class FinancialFactImportQualityFilterScaleEvidenceTests
             .BeEquivalentTo(debt.Where(f => f.Value >= 1_000_000_000m))
             .And.HaveCount(5);
         result.Accepted.Should().Contain(debt.Where(f => f.Value < 1_000_000_000m));
-    }
-
-    [Fact]
-    public void Apply_ProxiesRestateNetIncomeAMillionFold_KeepsTheAnnualReportAndRefusesTheProxies()
-    {
-        var (facts, concepts) = Load("companyfacts-xcel-brands-net-income.json");
-        var netIncome = facts
-            .Where(f =>
-                f.FinancialConceptId == concepts[(FactTaxonomy.UsGaap, "NetIncomeLoss")]
-                && f.PeriodEnd.DayNumber - f.PeriodStart.DayNumber > 350
-                && f.PeriodEnd.Year >= 2024
-            )
-            .ToList();
-
-        var result = FinancialFactImportQualityFilter.Apply(facts, concepts);
-
-        var annual = netIncome.Where(f => f.AccessionNumber == XcelTenK).ToList();
-        annual.Select(f => f.Value).Should().BeEquivalentTo([-22_395_000m, -17_461_000m]);
-        result.Accepted.Should().Contain(annual);
-        var proxies = netIncome.Where(f => FinancialFactSourcePriority.Rank(f.Form) > 0).ToList();
-        proxies.Should().HaveCount(6);
-        result.Rejected.Should().Contain(proxies);
     }
 
     // The FY2025 10-K restated FY2023 and FY2024 a million-fold, and the year only it states goes
@@ -168,37 +145,6 @@ public class FinancialFactImportQualityFilterScaleEvidenceTests
         var result = FinancialFactImportQualityFilter.Apply(facts, BalanceSheetConcepts);
 
         result.Rejected.Should().BeEmpty();
-    }
-
-    // A foreign filer's 6-Ks are its only interim reports, so they still outvote one another (Kamada).
-    [Fact]
-    public void Apply_InterimReportsWithNoPeriodicReportDisagreeAThousandFold_RefusesTheOutnumberedOne()
-    {
-        var quarter = new DateOnly(2023, 3, 31);
-        FinancialFact[] facts =
-        [
-            Instant(LongTermDebtId, "first-6k", DocumentType.SixK, quarter, 27_120_000m, null),
-            Instant(
-                LongTermDebtId,
-                "second-6k",
-                DocumentType.SixK,
-                quarter,
-                27_120_000m,
-                new DateOnly(2024, 5, 1)
-            ),
-            Instant(
-                LongTermDebtId,
-                "thousands-6k",
-                DocumentType.SixK,
-                quarter,
-                27_120m,
-                new DateOnly(2024, 8, 1)
-            ),
-        ];
-
-        var result = FinancialFactImportQualityFilter.Apply(facts, BalanceSheetConcepts);
-
-        result.Rejected.Should().ContainSingle().Which.AccessionNumber.Should().Be("thousands-6k");
     }
 
     // Atrion's FY2023 10-K tagged both totals in thousands beside lines in dollars; its earlier 10-K

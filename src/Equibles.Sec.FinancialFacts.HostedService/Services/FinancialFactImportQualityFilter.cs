@@ -22,10 +22,9 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// report already states for the exact same period adds nothing, so rank decides.
 /// Two further rules need no rank: a period ending after its filing date is a schedule, not a
 /// report, and a filing whose restatements are a scale factor off two agreeing earlier filings
-/// is refused whole for that series (<see cref="MisscaledAccessions" />). Periodic reports vote
-/// there only among themselves, and a lower-ranked figure a scale factor off theirs is refused
-/// (<see cref="ScaledOffAPeriodicReport" />); a liability line its own balance sheet proves
-/// impossible is refused before any vote (<see cref="ExceedsItsOwnBalanceSheet" />).
+/// is refused whole for that series (<see cref="MisscaledAccessions" />); a liability line its
+/// own balance sheet proves impossible is refused before that vote and casts none
+/// (<see cref="ExceedsItsOwnBalanceSheet" />).
 /// </remarks>
 internal static class FinancialFactImportQualityFilter
 {
@@ -93,30 +92,17 @@ internal static class FinancialFactImportQualityFilter
                     rejected.Add(candidate);
             }
 
-            // Periodic reports vote only among themselves, and lower-ranked filings among
-            // themselves since a 6-K is a foreign filer's only interim report: three proxies
-            // outvoted Xcel Brands' FY2025 10-K. A line its own balance sheet refused casts no vote
-            // (two 10-Qs outvoted Solitron Devices' 10-K), but a figure refused for another reason
-            // still counts against its filing, so National HealthCare's mis-scaled FY2025 10-K
-            // goes whole.
+            // A line its own balance sheet refused casts no vote: two 10-Qs repeating Solitron
+            // Devices' long-term debt a thousand-fold outvoted the 10-K that stated it right. A
+            // figure refused for another reason still counts against its filing, so National
+            // HealthCare's FY2025 10-K, which restated two earlier years a million-fold, goes
+            // whole.
             var voting = rows.Where(f => !impossible.Contains(f)).ToList();
-            var periodic = voting
-                .Where(f => FinancialFactSourcePriority.Rank(f.Form) == 0)
-                .ToList();
-            var lowerRanked = voting
-                .Where(f => FinancialFactSourcePriority.Rank(f.Form) != 0)
-                .ToList();
-            foreach (var voters in new[] { periodic, lowerRanked })
+            foreach (var accession in MisscaledAccessions(voting))
             {
-                foreach (var accession in MisscaledAccessions(voters))
-                {
-                    foreach (var fact in voters.Where(f => f.AccessionNumber == accession))
-                        rejected.Add(fact);
-                }
+                foreach (var fact in voting.Where(f => f.AccessionNumber == accession))
+                    rejected.Add(fact);
             }
-
-            foreach (var fact in ScaledOffAPeriodicReport(rows, periodic, rejected))
-                rejected.Add(fact);
         }
 
         var scaleClean = facts.Where(f => !rejected.Contains(f)).ToList();
@@ -392,37 +378,6 @@ internal static class FinancialFactImportQualityFilter
         IEnumerable<FinancialConceptAliases.ConceptRef> concepts,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds
     ) => concepts.Select(c => conceptIds.GetValueOrDefault((c.Taxonomy, c.Tag)));
-
-    // A lower-ranked filing's figure a thousand- or million-fold off a periodic report's for the
-    // same period is refused; the rank rule alone keeps a current report's figure and one tagged
-    // under a sibling concept of the periodic figure.
-    private static IEnumerable<FinancialFact> ScaledOffAPeriodicReport(
-        IReadOnlyList<FinancialFact> series,
-        IReadOnlyList<FinancialFact> periodic,
-        IReadOnlySet<FinancialFact> rejected
-    )
-    {
-        if (series.Count == 0 || !LooksLikeCurrency(series[0].Unit))
-            yield break;
-
-        var periodicByPeriod = periodic
-            .Where(f => f.Value != 0 && !rejected.Contains(f))
-            .GroupBy(f => (f.PeriodType, f.PeriodStart, f.PeriodEnd))
-            .ToDictionary(g => g.Key, g => g.Select(f => f.Value).ToList());
-        foreach (var fact in series)
-        {
-            if (
-                FinancialFactSourcePriority.Rank(fact.Form) != 0
-                && fact.Value != 0
-                && periodicByPeriod.TryGetValue(
-                    (fact.PeriodType, fact.PeriodStart, fact.PeriodEnd),
-                    out var values
-                )
-                && values.Any(value => IsSuspectScaleOf(fact.Value, value))
-            )
-                yield return fact;
-        }
-    }
 
     // Accessions whose every restatement of a period that other filings agree on is a thousand-fold
     // (or million-fold) off that agreed value, where the agreeing filings outnumber those stating
