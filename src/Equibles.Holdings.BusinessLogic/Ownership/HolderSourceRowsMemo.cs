@@ -17,7 +17,12 @@ public sealed class HolderSourceRowsMemo(MemoryCache storage = null) : IDisposab
 
     internal bool TryGet(string key, string gate, out Result result)
     {
-        if (gate != null && _storage.TryGetValue(key, out Entry entry) && entry.Gate == gate)
+        if (
+            gate != null
+            && !KeepNothingRead.Active
+            && _storage.TryGetValue(key, out Entry entry)
+            && entry.Gate == gate
+        )
         {
             result = entry.Value;
             return true;
@@ -54,6 +59,9 @@ public sealed class HolderSourceRowsMemo(MemoryCache storage = null) : IDisposab
         bool keepVersion
     )
     {
+        // A read that keeps nothing reads its source as if no memo were registered.
+        if (KeepNothingRead.Active)
+            memo = null;
         if (memo != null && memo.TryGet(key, gate, out var cached))
             return cached;
         if (

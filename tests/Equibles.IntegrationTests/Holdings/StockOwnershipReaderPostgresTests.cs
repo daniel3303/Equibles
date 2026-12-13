@@ -2205,6 +2205,235 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         probes.Seen.Select(seen => seen.Pid).Distinct().Should().ContainSingle();
     }
 
+    // The start-up read runs every statement a host's first customer read runs, side-by-side
+    // parts included, so that read finds them compiled; yet it leaves nothing in the shared caches
+    // the same first read fills. Two tracked lanes that wait for each other can only finish on two
+    // connections, so one stores its rows from a fork unless the fork keeps nothing too.
+    [Fact]
+    public async Task StartupRead_RunsAFirstReadsStatementsAndKeepsNothingEvenOnItsForks()
+    {
+        await AddTrackedLaneTrigger();
+        try
+        {
+            await StoreQuarterActivity();
+            await using var step = new StartupHarness(this, new ProbeLog { Meeting = 2 });
+            await using var first = new StartupHarness(this, new ProbeLog { Meeting = 2 });
+
+            (await step.RunStartupRead()).Should().Be(HolderListStartupOutcome.Ran);
+            await ReadThrough(first.Services, first.ClearStatements);
+
+            step.Probes.Met.Should().BeTrue("the tracked lanes read side by side");
+            first.Cache.Count.Should().BePositive();
+            first.Rows.Count.Should().BePositive();
+            step.Cache.Count.Should().Be(0);
+            step.Rows.Count.Should().Be(0);
+            first.Statements.Texts.Except(step.Statements.Texts).Should().BeEmpty();
+        }
+        finally
+        {
+            await DropTrackedLaneTrigger();
+        }
+    }
+
+    // Nothing the start-up read read answers the next read: it finds no list and runs every
+    // statement a first read runs.
+    [Fact]
+    public async Task StartupRead_TheNextReadRebuildsFromTheDatabase()
+    {
+        await StoreQuarterActivity();
+        await using var step = new StartupHarness(this);
+        await using var first = new StartupHarness(this);
+        await ReadThrough(first.Services, first.ClearStatements);
+
+        (await step.RunStartupRead()).Should().Be(HolderListStartupOutcome.Ran);
+        step.Log.Messages.Clear();
+        await ReadThrough(step.Services, step.ClearStatements);
+
+        step.Log.Messages.Should().ContainSingle().Which.Should().Contain("read rebuilt");
+        step.Log.Messages[0].Should().Contain("(moved: new)");
+        first.Statements.Texts.Except(step.Statements.Texts).Should().BeEmpty();
+    }
+
+    // A holdings worker restarting as the host starts leaves the first read unversioned, without
+    // its version statements; the start-up read reads again once the worker beats.
+    [Fact]
+    public async Task StartupRead_WithoutALiveWriterReadsAgainOnceTheWriterBeats()
+    {
+        await StoreQuarterActivity();
+        await using (var retire = Fixture.CreateDbContext())
+            await new HolderListChangeRepository(retire).RetireHeartbeat();
+        var beat = new WriteOnFirstRead(async () =>
+        {
+            await using var context = Fixture.CreateDbContext();
+            await new HolderListChangeRepository(context).Heartbeat();
+        });
+        await using var step = new StartupHarness(this, lane: beat);
+        await using var first = new StartupHarness(this);
+
+        (await step.RunStartupRead()).Should().Be(HolderListStartupOutcome.Ran);
+        await ReadThrough(first.Services, first.ClearStatements);
+
+        step.Log.Messages.Should().HaveCount(2);
+        step.Log.Messages[0].Should().Contain("read unversioned");
+        step.Log.Messages[1].Should().Contain("read rebuilt");
+        first.Statements.Texts.Except(step.Statements.Texts).Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task StartupRead_WithNoStoredQuarterSkipsAndCompletes()
+    {
+        await using var step = new StartupHarness(this);
+
+        (await step.RunStartupRead()).Should().Be(HolderListStartupOutcome.Skipped);
+        step.Log.Messages.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task StartupRead_AFailingReadCompletesWithoutThrowing()
+    {
+        await StoreQuarterActivity();
+        await using var step = new StartupHarness(this, lane: new FailingLane());
+
+        (await step.RunStartupRead()).Should().Be(HolderListStartupOutcome.Failed);
+    }
+
+    // NVDA is the most held listing of the newest stored quarter; the other stock was held more in
+    // an older one.
+    private async Task StoreQuarterActivity()
+    {
+        await using var write = Fixture.CreateDbContext();
+        write.AddRange(
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = _nvda.Id,
+                ReportDate = Q2,
+                CurrentFilerCount = 3,
+            },
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = _other.Id,
+                ReportDate = Q2,
+                CurrentFilerCount = 1,
+            },
+            new StockQuarterlyActivity
+            {
+                EquityIssuerId = _other.Id,
+                ReportDate = Q1,
+                CurrentFilerCount = 50,
+            }
+        );
+        await write.SaveChangesAsync();
+    }
+
+    private async Task AddTrackedLaneTrigger()
+    {
+        await using var write = Fixture.CreateDbContext();
+        await write.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TRIGGER "OwnershipLaneChange_Test"
+                AFTER INSERT OR UPDATE OR DELETE OR TRUNCATE ON "StockQuarterlyActivity"
+                FOR EACH STATEMENT EXECUTE FUNCTION "HolderListChange_Bump"('test_ownership_lane')
+            """
+        );
+    }
+
+    private async Task DropTrackedLaneTrigger()
+    {
+        await using var write = Fixture.CreateDbContext();
+        await write.Database.ExecuteSqlRawAsync(
+            """DROP TRIGGER "OwnershipLaneChange_Test" ON "StockQuarterlyActivity" """
+        );
+    }
+
+    // A host's holder list with the start-up read, its side-by-side slots, and its own caches,
+    // log and statement capture on every connection it opens.
+    private sealed class StartupHarness : IAsyncDisposable
+    {
+        public StartupHarness(
+            StockOwnershipReaderPostgresTests tests,
+            ProbeLog probes = null,
+            IHolderSourceContributor lane = null
+        )
+        {
+            Probes = probes;
+            Type[] trackedLanes =
+                probes == null
+                    ? []
+                    : [typeof(TrackedProbeLane<ProbeA>), typeof(TrackedProbeLane<ProbeB>)];
+            Services = tests.PartsServices(
+                new HolderListReadSlots(HolderListReadSlots.DefaultCapacity),
+                probes ?? new ProbeLog(),
+                () => tests.Fixture.CreateDbContext(options => options.AddInterceptors(Statements)),
+                services =>
+                {
+                    services.AddLogging();
+                    services.AddSingleton<ILogger<StockOwnershipReader>>(Log);
+                    services.AddSingleton(new HolderSourceRowsMemo(Rows));
+                    if (lane != null)
+                        services.TryAddEnumerable(
+                            ServiceDescriptor.Singleton<IHolderSourceContributor>(lane)
+                        );
+                    services.AddHolderListStartupRead();
+                },
+                trackedLanes
+            );
+        }
+
+        public ServiceProvider Services { get; }
+
+        public ProbeLog Probes { get; }
+
+        public StatementCapture Statements { get; } = new();
+
+        public LogCapture Log { get; } = new();
+
+        public MemoryCache Rows { get; } = new(new MemoryCacheOptions { SizeLimit = 24_000 });
+
+        public MemoryCache Cache => (MemoryCache)Services.GetRequiredService<IMemoryCache>();
+
+        public async Task<HolderListStartupOutcome> RunStartupRead()
+        {
+            var step = Services.GetRequiredService<HolderListStartupRead>();
+            await step.StartAsync(CancellationToken.None);
+            return await step.Completion.WaitAsync(TimeSpan.FromSeconds(60));
+        }
+
+        // Passed as a read's after-load step, so only the reader's own statements are compared.
+        public Task ClearStatements()
+        {
+            Statements.Texts.Clear();
+            return Task.CompletedTask;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            await Services.DisposeAsync();
+            Rows.Dispose();
+        }
+    }
+
+    // A probe lane whose rows the reader keeps across reads while its trigger stands.
+    private sealed class TrackedProbeLane<TTag>(EquiblesFinancialDbContext db, ProbeLog log)
+        : IChangeTrackedHolderSourceContributor
+    {
+        public string ChangeKey => "test_ownership_lane";
+
+        public IReadOnlyList<string> ChangeTriggers { get; } = ["OwnershipLaneChange_Test"];
+
+        public Task<IReadOnlyList<StockHolderRow>> Read(
+            StockOwnershipScope scope,
+            CancellationToken cancellationToken = default
+        ) => new ProbeLane<TTag>(db, log).Read(scope, cancellationToken);
+    }
+
+    private sealed class FailingLane : IHolderSourceContributor
+    {
+        public Task<IReadOnlyList<StockHolderRow>> Read(
+            StockOwnershipScope scope,
+            CancellationToken cancellationToken = default
+        ) => throw new InvalidOperationException("The lane's source is unavailable.");
+    }
+
     // The holder list through dependency injection as a host wires it, read in a request scope
     // whose issuer is loaded first; the write, if any, commits after that load.
     private async Task<StockOwnershipRead> ReadThrough(
@@ -2236,6 +2465,14 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
         ProbeLog probes,
         Func<EquiblesFinancialDbContext> createContext,
         params Type[] probeLanes
+    ) => PartsServices(slots, probes, createContext, configure: null, probeLanes);
+
+    private ServiceProvider PartsServices(
+        HolderListReadSlots slots,
+        ProbeLog probes,
+        Func<EquiblesFinancialDbContext> createContext,
+        Action<IServiceCollection> configure,
+        params Type[] probeLanes
     )
     {
         var services = new ServiceCollection();
@@ -2261,6 +2498,7 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             services.TryAddEnumerable(
                 ServiceDescriptor.Scoped(typeof(IHolderSourceContributor), lane)
             );
+        configure?.Invoke(services);
         services.AddStockOwnership();
         return services.BuildServiceProvider();
     }
@@ -2468,7 +2706,9 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             CancellationToken cancellationToken = default
         )
         {
-            Texts.Add(command.CommandText);
+            // Side-by-side parts run statements on other threads.
+            lock (Texts)
+                Texts.Add(command.CommandText);
             return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
         }
     }
