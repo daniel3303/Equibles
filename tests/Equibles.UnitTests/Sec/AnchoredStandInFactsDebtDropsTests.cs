@@ -115,6 +115,64 @@ public class AnchoredStandInFactsDebtDropsTests
         dropped.Should().BeEmpty();
     }
 
+    [Theory]
+    // Carriage Services' 5.6M of acquisition debt, tagged as the whole.
+    [InlineData("csv-2025-12-31", "LongTermDebtNoncurrent 5.581")]
+    // Chevron's figures before it reclassified 7,759M; its balance sheet presents the ones after.
+    [InlineData("cvx-2021-12-31", "DebtCurrent 8015, LongTermDebt 25676, LongTermDebtCurrent 4946")]
+    // Kraft's -636M. The 29,739M it tags as LongTermDebtCurrent is refused only as all of its short-term debt.
+    [InlineData("mdlz-2010-06-30", "DebtCurrent -636")]
+    // United Airlines' figures all stand.
+    [InlineData("ual-2025-12-31", "")]
+    public async Task LoadDisprovedDebt_RecordedFiler_ReadsOnlyTheFiguresThatStateNoDebt(
+        string fixture,
+        string disproved
+    )
+    {
+        await using var db = NewDb();
+        var (issuer, _) = await Seed(db, fixture, balanceSheet: null);
+
+        var ids = await AnchoredStandInFacts.LoadDisprovedDebt(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            [issuer]
+        );
+
+        var figures = (await db.Set<FinancialFact>().Where(f => ids.Contains(f.Id)).ToListAsync())
+            .Select(f =>
+                FormattableString.Invariant(
+                    $"{f.FinancialConcept.Tag} {f.Value / 1_000_000m:0.###}"
+                )
+            )
+            .Distinct()
+            .Order(StringComparer.Ordinal);
+        string.Join(", ", figures).Should().Be(disproved);
+    }
+
+    // A caller of recent dates gives the oldest one it reads: its own dates are judged as before (Carriage Services'
+    // acquisition debt in four filings), and no older balance sheet is opened. The last case's cannot be parsed.
+    [Theory]
+    [InlineData("2025-12-31", null, 4)]
+    [InlineData("2026-01-01", "unreadable", 0)]
+    public async Task LoadDisprovedDebt_SinceAPeriodEnd_JudgesOnlyTheDatesFromIt(
+        string since,
+        string balanceSheet,
+        int disproved
+    )
+    {
+        await using var db = NewDb();
+        var (issuer, _) = await Seed(db, "csv-2025-12-31", balanceSheet);
+
+        var ids = await AnchoredStandInFacts.LoadDisprovedDebt(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            [issuer],
+            DateOnly.Parse(since)
+        );
+
+        ids.Should().HaveCount(disproved);
+    }
+
     private static async Task<(FinancialFact Pick, List<AnchoredStandIn.FactKey> Dropped)> Read(
         string fixture,
         string alias,
