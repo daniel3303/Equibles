@@ -121,29 +121,14 @@ public static class AnchoredStandInFacts
             )
             : [];
         // The alias's own figures that leave go first: a presented line fills the dates they leave empty.
-        var reclassified = standIn.DropsReclassified
-            ? await LoadReclassifiedDrops(
-                standIn,
-                financialFactRepository,
-                financialConceptRepository,
-                issuerIds,
-                stamps,
-                cancellationToken
-            )
-            : [];
-        var debtDrops =
-            standIn.DropsNegative
-            || standIn.PairedReclassification != null
-            || standIn.DropsUnpresentedParts
-                ? await LoadDebtDrops(
-                    standIn,
-                    financialFactRepository,
-                    financialConceptRepository,
-                    issuerIds,
-                    stamps,
-                    cancellationToken
-                )
-                : [];
+        var (reclassified, debtDrops) = await LoadDrops(
+            standIn,
+            financialFactRepository,
+            financialConceptRepository,
+            issuerIds,
+            stamps,
+            cancellationToken
+        );
         // A reclassification date keeps its presented figure, so only the dates the other drops leave are judged, each
         // without the figures the reclassification takes.
         var (refused, mayStandIn) = await LoadReplacements(
@@ -195,6 +180,72 @@ public static class AnchoredStandInFacts
         {
             DroppedFacts = dropped,
         };
+    }
+
+    /// <summary>
+    /// The alias's stored figures its definition disproves, for a reader that adds the alias's tags to others itself
+    /// instead of folding them: a figure below zero, a part tagged as the whole, and one a reclassification date's
+    /// balance sheet does not present. Unlike <see cref="History.DroppedFacts"/> it keeps a figure refused only as the
+    /// alias's reading of a date another left (<see cref="VacatedDebtDate"/>): a current portion is not all of a date's
+    /// short-term debt, yet it is a right leg beside the long-term debt.
+    /// </summary>
+    public static async Task<HashSet<AnchoredStandIn.FactKey>> LoadDisproved(
+        AnchoredStandIn standIn,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var (reclassified, debtDrops) = await LoadDrops(
+            standIn,
+            financialFactRepository,
+            financialConceptRepository,
+            issuerIds,
+            stamps: null,
+            cancellationToken
+        );
+        return reclassified.Concat(debtDrops).Select(AnchoredStandIn.FactKey.Of).ToHashSet();
+    }
+
+    // The alias's stored figures the definition disproves: those a reclassification date's balance sheet does not
+    // present, then those below zero, a paired date's and the parts tagged as the whole.
+    private static async Task<(
+        List<FinancialFact> Reclassified,
+        List<FinancialFact> DebtDrops
+    )> LoadDrops(
+        AnchoredStandIn standIn,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        FiscalStamps stamps,
+        CancellationToken cancellationToken
+    )
+    {
+        var reclassified = standIn.DropsReclassified
+            ? await LoadReclassifiedDrops(
+                standIn,
+                financialFactRepository,
+                financialConceptRepository,
+                issuerIds,
+                stamps,
+                cancellationToken
+            )
+            : [];
+        var debtDrops =
+            standIn.DropsNegative
+            || standIn.PairedReclassification != null
+            || standIn.DropsUnpresentedParts
+                ? await LoadDebtDrops(
+                    standIn,
+                    financialFactRepository,
+                    financialConceptRepository,
+                    issuerIds,
+                    stamps,
+                    cancellationToken
+                )
+                : [];
+        return (reclassified, debtDrops);
     }
 
     // The facts of the tags each filing's own statement presents as the alias's line (PresentedLine), in the periods
