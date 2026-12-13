@@ -112,7 +112,9 @@ public class FundContributor : IVersionedHolderSourceContributor, IHolderSourceV
             .. identity.Cusips,
             identity.Isin ?? "",
         ]);
-        var memo = await HolderSourceRowsMemo.Read(
+        // A widely held stock's rows can outgrow the shared row limit; its version still answers a
+        // repeat under the same gate, and the reader reads the rows only if it rebuilds the list.
+        var memo = await HolderSourceRowsMemo.ReadVersion(
             _rowMemo,
             $"stock-ownership:funds:{scope.Stock.Id:N}:{scope.ListedTicker}",
             gate,

@@ -1,5 +1,8 @@
 using System.Data.Common;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Repositories;
 using Equibles.Holdings.BusinessLogic.Links;
 using Equibles.Holdings.BusinessLogic.Ownership;
 using Equibles.Holdings.BusinessLogic.Ownership.Models;
@@ -7,20 +10,23 @@ using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.Mcp.Tools;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.Extensions.Logging;
 using Npgsql;
+using NSubstitute;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Holdings;
 
 /// <summary>
-/// Proves the planner's choice for the fund lane of the unified holder list: the exact commands
-/// the contributor sends are re-run under EXPLAIN against the migrated schema. A widely held
-/// stock has a share line in every report of thousands of fund series, and the lane keeps only
-/// each series' latest report and the one before, so a read that visits the heap once per line
-/// on record costs seconds.
+/// Proves the planner's choice for the fund lane of the unified holder list, and for the
+/// fund-owner tool's ISIN leg: the exact commands they send are re-run under EXPLAIN against the
+/// migrated schema. A widely held stock has a share line in every report of thousands of fund
+/// series, and the lane keeps only each series' latest report and the one before, so a read that
+/// visits the heap once per line on record costs seconds.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class FundShareLinesIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifetime
@@ -103,8 +109,8 @@ public class FundShareLinesIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifet
 
     // A foreign-domiciled US listing: some filers state its CUSIP, others only its ISIN (masked
     // as zeros or left out). Each series counts once whatever form its lines take, its change
-    // spans a CUSIP report and an ISIN report, and the ISIN leg seeks the ISIN index while the
-    // CUSIP leg stays index-only.
+    // spans a CUSIP report and an ISIN report, and both legs stay index-only: most lines carrying
+    // the ISIN also state the CUSIP, so the ISIN leg reads only the no-CUSIP lines' own index.
     [Fact]
     public async Task FundLane_FoldsIsinOnlyLinesIntoTheListingOnce()
     {
@@ -168,12 +174,57 @@ public class FundShareLinesIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifet
         foreach (var command in isinLegs)
         {
             var plan = await Explain(command);
-            plan.Should().Contain($"using \"{SecModuleConfiguration.PositionsByIsinIndex}\"", plan);
+            plan.Should()
+                .Contain(
+                    $"Index Only Scan using \"{SecModuleConfiguration.PositionsByIsinWithoutCusipIndex}\"",
+                    plan
+                );
+        }
+    }
+
+    // The fund-owner tool reads the same no-CUSIP lines of any unit, so its ISIN leg, counted and
+    // paged, stays inside their index too.
+    [Fact]
+    public async Task FundOwnerTool_ReadsIsinOnlyLinesFromTheirOwnIndexOnly()
+    {
+        await SeedForeignIsin();
+        var capture = new CommandCapture();
+        await using var context = fixture.CreateDbContext(options =>
+            options.AddInterceptors(capture)
+        );
+        var tools = new NportTools(
+            new NportFilingRepository(context),
+            new EquityIssuerRepository(context),
+            new ErrorManager(new ErrorRepository(context)),
+            Substitute.For<ILogger<NportTools>>()
+        );
+
+        await tools.GetFundsHoldingStock("LIN");
+
+        var isinLegs = capture
+            .Commands.Where(c =>
+                c.Text.Contains("FROM \"NportHolding\"") && c.Text.Contains("\"Isin\"")
+            )
+            .ToList();
+        isinLegs.Should().NotBeEmpty();
+        foreach (var command in isinLegs)
+        {
+            var plan = await Explain(command);
+            plan.Should()
+                .Contain(
+                    $"Index Only Scan using \"{SecModuleConfiguration.PositionsByIsinWithoutCusipIndex}\"",
+                    plan
+                );
         }
     }
 
     private const string LinCusip = "G54950103";
     private const string LinIsin = "IE000S9YS762";
+
+    // Older reports of series the fund directory no longer lists, each line stating both
+    // identifiers: the bulk of a widely held listing's ISIN lines on record, none the ISIN leg's.
+    private const int PastHolderSeries = 150;
+    private const int PastHolderReports = 4;
 
     private async Task<Guid> SeedForeignIsin()
     {
@@ -254,6 +305,33 @@ public class FundShareLinesIndexPlanTests(ParadeDbFixture fixture) : IAsyncLifet
                             LatestNportFilingId = filing.Id,
                         }
                     );
+            }
+        }
+        foreach (var series in Enumerable.Range(lines.Length, PastHolderSeries))
+        {
+            foreach (var reportsBack in Enumerable.Range(2, PastHolderReports))
+            {
+                var period = Period(reportsBack);
+                var filing = new NportFiling
+                {
+                    RegistrantCik = "24238",
+                    RegistrantName = "Series Trust",
+                    AccessionNumber = $"nport-lin-{series}-{period:yyyyMMdd}",
+                    FilingDate = period.AddDays(55),
+                    SeriesId = SeriesId(series),
+                    SeriesName = $"Fund {series}",
+                    ReportPeriodDate = period,
+                    ReportPeriodEnd = new DateOnly(period.Year, 12, 31),
+                    ParserVersion = NportFiling.CurrentParserVersion,
+                };
+                foreach (var other in Enumerable.Range(0, OtherLines))
+                    filing.Holdings.Add(
+                        Line(filing, $"{series:D4}{other:D5}", 5_000, FundContributor.SharesUnit)
+                    );
+                var line = Line(filing, LinCusip, 500, FundContributor.SharesUnit);
+                line.Isin = LinIsin;
+                filing.Holdings.Add(line);
+                context.Add(filing);
             }
         }
         await context.SaveChangesAsync();

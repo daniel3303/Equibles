@@ -650,7 +650,9 @@ public class StockOwnershipReaderPostgresTests : ParadeDbMcpTestBase
             statements.Texts.Clear();
             var fromSource = await reader.Read(_nvda, "NVDA", complete: false);
             fromSource.Complete.Should().BeFalse();
-            statements.Texts.Should().Contain(loadsFundRows);
+            // The fund lane's version outlives its evicted rows, so a cached repeat reads no fund
+            // lines; the tracked lane hashes its rows, so it reads its source again.
+            statements.Texts.Should().NotContain(loadsFundRows);
             lane.Reads.Should().Be(3);
             await reader.Read(_nvda, "NVDA", complete: false);
             lane.Reads.Should().Be(3);
