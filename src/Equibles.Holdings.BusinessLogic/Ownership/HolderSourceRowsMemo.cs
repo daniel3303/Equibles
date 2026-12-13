@@ -6,8 +6,14 @@ namespace Equibles.Holdings.BusinessLogic.Ownership;
 /// <summary>A shared size limit for full N-PORT and other source rows kept across requests.</summary>
 public sealed class HolderSourceRowsMemo(MemoryCache storage = null) : IDisposable
 {
+    private static readonly TimeSpan Lifetime = TimeSpan.FromMinutes(30);
+
     private readonly MemoryCache _storage =
         storage ?? new MemoryCache(new MemoryCacheOptions { SizeLimit = 24_000 });
+
+    // Kept apart from the rows, as a full row store rejects even a small entry. Bounded by entry
+    // count: each holds a gate and a version, never rows.
+    private readonly MemoryCache _versions = new(new MemoryCacheOptions { SizeLimit = 10_000 });
 
     internal bool TryGet(string key, string gate, out Result result)
     {
@@ -21,15 +27,43 @@ public sealed class HolderSourceRowsMemo(MemoryCache storage = null) : IDisposab
         return false;
     }
 
-    internal static async Task<Result> Read(
+    internal static Task<Result> Read(
         HolderSourceRowsMemo memo,
         string key,
         string gate,
         Func<Task<IReadOnlyList<StockHolderRow>>> read
+    ) => Read(memo, key, gate, read, keepVersion: false);
+
+    /// <summary>
+    /// As <c>Read</c>, but a later read under the same gate gets the version even after the row
+    /// limit rejected or evicted the rows, with null <see cref="Result.Rows"/>: the gate fixes the
+    /// rows, so the version stays exact for it.
+    /// </summary>
+    internal static Task<Result> ReadVersion(
+        HolderSourceRowsMemo memo,
+        string key,
+        string gate,
+        Func<Task<IReadOnlyList<StockHolderRow>>> read
+    ) => Read(memo, key, gate, read, keepVersion: true);
+
+    private static async Task<Result> Read(
+        HolderSourceRowsMemo memo,
+        string key,
+        string gate,
+        Func<Task<IReadOnlyList<StockHolderRow>>> read,
+        bool keepVersion
     )
     {
         if (memo != null && memo.TryGet(key, gate, out var cached))
             return cached;
+        if (
+            keepVersion
+            && memo != null
+            && gate != null
+            && memo._versions.TryGetValue(key, out Entry kept)
+            && kept.Gate == gate
+        )
+            return kept.Value;
 
         var rows = await read();
         var result = new Result(rows, VersionHash.OfRows(rows));
@@ -43,15 +77,29 @@ public sealed class HolderSourceRowsMemo(MemoryCache storage = null) : IDisposab
                 new MemoryCacheEntryOptions
                 {
                     Size = Math.Max(8, rows.Count),
-                    AbsoluteExpirationRelativeToNow = TimeSpan.FromMinutes(30),
+                    AbsoluteExpirationRelativeToNow = Lifetime,
                 }
             );
+            if (keepVersion)
+                memo._versions.Set(
+                    key,
+                    new Entry(gate, result with { Rows = null }),
+                    new MemoryCacheEntryOptions
+                    {
+                        Size = 1,
+                        AbsoluteExpirationRelativeToNow = Lifetime,
+                    }
+                );
         }
 
         return result;
     }
 
-    public void Dispose() => _storage.Dispose();
+    public void Dispose()
+    {
+        _storage.Dispose();
+        _versions.Dispose();
+    }
 
     internal sealed record Result(IReadOnlyList<StockHolderRow> Rows, string Version);
 

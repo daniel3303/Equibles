@@ -23,7 +23,7 @@ public interface IVersionedHolderSourceContributor : IHolderSourceContributor
 }
 
 // A content version may have to read the rows. Return them to the reader so a rebuild
-// can use the same rows without another query.
+// can use the same rows without another query; null rows leave a rebuild to read them.
 internal interface IHolderSourceVersionWithRows
 {
     Task<(string Version, IReadOnlyList<StockHolderRow> Rows)> ReadVersionWithRows(
