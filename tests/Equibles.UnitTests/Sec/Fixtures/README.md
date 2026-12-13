@@ -14,3 +14,10 @@ Recorded 2026-12-07 UTC: a company in its first year of reporting (BitGo Holding
 | `submissions-bitgo-periodic-reports.json` | `https://data.sec.gov/submissions/CIK{cik}.json`, cut to the stated fiscal year end and the 10-K and 10-Q rows | `484697d93f602a2d509503e393ecaec7c63be152984505dbe2d3acdb516567b4` |
 | `companyfacts-bitgo-first-year-quarters.json` | `https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json`, cut to 17 `us-gaap` concepts, descriptions removed | `8a2348969f223164a0142ba48664d32cfec925d9c28cd986b9dbe6eb464ee662` |
 | `reported-income-statement-bitgo-10q-0001740604-26-000069.json` | The income statement of the 10-Q for the quarter ended 2026-09-30 as `RFileStatementParser` reads its R file, cut after the first share-class block | `5c77c5f83e9851aa0219315eb1ded6ff0798435b7ef0be1a1dccb363621fc578` |
+
+Recorded 2026-12-13 UTC from `https://data.sec.gov/api/xbrl/companyfacts/CIK{cik}.json`, descriptions removed, with each filing's `Liabilities` and `Assets` rows kept beside the cut concepts unless noted: filings that state a figure a thousand- or million-fold off the others.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `companyfacts-solitron-long-term-debt.json` | Solitron Devices, CIK 91668, cut to `LongTermDebt` and `LongTermDebtNoncurrent` | `53a5be2393ffacef3ff56e86aae915cebc169083339aa650688843dd33833ca2` |
+| `companyfacts-national-healthcare-general-and-administrative.json` | National HealthCare, CIK 1047335, cut to `GeneralAndAdministrativeExpense` from filings filed in 2024 or later, with no balance-sheet totals | `7f470fe4d4ce067f319569977ce1e801a2502656004a02b0deed900e5f16d945` |
