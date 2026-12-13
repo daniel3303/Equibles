@@ -192,7 +192,9 @@ public class StockOwnershipReader
         }
 
         var key = SlotKey(stock.Id, listedTicker, anchor);
-        var cached = _memoryCache.TryGetValue(key, out CachedHolderList entry) ? entry : null;
+        var keep = !KeepNothingRead.Active;
+        var cached =
+            keep && _memoryCache.TryGetValue(key, out CachedHolderList entry) ? entry : null;
         // With no list in the slot the lanes are read anyway, so they read beside the version.
         var (version, prefetched) = snapshot
             ? await ReadVersion(scope, parts, readRows: cached == null, timings, cancellationToken)
@@ -204,7 +206,7 @@ public class StockOwnershipReader
         }
 
         var read = await ReadComplete(scope, prefetched, parts, cancellationToken);
-        if (version != null)
+        if (version != null && keep)
             _memoryCache.Set(key, new CachedHolderList(version, Trim(read)), CacheDuration);
         LogRead(
             listedTicker,

@@ -48,7 +48,8 @@ internal static class ChangeGatedMemo
     /// <summary>
     /// The value stored under <paramref name="digest"/>, or a fresh one stored under it. The caller
     /// reads the digests before this runs, so a write committing meanwhile leaves a newer value under
-    /// older digests, which no later read matches; without digests nothing is reused.
+    /// older digests, which no later read matches; without digests nothing is reused. A
+    /// <see cref="KeepNothingRead"/> always computes and stores nothing.
     /// </summary>
     public static async Task<T> Get<T>(
         IMemoryCache cache,
@@ -57,7 +58,7 @@ internal static class ChangeGatedMemo
         Func<Task<T>> compute
     )
     {
-        if (cache == null || digest == null)
+        if (cache == null || digest == null || KeepNothingRead.Active)
             return await compute();
         if (TryGet<T>(cache, key, digest, out var cached))
             return cached;
