@@ -149,6 +149,30 @@ public class AnchoredStandInFactsDebtDropsTests
         string.Join(", ", figures).Should().Be(disproved);
     }
 
+    // A caller of recent dates gives the oldest one it reads: its own dates are judged as before (Carriage Services'
+    // acquisition debt in four filings), and no older balance sheet is opened. The last case's cannot be parsed.
+    [Theory]
+    [InlineData("2025-12-31", null, 4)]
+    [InlineData("2026-01-01", "unreadable", 0)]
+    public async Task LoadDisprovedDebt_SinceAPeriodEnd_JudgesOnlyTheDatesFromIt(
+        string since,
+        string balanceSheet,
+        int disproved
+    )
+    {
+        await using var db = NewDb();
+        var (issuer, _) = await Seed(db, "csv-2025-12-31", balanceSheet);
+
+        var ids = await AnchoredStandInFacts.LoadDisprovedDebt(
+            new FinancialFactRepository(db),
+            new FinancialConceptRepository(db),
+            [issuer],
+            DateOnly.Parse(since)
+        );
+
+        ids.Should().HaveCount(disproved);
+    }
+
     private static async Task<(FinancialFact Pick, List<AnchoredStandIn.FactKey> Dropped)> Read(
         string fixture,
         string alias,

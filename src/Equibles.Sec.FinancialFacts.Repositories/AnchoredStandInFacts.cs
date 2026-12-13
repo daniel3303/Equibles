@@ -127,6 +127,7 @@ public static class AnchoredStandInFacts
             financialConceptRepository,
             issuerIds,
             stamps,
+            since: null,
             cancellationToken
         );
         // A reclassification date keeps its presented figure, so only the dates the other drops leave are judged, each
@@ -188,11 +189,14 @@ public static class AnchoredStandInFacts
     /// and one a reclassification date's balance sheet does not present. Unlike <see cref="History.DroppedFacts"/> it
     /// leaves out a figure refused only as the alias's reading of a date another left (<see cref="VacatedDebtDate"/>):
     /// a current portion is not all of a date's short-term debt, yet it is a right leg beside the long-term debt.
+    /// <paramref name="since"/> is the oldest period end the caller reads: each date is judged on its own figures alone,
+    /// so a caller of recent dates opens none of the older balance sheets and gets the same answer for its own.
     /// </summary>
     public static async Task<HashSet<Guid>> LoadDisprovedDebt(
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
+        DateOnly? since = null,
         CancellationToken cancellationToken = default
     )
     {
@@ -205,11 +209,24 @@ public static class AnchoredStandInFacts
                 financialConceptRepository,
                 issuerIds,
                 stamps: null,
+                since,
                 cancellationToken
             );
             disproved.UnionWith(reclassified.Concat(debtDrops).Select(f => f.Id));
         }
         return disproved;
+    }
+
+    // The issuers' consolidated facts from the oldest period end the caller reads, or all of them without one. Only the
+    // drops may read them so: they compare the figures of one date, while a stand-in reads across an issuer's filings.
+    private static IQueryable<FinancialFact> FactsSince(
+        FinancialFactRepository financialFactRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        DateOnly? since
+    )
+    {
+        var facts = financialFactRepository.GetConsolidatedByIssuerIds(issuerIds);
+        return since is { } oldest ? facts.Where(f => f.PeriodEnd >= oldest) : facts;
     }
 
     // The alias's stored figures the definition disproves: those a reclassification date's balance sheet does not
@@ -223,6 +240,7 @@ public static class AnchoredStandInFacts
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
         FiscalStamps stamps,
+        DateOnly? since,
         CancellationToken cancellationToken
     )
     {
@@ -233,6 +251,7 @@ public static class AnchoredStandInFacts
                 financialConceptRepository,
                 issuerIds,
                 stamps,
+                since,
                 cancellationToken
             )
             : [];
@@ -246,6 +265,7 @@ public static class AnchoredStandInFacts
                     financialConceptRepository,
                     issuerIds,
                     stamps,
+                    since,
                     cancellationToken
                 )
                 : [];
@@ -401,6 +421,7 @@ public static class AnchoredStandInFacts
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
         FiscalStamps stamps,
+        DateOnly? since,
         CancellationToken cancellationToken
     )
     {
@@ -416,8 +437,7 @@ public static class AnchoredStandInFacts
         // Filers tag the reclassified amount over the period that ends on the balance sheet date, so its end is the
         // date whatever its period type.
         var reclassified = (
-            await financialFactRepository
-                .GetConsolidatedByIssuerIds(issuerIds)
+            await FactsSince(financialFactRepository, issuerIds, since)
                 .Where(f => reclassifiedIds.Contains(f.FinancialConceptId) && f.Value > 0m)
                 .Select(f => new
                 {
@@ -440,8 +460,7 @@ public static class AnchoredStandInFacts
         var familyIds = tagById.Keys.ToList();
         var issuers = dates.Select(d => d.EquityIssuerId).Distinct().ToList();
         var facts = (
-            await financialFactRepository
-                .GetConsolidatedByIssuerIds(issuers)
+            await FactsSince(financialFactRepository, issuers, since)
                 .Where(f =>
                     familyIds.Contains(f.FinancialConceptId)
                     && f.PeriodType == FactPeriodType.Instant
@@ -512,6 +531,7 @@ public static class AnchoredStandInFacts
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
         FiscalStamps stamps,
+        DateOnly? since,
         CancellationToken cancellationToken
     )
     {
@@ -545,8 +565,7 @@ public static class AnchoredStandInFacts
         // Read index-only: the figures alone pick the suspects. A definition that judges only the sign reads only the
         // figures below zero, all of them, since dropping one outside the asked periods changes none of theirs.
         var signOnly = standIn.PairedReclassification == null && !standIn.DropsUnpresentedParts;
-        var read = financialFactRepository
-            .GetConsolidatedByIssuerIds(issuerIds)
+        var read = FactsSince(financialFactRepository, issuerIds, since)
             .Where(f =>
                 readIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Instant
             );
@@ -589,6 +608,7 @@ public static class AnchoredStandInFacts
                         financialConceptRepository,
                         issuerIds,
                         stamps,
+                        since,
                         cancellationToken
                     )
                 )
@@ -627,8 +647,7 @@ public static class AnchoredStandInFacts
             .Select(f => (f.EquityIssuerId, f.PeriodEnd))
             .ToHashSet();
         var loaded = (
-            await financialFactRepository
-                .GetConsolidatedByIssuerIds(issuers)
+            await FactsSince(financialFactRepository, issuers, since)
                 .Where(f =>
                     readIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Instant
                 )
@@ -660,8 +679,7 @@ public static class AnchoredStandInFacts
                 .Select(c => c.Id)
                 .ToList();
             var otherIds = leaseRank.Keys.Concat(refusingIds).Distinct().ToList();
-            var others = await financialFactRepository
-                .GetConsolidatedByIssuerIds(issuers)
+            var others = await FactsSince(financialFactRepository, issuers, since)
                 .Where(f =>
                     otherIds.Contains(f.FinancialConceptId)
                     && f.PeriodType == FactPeriodType.Instant
