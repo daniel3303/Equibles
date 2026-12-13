@@ -13,6 +13,10 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
     // carrying the columns fund-owner surfaces project so current-report lookups stay index-only.
     public const string PositionsByIsinIndex = "IX_NportHolding_PositionsByIsin";
 
+    // The lines carrying an ISIN whose filer stated no real CUSIP, with the same keys and columns.
+    public const string PositionsByIsinWithoutCusipIndex =
+        "IX_NportHolding_PositionsByIsinWithoutCusip";
+
     public void ConfigureEntities(ModelBuilder builder)
     {
         var docTypeConversion =
@@ -200,6 +204,25 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                     h.PayoffProfile,
                 })
                 .HasFilter("\"Isin\" IS NOT NULL")
+                .IsCreatedConcurrently();
+            // Without it a listing's no-filed-CUSIP leg visits the heap once per ISIN line on record
+            // to test a CUSIP the ISIN index lacks. Its filter must stay SQL's reading of
+            // NportFilingRepository.WithoutFiledCusip, so the planner can prove it from that read.
+            b.HasIndex(h => new { h.Isin, h.NportFilingId }, PositionsByIsinWithoutCusipIndex)
+                .HasDatabaseName(PositionsByIsinWithoutCusipIndex)
+                .IncludeProperties(h => new
+                {
+                    h.Id,
+                    h.Balance,
+                    h.Units,
+                    h.ValueUsd,
+                    h.PercentValue,
+                    h.PayoffProfile,
+                })
+                .HasFilter(
+                    "\"Isin\" IS NOT NULL AND (\"Cusip\" IS NULL OR \"Cusip\" = '000000000' "
+                        + "OR length(\"Cusip\") <> 9)"
+                )
                 .IsCreatedConcurrently();
             // Identifier co-statements count distinct filings across history; cover their
             // grouping and count without fetching every matching holding from the heap.
