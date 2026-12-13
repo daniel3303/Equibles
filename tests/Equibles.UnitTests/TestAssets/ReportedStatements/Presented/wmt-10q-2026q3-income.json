@@ -1,0 +1,433 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Revenues:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "RevenuesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Net sales",
+   "Values": [
+    186757.0,
+    177769.0,
+    548541.0,
+    517500.0
+   ],
+   "Concept": "RevenueFromContractWithCustomerExcludingAssessedTax",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Membership and other income",
+   "Values": [
+    2078.0,
+    1727.0,
+    5982.0,
+    5007.0
+   ],
+   "Concept": "OtherIncome",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total revenues",
+   "Values": [
+    188835.0,
+    179496.0,
+    554523.0,
+    522507.0
+   ],
+   "Concept": "Revenues",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Costs and expenses:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "CostsAndExpensesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Cost of sales",
+   "Values": [
+    141003.0,
+    134706.0,
+    412865.0,
+    391780.0
+   ],
+   "Concept": "CostOfRevenue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Operating, selling, general and administrative expenses",
+   "Values": [
+    40062.0,
+    38094.0,
+    117012.0,
+    109610.0
+   ],
+   "Concept": "SellingGeneralAndAdministrativeExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Operating income",
+   "Values": [
+    7770.0,
+    6696.0,
+    24646.0,
+    21117.0
+   ],
+   "Concept": "OperatingIncomeLoss",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Interest:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "InterestIncomeExpenseNetAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Debt",
+   "Values": [
+    648.0,
+    563.0,
+    1359.0,
+    1733.0
+   ],
+   "Concept": "InterestExpenseDebt",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Finance lease",
+   "Values": [
+    126.0,
+    121.0,
+    377.0,
+    357.0
+   ],
+   "Concept": "FinanceLeaseInterestExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Interest income",
+   "Values": [
+    -89.0,
+    -93.0,
+    -260.0,
+    -280.0
+   ],
+   "Concept": "InvestmentIncomeInterest",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Interest, net",
+   "Values": [
+    685.0,
+    591.0,
+    1476.0,
+    1810.0
+   ],
+   "Concept": "InterestIncomeExpenseNonoperatingNet",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other (gains) and losses",
+   "Values": [
+    341.0,
+    -2081.0,
+    1266.0,
+    -4192.0
+   ],
+   "Concept": "NonoperatingIncomeExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Income before income taxes",
+   "Values": [
+    6744.0,
+    8186.0,
+    21904.0,
+    23499.0
+   ],
+   "Concept": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Provision for income taxes",
+   "Values": [
+    1649.0,
+    2098.0,
+    4790.0,
+    5621.0
+   ],
+   "Concept": "IncomeTaxExpenseBenefit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Consolidated net income",
+   "Values": [
+    5095.0,
+    6088.0,
+    17114.0,
+    17878.0
+   ],
+   "Concept": "ProfitLoss",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Consolidated net (income) loss attributable to noncontrolling interest",
+   "Values": [
+    -150.0,
+    55.0,
+    -473.0,
+    -222.0
+   ],
+   "Concept": "NetIncomeLossAttributableToNoncontrollingInterest",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Consolidated net income attributable to Walmart",
+   "Values": [
+    4945.0,
+    6143.0,
+    16641.0,
+    17656.0
+   ],
+   "Concept": "NetIncomeLoss",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income per common share:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "EarningsPerShareBasicAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Basic net income per common share attributable to Walmart (in dollars per share)",
+   "Values": [
+    0.62,
+    0.77,
+    2.09,
+    2.21
+   ],
+   "Concept": "EarningsPerShareBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Diluted net income per common share attributable to Walmart (in dollars per share)",
+   "Values": [
+    0.62,
+    0.77,
+    2.09,
+    2.2
+   ],
+   "Concept": "EarningsPerShareDiluted",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Weighted-average common shares outstanding:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "WeightedAverageNumberOfSharesOutstandingAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Basic (shares)",
+   "Values": [
+    7931.0,
+    7974.0,
+    7951.0,
+    7987.0
+   ],
+   "Concept": "WeightedAverageNumberOfSharesOutstandingBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Diluted (shares)",
+   "Values": [
+    7952.0,
+    8011.0,
+    7976.0,
+    8026.0
+   ],
+   "Concept": "WeightedAverageNumberOfDilutedSharesOutstanding",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Dividends declared per common share (in dollars per share)",
+   "Values": [
+    0.0,
+    0.0,
+    0.99,
+    0.94
+   ],
+   "Concept": "CommonStockDividendsPerShareDeclared",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Oct. 31, 2026",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "3 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2026-10-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Oct. 31, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "3 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-10-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Oct. 31, 2026",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "9 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2026-10-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Oct. 31, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "9 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-10-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) shares in Millions, $ in Millions"
+}

@@ -1,0 +1,463 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Revenues and other income",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "RevenuesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Sales and other operating revenues",
+   "Values": [
+    19435000000.0,
+    15031000000.0,
+    54357000000.0,
+    45552000000.0
+   ],
+   "Concept": "Revenues",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Equity in earnings of affiliates",
+   "Values": [
+    448000000.0,
+    345000000.0,
+    934000000.0,
+    1052000000.0
+   ],
+   "Concept": "IncomeLossFromEquityMethodInvestments",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Gain (loss) on dispositions",
+   "Values": [
+    54000000.0,
+    3000000.0,
+    73000000.0,
+    399000000.0
+   ],
+   "Concept": "GainLossOnSaleOfPropertyPlantEquipment",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other income",
+   "Values": [
+    120000000.0,
+    143000000.0,
+    269000000.0,
+    360000000.0
+   ],
+   "Concept": "OtherOperatingIncomeExpenseNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total revenues and other income",
+   "Values": [
+    20057000000.0,
+    15522000000.0,
+    55633000000.0,
+    47363000000.0
+   ],
+   "Concept": "RevenuesAndOtherIncome",
+   "IsTotal": true,
+   "Taxonomy": "cop",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Costs and expenses",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "CostsAndExpensesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Purchased commodities",
+   "Values": [
+    7423000000.0,
+    5857000000.0,
+    20418000000.0,
+    17130000000.0
+   ],
+   "Concept": "CostOfGoodsAndServicesSold",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Production and operating expenses",
+   "Values": [
+    2440000000.0,
+    2632000000.0,
+    7147000000.0,
+    7710000000.0
+   ],
+   "Concept": "OperatingCostsAndExpenses",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Selling, general and administrative expenses",
+   "Values": [
+    219000000.0,
+    271000000.0,
+    600000000.0,
+    712000000.0
+   ],
+   "Concept": "SellingGeneralAndAdministrativeExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Exploration expenses",
+   "Values": [
+    60000000.0,
+    71000000.0,
+    244000000.0,
+    269000000.0
+   ],
+   "Concept": "ExplorationExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Depreciation, depletion and amortization",
+   "Values": [
+    3005000000.0,
+    2917000000.0,
+    8894000000.0,
+    8501000000.0
+   ],
+   "Concept": "DepreciationDepletionAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Impairments",
+   "Values": [
+    18000000.0,
+    10000000.0,
+    39000000.0,
+    12000000.0
+   ],
+   "Concept": "AssetImpairmentCharges",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Taxes other than income taxes",
+   "Values": [
+    648000000.0,
+    525000000.0,
+    2048000000.0,
+    1648000000.0
+   ],
+   "Concept": "TaxesExcludingIncomeAndExciseTaxes",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accretion on discounted liabilities",
+   "Values": [
+    99000000.0,
+    94000000.0,
+    295000000.0,
+    283000000.0
+   ],
+   "Concept": "AccretionExpenseIncludingAssetRetirementObligations",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Interest and debt expense",
+   "Values": [
+    142000000.0,
+    223000000.0,
+    522000000.0,
+    660000000.0
+   ],
+   "Concept": "InterestAndDebtExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Foreign currency transaction (gain) loss",
+   "Values": [
+    10000000.0,
+    -6000000.0,
+    -15000000.0,
+    21000000.0
+   ],
+   "Concept": "ForeignCurrencyTransactionGainLossBeforeTax",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other expenses",
+   "Values": [
+    11000000.0,
+    0.0,
+    14000000.0,
+    6000000.0
+   ],
+   "Concept": "OtherNonoperatingIncomeExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total costs and expenses",
+   "Values": [
+    14075000000.0,
+    12594000000.0,
+    40206000000.0,
+    36952000000.0
+   ],
+   "Concept": "OperatingExpensesIncludingNonoperatingIncomeExpenseAndInterestAndDebtExpense",
+   "IsTotal": true,
+   "Taxonomy": "cop",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Income (loss) before income taxes",
+   "Values": [
+    5982000000.0,
+    2928000000.0,
+    15427000000.0,
+    10411000000.0
+   ],
+   "Concept": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Income tax provision (benefit)",
+   "Values": [
+    1981000000.0,
+    1202000000.0,
+    5312000000.0,
+    3865000000.0
+   ],
+   "Concept": "IncomeTaxExpenseBenefit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss)",
+   "Values": [
+    4001000000.0,
+    1726000000.0,
+    10115000000.0,
+    6546000000.0
+   ],
+   "Concept": "NetIncomeLoss",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss) per share of common stock (dollars)",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "EarningsPerShareAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Basic (in dollars per share)",
+   "Values": [
+    3.34,
+    1.38,
+    8.33,
+    5.18
+   ],
+   "Concept": "EarningsPerShareBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Diluted (in dollars per share)",
+   "Values": [
+    3.34,
+    1.38,
+    8.32,
+    5.18
+   ],
+   "Concept": "EarningsPerShareDiluted",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Weighted-average common shares outstanding (in thousands)",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "WeightedAverageNumberOfSharesOutstandingAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Basic (in shares)",
+   "Values": [
+    1195037.0,
+    1245253.0,
+    1210736.0,
+    1258602.0
+   ],
+   "Concept": "WeightedAverageNumberOfSharesOutstandingBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Diluted (in shares)",
+   "Values": [
+    1195864.0,
+    1246854.0,
+    1211527.0,
+    1260059.0
+   ],
+   "Concept": "WeightedAverageNumberOfDilutedSharesOutstanding",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Sep. 30, 2026",
+   "Scale": 1,
+   "Currency": "USD",
+   "Duration": "3 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2026-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2025",
+   "Scale": 1,
+   "Currency": "USD",
+   "Duration": "3 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2026",
+   "Scale": 1,
+   "Currency": "USD",
+   "Duration": "9 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2026-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2025",
+   "Scale": 1,
+   "Currency": "USD",
+   "Duration": "9 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-09-30",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) shares in Thousands"
+}

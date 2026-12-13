@@ -65,10 +65,12 @@ public static class OperatingIncomeMistag
         // to a total of its own filing, a handful of rows: as sibling conditions the planner led
         // with the reconciliation, joining each operating income to every revenue fact (AAPL: 30 ms
         // a read, against under 7 ms nested for every filer measured).
+        // The expense total is read from the consolidated read's own issuers: read from every
+        // stored fact, Postgres could hash it from a scan of the whole table.
         return consolidated
             .Where(c => c.Value > 0 && incomeIds.Contains(c.FinancialConceptId))
             .Where(c =>
-                all.Any(t =>
+                consolidated.Any(t =>
                     t.EquityIssuerId == c.EquityIssuerId
                     && t.AccessionNumber == c.AccessionNumber
                     && t.PeriodStart == c.PeriodStart

@@ -227,15 +227,18 @@ public class FinancialFactsTools
                     facts = await issuerFacts
                         .Where(f => conceptPriority.Keys.Contains(f.FinancialConceptId))
                         .ToListAsync();
-                // An alias with an anchored stand-in reads it, labelled, where its own lines state nothing
-                // (AnchoredStandIn).
-                if (
-                    AnchoredStandIns.For(conceptRefs) is { } anchoredStandIn
-                    && AnchoredStandInFacts.CanLoad(
-                        anchoredStandIn,
-                        _financialConceptAnchorRepository,
-                        _standInSources
-                    )
+                // An alias with anchored stand-ins reads them where its own lines state nothing, each
+                // definition filling what the ones before it leave (AnchoredStandIn).
+                foreach (
+                    var anchoredStandIn in AnchoredStandIns
+                        .ForAll(conceptRefs)
+                        .Where(s =>
+                            AnchoredStandInFacts.CanLoad(
+                                s,
+                                _financialConceptAnchorRepository,
+                                _standInSources
+                            )
+                        )
                 )
                 {
                     var history = await AnchoredStandInFacts.Load(
@@ -436,7 +439,7 @@ public class FinancialFactsTools
                 var notes = capture.Notes.ToList();
                 table += DepreciationFootnotes(shown, notes);
                 var shownStandIns = AnchoredStandIns
-                    .All.Where(s => shown.Any(s.IsStandIn))
+                    .All.Where(s => s.IsLabelled && shown.Any(s.IsStandIn))
                     .ToList();
                 table += string.Concat(shownStandIns.Select(StandInFootnote));
                 notes.AddRange(shownStandIns.Select(StandInFootnoteCardText));
@@ -854,7 +857,7 @@ public class FinancialFactsTools
                 var notes = capture.Notes.ToList();
                 table += DepreciationFootnotes(rows.Select(row => row.Fact), notes);
                 var rowStandIns = AnchoredStandIns
-                    .All.Where(s => rows.Any(row => s.IsStandIn(row.Fact)))
+                    .All.Where(s => s.IsLabelled && rows.Any(row => s.IsStandIn(row.Fact)))
                     .ToList();
                 table += string.Concat(rowStandIns.Select(StandInFootnote));
                 notes.AddRange(rowStandIns.Select(StandInFootnoteCardText));

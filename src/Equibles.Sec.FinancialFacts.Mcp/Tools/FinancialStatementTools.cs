@@ -779,7 +779,8 @@ public class FinancialStatementTools
             depreciationSummed |= summed;
             var withImpairment = DepreciationTotal.IsImpairmentInclusive(fact);
             depreciationWithImpairment |= withImpairment;
-            var anchoredStandIn = AnchoredStandIns.Of(fact);
+            // An unmarked stand-in reads as the line it fills (AnchoredStandIn.IsLabelled).
+            var anchoredStandIn = AnchoredStandIns.LabelOf(fact);
             if (anchoredStandIn != null && !standInsShown.Contains(anchoredStandIn))
                 standInsShown.Add(anchoredStandIn);
             // A quarter derived from a negated cumulative figure carries the proven sign too.

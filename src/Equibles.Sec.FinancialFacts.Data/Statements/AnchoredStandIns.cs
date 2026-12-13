@@ -165,6 +165,123 @@ public static class AnchoredStandIns
         ),
     };
 
+    /// <summary>
+    /// Interest expense under the newer us-gaap tags for interest on debt, where the filing's income statement
+    /// presents the tag as its interest line (<see cref="PresentedLine"/>): Chevron tags only
+    /// <c>InterestExpenseDebt</c>, its "Interest and debt expense" row (FY2025: 1,217M). It is the company's own line,
+    /// so it reads unmarked; a filing that states other interest beside it, such as Walmart's finance-lease interest,
+    /// gives nothing.
+    /// </summary>
+    public static readonly AnchoredStandIn InterestExpense = new(
+        Alias: "interest-expense",
+        ConceptId: new Guid("36954700-56b9-4ec6-b41d-870d389bf40f"),
+        PeriodType: FactPeriodType.Duration,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: null,
+        Marker: null,
+        Basis: null,
+        Describes: null,
+        Symbol: null
+    )
+    {
+        Presented = new PresentedLine(
+            ReportedStatementKind.Income,
+            ["InterestAndDebtExpense", "InterestExpenseDebt"],
+            PresentedLineMeasure.InterestExpense
+        ),
+    };
+
+    /// <summary>
+    /// Property, plant and equipment that includes finance lease right-of-use assets, where the filing's balance sheet
+    /// presents the combined tag as its property line: Chevron (31 December 2025: 219,729M) and Alphabet (246,597M)
+    /// moved their net property line to it.
+    /// </summary>
+    public static readonly AnchoredStandIn PropertyPlantAndEquipment = new(
+        Alias: "property-plant-and-equipment",
+        ConceptId: new Guid("f5977317-540e-4919-88df-4701f10b0046"),
+        PeriodType: FactPeriodType.Instant,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: "Property, plant and equipment includes finance lease right-of-use assets where the company's balance "
+            + "sheet states them in one line with its property, plant and equipment.",
+        Marker: "(incl. finance leases)",
+        Basis: "Includes finance lease assets",
+        Describes: "property, plant and equipment that includes finance lease right-of-use assets",
+        Symbol: "f"
+    )
+    {
+        Presented = new PresentedLine(
+            ReportedStatementKind.BalanceSheet,
+            [
+                "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization",
+            ],
+            PresentedLineMeasure.PropertyPlantAndEquipment
+        ),
+    };
+
+    /// <summary>
+    /// Long-term debt that includes finance lease obligations, where the filing's balance sheet presents the combined
+    /// tag as its one non-current debt line: Chevron's long-term debt (31 December 2025: 39,781M) and GE Vernova's
+    /// long-term borrowings, most of them leases. A figure equal to the filer's operating lease liability on the same
+    /// date is that liability, never debt.
+    /// </summary>
+    public static readonly AnchoredStandIn LongTermDebtWithLeases = new(
+        Alias: "long-term-debt",
+        ConceptId: new Guid("c2ad9748-ef65-45e6-a916-48d5ef33fba9"),
+        PeriodType: FactPeriodType.Instant,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: "Long-term debt includes finance lease obligations where the company's balance sheet states them in one "
+            + "line with its long-term debt.",
+        Marker: "(incl. finance leases)",
+        Basis: "Includes finance lease obligations",
+        Describes: "long-term debt that includes finance lease obligations",
+        Symbol: "l"
+    )
+    {
+        Presented = new PresentedLine(
+            ReportedStatementKind.BalanceSheet,
+            [
+                "LongTermDebtAndCapitalLeaseObligations",
+                "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+            ],
+            PresentedLineMeasure.NoncurrentDebt
+        )
+        {
+            RefusingEqualTags = ["OperatingLeaseLiabilityNoncurrent", "OperatingLeaseLiability"],
+        },
+    };
+
+    /// <summary>
+    /// Short-term debt on a date the filer reclassifies current debt as long-term: the alias reads the lines the
+    /// balance sheet presents over a note total that still holds the reclassified debt, so short-term and long-term
+    /// debt never count it twice (<see cref="AnchoredStandIn.ReclassifiedTag"/>). It adds no figure of its own.
+    /// </summary>
+    public static readonly AnchoredStandIn ShortTermDebtAsPresented = new(
+        Alias: "short-term-debt",
+        ConceptId: new Guid("3a9cc793-8f4c-4a14-8ff0-349cf14ae900"),
+        PeriodType: FactPeriodType.Instant,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: null,
+        Marker: null,
+        Basis: null,
+        Describes: null,
+        Symbol: null
+    )
+    {
+        ReclassifiedTag = "ShortTermDebtRefinancedAmount",
+    };
+
     /// <summary>True for a definition that totals borrowings a company states by type.</summary>
     public static bool IsBorrowingsByType(AnchoredStandIn standIn) =>
         standIn == ShortTermDebt || standIn == LongTermDebt;
@@ -210,28 +327,49 @@ public static class AnchoredStandIns
 
     private const string OtherNoncurrent = "NoncurrentPortionOfOtherNoncurrentBorrowings";
 
+    /// <summary>True for a definition whose figures include finance leases.</summary>
+    public static bool IncludesFinanceLeases(AnchoredStandIn standIn) =>
+        standIn == PropertyPlantAndEquipment || standIn == LongTermDebtWithLeases;
+
+    /// <summary>
+    /// Every definition, in the order a reader folds an alias's: a later one fills only what the earlier ones leave.
+    /// </summary>
     public static readonly IReadOnlyList<AnchoredStandIn> All =
     [
         CapitalExpenditures,
         SharesOutstanding,
         ShortTermDebt,
         LongTermDebt,
+        InterestExpense,
+        PropertyPlantAndEquipment,
+        LongTermDebtWithLeases,
+        ShortTermDebtAsPresented,
     ];
 
-    /// <summary>The definition whose alias chain is <paramref name="concepts"/>, or null.</summary>
-    public static AnchoredStandIn For(IReadOnlyList<FinancialConceptAliases.ConceptRef> concepts) =>
-        All.FirstOrDefault(standIn => standIn.IsFamily(concepts));
+    /// <summary>
+    /// The definitions whose alias chain is <paramref name="concepts"/>, in fold order; a reader folds each in turn.
+    /// </summary>
+    public static IReadOnlyList<AnchoredStandIn> ForAll(
+        IReadOnlyList<FinancialConceptAliases.ConceptRef> concepts
+    ) => All.Where(standIn => standIn.IsFamily(concepts)).ToList();
 
     /// <summary>The definition <paramref name="fact"/> stands in for, or null for a stated figure.</summary>
     public static AnchoredStandIn Of(FinancialFact fact) =>
         All.FirstOrDefault(standIn => standIn.IsStandIn(fact));
 
+    /// <summary>
+    /// The definition that marks <paramref name="fact"/>, or null for a stated figure or an unmarked stand-in
+    /// (<see cref="AnchoredStandIn.IsLabelled"/>).
+    /// </summary>
+    public static AnchoredStandIn LabelOf(FinancialFact fact) =>
+        Of(fact) is { IsLabelled: true } standIn ? standIn : null;
+
     /// <summary>True for any definition's stand-in.</summary>
     public static bool IsStandIn(FinancialFact fact) => Of(fact) != null;
 
-    /// <summary>The note a reader says beside a stand-in, or null for a stated figure.</summary>
+    /// <summary>The note a reader says beside a stand-in; null for a stated figure or an unmarked stand-in.</summary>
     public static string NoteFor(FinancialFact fact) => Of(fact)?.Note;
 
-    /// <summary>The mark a table puts on a stand-in's row, or null for a stated figure.</summary>
+    /// <summary>The mark a table puts on a stand-in's row; null for a stated figure or an unmarked one.</summary>
     public static string MarkerFor(FinancialFact fact) => Of(fact)?.Marker;
 }
