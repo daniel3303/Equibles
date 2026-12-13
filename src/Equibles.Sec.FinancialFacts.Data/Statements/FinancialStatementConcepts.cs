@@ -123,6 +123,17 @@ public static class FinancialStatementConcepts
         Line("net-change-in-cash", "Net Change in Cash"),
     ];
 
+    /// <summary>
+    /// The balance sheet's liability lines, between total assets and total liabilities: each is a
+    /// part of total liabilities, so none can exceed it.
+    /// </summary>
+    public static IReadOnlyList<StatementLine> LiabilityComponents =>
+        BalanceSheet
+            .SkipWhile(line => line.Alias != "total-assets")
+            .Skip(1)
+            .TakeWhile(line => line.Alias != "total-liabilities")
+            .ToList();
+
     public static IReadOnlyList<StatementLine> For(FinancialStatementType type) =>
         type switch
         {
