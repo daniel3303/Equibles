@@ -260,6 +260,29 @@ public class FinancialFactsToolsPresentedLineTests : ParadeDbMcpTestBase
         result.Should().NotContain("12,656,000,000");
     }
 
+    // Made up from Exelon's 4,710M, which one filing tags below zero: a later filing corrects the sign, so the latest
+    // reading takes it, and the original one, filed four years before, has no figure to show.
+    [Fact]
+    public async Task GetFinancialFact_ASignALaterFilingCorrects_ReadsItOnlyAsLatest()
+    {
+        await Seed();
+        var chevron = DbContext.Set<EquityIssuer>().Single();
+        var maturities = DbContext
+            .Set<FinancialConcept>()
+            .Single(c => c.Tag == "LongTermDebtCurrent");
+        var date = new DateOnly(2021, 12, 31);
+        AddFact(chevron, maturities, date, date, -4_710m, OlderReport, 2021);
+        AddFact(chevron, maturities, date, date, 4_710m, AnnualReport, 2021);
+        await DbContext.SaveChangesAsync();
+
+        var latest = await FactsSut().GetFinancialFact("CVX", "short-term-debt");
+        var original = await FactsSut()
+            .GetFinancialFact("CVX", "short-term-debt", asOriginallyReported: true);
+
+        latest.Should().Contain("4,710,000,000").And.NotContain("-4,710,000,000");
+        original.Should().NotContain("4,710,000,000").And.Contain("977,000,000");
+    }
+
     [Fact]
     public async Task GetFinancialStatement_BalanceSheet_ShowsThePresentedLinesWithTheirBasis()
     {

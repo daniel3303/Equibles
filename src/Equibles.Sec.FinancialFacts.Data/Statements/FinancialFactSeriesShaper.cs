@@ -94,18 +94,23 @@ public static class FinancialFactSeriesShaper
             .GroupBy(f => f.PeriodEnd)
             .Select(date =>
             {
-                var value = OrderByAuthority(
-                        date.OrderBy(_ => 0),
-                        conceptPriority,
-                        asOriginallyReported
-                    )
-                    .First();
+                var value = ByAuthority(date, conceptPriority, asOriginallyReported)[0];
                 var own = date.OrderBy(f => f.FiscalYear).ThenBy(f => f.FiscalPeriod).First();
                 return value.FiscalYear == own.FiscalYear && value.FiscalPeriod == own.FiscalPeriod
                     ? value
                     : value.Restamped(own.FiscalYear, own.FiscalPeriod);
             })
             .ToList();
+
+    /// <summary>
+    /// The facts of one date in the order <see cref="PickPerDate"/> picks them, so a rule can judge what reads the date
+    /// once the first leaves.
+    /// </summary>
+    internal static IReadOnlyList<FinancialFact> ByAuthority(
+        IEnumerable<FinancialFact> facts,
+        IReadOnlyDictionary<Guid, int> conceptPriority,
+        bool asOriginallyReported
+    ) => OrderByAuthority(facts.OrderBy(_ => 0), conceptPriority, asOriginallyReported).ToList();
 
     /// <summary>
     /// One pick per actual reporting span. A date window can reduce a fiscal bucket to a comparative

@@ -84,18 +84,59 @@ public sealed record AnchoredStandIn(
     public bool DropsReclassified => ReclassifiedTag != null;
 
     /// <summary>
+    /// The balance sheet section that presents the alias's debt, or null for an alias that states none. Set, the
+    /// alias's figures below zero leave (<see cref="Negative"/>): a debt balance is never negative, so a filer that tags
+    /// its debt with a minus sign (DuPont's long-term debt, 31 December 2019: -15,618M) states nothing a reader can use.
+    /// Another figure or a stand-in then reads the date only where it is proven (<see cref="VacatedDebtDate"/>).
+    /// </summary>
+    public BalanceSheetDebtSection? DebtSection { get; init; }
+
+    /// <summary>True when the alias's figures below zero leave.</summary>
+    public bool DropsNegative => DebtSection != null;
+
+    /// <summary>
+    /// The definition whose reclassification dates this one pairs with, or null. On a date that definition reads the
+    /// balance sheet's short-term line, the debt it reclassifies sits in the balance sheet's non-current line, so this
+    /// alias reads that line too (<see cref="UnpresentedOnPairedReclassification"/>): Chevron's LongTermDebt (31
+    /// December 2021: 25,676M, never displayed) leaves for the presented 31,113M, which holds the 7,759M reclassified.
+    /// </summary>
+    public AnchoredStandIn PairedReclassification { get; init; }
+
+    /// <summary>
+    /// The us-gaap tags of the finance lease liability, in the order they bound a combined debt line, or null. Where
+    /// set, a figure of the alias that is a part of the debt tagged as the whole leaves (<see cref="UnpresentedParts"/>).
+    /// </summary>
+    public IReadOnlyList<string> FinanceLeaseTags { get; init; }
+
+    /// <summary>True when the definition drops a part of the debt tagged as the whole.</summary>
+    public bool DropsUnpresentedParts => FinanceLeaseTags != null;
+
+    /// <summary>True when the definition drops any of the alias's stored figures.</summary>
+    public bool DropsFigures =>
+        DropsReclassified
+        || DropsNegative
+        || PairedReclassification != null
+        || DropsUnpresentedParts;
+
+    /// <summary>
     /// True when every surface marks the definition's figures and says its note; false for a definition that only
     /// fills the alias's own line, unmarked.
     /// </summary>
     public bool IsLabelled => Note != null;
 
-    /// <summary>A stored fact as a fold drops it; the copy a reader restamps keeps the same key.</summary>
+    /// <summary>
+    /// A stored fact as a fold drops it; the copy a reader restamps keeps the same key. The key leaves the unit out, so
+    /// a figure's other-currency copies under its tag and filing leave with it: Enbridge's 316M EUR beside its 460M CAD
+    /// stray (31 December 2023) would otherwise outrank the 80,438M CAD total. It holds the dimensions, so a
+    /// consolidated figure that leaves takes no segment's or instrument's row with it.
+    /// </summary>
     public readonly record struct FactKey(
         Guid IssuerId,
         Guid ConceptId,
         string AccessionNumber,
         DateOnly PeriodStart,
-        DateOnly PeriodEnd
+        DateOnly PeriodEnd,
+        string DimensionsKey
     )
     {
         public static FactKey Of(FinancialFact fact) =>
@@ -104,7 +145,8 @@ public sealed record AnchoredStandIn(
                 fact.FinancialConceptId,
                 fact.AccessionNumber,
                 fact.PeriodStart,
-                fact.PeriodEnd
+                fact.PeriodEnd,
+                fact.DimensionsKey
             );
     }
 
@@ -167,10 +209,110 @@ public sealed record AnchoredStandIn(
         return dropped;
     }
 
+    /// <summary>The consolidated balances of <paramref name="facts"/> below zero (<see cref="DropsNegative"/>).</summary>
+    public static HashSet<FactKey> Negative(IEnumerable<FinancialFact> facts) =>
+        facts
+            .Where(f =>
+                f.DimensionsKey == "" && f.PeriodType == FactPeriodType.Instant && f.Value < 0m
+            )
+            .Select(FactKey.Of)
+            .ToHashSet();
+
+    /// <summary>
+    /// The alias's figures that leave on a date its <see cref="PairedReclassification"/> reads the balance sheet's
+    /// short-term line: of <paramref name="dates"/> (issuer, date and unit), those their filing does not present
+    /// (<paramref name="presents"/>) while its balance sheet presents one non-current debt line on the date
+    /// (<paramref name="lineOf"/>), which then reads the date. A figure whose filing's balance sheet was not read, or
+    /// presents several debt lines, stays.
+    /// </summary>
+    public static HashSet<FactKey> UnpresentedOnPairedReclassification(
+        IEnumerable<FinancialFact> facts,
+        Func<FinancialFact, bool?> presents,
+        Func<FinancialFact, PresentedDebtLine> lineOf,
+        IReadOnlySet<(Guid EquityIssuerId, DateOnly PeriodEnd, string Unit)> dates
+    ) =>
+        facts
+            .Where(f =>
+                dates.Contains((f.EquityIssuerId, f.PeriodEnd, f.Unit))
+                && presents(f) == false
+                && lineOf(f) != null
+            )
+            .Select(FactKey.Of)
+            .ToHashSet();
+
+    /// <summary>
+    /// The alias's figures that are a part of the debt tagged as the whole: their filing does not present them
+    /// (<paramref name="presents"/>), and its balance sheet's one non-current debt line on their date
+    /// (<paramref name="lineOf"/>), less the finance leases it includes (<paramref name="financeLeasesOf"/>), holds
+    /// more than twice the figure, and more than the figure and those leases by over the statement's rounding.
+    /// Marriott tags the "Other" row of its debt schedule as LongTermDebt (31 December 2025: 23M) beside a balance
+    /// sheet line of 14,995M. A combined line judges nothing without a lease figure, since a line of leases alone holds
+    /// no borrowing (Saia states no debt in its lease-only years), so a figure of zero leaves only beside borrowing
+    /// beyond the leases. United Airlines' 17,170M (FY2025) stays at 85% of its line, which holds other financing.
+    /// </summary>
+    public static HashSet<FactKey> UnpresentedParts(
+        IEnumerable<FinancialFact> facts,
+        Func<FinancialFact, bool?> presents,
+        Func<FinancialFact, PresentedDebtLine> lineOf,
+        Func<FinancialFact, decimal?> financeLeasesOf
+    )
+    {
+        var dropped = new HashSet<FactKey>();
+        foreach (var fact in facts.Where(f => f.Value >= 0m && presents(f) == false))
+        {
+            var line = lineOf(fact);
+            var leases =
+                line is not { Value: > 0m } ? null
+                : line.IncludesFinanceLeases ? financeLeasesOf(fact)
+                : 0m;
+            if (
+                leases is { } lease
+                && line.Value - (fact.Value + lease) > line.Precision
+                && fact.Value < (line.Value - lease) * PartShare
+            )
+                dropped.Add(FactKey.Of(fact));
+        }
+        return dropped;
+    }
+
+    // The share of the line's borrowing below which a figure the balance sheet does not present is a part of it, not
+    // the whole: wide of United Airlines' 85%, whose combined line holds other financing beside its debt.
+    private const decimal PartShare = 0.5m;
+
+    /// <summary>
+    /// The figures that re-report one of <paramref name="parts"/> (its issuer, tag, date, unit and value) in another
+    /// filing whose balance sheet does not present them (<paramref name="presents"/> false or unread): a part is a
+    /// part in every filing that states it. Carriage Services' 2025 10-K states its 5.6M of acquisition debt under
+    /// LongTermDebtNoncurrent beside three debt lines; its 2026 10-Qs present the same date's 528.3M on one line.
+    /// </summary>
+    public static HashSet<FactKey> CopiesOf(
+        IEnumerable<FinancialFact> facts,
+        IReadOnlyCollection<FinancialFact> parts,
+        Func<FinancialFact, bool?> presents
+    )
+    {
+        var figures = parts
+            .Select(f => (f.EquityIssuerId, f.FinancialConceptId, f.PeriodEnd, f.Unit, f.Value))
+            .ToHashSet();
+        return facts
+            .Where(f =>
+                figures.Contains(
+                    (f.EquityIssuerId, f.FinancialConceptId, f.PeriodEnd, f.Unit, f.Value)
+                )
+                && presents(f) != true
+            )
+            .Select(FactKey.Of)
+            .ToHashSet();
+    }
+
     // Each figure is rounded to its filing's scale, so the gross may miss the sum by that rounding; half a percent
-    // absorbs it and still refuses a different total.
-    private static bool IsSum(decimal gross, decimal net, decimal amount) =>
-        Math.Abs(gross - (net + amount)) * 200m <= Math.Abs(gross);
+    // absorbs it and still refuses a different total. The gross must also exceed the net by more than that: Brunswick's
+    // 0.2M refinanced is within it of a current debt of 89.8M that reclassifies nothing (1 April 2023).
+    private static bool IsSum(decimal gross, decimal net, decimal amount)
+    {
+        var tolerance = Math.Abs(gross) / 200m;
+        return gross - net > tolerance && Math.Abs(gross - (net + amount)) <= tolerance;
+    }
 
     /// <summary>
     /// The stand-ins the presented lines give: <paramref name="presented"/> holds the consolidated facts of the tags
@@ -202,7 +344,7 @@ public sealed record AnchoredStandIn(
         IReadOnlySet<FactKey> dropped = null
     )
     {
-        if (ReadsPresented || DropsReclassified)
+        if (ReadsPresented || DropsFigures)
             return FoldByPeriod(family, anchoredStandIns, familyPriority, dropped);
         var priority = new Dictionary<Guid, int>(familyPriority);
         var combined = family.Where(f => IsCombined(f, combinedConceptIds)).ToList();
@@ -260,7 +402,9 @@ public sealed record AnchoredStandIn(
     /// series shows for the same period. <paramref name="folded"/> is the fold of the issuer's consolidated facts. A
     /// balance sheet loaded by its date (<paramref name="balanceSheetDate"/>) takes only the stand-ins of that date:
     /// the statement keeps the facts of its latest date, so a later one would push every stated line out. The facts
-    /// the fold drops (<paramref name="dropped"/>) leave the statement too.
+    /// the fold drops (<paramref name="dropped"/>) leave the statement too, and on a date they leave empty so do the
+    /// dimensional facts of the alias (<paramref name="familyConceptIds"/>): one segment's or instrument's debt must
+    /// never stand in for a total that was refused.
     /// </summary>
     public List<FinancialFact> ForStatement(
         IReadOnlyCollection<FinancialFact> statementFacts,
@@ -268,12 +412,22 @@ public sealed record AnchoredStandIn(
         IReadOnlyCollection<FinancialFact> folded,
         IReadOnlySet<Guid> combinedConceptIds,
         DateOnly? balanceSheetDate = null,
-        IReadOnlySet<FactKey> dropped = null
-    ) =>
+        IReadOnlySet<FactKey> dropped = null,
+        IReadOnlySet<Guid> familyConceptIds = null
+    )
+    {
+        var emptied = (dropped ?? new HashSet<FactKey>()).Select(key => key.PeriodEnd).ToHashSet();
+        emptied.ExceptWith(folded.Where(IsConsolidated).Select(f => f.PeriodEnd));
+        return
         [
             .. statementFacts.Where(f =>
                 !IsCombined(f, combinedConceptIds)
                 && (dropped == null || !dropped.Contains(FactKey.Of(f)))
+                && !(
+                    f.DimensionsKey != ""
+                    && emptied.Contains(f.PeriodEnd)
+                    && familyConceptIds?.Contains(f.FinancialConceptId) == true
+                )
             ),
             .. folded.Where(f =>
                 IsStandIn(f)
@@ -284,6 +438,7 @@ public sealed record AnchoredStandIn(
                 )
             ),
         ];
+    }
 
     /// <summary>
     /// The period ends where a stand-in in <paramref name="folded"/> is the alias's figure, for a reader that marks
