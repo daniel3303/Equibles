@@ -183,29 +183,33 @@ public static class AnchoredStandInFacts
     }
 
     /// <summary>
-    /// The alias's stored figures its definition disproves, for a reader that adds the alias's tags to others itself
-    /// instead of folding them: a figure below zero, a part tagged as the whole, and one a reclassification date's
-    /// balance sheet does not present. Unlike <see cref="History.DroppedFacts"/> it keeps a figure refused only as the
-    /// alias's reading of a date another left (<see cref="VacatedDebtDate"/>): a current portion is not all of a date's
-    /// short-term debt, yet it is a right leg beside the long-term debt.
+    /// The ids of the issuers' stored debt figures that state no debt of their date, for a reader that adds debt tags up
+    /// itself instead of reading an alias (an enterprise value's debt): a figure below zero, a part tagged as the whole,
+    /// and one a reclassification date's balance sheet does not present. Unlike <see cref="History.DroppedFacts"/> it
+    /// leaves out a figure refused only as the alias's reading of a date another left (<see cref="VacatedDebtDate"/>):
+    /// a current portion is not all of a date's short-term debt, yet it is a right leg beside the long-term debt.
     /// </summary>
-    public static async Task<HashSet<AnchoredStandIn.FactKey>> LoadDisproved(
-        AnchoredStandIn standIn,
+    public static async Task<HashSet<Guid>> LoadDisprovedDebt(
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         IReadOnlyCollection<Guid> issuerIds,
         CancellationToken cancellationToken = default
     )
     {
-        var (reclassified, debtDrops) = await LoadDrops(
-            standIn,
-            financialFactRepository,
-            financialConceptRepository,
-            issuerIds,
-            stamps: null,
-            cancellationToken
-        );
-        return reclassified.Concat(debtDrops).Select(AnchoredStandIn.FactKey.Of).ToHashSet();
+        var disproved = new HashSet<Guid>();
+        foreach (var standIn in AnchoredStandIns.All.Where(s => s.DebtSection != null))
+        {
+            var (reclassified, debtDrops) = await LoadDrops(
+                standIn,
+                financialFactRepository,
+                financialConceptRepository,
+                issuerIds,
+                stamps: null,
+                cancellationToken
+            );
+            disproved.UnionWith(reclassified.Concat(debtDrops).Select(f => f.Id));
+        }
+        return disproved;
     }
 
     // The alias's stored figures the definition disproves: those a reclassification date's balance sheet does not
