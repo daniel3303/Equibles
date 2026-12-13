@@ -1416,6 +1416,21 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
                     )
             );
 
+    // The newest stored quarter's rows of active listings, found through the ReportDate index,
+    // for a caller that wants a widely held listing without reading any position.
+    public IQueryable<StockQuarterlyActivity> GetNewestStockActivitySnapshots() =>
+        DbContext
+            .Set<StockQuarterlyActivity>()
+            .Where(snapshot =>
+                snapshot.ReportDate
+                    == DbContext.Set<StockQuarterlyActivity>().Max(newest => newest.ReportDate)
+                && DbContext
+                    .Set<EquityIssuer>()
+                    .Any(stock =>
+                        stock.Id == snapshot.EquityIssuerId && stock.Presentation.Listing.Active
+                    )
+            );
+
     public IQueryable<StockQuarterlyActivity> GetStockActivitySnapshotsByStock(
         EquityIssuer stock
     ) => DbContext.Set<StockQuarterlyActivity>().Where(s => s.EquityIssuerId == stock.Id);

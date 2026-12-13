@@ -15,6 +15,7 @@ using Equibles.Finra.Mcp.Extensions;
 using Equibles.Fred.Data.Extensions;
 using Equibles.Fred.Mcp.Extensions;
 using Equibles.GovernmentContracts.Mcp.Extensions;
+using Equibles.Holdings.BusinessLogic.Extensions;
 using Equibles.Holdings.Data.Extensions;
 using Equibles.Holdings.Mcp.Extensions;
 using Equibles.InsiderTrading.Data.Extensions;
@@ -150,6 +151,8 @@ public partial class Program
         );
 
         builder.Services.AddSingleton<IApiKeyValidator, SimpleApiKeyValidator>();
+        // The holder list tools' first read after a start would otherwise compile its code and queries.
+        builder.Services.AddHolderListStartupRead();
     }
 
     public static void ConfigurePipeline(WebApplication app)
