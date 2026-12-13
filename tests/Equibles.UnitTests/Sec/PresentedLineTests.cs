@@ -202,6 +202,92 @@ public class PresentedLineTests
             .ContainSingle();
     }
 
+    // Utah Medical's balance sheet prints a lease line of 225 thousand beside an operating lease liability tagged at
+    // 226 thousand (31 December 2025): one figure, rounded on the statement only.
+    [Fact]
+    public void WithoutEqualFigures_AFigureWithinTheStatementsRounding_LeavesIt()
+    {
+        var utahMedical = Guid.NewGuid();
+        var december = new DateOnly(2025, 12, 31);
+        FinancialFact[] lines =
+        [
+            new()
+            {
+                EquityIssuerId = utahMedical,
+                PeriodEnd = december,
+                Value = 225_000m,
+            },
+        ];
+        FinancialFact[] leases =
+        [
+            new()
+            {
+                EquityIssuerId = utahMedical,
+                PeriodEnd = december,
+                Value = 226_000m,
+            },
+        ];
+
+        PresentedLine.WithoutEqualFigures(lines, leases, _ => 1_000m).Should().BeEmpty();
+        PresentedLine.WithoutEqualFigures(lines, leases).Should().ContainSingle();
+    }
+
+    // A statement recorded for the debt fold's filers (TestAssets/ReportedStatements/DebtDrops): one filing's balance
+    // sheet, as Postgres stored it.
+    private static (ReportedStatementPayload Payload, long Scale) DebtStatement(
+        string fixture,
+        string accession
+    )
+    {
+        using var recorded = JsonDocument.Parse(
+            File.ReadAllText(
+                Path.Combine("TestAssets", "ReportedStatements", "DebtDrops", fixture + ".json")
+            )
+        );
+        var sheet = recorded
+            .RootElement.GetProperty("balanceSheets")
+            .EnumerateArray()
+            .Single(s => s.GetProperty("accession").GetString() == accession);
+        return (
+            JsonSerializer.Deserialize<ReportedStatementPayload>(
+                sheet.GetProperty("payload").GetRawText()
+            ),
+            sheet.GetProperty("scale").GetInt64()
+        );
+    }
+
+    // Carriage Services states long-term debt (31 March 2026) above a finance lease row, which is no borrowing;
+    // Marriott states its debt only in the line combined with finance lease obligations (31 December 2025).
+    [Theory]
+    [InlineData("csv-2025-12-31", "0001016281-26-000037", "LongTermDebt")]
+    [InlineData("mar-2025-12-31", "0001048286-26-000007", DebtAndLeases)]
+    public void NoncurrentDebtConcept_TheOneBorrowingRow_IsItsConcept(
+        string fixture,
+        string accession,
+        string concept
+    )
+    {
+        PresentedLine
+            .NoncurrentDebtConcept(DebtStatement(fixture, accession).Payload)
+            .Should()
+            .Be(concept);
+    }
+
+    // Utah Medical prints whole thousands; Unisys prints millions to one decimal (30 June 2020).
+    [Theory]
+    [InlineData("utmd-2025-12-31", "0001096906-26-000395", 1_000)]
+    [InlineData("uis-2020-06-30", "0000746838-20-000122", 100_000)]
+    public void PrintedUnit_TheStatementsSmallestPrintedAmount(
+        string fixture,
+        string accession,
+        long unit
+    )
+    {
+        var (payload, scale) = DebtStatement(fixture, accession);
+
+        PresentedLine.PrintedUnit(payload, scale).Should().Be(unit);
+    }
+
     private static FinancialFact Figure(DateOnly date, decimal millions) =>
         new() { PeriodEnd = date, Value = millions * 1_000_000m };
 

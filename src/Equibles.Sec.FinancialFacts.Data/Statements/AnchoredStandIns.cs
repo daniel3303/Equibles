@@ -225,10 +225,38 @@ public static class AnchoredStandIns
     };
 
     /// <summary>
+    /// Short-term debt on a date the filer reclassifies current debt as long-term: the alias reads the lines the
+    /// balance sheet presents over a note total that still holds the reclassified debt, so short-term and long-term
+    /// debt never count it twice (<see cref="AnchoredStandIn.ReclassifiedTag"/>). It adds no figure of its own, and
+    /// drops a figure below zero (Exelon's short-term debt, 31 December 2019: -4,710M).
+    /// </summary>
+    public static readonly AnchoredStandIn ShortTermDebtAsPresented = new(
+        Alias: "short-term-debt",
+        ConceptId: new Guid("3a9cc793-8f4c-4a14-8ff0-349cf14ae900"),
+        PeriodType: FactPeriodType.Instant,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        ReadsSize: false,
+        Note: null,
+        Marker: null,
+        Basis: null,
+        Describes: null,
+        Symbol: null
+    )
+    {
+        ReclassifiedTag = "ShortTermDebtRefinancedAmount",
+        DropsNegative = true,
+    };
+
+    /// <summary>
     /// Long-term debt that includes finance lease obligations, where the filing's balance sheet presents the combined
     /// tag as its one non-current debt line: Chevron's long-term debt (31 December 2025: 39,781M) and GE Vernova's
-    /// long-term borrowings, most of them leases. A figure equal to the filer's operating lease liability on the same
-    /// date is that liability, never debt.
+    /// long-term borrowings, most of them leases. A figure within the statement's rounding of the filer's operating
+    /// lease liability on the same date is that liability, never debt. The alias's own figures leave where they are
+    /// below zero, where the balance sheet reads the debt a reclassification date moves (paired with
+    /// <see cref="ShortTermDebtAsPresented"/>), and where they are a part of the debt tagged as the whole; a date then
+    /// reads the next rung, else the balance sheet's line.
     /// </summary>
     public static readonly AnchoredStandIn LongTermDebtWithLeases = new(
         Alias: "long-term-debt",
@@ -257,29 +285,17 @@ public static class AnchoredStandIns
         {
             RefusingEqualTags = ["OperatingLeaseLiabilityNoncurrent", "OperatingLeaseLiability"],
         },
-    };
-
-    /// <summary>
-    /// Short-term debt on a date the filer reclassifies current debt as long-term: the alias reads the lines the
-    /// balance sheet presents over a note total that still holds the reclassified debt, so short-term and long-term
-    /// debt never count it twice (<see cref="AnchoredStandIn.ReclassifiedTag"/>). It adds no figure of its own.
-    /// </summary>
-    public static readonly AnchoredStandIn ShortTermDebtAsPresented = new(
-        Alias: "short-term-debt",
-        ConceptId: new Guid("3a9cc793-8f4c-4a14-8ff0-349cf14ae900"),
-        PeriodType: FactPeriodType.Instant,
-        WiderIfrsTag: null,
-        NarrowerIfrsTag: null,
-        CombinedIfrsTag: null,
-        ReadsSize: false,
-        Note: null,
-        Marker: null,
-        Basis: null,
-        Describes: null,
-        Symbol: null
-    )
-    {
-        ReclassifiedTag = "ShortTermDebtRefinancedAmount",
+        DropsNegative = true,
+        PairedReclassification = ShortTermDebtAsPresented,
+        // Non-current figures first, as the line holds only non-current leases; a total that also holds the current
+        // part is larger, so it can only spare a figure, never drop one wrongly.
+        FinanceLeaseTags =
+        [
+            "FinanceLeaseLiabilityNoncurrent",
+            "CapitalLeaseObligationsNoncurrent",
+            "FinanceLeaseLiability",
+            "CapitalLeaseObligations",
+        ],
     };
 
     /// <summary>True for a definition that totals borrowings a company states by type.</summary>

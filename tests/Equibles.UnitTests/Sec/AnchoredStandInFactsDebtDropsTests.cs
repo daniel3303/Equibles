@@ -1,0 +1,230 @@
+using System.Text.Json;
+using Equibles.CommonStocks.Data;
+using Equibles.Data;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
+
+namespace Equibles.UnitTests.Sec;
+
+/// <summary>
+/// The debt aliases as a reader folds them (every loadable stand-in, then the per-date pick), over filers recorded
+/// from production: each filer's debt facts on one date and the balance sheets of the filings that state them. Exelon's
+/// balance sheets are left out, as the rule it shows reads none.
+/// </summary>
+public class AnchoredStandInFactsDebtDropsTests
+{
+    private const string LongTerm = "long-term-debt";
+    private const string ShortTerm = "short-term-debt";
+    private static readonly string Marked = AnchoredStandIns.LongTermDebtWithLeases.Marker;
+
+    [Theory]
+    // Chevron's balance sheet holds the 7,759M it reclassifies from short-term debt in its one non-current line.
+    [InlineData("cvx-2021-12-31", LongTerm, 31_113_000_000, "USD", true)]
+    // The "Other" row of Marriott's debt schedule (23M), tagged as its LongTermDebt.
+    [InlineData("mar-2025-12-31", LongTerm, 14_995_000_000, "USD", true)]
+    // JELD-WEN tags no long-term debt beside a line of 1,152.4M.
+    [InlineData("jeld-2024-12-31", LongTerm, 1_152_449_000, "USD", true)]
+    // Carriage Services' 5.6M of acquisition debt; the 10-Qs present its 528.3M of LongTermDebt.
+    [InlineData("csv-2025-12-31", LongTerm, 528_335_000, "USD", false)]
+    // Enbridge's 460M CAD and 316M EUR of LongTermDebtNoncurrent leave; its LongTermDebt reads the date.
+    [InlineData("enb-2023-12-31", LongTerm, 80_438_000_000, "CAD", false)]
+    // DuPont's -15,618M.
+    [InlineData("dd-2019-12-31", LongTerm, 13_617_000_000, "USD", true)]
+    // Exelon's 2020 10-K restates its current debt as -4,710M.
+    [InlineData("exc-2019-12-31", ShortTerm, 4_710_000_000, "USD", false)]
+    // United Airlines' 17,170M is 85% of its combined line, which holds other financing.
+    [InlineData("ual-2025-12-31", LongTerm, 17_170_000_000, "USD", false)]
+    // Saia's combined line holds only its finance leases, so its stated zero stays.
+    [InlineData("saia-2022-12-31", LongTerm, 0, "USD", false)]
+    // Utah Medical's lease line (225 thousand) is its operating lease liability (226 thousand), never debt.
+    [InlineData("utmd-2025-12-31", LongTerm, 0, "USD", false)]
+    // Unisys prints millions to one decimal, so its 47.3M line is no rounding of its 47.9M of operating leases.
+    [InlineData("uis-2020-06-30", LongTerm, 47_300_000, "USD", true)]
+    // Brunswick tags a refinanced amount, but its current debt holds none of it, so its long-term debt stays.
+    [InlineData("bc-2023-12-31", LongTerm, 1_975_700_000, "USD", false)]
+    public async Task PickPerDate_RecordedFiler_ReadsTheDebtItsBalanceSheetPresents(
+        string fixture,
+        string alias,
+        long expected,
+        string unit,
+        bool marked
+    )
+    {
+        foreach (var asOriginallyReported in new[] { false, true })
+        {
+            var (pick, _) = await Read(fixture, alias, asOriginallyReported);
+
+            (pick.Value, pick.Unit, AnchoredStandIns.MarkerFor(pick))
+                .Should()
+                .Be(((decimal)expected, unit, marked ? Marked : null), fixture);
+        }
+    }
+
+    // Ingersoll Rand tags a euro term loan (590.6M EUR) under the LongTermDebt and date of its 2,778.1M USD figure,
+    // which is 82% of its line: each currency is judged only against a line in its own.
+    [Fact]
+    public async Task Load_AFigureInAnotherCurrencyThanTheLine_DropsNothing()
+    {
+        var (_, dropped) = await Read("ir-2021-12-31", LongTerm, asOriginallyReported: false);
+
+        dropped.Should().BeEmpty();
+    }
+
+    private static async Task<(FinancialFact Pick, List<AnchoredStandIn.FactKey> Dropped)> Read(
+        string fixture,
+        string alias,
+        bool asOriginallyReported
+    )
+    {
+        await using var db = NewDb();
+        var (issuer, date) = await Seed(db, fixture);
+        var facts = new FinancialFactRepository(db);
+        var concepts = new FinancialConceptRepository(db);
+        FinancialConceptAliases.TryResolve(alias, out var refs);
+        var priority = (await db.Set<FinancialConcept>().ToListAsync())
+            .Select(c =>
+                (
+                    c.Id,
+                    Rank: refs.ToList().FindIndex(r => r.Taxonomy == c.Taxonomy && r.Tag == c.Tag)
+                )
+            )
+            .Where(c => c.Rank >= 0)
+            .ToDictionary(c => c.Id, c => c.Rank);
+        var family = await facts
+            .GetConsolidatedByIssuerIds([issuer])
+            .Where(f => priority.Keys.Contains(f.FinancialConceptId))
+            .ToListAsync();
+        IReadOnlyDictionary<Guid, int> folded = priority;
+        var dropped = new List<AnchoredStandIn.FactKey>();
+        foreach (
+            var standIn in AnchoredStandIns
+                .ForAll(refs)
+                .Where(s => AnchoredStandInFacts.CanLoad(s, null, []))
+        )
+        {
+            var history = await AnchoredStandInFacts.Load(standIn, facts, concepts, null, [issuer]);
+            dropped.AddRange(history.DroppedFacts);
+            (family, folded) = history.Fold(family, folded);
+        }
+        var pick = FinancialFactSeriesShaper
+            .PickPerDate(family, folded, asOriginallyReported)
+            .Single(f => f.PeriodEnd == date);
+        return (pick, dropped);
+    }
+
+    private static async Task<(Guid Issuer, DateOnly Date)> Seed(
+        EquiblesFinancialDbContext db,
+        string fixture
+    )
+    {
+        using var recorded = JsonDocument.Parse(
+            await File.ReadAllTextAsync(
+                Path.Combine(
+                    AppContext.BaseDirectory,
+                    "TestAssets",
+                    "ReportedStatements",
+                    "DebtDrops",
+                    fixture + ".json"
+                )
+            )
+        );
+        var issuer = Guid.NewGuid();
+        var concepts = new Dictionary<string, FinancialConcept>();
+        DateOnly date = default;
+        foreach (var fact in recorded.RootElement.GetProperty("facts").EnumerateArray())
+        {
+            var tag = fact.GetProperty("tag").GetString();
+            if (!concepts.TryGetValue(tag, out var concept))
+                concepts[tag] = concept = new FinancialConcept
+                {
+                    Taxonomy = FactTaxonomy.UsGaap,
+                    Tag = tag,
+                    Label = tag,
+                };
+            var start = DateOnly.Parse(fact.GetProperty("start").GetString());
+            var end = DateOnly.Parse(fact.GetProperty("end").GetString());
+            date = end;
+            db.Add(
+                new FinancialFact
+                {
+                    EquityIssuerId = issuer,
+                    FinancialConcept = concept,
+                    Unit = fact.GetProperty("unit").GetString(),
+                    PeriodType = start == end ? FactPeriodType.Instant : FactPeriodType.Duration,
+                    PeriodStart = start,
+                    PeriodEnd = end,
+                    Value = decimal.Parse(fact.GetProperty("value").GetString()),
+                    FiscalYear = fact.GetProperty("fiscalYear").GetInt32(),
+                    FiscalPeriod = (SecFiscalPeriod)fact.GetProperty("fiscalPeriod").GetInt32(),
+                    Form = DocumentType.FromValue(fact.GetProperty("form").GetString()),
+                    FiledDate = DateOnly.Parse(fact.GetProperty("filed").GetString()),
+                    AccessionNumber = fact.GetProperty("accession").GetString(),
+                    DimensionsKey = "",
+                }
+            );
+        }
+        foreach (var sheet in recorded.RootElement.GetProperty("balanceSheets").EnumerateArray())
+        {
+            var accession = sheet.GetProperty("accession").GetString();
+            db.Add(
+                new ReportedFinancialStatement
+                {
+                    EquityIssuerId = issuer,
+                    DocumentId = Guid.NewGuid(),
+                    AccessionNumber = accession,
+                    Kind = ReportedStatementKind.BalanceSheet,
+                    RoleUri = "balance-sheet/" + accession,
+                    FiscalYear = sheet.GetProperty("fiscalYear").GetInt32(),
+                    FiscalPeriod = (SecFiscalPeriod)sheet.GetProperty("fiscalPeriod").GetInt32(),
+                    PrimaryPeriodEnd = DateOnly.Parse(
+                        sheet.GetProperty("primaryPeriodEnd").GetString()
+                    ),
+                    Form = DocumentType.FromValue(sheet.GetProperty("form").GetString()),
+                    FiledDate = DateOnly.Parse(sheet.GetProperty("filed").GetString()),
+                    Scale = sheet.GetProperty("scale").GetInt64(),
+                    Payload = sheet.GetProperty("payload").GetRawText(),
+                }
+            );
+        }
+        await db.SaveChangesAsync();
+        return (issuer, date);
+    }
+
+    private static EquiblesFinancialDbContext NewDb()
+    {
+        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .Options;
+        var db = new EquiblesFinancialDbContext(
+            options,
+            new IModuleConfiguration[]
+            {
+                new CommonStocksModuleConfiguration(),
+                new FinancialFactsTestModuleConfiguration(),
+                new ReportedStatementsModule(),
+            }
+        );
+        db.Database.EnsureCreated();
+        return db;
+    }
+
+    private sealed class ReportedStatementsModule : IModuleConfiguration
+    {
+        public void ConfigureEntities(ModelBuilder builder) =>
+            builder
+                .Entity<ReportedFinancialStatement>()
+                .Property(e => e.Form)
+                .HasConversion(
+                    new ValueConverter<DocumentType, string>(
+                        v => v.Value,
+                        v => DocumentType.FromValue(v) ?? new DocumentType(v)
+                    )
+                );
+    }
+}

@@ -138,17 +138,81 @@ public sealed record PresentedLine(
 
     /// <summary>
     /// <paramref name="presented"/> less each figure equal to one of <paramref name="refusing"/>, the facts of
-    /// <see cref="RefusingEqualTags"/>, for the same issuer and date.
+    /// <see cref="RefusingEqualTags"/>, for the same issuer and date. A figure within <paramref name="precision"/> of
+    /// one is equal to it, since the statement rounds it to its scale while the note may not: Utah Medical's balance
+    /// sheet prints a lease line of 225 thousand beside an operating lease liability tagged at 226 thousand
+    /// (31 December 2025). Without a precision only an exact figure is equal.
     /// </summary>
     public static List<FinancialFact> WithoutEqualFigures(
         IEnumerable<FinancialFact> presented,
-        IEnumerable<FinancialFact> refusing
+        IEnumerable<FinancialFact> refusing,
+        Func<FinancialFact, decimal> precision = null
     )
     {
-        var taken = refusing.Select(f => (f.EquityIssuerId, f.PeriodEnd, f.Value)).ToHashSet();
+        var taken = refusing.ToLookup(f => (f.EquityIssuerId, f.PeriodEnd), f => f.Value);
         return presented
-            .Where(f => !taken.Contains((f.EquityIssuerId, f.PeriodEnd, f.Value)))
+            .Where(f =>
+            {
+                var within = precision?.Invoke(f) ?? 0;
+                return !taken[(f.EquityIssuerId, f.PeriodEnd)]
+                    .Any(value => Math.Abs(value - f.Value) <= within);
+            })
             .ToList();
+    }
+
+    /// <summary>
+    /// The smallest amount <paramref name="payload"/> prints: its <paramref name="scale"/> over the most decimals its
+    /// figures show, so two figures within it may be one figure rounded twice. Utah Medical prints whole thousands
+    /// (225 and 226 are one unit apart); Unisys prints millions to one decimal, so its 47.3M of long-term debt is no
+    /// rounding of its 47.9M of operating leases (30 June 2020).
+    /// </summary>
+    public static decimal PrintedUnit(ReportedStatementPayload payload, long scale)
+    {
+        var decimals = (payload?.Rows ?? [])
+            .SelectMany(row => row.Values)
+            .Where(value => value.HasValue)
+            .Select(value => Decimals(value.Value))
+            .DefaultIfEmpty(0)
+            .Max();
+        var unit = (decimal)scale;
+        for (var i = 0; i < decimals; i++)
+            unit /= 10m;
+        return unit;
+    }
+
+    // The decimals a value shows once its trailing zeros go: the payload stores 4668 as 4668.0.
+    private static int Decimals(decimal value) =>
+        (decimal.GetBits(value / 1.000000000000000000000000000000000m)[3] >> 16) & 0xFF;
+
+    private static readonly HashSet<string> FinanceLeaseRows =
+    [
+        "FinanceLeaseLiability",
+        "FinanceLeaseLiabilityCurrent",
+        "FinanceLeaseLiabilityNoncurrent",
+    ];
+
+    /// <summary>
+    /// The us-gaap concept of the one borrowing row <paramref name="payload"/> states among its non-current
+    /// liabilities, or null where it states none or several: Marriott's balance sheet states long-term debt only in its
+    /// line combined with finance lease obligations (31 December 2025: 14,995M). A finance lease row beside it is no
+    /// borrowing (Carriage Services, 31 December 2025: long-term debt of 528.3M above 9.3M of finance leases); a line
+    /// combined with leases is still judged as the only debt row (<see cref="PresenceOf"/>).
+    /// </summary>
+    public static string NoncurrentDebtConcept(ReportedStatementPayload payload)
+    {
+        var rows = payload?.Rows ?? [];
+        var start = rows.FindIndex(row => IsUsGaap(row, "LiabilitiesCurrent"));
+        if (start < 0)
+            return null;
+        var end = rows.FindIndex(start + 1, IsLiabilitiesTotal);
+        if (end < 0)
+            return null;
+        var debtRows = Enumerable
+            .Range(start + 1, end - start - 1)
+            .Select(i => rows[i])
+            .Where(row => IsDebtRow(row) && !FinanceLeaseRows.Contains(row.Concept))
+            .ToList();
+        return debtRows.Count == 1 ? debtRows[0].Concept : null;
     }
 
     // Another row of the measure beside the line, unless the line totals it (it sits above the line, under the same
@@ -202,18 +266,17 @@ public sealed record PresentedLine(
             return false;
         for (var i = start + 1; i < end; i++)
         {
-            var row = rows[i];
-            if (
-                i != at
-                && IsLine(row)
-                && row.Taxonomy == UsGaap
-                && BalanceSheetDebtConcepts.Debt.Contains(row.Concept ?? "")
-                && HasNonzeroValue(row)
-            )
+            if (i != at && IsDebtRow(rows[i]))
                 return false;
         }
         return true;
     }
+
+    private static bool IsDebtRow(ReportedStatementRow row) =>
+        IsLine(row)
+        && row.Taxonomy == UsGaap
+        && BalanceSheetDebtConcepts.Debt.Contains(row.Concept ?? "")
+        && HasNonzeroValue(row);
 
     private static bool IsLiabilitiesTotal(ReportedStatementRow row) =>
         IsUsGaap(row, "Liabilities") || IsUsGaap(row, "LiabilitiesAndStockholdersEquity");
