@@ -12,8 +12,8 @@ public sealed class HolderSourceRowsMemo(MemoryCache storage = null) : IDisposab
         storage ?? new MemoryCache(new MemoryCacheOptions { SizeLimit = 24_000 });
 
     // Kept apart from the rows, as a full row store rejects even a small entry. Bounded by entry
-    // count: each holds a gate and a version, never rows.
-    private readonly MemoryCache _versions = new(new MemoryCacheOptions { SizeLimit = 10_000 });
+    // count, above the listings a crawl reads in one lifetime: each holds a gate and a version.
+    private readonly MemoryCache _versions = new(new MemoryCacheOptions { SizeLimit = 100_000 });
 
     internal bool TryGet(string key, string gate, out Result result)
     {
