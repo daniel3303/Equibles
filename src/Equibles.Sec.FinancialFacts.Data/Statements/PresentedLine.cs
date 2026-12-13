@@ -222,7 +222,9 @@ public sealed record PresentedLine(
         long scale
     )
     {
-        var at = payload?.Columns.FindIndex(c => c.PeriodEnd == date && c.Currency == unit) ?? -1;
+        if (payload == null)
+            return null;
+        var at = payload.Columns.FindIndex(c => c.PeriodEnd == date && c.Currency == unit);
         if (at < 0)
             return null;
         var stated = SectionRows(payload, section)
