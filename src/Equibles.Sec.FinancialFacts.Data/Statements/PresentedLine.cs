@@ -170,8 +170,7 @@ public sealed record PresentedLine(
     {
         var decimals = (payload?.Rows ?? [])
             .SelectMany(row => row.Values)
-            .Where(value => value.HasValue)
-            .Select(value => Decimals(value.Value))
+            .Select(value => value is { } figure ? Decimals(figure) : 0)
             .DefaultIfEmpty(0)
             .Max();
         var unit = (decimal)scale;
