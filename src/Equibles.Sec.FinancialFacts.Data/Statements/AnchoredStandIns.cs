@@ -228,7 +228,8 @@ public static class AnchoredStandIns
     /// Short-term debt on a date the filer reclassifies current debt as long-term: the alias reads the lines the
     /// balance sheet presents over a note total that still holds the reclassified debt, so short-term and long-term
     /// debt never count it twice (<see cref="AnchoredStandIn.ReclassifiedTag"/>). It adds no figure of its own, and
-    /// drops a figure below zero (Exelon's short-term debt, 31 December 2019: -4,710M).
+    /// drops a figure below zero (Exelon's short-term debt, 31 December 2019: -4,710M), which reads only a proven
+    /// figure in its place (<see cref="VacatedDebtDate"/>).
     /// </summary>
     public static readonly AnchoredStandIn ShortTermDebtAsPresented = new(
         Alias: "short-term-debt",
@@ -246,7 +247,7 @@ public static class AnchoredStandIns
     )
     {
         ReclassifiedTag = "ShortTermDebtRefinancedAmount",
-        DropsNegative = true,
+        DebtSection = BalanceSheetDebtSection.Current,
     };
 
     /// <summary>
@@ -256,7 +257,7 @@ public static class AnchoredStandIns
     /// lease liability on the same date is that liability, never debt. The alias's own figures leave where they are
     /// below zero, where the balance sheet reads the debt a reclassification date moves (paired with
     /// <see cref="ShortTermDebtAsPresented"/>), and where they are a part of the debt tagged as the whole; a date then
-    /// reads the next rung, else the balance sheet's line.
+    /// reads the next rung, else the balance sheet's line, as <see cref="VacatedDebtDate"/> allows.
     /// </summary>
     public static readonly AnchoredStandIn LongTermDebtWithLeases = new(
         Alias: "long-term-debt",
@@ -285,7 +286,7 @@ public static class AnchoredStandIns
         {
             RefusingEqualTags = ["OperatingLeaseLiabilityNoncurrent", "OperatingLeaseLiability"],
         },
-        DropsNegative = true,
+        DebtSection = BalanceSheetDebtSection.Noncurrent,
         PairedReclassification = ShortTermDebtAsPresented,
         // Non-current figures first, as the line holds only non-current leases; a total that also holds the current
         // part is larger, so it can only spare a figure, never drop one wrongly.

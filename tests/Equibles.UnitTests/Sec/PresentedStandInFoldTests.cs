@@ -353,6 +353,28 @@ public class PresentedStandInFoldTests
             .BeEmpty();
     }
 
+    // Brunswick's balance sheet presents its DebtCurrent (1 April 2023: 89.8M), which holds none of the 0.2M it tags as
+    // refinanced: an amount within the rounding the rule allows never makes a figure the sum of itself.
+    [Fact]
+    public void UnpresentedOnReclassification_AnAmountWithinTheRounding_DropsNothing()
+    {
+        var april = new DateOnly(2023, 4, 1);
+        var facts = new[]
+        {
+            Balance(DebtCurrent, april, 89.8m),
+            Balance(LongTermDebtCurrent, april, 89.8m),
+        };
+
+        AnchoredStandIn
+            .UnpresentedOnReclassification(
+                facts,
+                f => f.FinancialConceptId == DebtCurrent,
+                Reclassified(april, 0.2m)
+            )
+            .Should()
+            .BeEmpty();
+    }
+
     // The statement drops what the fold drops, so a statement shows the figure the series shows.
     [Fact]
     public void ForStatement_DroppedFacts_LeaveTheStatement()

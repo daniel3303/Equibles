@@ -138,7 +138,7 @@ public sealed record PresentedLine(
 
     /// <summary>
     /// <paramref name="presented"/> less each figure equal to one of <paramref name="refusing"/>, the facts of
-    /// <see cref="RefusingEqualTags"/>, for the same issuer and date. A figure within <paramref name="precision"/> of
+    /// <see cref="RefusingEqualTags"/>, for the same issuer, date and unit. A figure within <paramref name="precision"/> of
     /// one is equal to it, since the statement rounds it to its scale while the note may not: Utah Medical's balance
     /// sheet prints a lease line of 225 thousand beside an operating lease liability tagged at 226 thousand
     /// (31 December 2025). Without a precision only an exact figure is equal.
@@ -149,12 +149,12 @@ public sealed record PresentedLine(
         Func<FinancialFact, decimal> precision = null
     )
     {
-        var taken = refusing.ToLookup(f => (f.EquityIssuerId, f.PeriodEnd), f => f.Value);
+        var taken = refusing.ToLookup(f => (f.EquityIssuerId, f.PeriodEnd, f.Unit), f => f.Value);
         return presented
             .Where(f =>
             {
                 var within = precision?.Invoke(f) ?? 0;
-                return !taken[(f.EquityIssuerId, f.PeriodEnd)]
+                return !taken[(f.EquityIssuerId, f.PeriodEnd, f.Unit)]
                     .Any(value => Math.Abs(value - f.Value) <= within);
             })
             .ToList();
@@ -199,20 +199,71 @@ public sealed record PresentedLine(
     /// </summary>
     public static string NoncurrentDebtConcept(ReportedStatementPayload payload)
     {
-        var rows = payload?.Rows ?? [];
-        var start = rows.FindIndex(row => IsUsGaap(row, "LiabilitiesCurrent"));
-        if (start < 0)
-            return null;
-        var end = rows.FindIndex(start + 1, IsLiabilitiesTotal);
-        if (end < 0)
-            return null;
-        var debtRows = Enumerable
-            .Range(start + 1, end - start - 1)
-            .Select(i => rows[i])
-            .Where(row => IsDebtRow(row) && !FinanceLeaseRows.Contains(row.Concept))
+        var debtRows = SectionRows(payload, BalanceSheetDebtSection.Noncurrent)
+            .Where(row => IsBorrowing(row) && HasNonzeroValue(row))
             .ToList();
         return debtRows.Count == 1 ? debtRows[0].Concept : null;
     }
+
+    /// <summary>
+    /// The whole debt <paramref name="payload"/> presents in <paramref name="section"/> on <paramref name="date"/>, in
+    /// <paramref name="unit"/> (<paramref name="scale"/> is the statement's, for a column that states none), and the
+    /// smallest amount the statement prints: the one borrowing row with a balance in that date's column, or zero where
+    /// the rows only state zero there. Several balances give null, as one of several lines is never the whole: Kraft's
+    /// current debt is 291M of borrowings and 636M of maturities (30 June 2010). So does a balance on a company's own
+    /// row, which may be debt under any name: Janel states its line of credit (8.8M) beside 1.0M of maturities
+    /// (31 December 2019). A row tagged below zero states its size.
+    /// </summary>
+    public static (decimal Value, decimal Precision)? DebtOn(
+        ReportedStatementPayload payload,
+        BalanceSheetDebtSection section,
+        DateOnly date,
+        string unit,
+        long scale
+    )
+    {
+        var at = payload?.Columns.FindIndex(c => c.PeriodEnd == date && c.Currency == unit) ?? -1;
+        if (at < 0)
+            return null;
+        var stated = SectionRows(payload, section)
+            .Where(row => at < row.Values.Count && row.Values[at] != null)
+            .Select(row => (Row: row, Value: row.Values[at].Value))
+            .ToList();
+        var borrowings = stated.Where(s => IsBorrowing(s.Row)).Select(s => s.Value).ToList();
+        var balances = borrowings.Where(value => value != 0m).ToList();
+        if (
+            borrowings.Count == 0
+            || balances.Count > 1
+            || stated.Any(s => s.Row.Taxonomy != UsGaap && s.Value != 0m)
+        )
+            return null;
+        var columnScale = payload.Columns[at].Scale ?? scale;
+        return (
+            Math.Abs(balances.SingleOrDefault()) * columnScale,
+            PrintedUnit(payload, columnScale)
+        );
+    }
+
+    // The rows of one section of a classified balance sheet; none where the sheet lacks the totals that bound it.
+    private static List<ReportedStatementRow> SectionRows(
+        ReportedStatementPayload payload,
+        BalanceSheetDebtSection section
+    )
+    {
+        var rows = payload?.Rows ?? [];
+        var current = rows.FindIndex(row => IsUsGaap(row, "LiabilitiesCurrent"));
+        if (current < 0)
+            return [];
+        var (start, end) =
+            section == BalanceSheetDebtSection.Current
+                ? (rows.FindIndex(0, current, row => IsUsGaap(row, "Assets")), current)
+                : (current, rows.FindIndex(current + 1, IsLiabilitiesTotal));
+        return start < 0 || end < 0 ? [] : rows.GetRange(start + 1, end - start - 1);
+    }
+
+    // A us-gaap debt row other than a finance lease.
+    private static bool IsBorrowing(ReportedStatementRow row) =>
+        IsDebtConcept(row) && !FinanceLeaseRows.Contains(row.Concept);
 
     // Another row of the measure beside the line, unless the line totals it (it sits above the line, under the same
     // section header: American Airlines' flight equipment above its total property and equipment) or it totals the
@@ -272,10 +323,12 @@ public sealed record PresentedLine(
     }
 
     private static bool IsDebtRow(ReportedStatementRow row) =>
+        IsDebtConcept(row) && HasNonzeroValue(row);
+
+    private static bool IsDebtConcept(ReportedStatementRow row) =>
         IsLine(row)
         && row.Taxonomy == UsGaap
-        && BalanceSheetDebtConcepts.Debt.Contains(row.Concept ?? "")
-        && HasNonzeroValue(row);
+        && BalanceSheetDebtConcepts.Debt.Contains(row.Concept ?? "");
 
     private static bool IsLiabilitiesTotal(ReportedStatementRow row) =>
         IsUsGaap(row, "Liabilities") || IsUsGaap(row, "LiabilitiesAndStockholdersEquity");

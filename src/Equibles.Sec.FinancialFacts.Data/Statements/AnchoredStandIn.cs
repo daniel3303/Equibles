@@ -84,11 +84,15 @@ public sealed record AnchoredStandIn(
     public bool DropsReclassified => ReclassifiedTag != null;
 
     /// <summary>
-    /// True when the alias's figures below zero leave (<see cref="Negative"/>): a debt balance is never negative, so a
-    /// filer that tags its debt with a minus sign (DuPont's long-term debt, 31 December 2019: -15,618M) states nothing
-    /// a reader can use, and the next rung or a stand-in reads the date.
+    /// The balance sheet section that presents the alias's debt, or null for an alias that states none. Set, the
+    /// alias's figures below zero leave (<see cref="Negative"/>): a debt balance is never negative, so a filer that tags
+    /// its debt with a minus sign (DuPont's long-term debt, 31 December 2019: -15,618M) states nothing a reader can use.
+    /// Another figure or a stand-in then reads the date only where it is proven (<see cref="VacatedDebtDate"/>).
     /// </summary>
-    public bool DropsNegative { get; init; }
+    public BalanceSheetDebtSection? DebtSection { get; init; }
+
+    /// <summary>True when the alias's figures below zero leave.</summary>
+    public bool DropsNegative => DebtSection != null;
 
     /// <summary>
     /// The definition whose reclassification dates this one pairs with, or null. On a date that definition reads the
@@ -123,14 +127,16 @@ public sealed record AnchoredStandIn(
     /// <summary>
     /// A stored fact as a fold drops it; the copy a reader restamps keeps the same key. The key leaves the unit out, so
     /// a figure's other-currency copies under its tag and filing leave with it: Enbridge's 316M EUR beside its 460M CAD
-    /// stray (31 December 2023) would otherwise outrank the 80,438M CAD total.
+    /// stray (31 December 2023) would otherwise outrank the 80,438M CAD total. It holds the dimensions, so a
+    /// consolidated figure that leaves takes no segment's or instrument's row with it.
     /// </summary>
     public readonly record struct FactKey(
         Guid IssuerId,
         Guid ConceptId,
         string AccessionNumber,
         DateOnly PeriodStart,
-        DateOnly PeriodEnd
+        DateOnly PeriodEnd,
+        string DimensionsKey
     )
     {
         public static FactKey Of(FinancialFact fact) =>
@@ -139,7 +145,8 @@ public sealed record AnchoredStandIn(
                 fact.FinancialConceptId,
                 fact.AccessionNumber,
                 fact.PeriodStart,
-                fact.PeriodEnd
+                fact.PeriodEnd,
+                fact.DimensionsKey
             );
     }
 
@@ -299,9 +306,13 @@ public sealed record AnchoredStandIn(
     }
 
     // Each figure is rounded to its filing's scale, so the gross may miss the sum by that rounding; half a percent
-    // absorbs it and still refuses a different total.
-    private static bool IsSum(decimal gross, decimal net, decimal amount) =>
-        Math.Abs(gross - (net + amount)) * 200m <= Math.Abs(gross);
+    // absorbs it and still refuses a different total. The gross must also exceed the net by more than that: Brunswick's
+    // 0.2M refinanced is within it of a current debt of 89.8M that reclassifies nothing (1 April 2023).
+    private static bool IsSum(decimal gross, decimal net, decimal amount)
+    {
+        var tolerance = Math.Abs(gross) / 200m;
+        return gross - net > tolerance && Math.Abs(gross - (net + amount)) <= tolerance;
+    }
 
     /// <summary>
     /// The stand-ins the presented lines give: <paramref name="presented"/> holds the consolidated facts of the tags
@@ -391,7 +402,9 @@ public sealed record AnchoredStandIn(
     /// series shows for the same period. <paramref name="folded"/> is the fold of the issuer's consolidated facts. A
     /// balance sheet loaded by its date (<paramref name="balanceSheetDate"/>) takes only the stand-ins of that date:
     /// the statement keeps the facts of its latest date, so a later one would push every stated line out. The facts
-    /// the fold drops (<paramref name="dropped"/>) leave the statement too.
+    /// the fold drops (<paramref name="dropped"/>) leave the statement too, and on a date they leave empty so do the
+    /// dimensional facts of the alias (<paramref name="familyConceptIds"/>): one segment's or instrument's debt must
+    /// never stand in for a total that was refused.
     /// </summary>
     public List<FinancialFact> ForStatement(
         IReadOnlyCollection<FinancialFact> statementFacts,
@@ -399,12 +412,22 @@ public sealed record AnchoredStandIn(
         IReadOnlyCollection<FinancialFact> folded,
         IReadOnlySet<Guid> combinedConceptIds,
         DateOnly? balanceSheetDate = null,
-        IReadOnlySet<FactKey> dropped = null
-    ) =>
+        IReadOnlySet<FactKey> dropped = null,
+        IReadOnlySet<Guid> familyConceptIds = null
+    )
+    {
+        var emptied = (dropped ?? new HashSet<FactKey>()).Select(key => key.PeriodEnd).ToHashSet();
+        emptied.ExceptWith(folded.Where(IsConsolidated).Select(f => f.PeriodEnd));
+        return
         [
             .. statementFacts.Where(f =>
                 !IsCombined(f, combinedConceptIds)
                 && (dropped == null || !dropped.Contains(FactKey.Of(f)))
+                && !(
+                    f.DimensionsKey != ""
+                    && emptied.Contains(f.PeriodEnd)
+                    && familyConceptIds?.Contains(f.FinancialConceptId) == true
+                )
             ),
             .. folded.Where(f =>
                 IsStandIn(f)
@@ -415,6 +438,7 @@ public sealed record AnchoredStandIn(
                 )
             ),
         ];
+    }
 
     /// <summary>
     /// The period ends where a stand-in in <paramref name="folded"/> is the alias's figure, for a reader that marks

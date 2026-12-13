@@ -1,3 +1,4 @@
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -154,5 +155,170 @@ public class AnchoredStandInDebtDropsTests
             )
             .Should()
             .BeEquivalentTo([AnchoredStandIn.FactKey.Of(part), AnchoredStandIn.FactKey.Of(copy)]);
+    }
+
+    // Tags that one alias reads, in its order: the debt a date's balance sheet may total, then its current maturities.
+    private static readonly Guid DebtCurrent = Guid.NewGuid();
+    private static readonly Guid LongTermDebtCurrent = Guid.NewGuid();
+    private static readonly Dictionary<Guid, int> Order = new()
+    {
+        [DebtCurrent] = 0,
+        [LongTermDebtCurrent] = 1,
+    };
+
+    private static FinancialFact Filed(
+        Guid concept,
+        decimal millions,
+        int year,
+        DocumentType form = null
+    )
+    {
+        var fact = Debt(millions, $"{form?.Value ?? "10-K"} {year}");
+        fact.FinancialConceptId = concept;
+        fact.Form = form ?? DocumentType.TenK;
+        fact.FiledDate = new DateOnly(year, 2, 20);
+        return fact;
+    }
+
+    // The figures of the date that may not read it once the figures below zero left; presented gives a filing's balance
+    // sheet debt, in millions.
+    private static List<FinancialFact> Refused(
+        FinancialFact[] figures,
+        bool asOriginallyReported = false,
+        Dictionary<string, decimal> presented = null
+    ) =>
+        VacatedDebtDate
+            .Of(figures, AnchoredStandIn.Negative(figures), Order, asOriginallyReported)
+            .SelectMany(date =>
+                date.Refused(f =>
+                    presented != null && presented.TryGetValue(f.AccessionNumber, out var millions)
+                        ? (millions * 1_000_000m, 1_000_000m)
+                        : null
+                )
+            )
+            .ToList();
+
+    // Exelon's 2020 10-K tags -4,710M where its 2019 10-K tags 4,710M (31 December 2019). Dynatronics tags its 368K of
+    // current maturities at -368K as all its current debt, beside a 2.6M line of credit (30 June 2011), so the same
+    // amount under another tag proves nothing. The last case is made up: another amount under the same tag.
+    [Fact]
+    public void Refused_BehindANegative_OnlyTheSameTagsOppositeSignStays()
+    {
+        var exelon = Filed(LongTermDebtCurrent, 4_710m, 2020);
+        var dynatronics = Filed(LongTermDebtCurrent, 0.368m, 2011);
+        var other = Filed(LongTermDebtCurrent, 4_700m, 2020);
+
+        Refused([Filed(LongTermDebtCurrent, -4_710m, 2021), exelon]).Should().BeEmpty();
+        Refused([Filed(DebtCurrent, -0.368m, 2011), dynatronics]).Should().Equal(dynatronics);
+        Refused([Filed(LongTermDebtCurrent, -4_710m, 2021), other]).Should().Equal(other);
+    }
+
+    // S&P Global tags its current debt at -0.3M and then at zero (31 March 2011): a zero is a figure like any other, so
+    // it needs a balance sheet that presents it. The sheets are made up.
+    [Fact]
+    public void Refused_AZeroBehindANegative_StaysOnlyWhereABalanceSheetPresentsZero()
+    {
+        var zero = Filed(LongTermDebtCurrent, 0m, 2011);
+        FinancialFact[] figures = [Filed(DebtCurrent, -0.3m, 2011), zero];
+
+        Refused(figures).Should().Equal(zero);
+        Refused(figures, presented: new() { ["10-K 2011"] = 12m }).Should().Equal(zero);
+        Refused(figures, presented: new() { ["10-K 2011"] = 0m }).Should().BeEmpty();
+    }
+
+    // Made up: another tag states the amount the dropped figure's balance sheet presents as the whole debt.
+    [Fact]
+    public void Refused_TheDebtABalanceSheetPresents_Stays()
+    {
+        FinancialFact[] figures =
+        [
+            Filed(DebtCurrent, -636m, 2011),
+            Filed(LongTermDebtCurrent, 927m, 2011),
+        ];
+
+        Refused(figures, presented: new() { ["10-K 2011"] = 927m }).Should().BeEmpty();
+        Refused(figures, presented: new() { ["10-K 2011"] = 636m }).Should().ContainSingle();
+    }
+
+    // As originally reported, a figure filed after the one it replaces never reads the date, whatever proves it.
+    [Fact]
+    public void Refused_AsOriginallyReported_ALaterFilingsFigureLeaves()
+    {
+        var later = Filed(LongTermDebtCurrent, 4_710m, 2021);
+        FinancialFact[] figures = [Filed(LongTermDebtCurrent, -4_710m, 2020), later];
+        var presented = new Dictionary<string, decimal> { ["10-K 2020"] = 4_710m };
+
+        Refused(figures, asOriginallyReported: true, presented).Should().Equal(later);
+        Refused(figures, asOriginallyReported: false, presented).Should().BeEmpty();
+    }
+
+    // DuPont's 2018 10-K states 38,299M; its 2019 10-K, after a separation, presents 12,624M beside a dropped -12,635M.
+    // An 8-K of a later year that presents another amount never outdates a 10-K's figure (31 December 2019).
+    [Fact]
+    public void KeepsVintage_ANewerBalanceSheetPresentsAnotherAmount_RefusesTheOlderFigure()
+    {
+        var before = Filed(DebtCurrent, 38_299m, 2019);
+        var restated = Filed(DebtCurrent, -12_635m, 2020);
+        var eightK = Filed(DebtCurrent, -12_635m, 2020, DocumentType.EightK);
+
+        bool Keeps(FinancialFact dropped, decimal presentedMillions) =>
+            VacatedDebtDate
+                .Of(
+                    [dropped],
+                    AnchoredStandIn.Negative([dropped]),
+                    Order,
+                    asOriginallyReported: false
+                )
+                .Single()
+                .KeepsVintage(before, _ => (presentedMillions * 1_000_000m, 1_000_000m));
+
+        Keeps(restated, 12_624m).Should().BeFalse();
+        Keeps(restated, 38_299m).Should().BeTrue();
+        Keeps(eightK, 12_624m).Should().BeTrue();
+    }
+
+    // A date that reads a stated figure keeps it, whatever else leaves.
+    [Fact]
+    public void Of_ADateWhosePickStays_IsNotVacated()
+    {
+        FinancialFact[] figures =
+        [
+            Filed(DebtCurrent, 927m, 2011),
+            Filed(LongTermDebtCurrent, -636m, 2011),
+        ];
+
+        VacatedDebtDate
+            .Of(figures, AnchoredStandIn.Negative(figures), Order, asOriginallyReported: false)
+            .Should()
+            .BeEmpty();
+    }
+
+    // A filing tags a consolidated figure below zero beside an instrument's row under the same tag: only the
+    // consolidated one leaves the series, and the instrument never reads a date nothing consolidated states. Where a
+    // consolidated figure still reads the date, the rows stay beside it. The figures are made up.
+    [Fact]
+    public void ForStatement_ADateTheDropEmpties_LeavesTheAliasNoDimensionalFact()
+    {
+        var negative = Filed(LongTermDebtCurrent, -636m, 2011);
+        var instrument = Filed(LongTermDebtCurrent, 250m, 2011);
+        instrument.DimensionsKey = "us-gaap:DebtInstrumentAxis=c:SeniorNotesMember";
+        var otherLine = Filed(Guid.NewGuid(), 80m, 2011);
+        otherLine.DimensionsKey = "us-gaap:StatementScenarioAxis=c:OtherMember";
+        var stated = Filed(DebtCurrent, 927m, 2011);
+        var dropped = AnchoredStandIn.Negative([negative, instrument]);
+
+        List<FinancialFact> Statement(params FinancialFact[] folded) =>
+            AnchoredStandIns.ShortTermDebtAsPresented.ForStatement(
+                [negative, instrument, otherLine, .. folded],
+                negative.FiscalYear,
+                folded,
+                new HashSet<Guid>(),
+                dropped: dropped,
+                familyConceptIds: Order.Keys.ToHashSet()
+            );
+
+        dropped.Should().Equal(AnchoredStandIn.FactKey.Of(negative));
+        Statement().Should().Equal(otherLine);
+        Statement(stated).Should().BeEquivalentTo([instrument, otherLine, stated]);
     }
 }

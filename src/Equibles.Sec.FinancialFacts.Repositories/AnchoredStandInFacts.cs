@@ -38,8 +38,8 @@ public static class AnchoredStandInFacts
     )
     {
         /// <summary>
-        /// The alias's stored facts the fold leaves out: on a reclassification date, those the filing's balance sheet
-        /// does not present (<see cref="AnchoredStandIn.ReclassifiedTag"/>).
+        /// The alias's stored facts the fold leaves out (<see cref="AnchoredStandIn.DropsFigures"/>), with those that
+        /// may not read a date they leave (<see cref="VacatedDebtDate"/>).
         /// </summary>
         public HashSet<AnchoredStandIn.FactKey> DroppedFacts { get; init; } = [];
 
@@ -79,6 +79,10 @@ public static class AnchoredStandInFacts
         }
     }
 
+    /// <summary>
+    /// The stand-ins and drops of the issuers asked for. A date a figure leaves reads another by when it was filed, so a
+    /// reader that shows figures as originally reported asks for them so (<paramref name="asOriginallyReported"/>).
+    /// </summary>
     public static async Task<History> Load(
         AnchoredStandIn standIn,
         FinancialFactRepository financialFactRepository,
@@ -88,7 +92,8 @@ public static class AnchoredStandInFacts
         CancellationToken cancellationToken = default,
         IEnumerable<IStandInFactSource> sources = null,
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
-        FiscalStamps stamps = null
+        FiscalStamps stamps = null,
+        bool asOriginallyReported = false
     )
     {
         var stated = new List<FinancialFact>();
@@ -116,25 +121,21 @@ public static class AnchoredStandInFacts
             )
             : [];
         // The alias's own figures that leave go first: a presented line fills the dates they leave empty.
-        var droppedFacts = new List<FinancialFact>();
-        if (standIn.DropsReclassified)
-            droppedFacts.AddRange(
-                await LoadReclassifiedDrops(
-                    standIn,
-                    financialFactRepository,
-                    financialConceptRepository,
-                    issuerIds,
-                    stamps,
-                    cancellationToken
-                )
-            );
-        if (
+        var reclassified = standIn.DropsReclassified
+            ? await LoadReclassifiedDrops(
+                standIn,
+                financialFactRepository,
+                financialConceptRepository,
+                issuerIds,
+                stamps,
+                cancellationToken
+            )
+            : [];
+        var debtDrops =
             standIn.DropsNegative
             || standIn.PairedReclassification != null
             || standIn.DropsUnpresentedParts
-        )
-            droppedFacts.AddRange(
-                await LoadDebtDrops(
+                ? await LoadDebtDrops(
                     standIn,
                     financialFactRepository,
                     financialConceptRepository,
@@ -142,7 +143,20 @@ public static class AnchoredStandInFacts
                     stamps,
                     cancellationToken
                 )
-            );
+                : [];
+        // A reclassification date keeps its presented figure, so only the dates the other drops leave are judged, each
+        // without the figures the reclassification takes.
+        var (refused, mayStandIn) = await LoadReplacements(
+            standIn,
+            financialFactRepository,
+            financialConceptRepository,
+            debtDrops,
+            reclassified.Select(f => f.Id).ToHashSet(),
+            stamps,
+            asOriginallyReported,
+            cancellationToken
+        );
+        List<FinancialFact> droppedFacts = [.. reclassified, .. debtDrops, .. refused];
         var dropped = droppedFacts.Select(AnchoredStandIn.FactKey.Of).ToHashSet();
         var presented = standIn.ReadsPresented
             ? await LoadPresented(
@@ -152,6 +166,7 @@ public static class AnchoredStandInFacts
                 issuerIds,
                 stamps,
                 droppedFacts.Select(f => f.Id).ToHashSet(),
+                mayStandIn,
                 cancellationToken
             )
             : [];
@@ -185,7 +200,7 @@ public static class AnchoredStandInFacts
     // The facts of the tags each filing's own statement presents as the alias's line (PresentedLine), in the periods
     // the alias's own lines leave empty, which are the only ones the fold fills: reading every filing's statement
     // for a comparison of many issuers would load them all. A figure the fold drops (droppedIds) leaves its period
-    // empty. With stamps, only the facts of those periods are judged (FiscalStamps). A figure within the statement's
+    // empty, for a line mayStandIn allows there (VacatedDebtDate.KeepsVintage). With stamps, only the facts of those periods are judged (FiscalStamps). A figure within the statement's
     // rounding (PresentedLine.PrintedUnit) of a refusing tag's on the same date is that tag's, never the line's.
     private static async Task<List<FinancialFact>> LoadPresented(
         AnchoredStandIn standIn,
@@ -194,6 +209,7 @@ public static class AnchoredStandInFacts
         IReadOnlyCollection<Guid> issuerIds,
         FiscalStamps stamps,
         IReadOnlySet<Guid> droppedIds,
+        Func<FinancialFact, bool> mayStandIn,
         CancellationToken cancellationToken
     )
     {
@@ -262,6 +278,7 @@ public static class AnchoredStandInFacts
                     standIn.PeriodType == FactPeriodType.Instant
                     || !statedPeriods.Contains((f.EquityIssuerId, f.FiscalYear, f.FiscalPeriod))
                 )
+                && mayStandIn(f)
             )
             .ToList();
         if (open.Count == 0)
@@ -306,6 +323,7 @@ public static class AnchoredStandInFacts
             {
                 EquityIssuerId = f.EquityIssuerId,
                 PeriodEnd = f.PeriodEnd,
+                Unit = f.Unit,
                 Value = f.Value,
             })
             .ToListAsync(cancellationToken);
@@ -429,9 +447,10 @@ public static class AnchoredStandInFacts
 
     // The alias's figures that leave beside a presented debt line (AnchoredStandIn.DropsNegative,
     // PairedReclassification, DropsUnpresentedParts): those below zero, those a paired reclassification date's balance
-    // sheet does not present, and the parts tagged as the whole. Only a figure with a larger debt line or alias figure
-    // in its own unit on its date, or on a paired date, is a suspect whose filing's balance sheet is read, so a
-    // comparison of many issuers reads few statements. With stamps, only the dates of those periods are judged.
+    // sheet does not present, and the parts tagged as the whole. Only a figure on a paired date, or under half of a debt
+    // line or alias figure in its own unit on its date, is a suspect whose filing's balance sheet is read: a part is
+    // under half of its line (AnchoredStandIn.UnpresentedParts), while any filer with current maturities states a
+    // non-current figure just below its total. With stamps, only the dates of those periods are judged.
     private static async Task<List<FinancialFact>> LoadDebtDrops(
         AnchoredStandIn standIn,
         FinancialFactRepository financialFactRepository,
@@ -532,7 +551,8 @@ public static class AnchoredStandInFacts
                     paired.Contains((f.EquityIssuerId, f.PeriodEnd, f.Unit))
                     || (
                         standIn.DropsUnpresentedParts
-                        && largest[(f.EquityIssuerId, f.PeriodEnd, f.Unit)].Any(v => v > f.Value)
+                        && largest[(f.EquityIssuerId, f.PeriodEnd, f.Unit)]
+                            .Any(v => v > 2m * f.Value)
                     )
                 )
             )
@@ -664,6 +684,104 @@ public static class AnchoredStandInFacts
             );
         }
         return loaded.Where(f => dropped.Contains(AnchoredStandIn.FactKey.Of(f))).ToList();
+    }
+
+    // What may read the dates the dropped figures leave (VacatedDebtDate): the alias's figures that may not, and the test
+    // a presented line passes there. Only the filings that state a vacated date read their balance sheets. With stamps,
+    // only the dates of those periods are judged (FiscalStamps).
+    private static async Task<(
+        List<FinancialFact> Refused,
+        Func<FinancialFact, bool> MayStandIn
+    )> LoadReplacements(
+        AnchoredStandIn standIn,
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<FinancialFact> droppedFacts,
+        IReadOnlySet<Guid> reclassifiedIds,
+        FiscalStamps stamps,
+        bool asOriginallyReported,
+        CancellationToken cancellationToken
+    )
+    {
+        if (droppedFacts.Count == 0 || standIn.DebtSection is not { } section)
+            return ([], _ => true);
+        FinancialConceptAliases.TryResolve(standIn.Alias, out var chain);
+        var priority = (
+            await FamilyConcepts(standIn.Alias, financialConceptRepository, cancellationToken)
+        ).ToDictionary(
+            c => c.Id,
+            c => chain.ToList().FindIndex(r => r.Taxonomy == c.Taxonomy && r.Tag == c.Tag)
+        );
+        var dates = droppedFacts.Select(f => (f.EquityIssuerId, f.PeriodEnd)).ToHashSet();
+        var issuers = dates.Select(d => d.EquityIssuerId).Distinct().ToList();
+        var periodEnds = dates.Select(d => d.PeriodEnd).Distinct().ToList();
+        var familyIds = priority.Keys.ToList();
+        var figures = (
+            await financialFactRepository
+                .GetConsolidatedByIssuerIds(issuers)
+                .Where(f =>
+                    familyIds.Contains(f.FinancialConceptId)
+                    && periodEnds.Contains(f.PeriodEnd)
+                    && f.PeriodType == FactPeriodType.Instant
+                )
+                .AsNoTracking()
+                .ToListAsync(cancellationToken)
+        )
+            .Where(f =>
+                dates.Contains((f.EquityIssuerId, f.PeriodEnd)) && !reclassifiedIds.Contains(f.Id)
+            )
+            .ToList();
+        if (stamps != null)
+        {
+            var asked = figures
+                .Where(stamps.Holds)
+                .Select(f => (f.EquityIssuerId, f.PeriodEnd))
+                .ToHashSet();
+            figures = figures.Where(f => asked.Contains((f.EquityIssuerId, f.PeriodEnd))).ToList();
+        }
+        var vacated = VacatedDebtDate.Of(
+            figures,
+            droppedFacts.Select(AnchoredStandIn.FactKey.Of).ToHashSet(),
+            priority,
+            asOriginallyReported
+        );
+        if (vacated.Count == 0)
+            return ([], _ => true);
+        var balanceSheets = (
+            await LoadStatements(
+                financialFactRepository,
+                issuers,
+                ReportedStatementKind.BalanceSheet,
+                vacated.SelectMany(date => date.AccessionNumbers).Distinct().ToList(),
+                cancellationToken
+            )
+        ).ToLookup(statement => statement.AccessionNumber);
+        // Statements that disagree on a date's debt prove nothing.
+        (decimal Value, decimal Precision)? PresentedDebtOf(FinancialFact fact)
+        {
+            var presented = balanceSheets[fact.AccessionNumber ?? ""]
+                .Select(sheet =>
+                    PresentedLine.DebtOn(
+                        sheet.Payload,
+                        section,
+                        fact.PeriodEnd,
+                        fact.Unit,
+                        sheet.Scale
+                    )
+                )
+                .OfType<(decimal Value, decimal Precision)>()
+                .ToList();
+            return presented.Select(debt => debt.Value).Distinct().Count() == 1
+                ? presented[0]
+                : null;
+        }
+        var byDate = vacated.ToDictionary(date => date.Key);
+        return (
+            vacated.SelectMany(date => date.Refused(PresentedDebtOf)).ToList(),
+            candidate =>
+                !byDate.TryGetValue((candidate.EquityIssuerId, candidate.PeriodEnd), out var date)
+                || date.KeepsVintage(candidate, PresentedDebtOf)
+        );
     }
 
     // The one non-current debt line a figure's filing presents on its balance sheets for the figure's date and unit,
@@ -1276,7 +1394,8 @@ public static class AnchoredStandInFacts
             folded,
             history.CombinedConceptIds,
             balanceSheetDate,
-            history.DroppedFacts
+            history.DroppedFacts,
+            priority.Keys.ToHashSet()
         );
     }
 }

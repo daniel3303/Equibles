@@ -232,6 +232,26 @@ public class PresentedLineTests
         PresentedLine.WithoutEqualFigures(lines, leases).Should().ContainSingle();
     }
 
+    // Made up: a lease liability in another currency is another figure, whatever its amount.
+    [Fact]
+    public void WithoutEqualFigures_AnEqualFigureInAnotherUnit_KeepsTheLine()
+    {
+        var december = new DateOnly(2025, 12, 31);
+        FinancialFact InUnit(string unit) =>
+            new()
+            {
+                PeriodEnd = december,
+                Unit = unit,
+                Value = 225_000m,
+            };
+
+        PresentedLine
+            .WithoutEqualFigures([InUnit("USD")], [InUnit("CAD")])
+            .Should()
+            .ContainSingle();
+        PresentedLine.WithoutEqualFigures([InUnit("USD")], [InUnit("USD")]).Should().BeEmpty();
+    }
+
     // A statement recorded for the debt fold's filers (TestAssets/ReportedStatements/DebtDrops): one filing's balance
     // sheet, as Postgres stored it.
     private static (ReportedStatementPayload Payload, long Scale) DebtStatement(
@@ -286,6 +306,84 @@ public class PresentedLineTests
         var (payload, scale) = DebtStatement(fixture, accession);
 
         PresentedLine.PrintedUnit(payload, scale).Should().Be(unit);
+    }
+
+    // DuPont's 2019 10-K prints its prior year beside its own, and Brunswick's 2023 10-K its current debt in one row.
+    // A date or a currency the sheet has no column for gives nothing.
+    [Theory]
+    [InlineData("dd-2018-12-31", "0001666700-20-000006", false, "2018-12-31", 12_624_000_000L)]
+    [InlineData("dd-2018-12-31", "0001666700-20-000006", true, "2019-12-31", 3_830_000_000L)]
+    [InlineData("bc-2023-12-31", "0000014930-24-000054", true, "2022-12-31", 89_000_000L)]
+    [InlineData("bc-2023-12-31", "0000014930-24-000054", true, "2021-12-31", null)]
+    public void DebtOn_TheOneBalanceOfASection_IsItsDebtOnThatDate(
+        string fixture,
+        string accession,
+        bool current,
+        string date,
+        long? expected
+    )
+    {
+        var (payload, scale) = DebtStatement(fixture, accession);
+        var section = current
+            ? BalanceSheetDebtSection.Current
+            : BalanceSheetDebtSection.Noncurrent;
+
+        var debt = PresentedLine.DebtOn(payload, section, DateOnly.Parse(date), "USD", scale);
+
+        (debt?.Value).Should().Be(expected);
+        PresentedLine
+            .DebtOn(payload, section, DateOnly.Parse(date), "EUR", scale)
+            .Should()
+            .BeNull();
+    }
+
+    // Janel's current liabilities in thousands (31 December 2019), with its line of credit on a company row; the other
+    // cases are made up. Each case gives the two rows' balances and the amount they prove.
+    [Theory]
+    [InlineData("jan", "LineOfCredit", 989, 8_766, null)]
+    [InlineData("us-gaap", "ShortTermBorrowings", 989, 8_766, null)]
+    [InlineData("jan", "LineOfCredit", 989, 0, 989_000)]
+    [InlineData("us-gaap", "ShortTermBorrowings", 0, 0, 0)]
+    [InlineData("us-gaap", "ShortTermBorrowings", null, null, null)]
+    [InlineData("us-gaap", "AccountsPayableCurrent", -989, 8_766, 989_000)]
+    public void DebtOn_AnotherBalanceThatMayBeDebt_ProvesNothing(
+        string taxonomy,
+        string concept,
+        int? maturities,
+        int? other,
+        int? expected
+    )
+    {
+        var december = new DateOnly(2019, 12, 31);
+        static ReportedStatementRow Row(string taxonomy, string concept, decimal? value) =>
+            new()
+            {
+                Taxonomy = taxonomy,
+                Concept = concept,
+                Label = concept,
+                Values = [value],
+            };
+        var payload = new ReportedStatementPayload
+        {
+            Columns = [new() { PeriodEnd = december, Currency = "USD" }],
+            Rows =
+            [
+                Row("us-gaap", "Assets", 70_000m),
+                Row("us-gaap", "LongTermDebtCurrent", maturities),
+                Row(taxonomy, concept, other),
+                Row("us-gaap", "LiabilitiesCurrent", 40_000m),
+            ],
+        };
+
+        var debt = PresentedLine.DebtOn(
+            payload,
+            BalanceSheetDebtSection.Current,
+            december,
+            "USD",
+            scale: 1_000
+        );
+
+        (debt?.Value).Should().Be(expected);
     }
 
     private static FinancialFact Figure(DateOnly date, decimal millions) =>

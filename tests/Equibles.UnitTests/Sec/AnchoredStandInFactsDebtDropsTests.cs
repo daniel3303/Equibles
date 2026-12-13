@@ -30,8 +30,6 @@ public class AnchoredStandInFactsDebtDropsTests
     [InlineData("mar-2025-12-31", LongTerm, 14_995_000_000, "USD", true)]
     // JELD-WEN tags no long-term debt beside a line of 1,152.4M.
     [InlineData("jeld-2024-12-31", LongTerm, 1_152_449_000, "USD", true)]
-    // Carriage Services' 5.6M of acquisition debt; the 10-Qs present its 528.3M of LongTermDebt.
-    [InlineData("csv-2025-12-31", LongTerm, 528_335_000, "USD", false)]
     // Enbridge's 460M CAD and 316M EUR of LongTermDebtNoncurrent leave; its LongTermDebt reads the date.
     [InlineData("enb-2023-12-31", LongTerm, 80_438_000_000, "CAD", false)]
     // DuPont's -15,618M.
@@ -60,10 +58,51 @@ public class AnchoredStandInFactsDebtDropsTests
         {
             var (pick, _) = await Read(fixture, alias, asOriginallyReported);
 
+            pick.Should().NotBeNull(fixture);
             (pick.Value, pick.Unit, AnchoredStandIns.MarkerFor(pick))
                 .Should()
                 .Be(((decimal)expected, unit, marked ? Marked : null), fixture);
         }
+    }
+
+    [Theory]
+    // Kraft tags its current maturities at -636M and its whole debt schedule (29,739M) as LongTermDebtCurrent; its
+    // current debt is two lines, so nothing proves one figure for the date.
+    [InlineData("mdlz-2010-06-30", ShortTerm, null, null)]
+    // DuPont's 2019 10-K restates the date for its separation and tags -12,635M beside a line of 12,624M. Its 2018 10-K
+    // states 38,299M before it, which is the original figure and never the latest.
+    [InlineData("dd-2018-12-31", LongTerm, 12_624_000_000, 38_299_000_000)]
+    // DuPont's 2020 10-K tags -21,811M beside a line of 21,806M; the 15,612M its later filings state follows a sale.
+    [InlineData("dd-2020-12-31", LongTerm, 15_612_000_000, 21_806_000_000)]
+    // Carriage Services' 5.6M of acquisition debt leaves; only the next year's 10-Qs state its 528.3M of LongTermDebt.
+    [InlineData("csv-2025-12-31", LongTerm, 528_335_000L, null)]
+    public async Task PickPerDate_AFigureLeaves_ReadsOnlyAProvenOneOfItsVintage(
+        string fixture,
+        string alias,
+        long? latest,
+        long? original
+    )
+    {
+        var latestPick = await Read(fixture, alias, asOriginallyReported: false);
+        var originalPick = await Read(fixture, alias, asOriginallyReported: true);
+
+        (latestPick.Pick?.Value, originalPick.Pick?.Value).Should().Be((latest, original), fixture);
+    }
+
+    // A filer with current maturities states a non-current figure just below its total, which is never a part of it, so
+    // a reader of many issuers opens none of their balance sheets. The payload here cannot be read.
+    [Fact]
+    public async Task Load_AFigureOverHalfTheLargest_ReadsNoBalanceSheet()
+    {
+        var (pick, dropped) = await Read(
+            "ual-2025-12-31",
+            LongTerm,
+            asOriginallyReported: false,
+            balanceSheet: "unreadable"
+        );
+
+        pick.Value.Should().Be(17_170_000_000m);
+        dropped.Should().BeEmpty();
     }
 
     // Ingersoll Rand tags a euro term loan (590.6M EUR) under the LongTermDebt and date of its 2,778.1M USD figure,
@@ -79,11 +118,12 @@ public class AnchoredStandInFactsDebtDropsTests
     private static async Task<(FinancialFact Pick, List<AnchoredStandIn.FactKey> Dropped)> Read(
         string fixture,
         string alias,
-        bool asOriginallyReported
+        bool asOriginallyReported,
+        string balanceSheet = null
     )
     {
         await using var db = NewDb();
-        var (issuer, date) = await Seed(db, fixture);
+        var (issuer, date) = await Seed(db, fixture, balanceSheet);
         var facts = new FinancialFactRepository(db);
         var concepts = new FinancialConceptRepository(db);
         FinancialConceptAliases.TryResolve(alias, out var refs);
@@ -108,19 +148,27 @@ public class AnchoredStandInFactsDebtDropsTests
                 .Where(s => AnchoredStandInFacts.CanLoad(s, null, []))
         )
         {
-            var history = await AnchoredStandInFacts.Load(standIn, facts, concepts, null, [issuer]);
+            var history = await AnchoredStandInFacts.Load(
+                standIn,
+                facts,
+                concepts,
+                null,
+                [issuer],
+                asOriginallyReported: asOriginallyReported
+            );
             dropped.AddRange(history.DroppedFacts);
             (family, folded) = history.Fold(family, folded);
         }
         var pick = FinancialFactSeriesShaper
             .PickPerDate(family, folded, asOriginallyReported)
-            .Single(f => f.PeriodEnd == date);
+            .SingleOrDefault(f => f.PeriodEnd == date);
         return (pick, dropped);
     }
 
     private static async Task<(Guid Issuer, DateOnly Date)> Seed(
         EquiblesFinancialDbContext db,
-        string fixture
+        string fixture,
+        string balanceSheet
     )
     {
         using var recorded = JsonDocument.Parse(
@@ -188,7 +236,7 @@ public class AnchoredStandInFactsDebtDropsTests
                     Form = DocumentType.FromValue(sheet.GetProperty("form").GetString()),
                     FiledDate = DateOnly.Parse(sheet.GetProperty("filed").GetString()),
                     Scale = sheet.GetProperty("scale").GetInt64(),
-                    Payload = sheet.GetProperty("payload").GetRawText(),
+                    Payload = balanceSheet ?? sheet.GetProperty("payload").GetRawText(),
                 }
             );
         }

@@ -248,7 +248,8 @@ public class FinancialFactsTools
                         _financialConceptAnchorRepository,
                         [stock.Id],
                         sources: _standInSources,
-                        financialConceptCalculationRepository: _financialConceptCalculationRepository
+                        financialConceptCalculationRepository: _financialConceptCalculationRepository,
+                        asOriginallyReported: asOriginallyReported
                     );
                     (facts, conceptPriority) = history.Fold(facts, conceptPriority);
                 }
