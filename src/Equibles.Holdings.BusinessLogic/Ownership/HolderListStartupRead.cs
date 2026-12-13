@@ -45,24 +45,24 @@ public sealed class HolderListStartupRead(
         {
             outcome = await Run(started, limit.Token);
         }
-        // A failed read only leaves the first customer read cold, so nothing reaches the host.
-        catch (Exception) when (limit.IsCancellationRequested)
-        {
-            logger.LogWarning(
-                "Holder list start-up read failed in {ElapsedMs} ms: {Reason}",
-                ElapsedMs(started),
-                stoppingToken.IsCancellationRequested
-                    ? "the host stopped"
-                    : "it ran past its time limit"
-            );
-        }
+        // A failed read only leaves the first customer read cold, so nothing but the host's own
+        // stop leaves here: an escaped failure would stop the host.
         catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !stoppingToken.IsCancellationRequested
+            )
         {
-            logger.LogWarning(
-                exception,
-                "Holder list start-up read failed in {ElapsedMs} ms",
-                ElapsedMs(started)
-            );
+            if (limit.IsCancellationRequested)
+                logger.LogWarning(
+                    "Holder list start-up read failed in {ElapsedMs} ms: it ran past its time limit",
+                    ElapsedMs(started)
+                );
+            else
+                logger.LogWarning(
+                    exception,
+                    "Holder list start-up read failed in {ElapsedMs} ms",
+                    ElapsedMs(started)
+                );
         }
         finally
         {
