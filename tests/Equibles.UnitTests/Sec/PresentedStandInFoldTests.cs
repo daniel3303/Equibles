@@ -18,7 +18,7 @@ public class PresentedStandInFoldTests
     private static readonly AnchoredStandIn DebtWithLeases =
         AnchoredStandIns.LongTermDebtWithLeases;
     private static readonly AnchoredStandIn ShortTermDebt =
-        AnchoredStandIns.ShortTermDebtAsPresented;
+        AnchoredStandIns.ShortTermDebtWithLeases;
 
     private static readonly Guid Chevron = Guid.NewGuid();
     private static readonly Guid InterestExpenseTag = Guid.NewGuid();

@@ -237,7 +237,7 @@ public sealed record AnchoredStandIn(
     /// <summary>
     /// The alias's figures that leave on a date its <see cref="PairedReclassification"/> reads the balance sheet's
     /// short-term line: of <paramref name="dates"/> (issuer, date and unit), those their filing does not present
-    /// (<paramref name="presents"/>) while its balance sheet presents one non-current debt line on the date
+    /// (<paramref name="presents"/>) while its balance sheet presents one debt line of the alias's section on the date
     /// (<paramref name="lineOf"/>), which then reads the date. A figure whose filing's balance sheet presents several
     /// debt lines stays, and so does one whose balance sheet was not read, unless <paramref name="laterLineOf"/> gives
     /// a later filing's line and it states another amount (Chevron, 31 December 2018: 23,730M beside 28,733M).
@@ -264,19 +264,22 @@ public sealed record AnchoredStandIn(
 
     /// <summary>
     /// The alias's figures that are a part of the debt tagged as the whole: their filing does not present them
-    /// (<paramref name="presents"/>), and its balance sheet's one non-current debt line on their date
+    /// (<paramref name="presents"/>), and its balance sheet's one debt line in the alias's section on their date
     /// (<paramref name="lineOf"/>), less the finance leases it includes (<paramref name="financeLeasesOf"/>), holds
     /// more than twice the figure, and more than the figure and those leases by over the statement's rounding.
     /// Marriott tags the "Other" row of its debt schedule as LongTermDebt (31 December 2025: 23M) beside a balance
     /// sheet line of 14,995M. A combined line judges nothing without a lease figure, since a line of leases alone holds
     /// no borrowing (Saia states no debt in its lease-only years), so a figure of zero leaves only beside borrowing
-    /// beyond the leases. United Airlines' 17,170M (FY2025) stays at 85% of its line, which holds other financing.
+    /// beyond the leases. United Airlines' 17,170M (FY2025) stays at 85% of its line, which holds other financing, and
+    /// so does a figure whose line adds only finance and operating leases to it (<paramref name="operatingLeasesOf"/>):
+    /// Seneca Foods' 28.558M (3 July 2021) is its 4.0M of maturities, 7.716M and 16.842M.
     /// </summary>
     public static HashSet<FactKey> UnpresentedParts(
         IEnumerable<FinancialFact> facts,
         Func<FinancialFact, bool?> presents,
         Func<FinancialFact, PresentedDebtLine> lineOf,
-        Func<FinancialFact, decimal?> financeLeasesOf
+        Func<FinancialFact, decimal?> financeLeasesOf,
+        Func<FinancialFact, IEnumerable<decimal>> operatingLeasesOf
     )
     {
         var dropped = new HashSet<FactKey>();
@@ -291,6 +294,10 @@ public sealed record AnchoredStandIn(
                 leases is { } lease
                 && line.Value - (fact.Value + lease) > line.Precision
                 && fact.Value < (line.Value - lease) * PartShare
+                && !operatingLeasesOf(fact)
+                    .Any(operating =>
+                        Math.Abs(line.Value - (fact.Value + lease + operating)) <= line.Precision
+                    )
             )
                 dropped.Add(FactKey.Of(fact));
         }

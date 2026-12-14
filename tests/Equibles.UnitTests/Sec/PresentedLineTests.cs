@@ -30,6 +30,12 @@ public class PresentedLineTests
 
     private static readonly PresentedLine Debt = AnchoredStandIns.LongTermDebtWithLeases.Presented;
 
+    private const string CurrentDebtAndLeases = "LongTermDebtAndCapitalLeaseObligationsCurrent";
+
+    private static readonly PresentedLine CurrentDebt = AnchoredStandIns
+        .ShortTermDebtWithLeases
+        .Presented;
+
     private static ReportedStatementPayload Statement(string name) =>
         JsonSerializer.Deserialize<ReportedStatementPayload>(
             File.ReadAllText(
@@ -117,6 +123,34 @@ public class PresentedLineTests
     public void PresenceOf_TheOneNoncurrentDebtRow_IsPresented(string statement, string tag)
     {
         Debt.PresenceOf(Statement(statement), tag).Should().Be(PresentedLine.Presence.Presented);
+    }
+
+    // Marriott's "Current portion of long-term debt" (31 December 2025: 1,209M) is the one debt row among its current
+    // liabilities.
+    [Fact]
+    public void PresenceOf_TheOneCurrentDebtRow_IsPresented()
+    {
+        CurrentDebt
+            .PresenceOf(
+                DebtStatement("mar-2025-12-31", "0001048286-26-000007").Payload,
+                CurrentDebtAndLeases
+            )
+            .Should()
+            .Be(PresentedLine.Presence.Presented);
+    }
+
+    // Generac states 44.8M of short-term borrowings beside its 3.4M line, Group 1 tags its floor plan notes (1,356.6M
+    // and 767.3M) as its own, and Watsco's line (124.4M) is its lease liabilities.
+    [Theory]
+    [InlineData("gnrc-10q-2020q3-balance")]
+    [InlineData("gpi-10q-2026q3-balance")]
+    [InlineData("wso-10q-2026q3-balance")]
+    public void PresenceOf_ACurrentLineThatIsNotTheWholeDebt_IsRefused(string statement)
+    {
+        CurrentDebt
+            .PresenceOf(Statement(statement), CurrentDebtAndLeases)
+            .Should()
+            .Be(PresentedLine.Presence.Refused);
     }
 
     // CareCloud's 1.169M is a note total of the notes payable its balance sheet states on two other rows.
@@ -277,18 +311,23 @@ public class PresentedLineTests
     }
 
     // Carriage Services states long-term debt (31 March 2026) above a finance lease row, which is no borrowing;
-    // Marriott states its debt only in the line combined with finance lease obligations (31 December 2025).
+    // Marriott states its debt only in the lines combined with finance lease obligations (31 December 2025).
     [Theory]
-    [InlineData("csv-2025-12-31", "0001016281-26-000037", "LongTermDebt")]
-    [InlineData("mar-2025-12-31", "0001048286-26-000007", DebtAndLeases)]
-    public void NoncurrentDebtConcept_TheOneBorrowingRow_IsItsConcept(
+    [InlineData("csv-2025-12-31", "0001016281-26-000037", false, "LongTermDebt")]
+    [InlineData("mar-2025-12-31", "0001048286-26-000007", false, DebtAndLeases)]
+    [InlineData("mar-2025-12-31", "0001048286-26-000007", true, CurrentDebtAndLeases)]
+    public void DebtConcept_TheOneBorrowingRowOfASection_IsItsConcept(
         string fixture,
         string accession,
+        bool current,
         string concept
     )
     {
         PresentedLine
-            .NoncurrentDebtConcept(DebtStatement(fixture, accession).Payload)
+            .DebtConcept(
+                DebtStatement(fixture, accession).Payload,
+                current ? BalanceSheetDebtSection.Current : BalanceSheetDebtSection.Noncurrent
+            )
             .Should()
             .Be(concept);
     }

@@ -293,7 +293,7 @@ public static class FinancialConceptAliases
             I("CurrentContractLiabilities"),
         ],
         // On a date the filer reclassifies current debt as long-term, the balance sheet's own line reads first
-        // (AnchoredStandIns.ShortTermDebtAsPresented).
+        // (AnchoredStandIns.ShortTermDebtWithLeases).
         ["short-term-debt"] =
         [
             G("DebtCurrent"),

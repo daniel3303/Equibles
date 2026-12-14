@@ -21,13 +21,19 @@ public class AnchoredStandInFactsDebtDropsTests
 {
     private const string LongTerm = "long-term-debt";
     private const string ShortTerm = "short-term-debt";
-    private static readonly string Marked = AnchoredStandIns.LongTermDebtWithLeases.Marker;
+    private const string Marked = "(incl. finance leases)";
 
     [Theory]
     // Chevron's balance sheet holds the 7,759M it reclassifies from short-term debt in its one non-current line.
     [InlineData("cvx-2021-12-31", LongTerm, 31_113_000_000, "USD", true)]
     // The "Other" row of Marriott's debt schedule (23M), tagged as its LongTermDebt.
     [InlineData("mar-2025-12-31", LongTerm, 14_995_000_000, "USD", true)]
+    // Its current maturities are tagged only in the line combined with its finance leases.
+    [InlineData("mar-2025-12-31", ShortTerm, 1_209_000_000, "USD", true)]
+    // Domino's 2025 10-K tags the 0.1M maturing on its other borrowings beside a line of 1,149.7M.
+    [InlineData("dpz-2024-12-29", ShortTerm, 1_149_679_000, "USD", true)]
+    // Seneca Foods' 28.6M line is its 4.0M of maturities plus its finance and operating leases.
+    [InlineData("senea-2021-07-03", ShortTerm, 4_000_000, "USD", false)]
     // JELD-WEN tags no long-term debt beside a line of 1,152.4M.
     [InlineData("jeld-2024-12-31", LongTerm, 1_152_449_000, "USD", true)]
     // Enbridge's 460M CAD and 316M EUR of LongTermDebtNoncurrent leave; its LongTermDebt reads the date.

@@ -775,7 +775,8 @@ public static class AnchoredStandInFacts
                                 out var value
                             )
                                 ? value
-                                : null
+                                : null,
+                        fact => operatingLeases[(fact.EquityIssuerId, fact.PeriodEnd, fact.Unit)]
                     )
                 );
             // Every copy of a part is on a suspect date, since the line or larger figure that made it one is there.
@@ -889,8 +890,8 @@ public static class AnchoredStandInFacts
         );
     }
 
-    // The one non-current debt line a figure's filing presents on its balance sheets for the figure's date and unit,
-    // or null: the line must be the alias's own us-gaap rung or the definition's combined line, show the filing's
+    // The one debt line of the alias's section a figure's filing presents on its balance sheets for the figure's date and
+    // unit, or null: the line must be the alias's own us-gaap rung or the definition's combined line, show the filing's
     // figure of that tag, and, combined, pass the presented line's own checks and differ from the operating lease
     // liability by more than the statement's rounding (PresentedLine.PrintedUnit). Statements that disagree give none.
     private static PresentedDebtLine DebtLineOf(
@@ -923,7 +924,7 @@ public static class AnchoredStandInFacts
             : null;
     }
 
-    // The one non-current debt line one balance sheet presents (DebtLineOf), or null.
+    // The one debt line one balance sheet presents in the alias's section (DebtLineOf), or null.
     private static PresentedDebtLine DebtLineOn(
         AnchoredStandIn standIn,
         ReportedStatementPayload payload,
@@ -933,7 +934,9 @@ public static class AnchoredStandInFacts
         IEnumerable<decimal> operatingLeases
     )
     {
-        var tag = PresentedLine.NoncurrentDebtConcept(payload);
+        var tag = standIn.DebtSection is { } section
+            ? PresentedLine.DebtConcept(payload, section)
+            : null;
         if (tag == null)
             return null;
         var combined = standIn.Presented.Tags.Contains(tag);

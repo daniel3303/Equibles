@@ -6,8 +6,8 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>
-/// The rules that drop a debt alias's own figures beside the balance sheet's one non-current debt line. The figures are
-/// the filers' own, in USD millions; the recorded filers run through the loader in
+/// The rules that drop a debt alias's own figures beside the balance sheet's one debt line. The figures are the filers'
+/// own, in USD millions; the recorded filers run through the loader in
 /// <see cref="AnchoredStandInFactsDebtDropsTests"/>.
 /// </summary>
 public class AnchoredStandInDebtDropsTests
@@ -42,13 +42,15 @@ public class AnchoredStandInDebtDropsTests
         FinancialFact fact,
         PresentedDebtLine line,
         decimal? leaseMillions = null,
-        bool? presents = false
+        bool? presents = false,
+        decimal? operatingLeaseMillions = null
     ) =>
         AnchoredStandIn.UnpresentedParts(
             [fact],
             _ => presents,
             _ => line,
-            _ => leaseMillions * 1_000_000m
+            _ => leaseMillions * 1_000_000m,
+            _ => operatingLeaseMillions is { } operating ? [operating * 1_000_000m] : []
         );
 
     // DuPont tags its long-term debt at -15,618M (31 December 2019); a zero and a segment's figure stay.
@@ -150,6 +152,26 @@ public class AnchoredStandInDebtDropsTests
         Parts(Debt(0m), Line(16.489m, combined: true), leaseMillions: 31.008m).Should().BeEmpty();
         Parts(Debt(23m), Line(14_995m, combined: true), leaseMillions: null).Should().BeEmpty();
         Parts(Debt(0m), Line(16.489m, combined: true), leaseMillions: 15.9m).Should().BeEmpty();
+    }
+
+    // Seneca Foods' current line (28.6M, 3 July 2021) adds only 7.7M of finance and 16.8M of operating leases to its
+    // 4.0M of maturities. The second case is made up: operating leases that leave other borrowing in the line.
+    [Theory]
+    [InlineData(16.842, 0)]
+    [InlineData(4, 1)]
+    public void UnpresentedParts_ALineThatAddsOnlyLeases_KeepsTheFigure(
+        decimal operatingLeases,
+        int dropped
+    )
+    {
+        Parts(
+                Debt(4m),
+                Line(28.558m, combined: true),
+                leaseMillions: 7.716m,
+                operatingLeaseMillions: operatingLeases
+            )
+            .Should()
+            .HaveCount(dropped);
     }
 
     // Carriage Services' 2025 10-K states its 5.6M of acquisition debt; a 10-Q restating that figure without
@@ -330,7 +352,7 @@ public class AnchoredStandInDebtDropsTests
         var dropped = AnchoredStandIn.Negative([negative, instrument]);
 
         List<FinancialFact> Statement(params FinancialFact[] folded) =>
-            AnchoredStandIns.ShortTermDebtAsPresented.ForStatement(
+            AnchoredStandIns.ShortTermDebtWithLeases.ForStatement(
                 [negative, instrument, otherLine, .. folded],
                 negative.FiscalYear,
                 folded,

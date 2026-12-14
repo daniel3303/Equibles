@@ -14,6 +14,9 @@ public enum PresentedLineMeasure
 
     /// <summary>Non-current debt: the one debt row among the non-current liabilities.</summary>
     NoncurrentDebt,
+
+    /// <summary>Current debt: the one debt row among the current liabilities.</summary>
+    CurrentDebt,
 }
 
 /// <summary>
@@ -94,10 +97,12 @@ public sealed record PresentedLine(
             return Presence.Absent;
         if (candidates.Count > 1)
             return Presence.Refused;
-        var presented =
-            Measure == PresentedLineMeasure.NoncurrentDebt
-                ? IsNoncurrentDebtLine(rows, candidates[0])
-                : !HasStrayLineOfMeasure(rows, candidates[0]);
+        var presented = Measure switch
+        {
+            PresentedLineMeasure.NoncurrentDebt => IsNoncurrentDebtLine(rows, candidates[0]),
+            PresentedLineMeasure.CurrentDebt => IsCurrentDebtLine(payload, rows[candidates[0]]),
+            _ => !HasStrayLineOfMeasure(rows, candidates[0]),
+        };
         return presented ? Presence.Presented : Presence.Refused;
     }
 
@@ -191,15 +196,18 @@ public sealed record PresentedLine(
     ];
 
     /// <summary>
-    /// The us-gaap concept of the one borrowing row <paramref name="payload"/> states among its non-current
-    /// liabilities, or null where it states none or several: Marriott's balance sheet states long-term debt only in its
-    /// line combined with finance lease obligations (31 December 2025: 14,995M). A finance lease row beside it is no
+    /// The us-gaap concept of the one borrowing row <paramref name="payload"/> states in <paramref name="section"/>, or
+    /// null where it states none or several: Marriott's balance sheet states long-term debt only in its line combined
+    /// with finance lease obligations (31 December 2025: 14,995M). A finance lease row beside it is no
     /// borrowing (Carriage Services, 31 December 2025: long-term debt of 528.3M above 9.3M of finance leases); a line
     /// combined with leases is still judged as the only debt row (<see cref="PresenceOf"/>).
     /// </summary>
-    public static string NoncurrentDebtConcept(ReportedStatementPayload payload)
+    public static string DebtConcept(
+        ReportedStatementPayload payload,
+        BalanceSheetDebtSection section
+    )
     {
-        var debtRows = SectionRows(payload, BalanceSheetDebtSection.Noncurrent)
+        var debtRows = SectionRows(payload, section)
             .Where(row => IsBorrowing(row) && HasNonzeroValue(row))
             .ToList();
         return debtRows.Count == 1 ? debtRows[0].Concept : null;
@@ -322,6 +330,31 @@ public sealed record PresentedLine(
                 return false;
         }
         return true;
+    }
+
+    // The line names a borrowing and is the only one among the current liabilities, whether the others carry a us-gaap
+    // tag (Generac's 44.8M of short-term borrowings beside 3.4M of maturities, 30 September 2020) or the company's own
+    // (Group 1's floor plan notes). Watsco's line of the tag is its lease liabilities (30 September 2026: 124.4M).
+    private static bool IsCurrentDebtLine(
+        ReportedStatementPayload payload,
+        ReportedStatementRow line
+    )
+    {
+        var rows = SectionRows(payload, BalanceSheetDebtSection.Current);
+        return rows.Contains(line)
+            && ReportedParts.IsDebtName(line.Label)
+            && !rows.Any(row =>
+                row != line
+                && (
+                    IsDebtRow(row)
+                    || (
+                        row.Taxonomy != UsGaap
+                        && IsLine(row)
+                        && HasNonzeroValue(row)
+                        && ReportedParts.IsDebtName($"{row.Concept} {row.Label}")
+                    )
+                )
+            );
     }
 
     private static bool IsDebtRow(ReportedStatementRow row) =>

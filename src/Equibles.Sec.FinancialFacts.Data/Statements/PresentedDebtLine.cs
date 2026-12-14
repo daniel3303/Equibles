@@ -1,8 +1,8 @@
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
 
 /// <summary>
-/// The one non-current debt line a filing's balance sheet presents on a date
-/// (<see cref="PresentedLine.NoncurrentDebtConcept"/>), as a debt alias's figure of that filing, date and unit is judged
+/// The one debt line a filing's balance sheet presents on a date
+/// (<see cref="PresentedLine.DebtConcept"/>), as a debt alias's figure of that filing, date and unit is judged
 /// against it.
 /// </summary>
 /// <param name="Tag">The us-gaap tag of the line.</param>
