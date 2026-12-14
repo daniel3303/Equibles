@@ -275,6 +275,8 @@ public class FinancialFactComparisonReader
                     .ToList();
             }
 
+            var unitsByIssuer = await FilingUnits.Load(_financialFactRepository, facts);
+
             // Same deterministic pick as GetFinancialFact: canonical periodic
             // sources win before the alias's primary tag, then latest filing and
             // accession provide stable amendment ordering (Postgres has no
@@ -320,7 +322,11 @@ public class FinancialFactComparisonReader
                     );
                     return (
                         StockId: g.Key,
-                        Fact: FinancialFactSeriesShaper.PickBestFact(candidates, priority)
+                        Fact: FinancialFactSeriesShaper.PickBestFact(
+                            candidates,
+                            priority,
+                            units: unitsByIssuer.GetValueOrDefault(g.Key)
+                        )
                     );
                 })
                 .Where(item => item.Fact != null)
@@ -337,7 +343,8 @@ public class FinancialFactComparisonReader
                                 .Select(c =>
                                     FinancialFactSeriesShaper.PickBestFact(
                                         stockFacts.Where(f => c.Ids.Contains(f.FinancialConceptId)),
-                                        c.Priority
+                                        c.Priority,
+                                        units: unitsByIssuer.GetValueOrDefault(entry.Key)
                                     )
                                 )
                                 .ToList();

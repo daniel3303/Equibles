@@ -225,13 +225,13 @@ public static class AnchoredStandIns
     };
 
     /// <summary>
-    /// Short-term debt on a date the filer reclassifies current debt as long-term: the alias reads the lines the
-    /// balance sheet presents over a note total that still holds the reclassified debt, so short-term and long-term
-    /// debt never count it twice (<see cref="AnchoredStandIn.ReclassifiedTag"/>). It adds no figure of its own, and
-    /// drops a figure below zero (Exelon's short-term debt, 31 December 2019: -4,710M), which reads only a proven
-    /// figure in its place (<see cref="VacatedDebtDate"/>).
+    /// Short-term debt that includes finance lease obligations, where the filing's balance sheet presents the combined
+    /// tag as its one current debt line: Marriott's current maturities (31 December 2025: 1,209M), under the same rules
+    /// as <see cref="LongTermDebtWithLeases"/>. On a date the filer reclassifies current debt as long-term, the alias
+    /// reads the lines the balance sheet presents over a note total that still holds the reclassified debt, so
+    /// short-term and long-term debt never count it twice (<see cref="AnchoredStandIn.ReclassifiedTag"/>).
     /// </summary>
-    public static readonly AnchoredStandIn ShortTermDebtAsPresented = new(
+    public static readonly AnchoredStandIn ShortTermDebtWithLeases = new(
         Alias: "short-term-debt",
         ConceptId: new Guid("3a9cc793-8f4c-4a14-8ff0-349cf14ae900"),
         PeriodType: FactPeriodType.Instant,
@@ -239,15 +239,32 @@ public static class AnchoredStandIns
         NarrowerIfrsTag: null,
         CombinedIfrsTag: null,
         ReadsSize: false,
-        Note: null,
-        Marker: null,
-        Basis: null,
-        Describes: null,
-        Symbol: null
+        Note: "Short-term debt includes finance lease obligations where the company's balance sheet states them in one "
+            + "line with the debt due within a year.",
+        Marker: "(incl. finance leases)",
+        Basis: "Includes finance lease obligations",
+        Describes: "short-term debt that includes finance lease obligations",
+        Symbol: "l"
     )
     {
         ReclassifiedTag = "ShortTermDebtRefinancedAmount",
+        Presented = new PresentedLine(
+            ReportedStatementKind.BalanceSheet,
+            ["LongTermDebtAndCapitalLeaseObligationsCurrent"],
+            PresentedLineMeasure.CurrentDebt
+        )
+        {
+            RefusingEqualTags = ["OperatingLeaseLiabilityCurrent", "OperatingLeaseLiability"],
+            LeaseTags = ("OperatingLeaseLiabilityCurrent", "FinanceLeaseLiabilityCurrent"),
+        },
         DebtSection = BalanceSheetDebtSection.Current,
+        FinanceLeaseTags =
+        [
+            "FinanceLeaseLiabilityCurrent",
+            "CapitalLeaseObligationsCurrent",
+            "FinanceLeaseLiability",
+            "CapitalLeaseObligations",
+        ],
     };
 
     /// <summary>
@@ -256,7 +273,7 @@ public static class AnchoredStandIns
     /// long-term borrowings, most of them leases. A figure within the statement's rounding of the filer's operating
     /// lease liability on the same date is that liability, never debt. The alias's own figures leave where they are
     /// below zero, where the balance sheet reads the debt a reclassification date moves (paired with
-    /// <see cref="ShortTermDebtAsPresented"/>), and where they are a part of the debt tagged as the whole; a date then
+    /// <see cref="ShortTermDebtWithLeases"/>), and where they are a part of the debt tagged as the whole; a date then
     /// reads the next rung, else the balance sheet's line, as <see cref="VacatedDebtDate"/> allows.
     /// </summary>
     public static readonly AnchoredStandIn LongTermDebtWithLeases = new(
@@ -287,7 +304,7 @@ public static class AnchoredStandIns
             RefusingEqualTags = ["OperatingLeaseLiabilityNoncurrent", "OperatingLeaseLiability"],
         },
         DebtSection = BalanceSheetDebtSection.Noncurrent,
-        PairedReclassification = ShortTermDebtAsPresented,
+        PairedReclassification = ShortTermDebtWithLeases,
         // Non-current figures first, as the line holds only non-current leases; a total that also holds the current
         // part is larger, so it can only spare a figure, never drop one wrongly.
         FinanceLeaseTags =
@@ -346,7 +363,9 @@ public static class AnchoredStandIns
 
     /// <summary>True for a definition whose figures include finance leases.</summary>
     public static bool IncludesFinanceLeases(AnchoredStandIn standIn) =>
-        standIn == PropertyPlantAndEquipment || standIn == LongTermDebtWithLeases;
+        standIn == PropertyPlantAndEquipment
+        || standIn == LongTermDebtWithLeases
+        || standIn == ShortTermDebtWithLeases;
 
     /// <summary>
     /// Every definition, in the order a reader folds an alias's: a later one fills only what the earlier ones leave.
@@ -360,7 +379,7 @@ public static class AnchoredStandIns
         InterestExpense,
         PropertyPlantAndEquipment,
         LongTermDebtWithLeases,
-        ShortTermDebtAsPresented,
+        ShortTermDebtWithLeases,
     ];
 
     /// <summary>
