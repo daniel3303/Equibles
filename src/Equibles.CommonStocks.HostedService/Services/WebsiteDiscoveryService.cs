@@ -63,6 +63,9 @@ public class WebsiteDiscoveryService : IImporter
         _bus = bus;
     }
 
+    // Seam for tests: a bump that changes the rules for every website leaves no version to settle.
+    internal int UnsharedSettledFrom { get; init; } = WebsiteDiscoveryVersion.UnsharedSettledFrom;
+
     public Task Import(CancellationToken cancellationToken) => DiscoverBatch(cancellationToken);
 
     /// <summary>
@@ -630,7 +633,7 @@ public class WebsiteDiscoveryService : IImporter
     {
         var settled = websites
             .Where(w =>
-                w.Version >= WebsiteDiscoveryVersion.UnsharedSettledFrom
+                w.Version >= UnsharedSettledFrom
                 && w.Version < WebsiteDiscoveryVersion.Current
                 && !sharing.Shares(w.Website)
             )
