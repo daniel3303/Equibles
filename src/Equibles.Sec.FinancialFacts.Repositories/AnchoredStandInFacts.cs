@@ -207,7 +207,13 @@ public static class AnchoredStandInFacts
         foreach (var standIn in AnchoredStandIns.All.Where(s => s.DebtSection != null))
         {
             var (reclassified, debtDrops) = await LoadDrops(
-                standIn,
+                // A part of the current debt is such a leg too, so only the long-term debt's parts are disproved.
+                standIn.DebtSection == BalanceSheetDebtSection.Current
+                    ? standIn with
+                    {
+                        FinanceLeaseTags = null,
+                    }
+                    : standIn,
                 financialFactRepository,
                 financialConceptRepository,
                 issuerIds,

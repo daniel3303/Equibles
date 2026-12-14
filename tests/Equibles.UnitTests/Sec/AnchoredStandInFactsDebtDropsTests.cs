@@ -134,6 +134,9 @@ public class AnchoredStandInFactsDebtDropsTests
     [InlineData("cvx-2018-12-31", "DebtCurrent 15626, LongTermDebtCurrent 5000")]
     // Kraft's -636M. The 29,739M it tags as LongTermDebtCurrent is refused only as all of its short-term debt.
     [InlineData("mdlz-2010-06-30", "DebtCurrent -636")]
+    // Domino's 14.7M of other borrowings, tagged as its LongTermDebt. The 0.1M of them that matures within a year is no
+    // whole either, yet it is a current portion.
+    [InlineData("dpz-2024-12-29", "LongTermDebt 14.7")]
     // United Airlines' figures all stand.
     [InlineData("ual-2025-12-31", "")]
     public async Task LoadDisprovedDebt_RecordedFiler_ReadsOnlyTheFiguresThatStateNoDebt(

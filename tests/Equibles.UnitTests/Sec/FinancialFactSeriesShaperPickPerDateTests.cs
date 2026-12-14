@@ -154,7 +154,7 @@ public class FinancialFactSeriesShaperPickPerDateTests
     }
 
     // Ingersoll Rand's 2021 10-K tags LongTermDebt for 31 December 2021 at 2,778.1M USD and, for one loan, 590.6M EUR.
-    // It states 31 December 2020 in USD, so that date is too, in whatever order the rows come.
+    // The rest of its series is in USD, so that date is too, in whatever order the rows come.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -177,7 +177,7 @@ public class FinancialFactSeriesShaperPickPerDateTests
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public void PickBestFact_OneFilingInTwoCurrencies_TakesTheHistorysOwn(bool translationFirst)
+    public void PickBestFact_OneFilingInTwoCurrencies_TakesTheFilingsOwn(bool translationFirst)
     {
         var yuan = Year(Debt(2024, "CNY", 700m));
         var dollars = Year(Debt(2024, "USD", 100m));
