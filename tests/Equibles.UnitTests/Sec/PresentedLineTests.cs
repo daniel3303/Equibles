@@ -310,6 +310,43 @@ public class PresentedLineTests
         );
     }
 
+    // Each line is within its statement's rounding of the date's operating plus finance leases due within a year, and only
+    // AtriCure's "current maturities of debt and leases" is labelled as holding both: BorgWarner's is its notes payable,
+    // Bruker's its debt and finance lease obligations.
+    [Theory]
+    [InlineData("atrc-2023-12-31", "0001323885-24-000016", 2_533_000, 1_447_000, 1_086_000, true)]
+    [InlineData("bwa-2020-12-31", "0000908255-21-000008", 49_000_000, 47_000_000, 2_000_000, false)]
+    [InlineData(
+        "brkr-2022-12-31",
+        "0000950170-23-005251",
+        18_700_000,
+        16_400_000,
+        2_400_000,
+        false
+    )]
+    public void HoldsLeasesAlone_ALineThatEqualsTheLeases_FollowsItsLabel(
+        string fixture,
+        string accession,
+        long value,
+        long operating,
+        long finance,
+        bool holdsLeasesAlone
+    )
+    {
+        var (payload, scale) = DebtStatement(fixture, accession);
+
+        AnchoredStandIns
+            .ShortTermDebtWithLeases.Presented.HoldsLeasesAlone(
+                payload,
+                CurrentDebtAndLeases,
+                value,
+                tag => tag == "OperatingLeaseLiabilityCurrent" ? [operating] : [finance],
+                PresentedLine.PrintedUnit(payload, scale)
+            )
+            .Should()
+            .Be(holdsLeasesAlone);
+    }
+
     // Carriage Services states long-term debt (31 March 2026) above a finance lease row, which is no borrowing;
     // Marriott states its debt only in the lines combined with finance lease obligations (31 December 2025).
     [Theory]

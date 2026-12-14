@@ -99,9 +99,20 @@ public sealed record ReportedParts(
     public static bool IsDebtName(string name) =>
         name != null && NamesDebt.IsMatch(ConceptNames.Squeezed(name));
 
-    /// <summary>True when a line's label names leases, unless it says it leaves them out.</summary>
-    public static bool IsLeaseName(string name) =>
-        name != null && NamesLease.IsMatch(ConceptNames.Squeezed(name));
+    /// <summary>
+    /// True when a line's label names leases of any kind: not one that leaves them out, nor one that names finance or
+    /// capital leases alone, which says the operating leases stand elsewhere.
+    /// </summary>
+    public static bool NamesLeasesOfAnyKind(string name) =>
+        name != null
+        && ConceptNames.Squeezed(name) is var squeezed
+        && NamesLease.IsMatch(squeezed)
+        && !NamesOnlyFinanceLeases.IsMatch(squeezed);
+
+    private static readonly Regex NamesOnlyFinanceLeases = new(
+        "^(?!.*operating).*(financ(e|ing)|capital(ized)?)leas",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
 
     /// <summary>
     /// One company line as one report anchors it: the IFRS concepts it is <paramref name="Under"/> (a part of) and

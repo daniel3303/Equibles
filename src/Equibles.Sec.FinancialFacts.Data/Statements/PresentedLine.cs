@@ -172,10 +172,11 @@ public sealed record PresentedLine(
     }
 
     /// <summary>
-    /// True when the row of <paramref name="tag"/> is labelled with leases and its <paramref name="value"/> is the
-    /// date's operating plus finance leases (<paramref name="leasesOf"/> a tag): AtriCure's "current maturities of debt
-    /// and leases" (31 December 2023: 2.533M) is 1.447M and 1.086M of them. The label matters, as BorgWarner's 49M of
-    /// notes payable only happens to be 47M and 2M (31 December 2020).
+    /// True when the row of <paramref name="tag"/> is labelled with leases of any kind and its <paramref name="value"/>
+    /// is the date's operating plus finance leases (<paramref name="leasesOf"/> a tag): AtriCure's "current maturities
+    /// of debt and leases" (31 December 2023: 2.533M) is 1.447M and 1.086M of them. Without that label the sum is
+    /// chance: BorgWarner's notes payable (31 December 2020: 49M beside 47M and 2M), Bruker's debt and finance leases
+    /// (31 December 2022: 18.7M beside 16.4M and 2.4M).
     /// </summary>
     public bool HoldsLeasesAlone(
         ReportedStatementPayload payload,
@@ -189,7 +190,7 @@ public sealed record PresentedLine(
             IsLine(row)
             && row.Taxonomy == UsGaap
             && row.Concept == tag
-            && ReportedParts.IsLeaseName(row.Label)
+            && ReportedParts.NamesLeasesOfAnyKind(row.Label)
         )
         && leasesOf(operating)
             .Where(amount => amount > 0m)
