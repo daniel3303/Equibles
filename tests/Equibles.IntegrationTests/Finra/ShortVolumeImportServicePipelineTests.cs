@@ -65,7 +65,10 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
         DbContext.ChangeTracker.Clear();
     }
 
-    private ShortVolumeImportService BuildService(IFinraClient finraClient)
+    private ShortVolumeImportService BuildService(
+        IFinraClient finraClient,
+        List<string> tickersToSync = null
+    )
     {
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
@@ -85,7 +88,11 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
             // is 3 days old, so the loop only fills the few days around it rather than every
             // weekday since the default 2020 floor.
             Options.Create(
-                new WorkerOptions { TickersToSync = [], MinSyncDate = DateTime.UtcNow.AddDays(-7) }
+                new WorkerOptions
+                {
+                    TickersToSync = tickersToSync ?? [],
+                    MinSyncDate = DateTime.UtcNow.AddDays(-7),
+                }
             ),
             Options.Create(new FinraScraperOptions()),
             new FinraImportPartitionTracker(new FinraImportPartitionRepository(DbContext)),
@@ -391,6 +398,53 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
         )
             .Should()
             .BeTrue("a listing admitted for the symbol today always keeps it");
+    }
+
+    [Fact]
+    public async Task Import_FilteredToTheRenamedListing_LeavesAFormerSymbolToItsHolderOutsideTheFilter()
+    {
+        await SeedStockAndLatestRow();
+        var holder = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000778",
+            Ticker: "OLDV",
+            Name: "Current Holder Inc."
+        );
+        DbContext.Add(holder);
+        Equibles.TestSupport.NativeListingSeed.ForStock(DbContext, holder, "OLDV");
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var days = WindowTradingDays();
+        await RecordFormerSymbol("OLDV", days[0].AddDays(-30), days[^1]);
+        var finraClient = Substitute.For<IFinraClient>();
+        finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new List<ShortVolumeRecord>
+                {
+                    new()
+                    {
+                        Symbol = "OLDV",
+                        ShortVolume = 70,
+                        TotalVolume = 90,
+                    },
+                }
+            );
+
+        await BuildService(finraClient, ["TESTV"]).Import(CancellationToken.None);
+
+        (await StoredRows())
+            .Should()
+            .NotContain(
+                row => row.Value.Ticker == "OLDV",
+                "the listing that holds the symbol today keeps it, though the import skips it"
+            );
+        (
+            await DbContext
+                .Set<FinraImportPartition>()
+                .AnyAsync(row => row.Dataset == ShortVolumeImportService.Dataset)
+        )
+            .Should()
+            .BeTrue("the dates still complete");
     }
 
     [Fact]

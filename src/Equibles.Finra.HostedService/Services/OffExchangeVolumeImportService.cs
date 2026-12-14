@@ -134,6 +134,20 @@ public class OffExchangeVolumeImportService
         // day of it. Kept out of the scope hash like the starts.
         var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
         var universe = ListingFormerSymbols.Universe(tickerMap);
+        // A former symbol yields to every current line that holds it or its class-share spelling,
+        // so a filtered import still leaves it to a holder outside the filter.
+        var (holders, holderSecondary) =
+            _workerOptions.TickersToSync?.Count > 0
+                ? await _tickerMapService.BuildUnfilteredNativeListed(
+                    cancellationToken,
+                    StringComparer.Ordinal
+                )
+                : (tickerMap, secondaryListings);
+        var heldSpellings = FinraClassShareSymbols.WithCompressedSpellings(
+            holders,
+            StringComparer.Ordinal,
+            holderSecondary
+        );
         foreach (var week in weeks)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -144,7 +158,13 @@ public class OffExchangeVolumeImportService
                 admitted,
                 symbolStarts.Admitted(compressedIndex, lastDay),
                 ListingFormerSymbols.Recovered(
-                    formerSymbols.Overlay(admitted, universe, week, lastDay),
+                    formerSymbols.Overlay(
+                        admitted,
+                        universe,
+                        symbolStarts.Admitted(heldSpellings, lastDay),
+                        week,
+                        lastDay
+                    ),
                     admitted
                 ),
                 scopeKey,
@@ -213,11 +233,19 @@ public class OffExchangeVolumeImportService
                 compressedIndex,
                 weekStartDate
             );
-            // A former symbol's record files only where its listing's current symbol traded
-            // nothing that week. Its symbols carry no separator, so no class-share bridge applies.
+            // A former symbol sees only the records no current symbol resolved, class-share
+            // spellings included, and files only where its listing's current symbol traded nothing
+            // that week. Its symbols carry no separator, so no class-share bridge applies.
             var recovered = OffExchangeVolumeMerger
                 .Merge(
-                    records,
+                    records.Where(record =>
+                        !FinraClassShareSymbols.TryResolve(
+                            tickerMap,
+                            compressedIndex,
+                            record.Symbol,
+                            out _
+                        )
+                    ),
                     formerSymbols,
                     new Dictionary<string, EquityListingReference>(),
                     weekStartDate

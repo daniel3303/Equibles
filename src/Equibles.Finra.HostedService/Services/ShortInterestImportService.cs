@@ -172,12 +172,31 @@ public class ShortInterestImportService
         // that symbol: the listing is tracked on it and its gap retry asks for the symbol too.
         var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
         var universe = ListingFormerSymbols.Universe(tickerMap);
+        // A former symbol yields to every current line that holds it or its class-share spelling,
+        // so a filtered import still leaves it to a holder outside the filter.
+        var (holders, holderSecondary) =
+            _workerOptions.TickersToSync?.Count > 0
+                ? await _tickerMapService.BuildUnfilteredNativeListed(
+                    cancellationToken,
+                    StringComparer.Ordinal
+                )
+                : (tickerMap, secondaryListings);
+        var heldSpellings = FinraClassShareSymbols.WithCompressedSpellings(
+            holders,
+            StringComparer.Ordinal,
+            holderSecondary
+        );
         foreach (var date in datesToProcess)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             var admittedMap = symbolStarts.Admitted(tickerMap, date);
-            var overlaid = formerSymbols.Overlay(admittedMap, universe, date);
+            var overlaid = formerSymbols.Overlay(
+                admittedMap,
+                universe,
+                symbolStarts.Admitted(heldSpellings, date),
+                date
+            );
             var recovered = ListingFormerSymbols.Recovered(overlaid, admittedMap);
             var imported = await ImportDate(
                 date,

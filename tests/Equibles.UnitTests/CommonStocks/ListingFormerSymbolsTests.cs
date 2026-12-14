@@ -40,6 +40,7 @@ public class ListingFormerSymbolsTests
         var overlaid = new ListingFormerSymbols([Span(Renamed.EquityListingId)]).Overlay(
             map,
             ListingFormerSymbols.Universe(map),
+            map,
             WithinSpan
         );
 
@@ -56,6 +57,7 @@ public class ListingFormerSymbolsTests
         var overlaid = new ListingFormerSymbols([Span(Renamed.EquityListingId)]).Overlay(
             map,
             ListingFormerSymbols.Universe(map),
+            map,
             WithinSpan
         );
 
@@ -72,7 +74,7 @@ public class ListingFormerSymbolsTests
         var overlaid = new ListingFormerSymbols([
             Span(Renamed.EquityListingId),
             Span(other.EquityListingId),
-        ]).Overlay(map, ListingFormerSymbols.Universe(map), WithinSpan);
+        ]).Overlay(map, ListingFormerSymbols.Universe(map), map, WithinSpan);
 
         overlaid.Should().BeSameAs(map);
     }
@@ -83,7 +85,7 @@ public class ListingFormerSymbolsTests
         var map = Map(Renamed);
 
         new ListingFormerSymbols([Span(Renamed.EquityListingId)])
-            .Overlay(map, ListingFormerSymbols.Universe(map), new DateOnly(2020, 4, 1))
+            .Overlay(map, ListingFormerSymbols.Universe(map), map, new DateOnly(2020, 4, 1))
             .Should()
             .BeSameAs(map);
     }
@@ -94,7 +96,19 @@ public class ListingFormerSymbolsTests
         var map = Map(Holder with { ListedTicker = "AAPL" });
 
         new ListingFormerSymbols([Span(Renamed.EquityListingId)])
-            .Overlay(map, ListingFormerSymbols.Universe(map), WithinSpan)
+            .Overlay(map, ListingFormerSymbols.Universe(map), map, WithinSpan)
+            .Should()
+            .BeSameAs(map);
+    }
+
+    [Fact]
+    public void Overlay_SymbolHeldByAListingOutsideTheMap_AddsNothing()
+    {
+        // An import filtered to the renamed listing still leaves the symbol to today's holder.
+        var map = Map(Renamed);
+
+        new ListingFormerSymbols([Span(Renamed.EquityListingId)])
+            .Overlay(map, ListingFormerSymbols.Universe(map), Map(Renamed, Holder), WithinSpan)
             .Should()
             .BeSameAs(map);
     }
@@ -109,6 +123,7 @@ public class ListingFormerSymbolsTests
             .Overlay(
                 map,
                 ListingFormerSymbols.Universe(map),
+                map,
                 new DateOnly(2020, 3, 30),
                 new DateOnly(2020, 4, 5)
             )
