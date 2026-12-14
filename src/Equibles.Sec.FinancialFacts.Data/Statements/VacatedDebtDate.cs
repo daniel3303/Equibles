@@ -44,10 +44,21 @@ public sealed class VacatedDebtDate
         bool asOriginallyReported
     ) =>
         facts
-            .GroupBy(f => (f.EquityIssuerId, f.PeriodEnd))
-            .Select(date =>
-                FinancialFactSeriesShaper.ByAuthority(date, conceptPriority, asOriginallyReported)
-            )
+            .GroupBy(f => f.EquityIssuerId)
+            .SelectMany(issuer =>
+            {
+                var units = new SeriesUnits(issuer.ToList());
+                return issuer
+                    .GroupBy(f => f.PeriodEnd)
+                    .Select(date =>
+                        FinancialFactSeriesShaper.ByAuthority(
+                            date,
+                            conceptPriority,
+                            asOriginallyReported,
+                            units
+                        )
+                    );
+            })
             .Where(figures => dropped.Contains(AnchoredStandIn.FactKey.Of(figures[0])))
             .Select(figures => new VacatedDebtDate(figures, dropped, asOriginallyReported))
             .ToList();

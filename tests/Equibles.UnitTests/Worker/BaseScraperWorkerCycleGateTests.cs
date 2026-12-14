@@ -246,9 +246,15 @@ public class BaseScraperWorkerCycleGateTests
             await unpacedRealtime.DoWorkEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
 
             // Advancing the clock admits secondPaced EVEN WHILE firstPaced is still blocked inside DoWork,
-            // proving PaceStartup released its lock before DoWork started.
-            clock.Advance(TimeSpan.FromMilliseconds(500));
-            await secondPaced.DoWorkEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            // proving PaceStartup released its lock before DoWork started. It keeps advancing, as secondPaced may have
+            // read the clock without starting its wait on it yet.
+            var secondEntered = secondPaced.DoWorkEntered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+            while (!secondEntered.IsCompleted)
+            {
+                clock.Advance(TimeSpan.FromMilliseconds(500));
+                await Task.Delay(10);
+            }
+            await secondEntered;
             firstPaced.DoWorkCalls.Should().Be(1);
             secondPaced.DoWorkCalls.Should().Be(1);
         }

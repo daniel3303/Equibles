@@ -1,7 +1,9 @@
 using System.Text.Json;
 using Equibles.CommonStocks.Data;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -21,13 +23,21 @@ public class AnchoredStandInFactsDebtDropsTests
 {
     private const string LongTerm = "long-term-debt";
     private const string ShortTerm = "short-term-debt";
-    private static readonly string Marked = AnchoredStandIns.LongTermDebtWithLeases.Marker;
+    private const string Marked = "(incl. finance leases)";
 
     [Theory]
     // Chevron's balance sheet holds the 7,759M it reclassifies from short-term debt in its one non-current line.
     [InlineData("cvx-2021-12-31", LongTerm, 31_113_000_000, "USD", true)]
     // The "Other" row of Marriott's debt schedule (23M), tagged as its LongTermDebt.
     [InlineData("mar-2025-12-31", LongTerm, 14_995_000_000, "USD", true)]
+    // Its current maturities are tagged only in the line combined with its finance leases.
+    [InlineData("mar-2025-12-31", ShortTerm, 1_209_000_000, "USD", true)]
+    // Domino's 2025 10-K tags the 0.1M maturing on its other borrowings beside a line of 1,149.7M.
+    [InlineData("dpz-2024-12-29", ShortTerm, 1_149_679_000, "USD", true)]
+    // Seneca Foods' 28.6M line is its 4.0M of maturities plus its finance and operating leases.
+    [InlineData("senea-2021-07-03", ShortTerm, 4_000_000, "USD", false)]
+    // BorgWarner's 49M of notes payable equals its 47M of operating and 2M of finance leases only by chance.
+    [InlineData("bwa-2020-12-31", ShortTerm, 49_000_000, "USD", true)]
     // JELD-WEN tags no long-term debt beside a line of 1,152.4M.
     [InlineData("jeld-2024-12-31", LongTerm, 1_152_449_000, "USD", true)]
     // Enbridge's 460M CAD and 316M EUR of LongTermDebtNoncurrent leave; its LongTermDebt reads the date.
@@ -69,6 +79,8 @@ public class AnchoredStandInFactsDebtDropsTests
     // Kraft tags its current maturities at -636M and its whole debt schedule (29,739M) as LongTermDebtCurrent; its
     // current debt is two lines, so nothing proves one figure for the date.
     [InlineData("mdlz-2010-06-30", ShortTerm, null, null)]
+    // AtriCure's 2.533M of "current maturities of debt and leases" is 1.447M of operating and 1.086M of finance leases.
+    [InlineData("atrc-2023-12-31", ShortTerm, null, null)]
     // DuPont's 2019 10-K restates the date for its separation and tags -12,635M beside a line of 12,624M. Its 2018 10-K
     // states 38,299M before it, which is the original figure and never the latest.
     [InlineData("dd-2018-12-31", LongTerm, 12_624_000_000, 38_299_000_000)]
@@ -76,6 +88,9 @@ public class AnchoredStandInFactsDebtDropsTests
     [InlineData("dd-2020-12-31", LongTerm, 15_612_000_000, 21_806_000_000)]
     // Carriage Services' 5.6M of acquisition debt leaves; only the next year's 10-Qs state its 528.3M of LongTermDebt.
     [InlineData("csv-2025-12-31", LongTerm, 528_335_000L, null)]
+    // Chevron's 2018 10-K has no stored balance sheet; its 2019 10-K's comparative column shows the pair.
+    [InlineData("cvx-2018-12-31", ShortTerm, 5_726_000_000, 15_626_000_000)]
+    [InlineData("cvx-2018-12-31", LongTerm, 28_733_000_000, 23_730_000_000)]
     public async Task PickPerDate_AFigureLeaves_ReadsOnlyAProvenOneOfItsVintage(
         string fixture,
         string alias,
@@ -115,13 +130,43 @@ public class AnchoredStandInFactsDebtDropsTests
         dropped.Should().BeEmpty();
     }
 
+    // The comparison loads one fiscal year, and Ingersoll Rand tags LongTermDebt for no other date, so the filing's
+    // other rows tell its currency: "EUR" sorts before "USD".
+    [Fact]
+    public async Task Compare_OneFilingInTwoCurrencies_ReadsTheFilingsOwn()
+    {
+        await using var db = NewDb();
+        var (issuer, _) = await Seed(db, "ir-2021-12-31", balanceSheet: null);
+        FinancialConceptAliases.TryResolve(LongTerm, out var refs);
+
+        var comparison = await new FinancialFactComparisonReader(
+            new StatementFactRepository(db),
+            new FinancialConceptRepository(db)
+        ).Compare(
+            refs,
+            [new EquityIssuer { Id = issuer }],
+            2021,
+            SecFiscalPeriod.FullYear,
+            calendar: false
+        );
+
+        var pick = comparison.BestByIssuer[issuer];
+        (pick.Value, pick.Unit).Should().Be((2_778_100_000m, "USD"));
+    }
+
     [Theory]
     // Carriage Services' 5.6M of acquisition debt, tagged as the whole.
     [InlineData("csv-2025-12-31", "LongTermDebtNoncurrent 5.581")]
     // Chevron's figures before it reclassified 7,759M; its balance sheet presents the ones after.
     [InlineData("cvx-2021-12-31", "DebtCurrent 8015, LongTermDebt 25676, LongTermDebtCurrent 4946")]
+    // Its 2018 10-K tags LongTermDebt at 23,730M and 4,999M of maturities: no balance sheet of that filing is stored,
+    // and a later filing's does not judge them here.
+    [InlineData("cvx-2018-12-31", "DebtCurrent 15626, LongTermDebtCurrent 5000")]
     // Kraft's -636M. The 29,739M it tags as LongTermDebtCurrent is refused only as all of its short-term debt.
     [InlineData("mdlz-2010-06-30", "DebtCurrent -636")]
+    // Domino's 14.7M of other borrowings, tagged as its LongTermDebt. The 0.1M of them that matures within a year is no
+    // whole either, yet it is a current portion.
+    [InlineData("dpz-2024-12-29", "LongTermDebt 14.7")]
     // United Airlines' figures all stand.
     [InlineData("ual-2025-12-31", "")]
     public async Task LoadDisprovedDebt_RecordedFiler_ReadsOnlyTheFiguresThatStateNoDebt(

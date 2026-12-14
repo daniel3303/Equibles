@@ -64,7 +64,8 @@ public class FinancialFactsCompareToolsTests : ParadeDbMcpTestBase
         decimal value,
         DateOnly filed,
         int fy = 2023,
-        string accn = null
+        string accn = null,
+        string unit = "USD"
     )
     {
         DbContext
@@ -75,7 +76,7 @@ public class FinancialFactsCompareToolsTests : ParadeDbMcpTestBase
                     Id = Guid.NewGuid(),
                     EquityIssuerId = stock.Id,
                     FinancialConceptId = RevenueConcept().Id,
-                    Unit = "USD",
+                    Unit = unit,
                     PeriodType = FactPeriodType.Duration,
                     PeriodStart = new DateOnly(fy, 1, 1),
                     PeriodEnd = new DateOnly(fy, 12, 31),
@@ -283,6 +284,28 @@ public class FinancialFactsCompareToolsTests : ParadeDbMcpTestBase
     }
 
     // ── Calendar basis ─────────────────────────────────────────────────
+
+    // A filer that translates its newest year states that year as often in dollars as in its own currency; only the
+    // filing's earlier years tell them apart, and the compared period loads none of them.
+    [Fact]
+    public async Task CompareFinancialFact_NewestYearAlsoInDollars_ReadsTheFilersCurrency()
+    {
+        var filer = AddStock("ZAF", "Translating Filer");
+        var filed = new DateOnly(2024, 4, 1);
+        AddRevenue(filer, 290_000_000_000m, filed, accn: "annual", unit: "ZAR");
+        AddRevenue(filer, 15_500_000_000m, filed, accn: "annual", unit: "USD");
+        AddRevenue(filer, 273_000_000_000m, filed, fy: 2022, accn: "annual", unit: "ZAR");
+        await DbContext.SaveChangesAsync();
+        using var scope = McpResultCapture.Begin();
+
+        await Sut().CompareFinancialFact("ZAF", "revenue", 2023);
+
+        scope
+            .Get<FinancialFactComparisonCapture>()
+            .Rows.Select(row => (row.Fact.Value, row.Fact.Unit))
+            .Should()
+            .Equal((290_000_000_000m, "ZAR"));
+    }
 
     private void AddFiscalYear(
         EquityIssuer stock,
