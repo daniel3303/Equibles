@@ -30,6 +30,8 @@ public class LseExchangeTradedCommodityImportTests(ParadeDbFixture fixture)
         "https://www.cashmarket.deutsche-boerse.com/cash-en/trading/Tradable-Instruments-Xetra";
     private const string Plc = "549300T2ISPWHQ8IPF83";
     private const string PalladiumEtc = "549300FFWKNV32902C16";
+    private const string MetalSecurities = "213800QFA5KMBW5CVX71";
+    private const string MultiAsset = "2138003QW2ZAYZODBU23";
 
     // The live FIRDS lines production held on 2026-12-12 for the two products: authority, ISIN, venue, CFI, LEI,
     // notional currency, relevant competent authority and relevant trading venue.
@@ -115,7 +117,81 @@ public class LseExchangeTradedCommodityImportTests(ParadeDbFixture fixture)
         (unchanged.Current, unchanged.Imported, unchanged.Failed).Should().Be((3, 0, 0));
     }
 
-    private async Task<EquityMarketDirectoryImporter> Arrange(ServiceProvider services)
+    // FCA files PHAU's and 3LUS's products as debt (recorded 2026-12-12). The exchange's own sheets name them, so each
+    // currency line becomes a note under the product's own issuer; once the register ends 3LUS, its line is withdrawn
+    // although the exchange's list still names it. 3GOL, which the test's register holds nowhere, is refused throughout.
+    [Fact]
+    public async Task ALineFiledAsDebt_IsListedAsANoteUntilTheRegisterEndsIt()
+    {
+        await using var services = Services();
+        var importer = await Arrange(
+            services,
+            ("FCA", "JE00B1VS3770", "XLON", "DAZSPR", MetalSecurities, "GBP", "GB", "XLON"),
+            ("FCA", "IE00B7Y34M31", "XLON", "DAZSGR", MultiAsset, "GBP", "GB", "XLON")
+        );
+
+        var first = await importer.ImportExchangeTradedProducts(London, CancellationToken.None);
+
+        (first.Error, first.Imported, first.Skipped, first.Failed).Should().Be((null, 6, 7, 0));
+        var lines = await Lines();
+        foreach (
+            var (ticker, currency, multiplier, lei) in new[]
+            {
+                ("PHAU", "USD", 1m, MetalSecurities),
+                ("PHGP", "GBP", 0.01m, MetalSecurities),
+                ("3LUS", "GBP", 0.01m, MultiAsset),
+            }
+        )
+        {
+            var line = Line(lines, "XLON", ticker);
+            (line.Active, line.Security.SecurityType, line.TradingCurrency)
+                .Should()
+                .Be((true, EquitySecurityKind.ExchangeTradedNote, currency));
+            line.QuoteUnitMultiplier.Should().Be(multiplier);
+            line.Security.Issuer.LegalEntityIdentifier.Should().Be(lei);
+        }
+        (
+            await new LseExchangeTradedCommodityAndNoteSource(
+                null,
+                new EquityDirectorySourceRecordRepository(DbContext)
+            ).GetCommodityAndNoteIsins(CancellationToken.None)
+        )
+            .Should()
+            .HaveCount(9, "the committed sheets name nine products on their twelve lines")
+            .And.Contain(["JE00B1VS3770", "IE00B7Y34M31", "IE00B8HGT870"]);
+        Line(lines, "XLON", "PHAU")
+            .EquitySecurityId.Should()
+            .Be(Line(lines, "XLON", "PHGP").EquitySecurityId);
+        lines.Should().NotContain(line => line.Ticker == "3GOL");
+        await DbContext
+            .Set<FirdsInstrumentRecord>()
+            .Where(row => row.Isin == "IE00B7Y34M31")
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(row => row.TerminationDate, DateTime.UtcNow.AddDays(-1))
+            );
+
+        var second = await importer.ImportExchangeTradedProducts(London, CancellationToken.None);
+
+        (second.Current, second.Imported, second.Skipped, second.Failed).Should().Be((5, 0, 8, 0));
+        lines = await Lines();
+        Line(lines, "XLON", "3LUS").Active.Should().BeFalse();
+        Line(lines, "XLON", "PHAU").Active.Should().BeTrue();
+        Line(lines, "XLON", "PHGP").Active.Should().BeTrue();
+    }
+
+    private async Task<EquityMarketDirectoryImporter> Arrange(
+        ServiceProvider services,
+        params (
+            string Authority,
+            string Isin,
+            string Mic,
+            string Cfi,
+            string Lei,
+            string Currency,
+            string Rca,
+            string Rtv
+        )[] debt
+    )
     {
         var now = DateTime.UtcNow;
         DbContext
@@ -129,19 +205,21 @@ public class LseExchangeTradedCommodityImportTests(ParadeDbFixture fixture)
         DbContext
             .Set<FirdsInstrumentRecord>()
             .AddRange(
-                Firds.Select(line => new FirdsInstrumentRecord
-                {
-                    Authority = line.Authority,
-                    Isin = line.Isin,
-                    Mic = line.Mic,
-                    IssuerRequested = true,
-                    Lei = line.Lei,
-                    Cfi = line.Cfi,
-                    Currency = line.Currency,
-                    RelevantCompetentAuthority = line.Rca,
-                    RelevantTradingVenue = line.Rtv,
-                    ObservedAt = now,
-                })
+                Firds
+                    .Concat(debt)
+                    .Select(line => new FirdsInstrumentRecord
+                    {
+                        Authority = line.Authority,
+                        Isin = line.Isin,
+                        Mic = line.Mic,
+                        IssuerRequested = true,
+                        Lei = line.Lei,
+                        Cfi = line.Cfi,
+                        Currency = line.Currency,
+                        RelevantCompetentAuthority = line.Rca,
+                        RelevantTradingVenue = line.Rtv,
+                        ObservedAt = now,
+                    })
             );
         await DbContext.SaveChangesAsync();
         var http = new RecordedHttp(await RecordedBodies());
@@ -210,6 +288,8 @@ public class LseExchangeTradedCommodityImportTests(ParadeDbFixture fixture)
             var url = name[0] switch
             {
                 "isin" => "https://api.gleif.org/api/v1/lei-records?filter%5Bisin%5D=" + name[1],
+                "isins" =>
+                    $"https://api.gleif.org/api/v1/lei-records/{name[1]}/isins?page%5Bsize%5D=200",
                 _ => "https://api.gleif.org/api/v1/lei-records/" + name[1],
             };
             bodies["GET " + url] = await File.ReadAllBytesAsync(file);

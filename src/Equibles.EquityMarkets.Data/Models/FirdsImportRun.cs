@@ -10,7 +10,8 @@ public enum FirdsFileKind
 }
 
 // Completion marker per published file, so a restart never re-reads a file and the newest full set is known.
-// One further row per authority names no file: it records the covered venue set the stored full sets were read for.
+// Two further rows per authority name no file: the covered venue set the stored full sets were read for, and the
+// exchange-listed commodities and notes whose debt rows were read.
 [Index(nameof(Authority), nameof(FileName), IsUnique = true)]
 [Index(nameof(Authority), nameof(Kind), nameof(PublishedOn))]
 public class FirdsImportRun

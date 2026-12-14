@@ -1,0 +1,181 @@
+<?xml version="1.0" encoding="UTF-8"?> <BizData xsi:schemaLocation="urn:iso:std:iso:20022:tech:xsd:head.003.001.01 head.003.001.01.xsd" xmlns="urn:iso:std:iso:20022:tech:xsd:head.003.001.01" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><Hdr><AppHdr xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns="urn:iso:std:iso:20022:tech:xsd:head.001.001.01" xsi:schemaLocation="urn:iso:std:iso:20022:tech:xsd:head.001.001.01 head.001.001.01_ESMAUG_1.0.0.xsd"> <Fr> <OrgId> <Id> <OrgId> <Othr> <Id>EU</Id> </Othr> </OrgId> </Id> </OrgId> </Fr> <To> <OrgId> <Id> <OrgId> <Othr> <Id>Public</Id> </Othr> </OrgId> </Id> </OrgId> </To> <BizMsgIdr>FULINS_D_20261205_01of03</BizMsgIdr> <MsgDefIdr>auth.017.001.02</MsgDefIdr> <CreDt>2026-12-05T08:51:37Z</CreDt> </AppHdr></Hdr><Pyld><Document xsi:schemaLocation="urn:iso:std:iso:20022:tech:xsd:auth.017.001.02 auth.017.001.02_ESMAUG_FULINS_1.1.0.xsd" xmlns="urn:iso:std:iso:20022:tech:xsd:auth.017.001.02" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"><FinInstrmRptgRefDataRpt><RptHdr><RptgNtty><NtlCmptntAuthrty>EU</NtlCmptntAuthrty></RptgNtty><RptgPrd><Dt>2026-12-05</Dt></RptgPrd></RptHdr><RefData>
+    <FinInstrmGnlAttrbts>
+        <Id>JE00B1VS3770</Id>
+        <FullNm>WISDOMTREE METAL SECURITIES WISDOMTREE PHYSICAL GOLD £</FullNm>
+        <ShrtNm>WISE META/PHYSICAL GOLD SECURITIES</ShrtNm>
+        <ClssfctnTp>DAZSPR</ClssfctnTp>
+        <NtnlCcy>GBP</NtnlCcy>
+        <CmmdtyDerivInd>false</CmmdtyDerivInd>
+    </FinInstrmGnlAttrbts>
+    <Issr>213800QFA5KMBW5CVX71</Issr>
+    <TradgVnRltdAttrbts>
+        <Id>XLON</Id>
+        <IssrReq>true</IssrReq>
+        <AdmssnApprvlDtByIssr>2007-10-26T00:00:00Z</AdmssnApprvlDtByIssr>
+        <ReqForAdmssnDt>2007-10-26T00:00:00Z</ReqForAdmssnDt>
+        <FrstTradDt>2007-10-29T00:00:00Z</FrstTradDt>
+    </TradgVnRltdAttrbts>
+    <DebtInstrmAttrbts>
+        <TtlIssdNmnlAmt Ccy="GBP">3256040</TtlIssdNmnlAmt>
+        <MtrtyDt>9999-12-31Z</MtrtyDt>
+        <NmnlValPerUnit Ccy="GBP">100</NmnlValPerUnit>
+        <IntrstRate>
+            <Fxd>0</Fxd>
+        </IntrstRate>
+    </DebtInstrmAttrbts>
+    <TechAttrbts>
+        <IncnsstncyInd>false</IncnsstncyInd>
+        <RlvntCmptntAuthrty>GB</RlvntCmptntAuthrty>
+        <PblctnPrd>
+            <FrDt>2025-09-16Z</FrDt>
+        </PblctnPrd>
+        <RlvntTradgVn>XLON</RlvntTradgVn>
+    </TechAttrbts>
+</RefData>
+<RefData>
+    <FinInstrmGnlAttrbts>
+        <Id>JE00B1VS3770</Id>
+        <FullNm>WISDOMTREE METAL SECURITIES WISDOMTREE PHYSICAL GOLD £</FullNm>
+        <ShrtNm>WISE META/PHYSICAL GOLD SECURITIES</ShrtNm>
+        <ClssfctnTp>DAZSPR</ClssfctnTp>
+        <NtnlCcy>GBP</NtnlCcy>
+        <CmmdtyDerivInd>false</CmmdtyDerivInd>
+    </FinInstrmGnlAttrbts>
+    <Issr>213800QFA5KMBW5CVX71</Issr>
+    <TradgVnRltdAttrbts>
+        <Id>XLOX</Id>
+        <IssrReq>true</IssrReq>
+        <AdmssnApprvlDtByIssr>2007-10-26T00:00:00Z</AdmssnApprvlDtByIssr>
+        <ReqForAdmssnDt>2007-10-26T00:00:00Z</ReqForAdmssnDt>
+        <FrstTradDt>2026-07-27T00:00:00Z</FrstTradDt>
+    </TradgVnRltdAttrbts>
+    <DebtInstrmAttrbts>
+        <TtlIssdNmnlAmt Ccy="GBP">3256040</TtlIssdNmnlAmt>
+        <MtrtyDt>9999-12-31Z</MtrtyDt>
+        <NmnlValPerUnit Ccy="GBP">100</NmnlValPerUnit>
+        <IntrstRate>
+            <Fxd>0</Fxd>
+        </IntrstRate>
+    </DebtInstrmAttrbts>
+    <TechAttrbts>
+        <IncnsstncyInd>false</IncnsstncyInd>
+        <RlvntCmptntAuthrty>GB</RlvntCmptntAuthrty>
+        <PblctnPrd>
+            <FrDt>2025-09-16Z</FrDt>
+        </PblctnPrd>
+        <RlvntTradgVn>XLON</RlvntTradgVn>
+    </TechAttrbts>
+</RefData>
+<RefData>
+    <FinInstrmGnlAttrbts>
+        <Id>IE00B7Y34M31</Id>
+        <FullNm>WISDOMTREE MULTI ASSET ISSUER PLC WISDOMTREE S&amp;P 500 3X DAILY LEVERAGED</FullNm>
+        <ShrtNm>WMAI/AST BKD 20621130 S&amp;P500 3X LEV</ShrtNm>
+        <ClssfctnTp>DAZSGR</ClssfctnTp>
+        <NtnlCcy>GBP</NtnlCcy>
+        <CmmdtyDerivInd>false</CmmdtyDerivInd>
+    </FinInstrmGnlAttrbts>
+    <Issr>2138003QW2ZAYZODBU23</Issr>
+    <TradgVnRltdAttrbts>
+        <Id>XLON</Id>
+        <IssrReq>true</IssrReq>
+        <AdmssnApprvlDtByIssr>2017-03-14T00:00:00Z</AdmssnApprvlDtByIssr>
+        <ReqForAdmssnDt>2017-03-14T00:00:00Z</ReqForAdmssnDt>
+        <FrstTradDt>2017-03-15T00:00:00Z</FrstTradDt>
+    </TradgVnRltdAttrbts>
+    <DebtInstrmAttrbts>
+        <TtlIssdNmnlAmt Ccy="GBP">1457880</TtlIssdNmnlAmt>
+        <MtrtyDt>9999-12-31Z</MtrtyDt>
+        <NmnlValPerUnit Ccy="GBP">100</NmnlValPerUnit>
+        <IntrstRate>
+            <Fxd>0</Fxd>
+        </IntrstRate>
+    </DebtInstrmAttrbts>
+    <TechAttrbts>
+        <IncnsstncyInd>false</IncnsstncyInd>
+        <RlvntCmptntAuthrty>GB</RlvntCmptntAuthrty>
+        <PblctnPrd>
+            <FrDt>2025-09-16Z</FrDt>
+        </PblctnPrd>
+        <RlvntTradgVn>XLON</RlvntTradgVn>
+    </TechAttrbts>
+</RefData>
+<RefData>
+    <FinInstrmGnlAttrbts>
+        <Id>XS2836701123</Id>
+        <FullNm>GRANITESHARES FINANCIAL PLC GRANITESHARES 3X SHORT SQUARE DAILY ETP</FullNm>
+        <ShrtNm>GRANITESHARES F/ZERO CPNUT 20720112</ShrtNm>
+        <ClssfctnTp>DEXYRX</ClssfctnTp>
+        <NtnlCcy>GBP</NtnlCcy>
+        <CmmdtyDerivInd>false</CmmdtyDerivInd>
+    </FinInstrmGnlAttrbts>
+    <Issr>635400MFOIY6BX1JUC92</Issr>
+    <TradgVnRltdAttrbts>
+        <Id>XLON</Id>
+        <IssrReq>true</IssrReq>
+        <AdmssnApprvlDtByIssr>2024-06-14T00:00:00Z</AdmssnApprvlDtByIssr>
+        <ReqForAdmssnDt>2024-06-14T00:00:00Z</ReqForAdmssnDt>
+        <FrstTradDt>2024-06-17T00:00:00Z</FrstTradDt>
+    </TradgVnRltdAttrbts>
+    <DebtInstrmAttrbts>
+        <TtlIssdNmnlAmt Ccy="GBP">35000</TtlIssdNmnlAmt>
+        <MtrtyDt>2072-01-12Z</MtrtyDt>
+        <NmnlValPerUnit Ccy="GBP">100</NmnlValPerUnit>
+        <IntrstRate>
+            <Fxd>0</Fxd>
+        </IntrstRate>
+    </DebtInstrmAttrbts>
+    <DerivInstrmAttrbts>
+        <UndrlygInstrm>
+            <Sngl>
+                <ISIN>US8522341036</ISIN>
+            </Sngl>
+        </UndrlygInstrm>
+    </DerivInstrmAttrbts>
+    <TechAttrbts>
+        <IncnsstncyInd>false</IncnsstncyInd>
+        <RlvntCmptntAuthrty>GB</RlvntCmptntAuthrty>
+        <PblctnPrd>
+            <FrDt>2026-01-08Z</FrDt>
+        </PblctnPrd>
+        <RlvntTradgVn>XLON</RlvntTradgVn>
+    </TechAttrbts>
+</RefData>
+<RefData>
+    <FinInstrmGnlAttrbts>
+        <Id>GB0003864435</Id>
+        <FullNm>GREECE,(KINGDOM OF) NAT MTG BK GR7%(4 3/4%)B STLG MTG ASS</FullNm>
+        <ShrtNm>NATL MORT/4.75 PERP BD GOVT GTD</ShrtNm>
+        <ClssfctnTp>DBFTPB</ClssfctnTp>
+        <NtnlCcy>GBP</NtnlCcy>
+        <CmmdtyDerivInd>false</CmmdtyDerivInd>
+    </FinInstrmGnlAttrbts>
+    <Issr>2138003EKTMKZ5598902</Issr>
+    <TradgVnRltdAttrbts>
+        <Id>XLON</Id>
+        <IssrReq>true</IssrReq>
+        <AdmssnApprvlDtByIssr>1998-05-14T00:00:00Z</AdmssnApprvlDtByIssr>
+        <ReqForAdmssnDt>1998-05-14T00:00:00Z</ReqForAdmssnDt>
+        <FrstTradDt>1998-05-15T00:00:00Z</FrstTradDt>
+    </TradgVnRltdAttrbts>
+    <DebtInstrmAttrbts>
+        <TtlIssdNmnlAmt Ccy="GBP">286000</TtlIssdNmnlAmt>
+        <MtrtyDt>9999-12-31Z</MtrtyDt>
+        <NmnlValPerUnit Ccy="GBP">1000</NmnlValPerUnit>
+        <IntrstRate>
+            <Fxd>7</Fxd>
+        </IntrstRate>
+    </DebtInstrmAttrbts>
+    <TechAttrbts>
+        <IncnsstncyInd>false</IncnsstncyInd>
+        <RlvntCmptntAuthrty>GB</RlvntCmptntAuthrty>
+        <PblctnPrd>
+            <FrDt>2025-09-16Z</FrDt>
+        </PblctnPrd>
+        <RlvntTradgVn>XLON</RlvntTradgVn>
+    </TechAttrbts>
+</RefData>
+
+
+
+</FinInstrmRptgRefDataRpt></Document></Pyld></BizData>
