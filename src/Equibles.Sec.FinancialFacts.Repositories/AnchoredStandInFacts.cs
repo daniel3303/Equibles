@@ -128,6 +128,8 @@ public static class AnchoredStandInFacts
             issuerIds,
             stamps,
             since: null,
+            // A reading as originally reported takes no evidence from a filing that came later.
+            readsLaterFilings: !asOriginallyReported,
             cancellationToken
         );
         // A reclassification date keeps its presented figure, so only the dates the other drops leave are judged, each
@@ -190,7 +192,8 @@ public static class AnchoredStandInFacts
     /// leaves out a figure refused only as the alias's reading of a date another left (<see cref="VacatedDebtDate"/>):
     /// a current portion is not all of a date's short-term debt, yet it is a right leg beside the long-term debt.
     /// <paramref name="since"/> is the oldest period end the caller reads: each date is judged on its own figures alone,
-    /// so a caller of recent dates opens none of the older balance sheets and gets the same answer for its own.
+    /// so a caller of recent dates opens none of the older balance sheets and gets the same answer for its own. Each
+    /// figure is judged by its own filing alone, as the caller may value a past day a later filing was not yet known on.
     /// </summary>
     public static async Task<HashSet<Guid>> LoadDisprovedDebt(
         FinancialFactRepository financialFactRepository,
@@ -210,6 +213,7 @@ public static class AnchoredStandInFacts
                 issuerIds,
                 stamps: null,
                 since,
+                readsLaterFilings: false,
                 cancellationToken
             );
             disproved.UnionWith(reclassified.Concat(debtDrops).Select(f => f.Id));
@@ -230,7 +234,8 @@ public static class AnchoredStandInFacts
     }
 
     // The alias's stored figures the definition disproves: those a reclassification date's balance sheet does not
-    // present, then those below zero, a paired date's and the parts tagged as the whole.
+    // present, then those below zero, a paired date's and the parts tagged as the whole. readsLaterFilings lets a later
+    // filing's balance sheet judge a figure of a reclassification date whose own filing has none stored.
     private static async Task<(
         List<FinancialFact> Reclassified,
         List<FinancialFact> DebtDrops
@@ -241,6 +246,7 @@ public static class AnchoredStandInFacts
         IReadOnlyCollection<Guid> issuerIds,
         FiscalStamps stamps,
         DateOnly? since,
+        bool readsLaterFilings,
         CancellationToken cancellationToken
     )
     {
@@ -252,6 +258,7 @@ public static class AnchoredStandInFacts
                 issuerIds,
                 stamps,
                 since,
+                readsLaterFilings,
                 cancellationToken
             )
             : [];
@@ -266,6 +273,7 @@ public static class AnchoredStandInFacts
                     issuerIds,
                     stamps,
                     since,
+                    readsLaterFilings,
                     cancellationToken
                 )
                 : [];
@@ -422,6 +430,7 @@ public static class AnchoredStandInFacts
         IReadOnlyCollection<Guid> issuerIds,
         FiscalStamps stamps,
         DateOnly? since,
+        bool readsLaterFilings,
         CancellationToken cancellationToken
     )
     {
@@ -493,7 +502,8 @@ public static class AnchoredStandInFacts
         var dropped = AnchoredStandIn.UnpresentedOnReclassification(
             facts,
             fact => Presents(balanceSheets, tagById, fact),
-            reclassified
+            reclassified,
+            readsLaterFilings
         );
         return facts.Where(f => dropped.Contains(AnchoredStandIn.FactKey.Of(f))).ToList();
     }
@@ -532,6 +542,7 @@ public static class AnchoredStandInFacts
         IReadOnlyCollection<Guid> issuerIds,
         FiscalStamps stamps,
         DateOnly? since,
+        bool readsLaterFilings,
         CancellationToken cancellationToken
     )
     {
@@ -609,6 +620,7 @@ public static class AnchoredStandInFacts
                         issuerIds,
                         stamps,
                         since,
+                        readsLaterFilings,
                         cancellationToken
                     )
                 )
@@ -662,12 +674,19 @@ public static class AnchoredStandInFacts
         var judged = loaded.Where(f => suspects.Contains(f.Id)).ToList();
         if (judged.Count > 0)
         {
+            bool IsPaired(FinancialFact fact) =>
+                paired.Contains((fact.EquityIssuerId, fact.PeriodEnd, fact.Unit));
+            var sheetFilings = judged
+                .Concat(readsLaterFilings ? loaded.Where(IsPaired) : [])
+                .Select(f => f.AccessionNumber)
+                .Distinct()
+                .ToList();
             var balanceSheets = (
                 await LoadStatements(
                     financialFactRepository,
                     issuers,
                     ReportedStatementKind.BalanceSheet,
-                    judged.Select(f => f.AccessionNumber).Distinct().ToList(),
+                    sheetFilings,
                     cancellationToken
                 )
             ).ToLookup(statement => statement.AccessionNumber);
@@ -724,12 +743,25 @@ public static class AnchoredStandInFacts
                     );
                 return line;
             }
+            // The newest line a filing after the figure's presents for the same date.
+            PresentedDebtLine LaterLineOf(FinancialFact fact) =>
+                loaded
+                    .Where(f =>
+                        f.EquityIssuerId == fact.EquityIssuerId
+                        && f.PeriodEnd == fact.PeriodEnd
+                        && f.Unit == fact.Unit
+                        && f.FiledDate > fact.FiledDate
+                    )
+                    .OrderByDescending(f => f.FiledDate)
+                    .Select(LineOf)
+                    .FirstOrDefault(line => line != null);
             bool? PresentsFact(FinancialFact fact) => Presents(balanceSheets, tagById, fact);
             var parts = AnchoredStandIn.UnpresentedOnPairedReclassification(
                 judged,
                 PresentsFact,
                 LineOf,
-                paired
+                paired,
+                readsLaterFilings ? LaterLineOf : null
             );
             if (standIn.DropsUnpresentedParts)
                 parts.UnionWith(

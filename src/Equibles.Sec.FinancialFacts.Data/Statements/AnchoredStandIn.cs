@@ -185,26 +185,42 @@ public sealed record AnchoredStandIn(
     /// no balance sheet of the filing was read, and <paramref name="reclassified"/> holds the amounts the filer tags
     /// for each date. The figures their filings do not present leave only on a date where one of them is a presented
     /// figure plus a reclassified amount, the gross before the reclassification; any other date keeps every figure,
-    /// so a note total the face splits into several lines, or a date no balance sheet presents, never moves.
+    /// so a note total the face splits into several lines, or a date no balance sheet presents, never moves. With
+    /// <paramref name="readsLaterFilings"/> the proof also settles that date's figures of older filings whose balance
+    /// sheet was not read, unless the later sheet shows the same line: Chevron's 2018 10-K states 15,626M
+    /// (31 December 2018), and its 2019 10-K's comparative column 5,726M.
     /// </summary>
     public static HashSet<FactKey> UnpresentedOnReclassification(
         IEnumerable<FinancialFact> facts,
         Func<FinancialFact, bool?> presents,
-        ILookup<(Guid EquityIssuerId, DateOnly PeriodEnd), decimal> reclassified
+        ILookup<(Guid EquityIssuerId, DateOnly PeriodEnd), decimal> reclassified,
+        bool readsLaterFilings = false
     )
     {
         var dropped = new HashSet<FactKey>();
         foreach (var date in facts.GroupBy(f => (f.EquityIssuerId, f.PeriodEnd)))
         {
-            var shown = date.Where(f => presents(f) == true).Select(f => f.Value).ToList();
+            var shown = date.Where(f => presents(f) == true).ToList();
             var unshown = date.Where(f => presents(f) == false).ToList();
             var amounts = reclassified[date.Key].ToList();
             if (
-                unshown.Any(fact =>
-                    shown.Any(net => amounts.Any(amount => IsSum(fact.Value, net, amount)))
+                !unshown.Any(fact =>
+                    shown.Any(net => amounts.Any(amount => IsSum(fact.Value, net.Value, amount)))
                 )
             )
-                dropped.UnionWith(unshown.Select(FactKey.Of));
+                continue;
+            dropped.UnionWith(unshown.Select(FactKey.Of));
+            if (readsLaterFilings)
+                dropped.UnionWith(
+                    date.Where(f =>
+                            presents(f) == null
+                            && shown.Any(s => s.FiledDate > f.FiledDate && s.Unit == f.Unit)
+                            && !shown.Any(s =>
+                                s.FinancialConceptId == f.FinancialConceptId && s.Value == f.Value
+                            )
+                        )
+                        .Select(FactKey.Of)
+                );
         }
         return dropped;
     }
@@ -222,20 +238,26 @@ public sealed record AnchoredStandIn(
     /// The alias's figures that leave on a date its <see cref="PairedReclassification"/> reads the balance sheet's
     /// short-term line: of <paramref name="dates"/> (issuer, date and unit), those their filing does not present
     /// (<paramref name="presents"/>) while its balance sheet presents one non-current debt line on the date
-    /// (<paramref name="lineOf"/>), which then reads the date. A figure whose filing's balance sheet was not read, or
-    /// presents several debt lines, stays.
+    /// (<paramref name="lineOf"/>), which then reads the date. A figure whose filing's balance sheet presents several
+    /// debt lines stays, and so does one whose balance sheet was not read, unless <paramref name="laterLineOf"/> gives
+    /// a later filing's line and it states another amount (Chevron, 31 December 2018: 23,730M beside 28,733M).
     /// </summary>
     public static HashSet<FactKey> UnpresentedOnPairedReclassification(
         IEnumerable<FinancialFact> facts,
         Func<FinancialFact, bool?> presents,
         Func<FinancialFact, PresentedDebtLine> lineOf,
-        IReadOnlySet<(Guid EquityIssuerId, DateOnly PeriodEnd, string Unit)> dates
+        IReadOnlySet<(Guid EquityIssuerId, DateOnly PeriodEnd, string Unit)> dates,
+        Func<FinancialFact, PresentedDebtLine> laterLineOf = null
     ) =>
         facts
             .Where(f =>
                 dates.Contains((f.EquityIssuerId, f.PeriodEnd, f.Unit))
-                && presents(f) == false
-                && lineOf(f) != null
+                && presents(f) switch
+                {
+                    true => false,
+                    false => lineOf(f) != null,
+                    null => laterLineOf?.Invoke(f) is { } later && later.Value != f.Value,
+                }
             )
             .Select(FactKey.Of)
             .ToHashSet();

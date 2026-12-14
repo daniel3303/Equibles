@@ -375,6 +375,50 @@ public class PresentedStandInFoldTests
             .BeEmpty();
     }
 
+    // Chevron's 2018 10-K (no balance sheet stored) tags 15,626M of current debt and 4,999M of maturities for 31 December
+    // 2018; its 2019 10-K shows 5,726M for that date and reclassifies 9,900M. A filing after it is not judged by it.
+    [Theory]
+    [InlineData(false, 2019, 1)]
+    [InlineData(true, 2019, 3)]
+    [InlineData(true, 2021, 1)]
+    public void UnpresentedOnReclassification_AFilingWithoutABalanceSheet_IsJudgedOnlyByALaterOne(
+        bool readsLaterFilings,
+        int filedYear,
+        int dropped
+    )
+    {
+        var december = new DateOnly(2018, 12, 31);
+        FinancialFact Filed(Guid concept, decimal millions, string accession, int year)
+        {
+            var fact = Balance(concept, december, millions, accession: accession);
+            fact.FiledDate = new DateOnly(year, 2, 21);
+            return fact;
+        }
+        var sameLine = Filed(ShortTermBorrowings, 5_726m, "unread", filedYear);
+        var facts = new[]
+        {
+            Filed(DebtCurrent, 15_626m, "unread", filedYear),
+            Filed(LongTermDebtCurrent, 4_999m, "unread", filedYear),
+            sameLine,
+            Filed(DebtCurrent, 15_626m, AnnualReport2025, 2020),
+            Filed(ShortTermBorrowings, 5_726m, AnnualReport2025, 2020),
+        };
+
+        AnchoredStandIn
+            .UnpresentedOnReclassification(
+                facts,
+                f =>
+                    f.AccessionNumber == AnnualReport2025
+                        ? f.FinancialConceptId == ShortTermBorrowings
+                        : null,
+                Reclassified(december, 9_900m),
+                readsLaterFilings
+            )
+            .Should()
+            .HaveCount(dropped)
+            .And.NotContain(AnchoredStandIn.FactKey.Of(sameLine));
+    }
+
     // The statement drops what the fold drops, so a statement shows the figure the series shows.
     [Fact]
     public void ForStatement_DroppedFacts_LeaveTheStatement()

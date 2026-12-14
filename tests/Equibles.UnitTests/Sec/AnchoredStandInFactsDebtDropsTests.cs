@@ -76,6 +76,9 @@ public class AnchoredStandInFactsDebtDropsTests
     [InlineData("dd-2020-12-31", LongTerm, 15_612_000_000, 21_806_000_000)]
     // Carriage Services' 5.6M of acquisition debt leaves; only the next year's 10-Qs state its 528.3M of LongTermDebt.
     [InlineData("csv-2025-12-31", LongTerm, 528_335_000L, null)]
+    // Chevron's 2018 10-K has no stored balance sheet; its 2019 10-K's comparative column shows the pair.
+    [InlineData("cvx-2018-12-31", ShortTerm, 5_726_000_000, 15_626_000_000)]
+    [InlineData("cvx-2018-12-31", LongTerm, 28_733_000_000, 23_730_000_000)]
     public async Task PickPerDate_AFigureLeaves_ReadsOnlyAProvenOneOfItsVintage(
         string fixture,
         string alias,
@@ -120,6 +123,9 @@ public class AnchoredStandInFactsDebtDropsTests
     [InlineData("csv-2025-12-31", "LongTermDebtNoncurrent 5.581")]
     // Chevron's figures before it reclassified 7,759M; its balance sheet presents the ones after.
     [InlineData("cvx-2021-12-31", "DebtCurrent 8015, LongTermDebt 25676, LongTermDebtCurrent 4946")]
+    // Its 2018 10-K tags LongTermDebt at 23,730M and 4,999M of maturities: no balance sheet of that filing is stored,
+    // and a later filing's does not judge them here.
+    [InlineData("cvx-2018-12-31", "DebtCurrent 15626, LongTermDebtCurrent 5000")]
     // Kraft's -636M. The 29,739M it tags as LongTermDebtCurrent is refused only as all of its short-term debt.
     [InlineData("mdlz-2010-06-30", "DebtCurrent -636")]
     // United Airlines' figures all stand.

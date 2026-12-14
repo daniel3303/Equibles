@@ -93,6 +93,28 @@ public class AnchoredStandInDebtDropsTests
             .BeEmpty();
     }
 
+    // Chevron's 2018 10-K has no stored balance sheet and states 23,730M for 31 December 2018; its 2019 10-K presents
+    // 28,733M for that date. A figure the later line repeats is that line and stays.
+    [Theory]
+    [InlineData(23_730, 1)]
+    [InlineData(28_733, 0)]
+    public void UnpresentedOnPairedReclassification_ALaterFilingsLine_JudgesAFigureWithoutABalanceSheet(
+        decimal figure,
+        int dropped
+    )
+    {
+        AnchoredStandIn
+            .UnpresentedOnPairedReclassification(
+                [Debt(figure)],
+                _ => null,
+                _ => null,
+                new HashSet<(Guid, DateOnly, string)> { (Issuer, December, "USD") },
+                _ => Line(28_733m, combined: true)
+            )
+            .Should()
+            .HaveCount(dropped);
+    }
+
     // Marriott's "Other" debt (23M) beside its 14,995M line, which holds 109M of finance leases; JELD-WEN's zero beside
     // 1,152.4M holding 7.5M (31 December 2024); Carriage Services' 5.6M beside 528.3M of long-term debt alone.
     [Theory]
