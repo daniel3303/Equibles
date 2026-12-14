@@ -188,6 +188,7 @@ public class FirdsRecordReaderTests
 
     [Theory]
     [InlineData("FULINS_E_20260912_01of02.zip", FirdsFileType.Full, "2026-09-12")]
+    [InlineData("FULINS_D_20261212_01of03.zip", FirdsFileType.Full, "2026-12-12")]
     [InlineData("DLTINS_20260915_04of04.zip", FirdsFileType.Delta, "2026-09-15")]
     public void FileNames_ParseTypeAndPublicationDate(string name, FirdsFileType type, string date)
     {
@@ -197,7 +198,7 @@ public class FirdsRecordReaderTests
     }
 
     [Theory]
-    [InlineData("FULINS_D_20260912_01of01.zip")]
+    [InlineData("FULINS_S_20260912_01of01.zip")]
     [InlineData("FULINS_E_2026091_01of02.zip")]
     [InlineData("DLTINS_20260915.zip")]
     [InlineData(null)]

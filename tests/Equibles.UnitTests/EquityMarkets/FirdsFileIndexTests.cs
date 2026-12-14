@@ -34,7 +34,6 @@ public class FirdsFileIndexTests
             .Select(file => file.FileName)
             .Should()
             .Equal("FULINS_E_20260912_01of02.zip", "FULINS_E_20260912_02of02.zip");
-        files.Should().NotContain(file => file.FileName.StartsWith("FULINS_D"));
         handler
             .Requests.Should()
             .ContainSingle()
@@ -67,7 +66,9 @@ public class FirdsFileIndexTests
                 file.DownloadUrl.Host.Should().Be("data.fca.org.uk");
                 file.Checksum.Should().BeNull();
             });
-        handler.Requests.Should().ContainSingle().Which.Url.Host.Should().Be("api.data.fca.org.uk");
+        var request = handler.Requests.Should().ContainSingle().Subject.Url;
+        request.Host.Should().Be("api.data.fca.org.uk");
+        Uri.UnescapeDataString(request.Query).Should().Contain("file_name:FULINS_D*");
     }
 
     [Fact]

@@ -22,4 +22,10 @@ public interface IExchangeTradedProductDirectorySource
         FirdsInstrumentRecord firds,
         CancellationToken cancellationToken
     );
+
+    // The ISINs the source's last committed list names as exchange-traded commodities or notes. The FIRDS import keeps the
+    // register's debt rows for these alone; empty for a source whose list makes no such statement.
+    Task<IReadOnlyCollection<string>> GetCommodityAndNoteIsins(
+        CancellationToken cancellationToken
+    ) => Task.FromResult<IReadOnlyCollection<string>>([]);
 }

@@ -260,14 +260,23 @@ public class EquityMarketDirectoryGateTests
     }
 
     [Theory]
-    [InlineData("CEOGES", EquitySecurityKind.ExchangeTradedFund)]
-    [InlineData("EYAYFT", EquitySecurityKind.ExchangeTradedNote)]
-    [InlineData("ESVUFR", null)]
-    // A commodity or note the register files as an asset-backed debt security is not a product the gate admits.
-    [InlineData("DAZSPR", null)]
-    [InlineData(null, null)]
-    public void ProductKind_ComesFromTheCfiAlone(string cfi, EquitySecurityKind? kind) =>
-        EquityMarketDirectoryGate.ProductKind(cfi).Should().Be(kind);
+    [InlineData("CEOGES", false, EquitySecurityKind.ExchangeTradedFund)]
+    [InlineData("CEOGES", true, EquitySecurityKind.ExchangeTradedFund)]
+    [InlineData("EYAYFT", false, EquitySecurityKind.ExchangeTradedNote)]
+    [InlineData("ESVUFR", true, null)]
+    // Debt is a note only where the exchange's own commodity or note list names the line.
+    [InlineData("DAZSPR", true, EquitySecurityKind.ExchangeTradedNote)]
+    [InlineData("DAZSPR", false, null)]
+    [InlineData(null, true, null)]
+    public void ProductKind_ComesFromTheCfiAndForDebtAlsoTheExchangesOwnList(
+        string cfi,
+        bool listed,
+        EquitySecurityKind? kind
+    ) =>
+        EquityMarketDirectoryGate
+            .ProductKind(new EquityMarketDirectoryRow { ListedAsCommodityOrNote = listed }, cfi)
+            .Should()
+            .Be(kind);
 
     [Theory]
     [InlineData("EDSXDR", EquitySecurityKind.DepositaryReceipt)]

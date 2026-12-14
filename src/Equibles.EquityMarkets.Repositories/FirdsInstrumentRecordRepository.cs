@@ -81,23 +81,56 @@ public class FirdsInstrumentRecordRepository(EquiblesFinancialDbContext dbContex
             .FirstOrDefaultAsync(cancellationToken);
 
     // The product check a directory row must pass: a live exchange-traded fund (CFI CE) or commodity/note (CFI EY) line
-    // the market's authority records on one of its venues.
+    // the market's authority records on one of its venues. A live debt line (CFI D) answers only when asked for, after any
+    // product line, for a row its exchange lists as a commodity or note.
     public Task<FirdsInstrumentRecord> GetLiveProduct(
         string isin,
         string authority,
         IReadOnlyList<string> venueCodes,
         DateTime asOf,
+        bool orDebt = false,
         CancellationToken cancellationToken = default
     ) =>
         GetLive(asOf)
             .Where(row =>
-                (row.Cfi.StartsWith("CE") || row.Cfi.StartsWith("EY"))
+                (
+                    row.Cfi.StartsWith("CE")
+                    || row.Cfi.StartsWith("EY")
+                    || orDebt && row.Cfi.StartsWith("D")
+                )
                 && row.Authority == authority
                 && row.Isin == isin
                 && venueCodes.Contains(row.Mic)
             )
-            .OrderBy(row => row.Mic)
+            .OrderBy(row => row.Cfi.StartsWith("D") ? 1 : 0)
+            .ThenBy(row => row.Mic)
             .FirstOrDefaultAsync(cancellationToken);
+
+    // The ISINs the register holds on the market's venues without one live line there: terminated, or gone from its
+    // newest full set. An ISIN it never recorded is not among them.
+    public async Task<HashSet<string>> GetEndedIsins(
+        IReadOnlyCollection<string> isins,
+        string authority,
+        IReadOnlyList<string> venueCodes,
+        DateTime asOf,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var live = GetLive(asOf)
+            .Where(row => row.Authority == authority && venueCodes.Contains(row.Mic));
+        return (
+            await GetAll()
+                .Where(row =>
+                    row.Authority == authority
+                    && isins.Contains(row.Isin)
+                    && venueCodes.Contains(row.Mic)
+                    && !live.Any(line => line.Isin == row.Isin)
+                )
+                .Select(row => row.Isin)
+                .Distinct()
+                .ToListAsync(cancellationToken)
+        ).ToHashSet(StringComparer.Ordinal);
+    }
 
     // Every live share line FIRDS holds for one ISIN, across registers, for home decisions that weigh its other venues.
     public Task<List<FirdsInstrumentRecord>> GetLiveShareLines(

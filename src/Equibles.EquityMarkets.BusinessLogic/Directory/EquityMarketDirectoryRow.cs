@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 // One stated listing in a venue's own directory: the only place a ticker may come from.
@@ -12,6 +14,11 @@ public sealed class EquityMarketDirectoryRow
     // The primary market the directory itself states for the row; null when the source publishes none.
     public string StatedPrimaryMarketIdentifierCode { get; set; }
     public Uri SourceUrl { get; set; }
+
+    // The exchange's own list names the line on its exchange-traded commodity or note sheet, which makes it a note even
+    // where the register files it as debt. Left out of evidence while false, so other rows' stored evidence is unchanged.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool ListedAsCommodityOrNote { get; set; }
 
     // Set together, on every row of a capture or none, by a source that lists one security several times on a venue
     // (one line per quoted currency): each line is then its own listing, bound to the source's stable identifiers, and

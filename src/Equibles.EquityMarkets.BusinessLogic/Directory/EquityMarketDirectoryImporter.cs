@@ -129,6 +129,9 @@ public class EquityMarketDirectoryImporter(
         var snapshot = await capture(cancellationToken);
         result.Listings = snapshot.Rows.Count;
         result.Excluded = snapshot.Excluded;
+        var ended = products
+            ? await EndedCommoditiesAndNotes(market, snapshot.Rows, cancellationToken)
+            : [];
         var snapshotId = await snapshotManager.Reconcile(
             new EquityDirectorySnapshotInput
             {
@@ -143,7 +146,10 @@ public class EquityMarketDirectoryImporter(
                 ProvesNoListing = snapshot.ProvesNoListing,
                 ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
                 MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
-                Listings = snapshot.Rows.Select(ListingKey).ToList(),
+                Listings = snapshot
+                    .Rows.Where(row => !ended.Contains(row.Isin))
+                    .Select(ListingKey)
+                    .ToList(),
             },
             cancellationToken
         );
@@ -165,6 +171,7 @@ public class EquityMarketDirectoryImporter(
                         market.FirdsAuthority,
                         market.FirdsVenueCodes,
                         now,
+                        row.ListedAsCommodityOrNote,
                         cancellationToken
                     );
                     if (!EquityMarketDirectoryGate.IsExchangeTradedProductLine(market, row, firds))
@@ -367,6 +374,32 @@ public class EquityMarketDirectoryImporter(
             result.Listings
         );
         return result;
+    }
+
+    // The exchange republishes its commodity and note list only now and then, so it can name a line for weeks after the
+    // register ended it. Such a line is withdrawn on the register's word: it holds the ISIN on the market, none of it live.
+    private async Task<HashSet<string>> EndedCommoditiesAndNotes(
+        EquityMarket market,
+        IReadOnlyCollection<EquityMarketDirectoryRow> rows,
+        CancellationToken cancellationToken
+    )
+    {
+        var isins = rows.Where(row => row.ListedAsCommodityOrNote)
+            .Select(row => row.Isin)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (isins.Count == 0)
+            return [];
+        using var scope = scopeFactory.CreateScope();
+        return await scope
+            .ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>()
+            .GetEndedIsins(
+                isins,
+                market.FirdsAuthority,
+                market.FirdsVenueCodes,
+                DateTime.UtcNow,
+                cancellationToken
+            );
     }
 
     // A line the source identifies apart from its ISIN carries its currency too, which the snapshot checks against the
@@ -692,7 +725,7 @@ public class EquityMarketDirectoryImporter(
             TradingCurrency = quoted ? currency : null,
             QuoteUnitMultiplier = quoted ? multiplier : null,
             SecurityType = exchangeTradedProduct
-                ? EquityMarketDirectoryGate.ProductKind(firds.Cfi)
+                ? EquityMarketDirectoryGate.ProductKind(row, firds.Cfi)
                 : EquityMarketDirectoryGate.ShareKind(firds.Cfi),
             SourceUrl = product.SourceUrl.AbsoluteUri,
             PayloadJson = JsonSerializer.Serialize(
