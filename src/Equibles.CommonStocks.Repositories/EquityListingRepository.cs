@@ -15,6 +15,10 @@ public class EquityListingRepository : BaseRepository<EquityListing>
     public IQueryable<EquityListingSymbolStart> GetSymbolStarts() =>
         DbContext.Set<EquityListingSymbolStart>().AsQueryable();
 
+    /// <summary>The recorded spans each former symbol named its listing, per <see cref="EquityListingFormerSymbol"/>.</summary>
+    public IQueryable<EquityListingFormerSymbol> GetFormerSymbols() =>
+        DbContext.Set<EquityListingFormerSymbol>().AsQueryable();
+
     // The caller supplies source-validated USD evidence; the database revalidates exact
     // current U.S. ownership under the same lock used by directory writers.
     public async Task<bool> RecordUsDollarQuotation(

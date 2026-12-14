@@ -163,6 +163,12 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(start => start.EquityListingId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<EquityListingFormerSymbol>()
+            .HasOne(former => former.Listing)
+            .WithMany()
+            .HasForeignKey(former => former.EquityListingId)
+            .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<EquityListing>(listing =>
         {
             listing.HasIndex(row => new { row.MarketCountryCode, row.Ticker });

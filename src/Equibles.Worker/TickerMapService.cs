@@ -201,6 +201,19 @@ public class TickerMapService
     }
 
     /// <summary>
+    /// The recorded spans each former symbol named its listing; a map built from today's tickers
+    /// files a former symbol's rows only through the <see cref="ListingFormerSymbols"/> overlay.
+    /// </summary>
+    public async Task<ListingFormerSymbols> LoadFormerSymbols(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
+        return new ListingFormerSymbols(
+            await repository.GetFormerSymbols().AsNoTracking().ToListAsync(cancellationToken)
+        );
+    }
+
+    /// <summary>
     /// The other directory-listed US lines of current filers, per
     /// <see cref="SecondaryListingClaims"/>; <paramref name="claimedTickers"/> are the keys the
     /// caller's map already holds.
