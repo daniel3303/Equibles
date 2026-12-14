@@ -88,6 +88,7 @@ public static class EquityMarketDirectoryGate
 
     // An exchange-traded product trades as one security on many venues, each line in its own currency, and an investor
     // holds one line, so every venue line FIRDS records as a live product on the market is admitted; there is no home.
+    // A line FIRDS records as live debt is admitted only where the exchange itself lists it as a commodity or note.
     public static bool IsExchangeTradedProductLine(
         EquityMarket market,
         EquityMarketDirectoryRow row,
@@ -100,14 +101,17 @@ public static class EquityMarketDirectoryGate
             && firds.Isin == row.Isin
             && market.IsFirdsVenue(firds.Mic)
             && market.Contains(row.MarketIdentifierCode)
-            && ProductKind(firds.Cfi) != null;
+            && ProductKind(row, firds.Cfi) != null;
     }
 
-    // The security kind FIRDS states for a product line, from the CFI alone; null for anything else.
-    public static EquitySecurityKind? ProductKind(string cfi) =>
+    // The security kind of a product line, from the CFI FIRDS states; a debt CFI (D) is a note only beside the exchange's
+    // own statement that the line is an exchange-traded commodity or note. Null for anything else.
+    public static EquitySecurityKind? ProductKind(EquityMarketDirectoryRow row, string cfi) =>
         cfi is not { Length: 6 } ? null
         : cfi.StartsWith("CE", StringComparison.Ordinal) ? EquitySecurityKind.ExchangeTradedFund
         : cfi.StartsWith("EY", StringComparison.Ordinal) ? EquitySecurityKind.ExchangeTradedNote
+        : cfi[0] == 'D' && row?.ListedAsCommodityOrNote == true
+            ? EquitySecurityKind.ExchangeTradedNote
         : null;
 
     // GLEIF maps an ISIN to whoever registered it with the numbering agency: for a receipt a registrar keeps, that is

@@ -15,7 +15,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.UnitTests.EquityMarkets;
 
 // London's ETC and ETN sheets over a trimmed real capture: every currency line is its own row, whichever sheet states
-// it, and the kind comes from FIRDS alone, so a line FCA files as debt is refused by the gate.
+// it, and its kind comes from FIRDS, a debt CFI being a note only because the exchange's own sheet names the line.
 public class LseExchangeTradedCommodityAndNoteSourceTests
 {
     private const string Workbook =
@@ -62,6 +62,7 @@ public class LseExchangeTradedCommodityAndNoteSourceTests
             {
                 row.MarketIdentifierCode.Should().Be("XLON");
                 row.SourceSecurityIdentifier.Should().Be(row.Isin);
+                row.ListedAsCommodityOrNote.Should().BeTrue();
             });
         using var payload = JsonDocument.Parse(snapshot.PayloadJson);
         payload.RootElement.GetProperty("AsAt").GetString().Should().Be("2026-11-30");
@@ -69,7 +70,8 @@ public class LseExchangeTradedCommodityAndNoteSourceTests
     }
 
     // Each line's unit comes from its own row: SGLN is a pence line, XGDP and BTCE are pound lines, and EGLN is the euro
-    // line of SGLN's own product; the kind is the note FIRDS states (CFI EY), never the sheet's title.
+    // line of SGLN's own product. FIRDS states the first six as notes (CFI EY); PHAU, PHGP and 3LUS it files as debt (CFI
+    // DA), and the exchange's sheet makes them notes.
     [Theory]
     [InlineData("SGLN", "GBP", 0.01)]
     [InlineData("EGLN", "EUR", 1)]
@@ -77,6 +79,9 @@ public class LseExchangeTradedCommodityAndNoteSourceTests
     [InlineData("XGDP", "GBP", 1)]
     [InlineData("BTCE", "GBP", 1)]
     [InlineData("2TSE", "EUR", 1)]
+    [InlineData("PHAU", "USD", 1)]
+    [InlineData("PHGP", "GBP", 0.01)]
+    [InlineData("3LUS", "GBP", 0.01)]
     public async Task EachAdmittedLine_IsANoteQuotedInTheUnitItsRowStates(
         string symbol,
         string currency,
@@ -109,31 +114,27 @@ public class LseExchangeTradedCommodityAndNoteSourceTests
             .Be((LseExchangeTradedCommodityAndNoteSource.Key, row.SourceListingIdentifier));
     }
 
-    // PHAU and 3LUS sit on the ETC and ETN sheets, but the register files them as debt (CFI DA): the gate refuses them,
-    // and FIRDS's universe never loads that class, so in a pass they have no product record at all.
-    [Theory]
-    [InlineData("PHAU", "DAZSPR")]
-    [InlineData("3LUS", "DAZSGR")]
-    public async Task ALineTheRegisterFilesAsDebt_IsRefusedByTheGate(string symbol, string cfi)
+    // Neither proof alone admits a line: the register's debt line without the exchange's own sheet, or the sheet without
+    // the register's line on this market.
+    [Fact]
+    public async Task ALineTheRegisterFilesAsDebt_NeedsBothTheSheetAndTheRegistersLineOnTheMarket()
     {
         using var db = Database();
         var snapshot = await Source(db).CaptureProducts(London, CancellationToken.None);
-        var row = snapshot.Rows.Single(line => line.Symbol == symbol);
-        var debt = new FirdsInstrumentRecord
-        {
-            Authority = "FCA",
-            Isin = row.Isin,
-            Mic = "XLON",
-            Cfi = cfi,
-            Lei = "213800QFA5KMBW5CVX71",
-            RelevantTradingVenue = "XLON",
-        };
+        var row = snapshot.Rows.Single(line => line.Symbol == "PHAU");
+        var debt = Firds(row.Isin);
 
-        EquityMarketDirectoryGate.IsExchangeTradedProductLine(London, row, debt).Should().BeFalse();
+        EquityMarketDirectoryGate.IsExchangeTradedProductLine(London, row, debt).Should().BeTrue();
         EquityMarketDirectoryGate.IsExchangeTradedProductLine(London, row, null).Should().BeFalse();
+        debt.Mic = "XETA";
+        EquityMarketDirectoryGate.IsExchangeTradedProductLine(London, row, debt).Should().BeFalse();
+        debt.Mic = "XLON";
+        row.ListedAsCommodityOrNote = false;
+        EquityMarketDirectoryGate.IsExchangeTradedProductLine(London, row, debt).Should().BeFalse();
     }
 
-    // The FCA FIRDS XLON lines production held on 2026-12-11 for the recorded admitted products.
+    // The FCA FIRDS XLON lines production held on 2026-12-11 for the recorded products, and the two
+    // FCA's debt set of 2026-12-12 files (CFI DA).
     private static readonly Dictionary<string, (string Cfi, string Lei)> FcaLines = new()
     {
         ["IE00B4ND3602"] = ("EYAYFT", "549300FFWKNV32902C16"),
@@ -141,6 +142,8 @@ public class LseExchangeTradedCommodityAndNoteSourceTests
         ["DE000A2T0VU5"] = ("EYAYFT", "549300FXP9JMVJDIO346"),
         ["DE000A27Z304"] = ("EYAYFM", "875500BTZPKWM4X8R658"),
         ["IE00BK5BZY66"] = ("EYAYFS", "635400TLFJSNHVSOFH59"),
+        ["JE00B1VS3770"] = ("DAZSPR", "213800QFA5KMBW5CVX71"),
+        ["IE00B7Y34M31"] = ("DAZSGR", "2138003QW2ZAYZODBU23"),
     };
 
     private static FirdsInstrumentRecord Firds(string isin) =>
