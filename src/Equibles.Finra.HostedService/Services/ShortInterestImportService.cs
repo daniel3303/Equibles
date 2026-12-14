@@ -265,40 +265,47 @@ public class ShortInterestImportService
 
             // A former symbol matches only its exact spelling, and its record files only where no
             // record of the listing's current symbol came for the date.
-            var resolved = records
+            var current = records
                 .Select(r =>
-                    FinraClassShareSymbols.TryResolve(
-                        tickerMap,
-                        compressedIndex,
-                        r.Symbol,
-                        out var listing
+                    (
+                        Record: r,
+                        Resolved: FinraClassShareSymbols.TryResolve(
+                            tickerMap,
+                            compressedIndex,
+                            r.Symbol,
+                            out var listing
+                        ),
+                        Listing: listing
                     )
-                        ? (Record: r, Listing: (EquityListingReference?)listing, Former: false)
-                    : !string.IsNullOrEmpty(r.Symbol)
-                    && formerSymbols.TryGetValue(r.Symbol, out var former)
-                        ? (Record: r, Listing: (EquityListingReference?)former, Former: true)
-                    : (Record: r, Listing: (EquityListingReference?)null, Former: false)
-                )
-                .Where(x =>
-                    x.Listing is { } listing && trackedListings.Contains(listing.EquityListingId)
                 )
                 .ToList();
-            var currentListings = resolved
-                .Where(x => !x.Former)
-                .Select(x => x.Listing.Value.EquityListingId)
+            var currentListings = current
+                .Where(x => x.Resolved)
+                .Select(x => x.Listing.EquityListingId)
                 .ToHashSet();
-            var recoveredListings = resolved
-                .Where(x => x.Former && !currentListings.Contains(x.Listing.Value.EquityListingId))
-                .Select(x => x.Listing.Value.EquityListingId)
-                .ToHashSet();
-            var items = resolved
-                .Where(x =>
-                    !x.Former || recoveredListings.Contains(x.Listing.Value.EquityListingId)
+            var former = current
+                .Where(x => !x.Resolved && !string.IsNullOrEmpty(x.Record.Symbol))
+                .Select(x =>
+                    (
+                        x.Record,
+                        Resolved: formerSymbols.TryGetValue(x.Record.Symbol, out var listing),
+                        Listing: listing
+                    )
                 )
+                .Where(x => x.Resolved && !currentListings.Contains(x.Listing.EquityListingId))
+                .ToList();
+            var recoveredListings = former
+                .Select(x => x.Listing.EquityListingId)
+                .Where(trackedListings.Contains)
+                .ToHashSet();
+            var items = current
+                .Where(x => x.Resolved)
+                .Concat(former)
+                .Where(x => trackedListings.Contains(x.Listing.EquityListingId))
                 .Select(x => new ShortInterest
                 {
-                    EquityListingId = x.Listing.Value.EquityListingId,
-                    ListedTicker = x.Listing.Value.ListedTicker,
+                    EquityListingId = x.Listing.EquityListingId,
+                    ListedTicker = x.Listing.ListedTicker,
                     SettlementDate = date,
                     CurrentShortPosition = x.Record.CurrentShortPosition ?? 0,
                     PreviousShortPosition = x.Record.PreviousShortPosition ?? 0,
