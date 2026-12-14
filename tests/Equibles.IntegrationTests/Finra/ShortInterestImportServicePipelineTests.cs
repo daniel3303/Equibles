@@ -44,7 +44,7 @@ public class ShortInterestImportServicePipelineTests : ParadeDbMcpTestBase
         DbContext.ChangeTracker.Clear();
     }
 
-    private ShortInterestImportService BuildService(IFinraClient finraClient)
+    private ShortInterestImportService BuildService(IFinraClient finraClient, int syncDays = 30)
     {
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
@@ -61,7 +61,11 @@ public class ShortInterestImportServicePipelineTests : ParadeDbMcpTestBase
                 Substitute.For<ILogger<ErrorReporter>>()
             ),
             Options.Create(
-                new WorkerOptions { TickersToSync = [], MinSyncDate = DateTime.UtcNow.AddDays(-30) }
+                new WorkerOptions
+                {
+                    TickersToSync = [],
+                    MinSyncDate = DateTime.UtcNow.AddDays(-syncDays),
+                }
             )
         );
     }
@@ -276,6 +280,72 @@ public class ShortInterestImportServicePipelineTests : ParadeDbMcpTestBase
         rows.Single(row => row.Listing.Security.EquityIssuerId == preferredClass.Id)
             .CurrentShortPosition.Should()
             .Be(400);
+    }
+
+    [Fact]
+    public async Task Import_StoredDateWithinAFormerSymbolsSpan_AsksForTheFormerSymbolAndFilesIt()
+    {
+        // The listing traded as OLDI on a settlement past the correction lookback; the gap retry
+        // must ask for that symbol and file its record under the listing.
+        await SeedStock();
+        var other = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000893",
+            Ticker: "OTHR",
+            Name: "Other Inc."
+        );
+        DbContext.Add(other);
+        var date = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-60);
+        DbContext.Add(
+            new ShortInterest
+            {
+                EquityListingId = other.Presentation.Listing.Id,
+                ListedTicker = "OTHR",
+                SettlementDate = date,
+                CurrentShortPosition = 1,
+            }
+        );
+        DbContext.Add(
+            new EquityListingFormerSymbol
+            {
+                EquityListingId = _stock.Presentation.Listing.Id,
+                Ticker = "OLDI",
+                HeldFrom = date.AddDays(-30),
+                HeldThrough = date,
+                EvidenceSource = ListingFormerSymbolService.EvidenceSource,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var client = Substitute.For<IFinraClient>();
+        client
+            .GetShortInterestSettlementDatesAfter(Arg.Any<DateOnly>())
+            .Returns(new List<DateOnly>());
+        client
+            .GetShortInterestSettlementDatesBetween(Arg.Any<DateOnly>(), Arg.Any<DateOnly>())
+            .Returns(new List<DateOnly>());
+        IReadOnlyList<string> requested = null;
+        client
+            .GetShortInterest(date, Arg.Any<IReadOnlyList<string>>())
+            .Returns(call =>
+            {
+                requested = call.Arg<IReadOnlyList<string>>();
+                return new List<ShortInterestRecord>
+                {
+                    new() { Symbol = "OLDI", CurrentShortPosition = 700 },
+                };
+            });
+
+        await BuildService(client, syncDays: 90).Import(CancellationToken.None);
+
+        requested.Should().Contain(["TESTI", "OLDI"]);
+        await using var verify = Fixture.CreateDbContext();
+        var row = await verify
+            .Set<ShortInterest>()
+            .AsNoTracking()
+            .SingleAsync(s => s.EquityListingId == _stock.Presentation.Listing.Id);
+        row.SettlementDate.Should().Be(date);
+        row.ListedTicker.Should().Be("OLDI", "the former symbol is the record's source evidence");
+        row.CurrentShortPosition.Should().Be(700);
     }
 
     [Fact]

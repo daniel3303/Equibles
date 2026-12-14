@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
+using Equibles.Core.Calendars;
 using Equibles.Core.Configuration;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Finra.Data.Models;
@@ -248,6 +249,195 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
             .Select(v => v.Date)
             .ToListAsync();
         imported.Should().Contain(date => date < startsOn);
+    }
+
+    // The trading days the import window reads, oldest first.
+    private static List<DateOnly> WindowTradingDays()
+    {
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        return Enumerable
+            .Range(0, 8)
+            .Select(offset => today.AddDays(offset - 7))
+            .Where(UsMarketCalendar.IsTradingDay)
+            .ToList();
+    }
+
+    private async Task RecordFormerSymbol(string ticker, DateOnly from, DateOnly through)
+    {
+        DbContext.Add(
+            new EquityListingFormerSymbol
+            {
+                EquityListingId = _stock.Presentation.Listing.Id,
+                Ticker = ticker,
+                HeldFrom = from,
+                HeldThrough = through,
+                EvidenceSource = ListingFormerSymbolService.EvidenceSource,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+    }
+
+    private async Task<Dictionary<DateOnly, (string Ticker, decimal ShortVolume)>> StoredRows()
+    {
+        await using var verify = Fixture.CreateDbContext();
+        return (
+            await verify
+                .Set<DailyShortVolume>()
+                .AsNoTracking()
+                .Where(v => v.EquityListingId == _stock.Presentation.Listing.Id)
+                .Select(v => new
+                {
+                    v.Date,
+                    v.ListedTicker,
+                    v.ShortVolume,
+                })
+                .ToListAsync()
+        ).ToDictionary(row => row.Date, row => (row.ListedTicker, row.ShortVolume));
+    }
+
+    [Fact]
+    public async Task Import_FormerSymbolsRecordWithinItsSpan_FilesItUnderTheRenamedListing()
+    {
+        // The listing traded under OLDV until it renamed to TESTV: the file names only OLDV on the
+        // span's first day, both symbols on its last, and only the current symbol afterwards.
+        await SeedStockAndLatestRow();
+        var days = WindowTradingDays();
+        await RecordFormerSymbol("OLDV", days[0].AddDays(-30), days[1]);
+        var finraClient = Substitute.For<IFinraClient>();
+        finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(call =>
+            {
+                List<ShortVolumeRecord> records =
+                [
+                    new()
+                    {
+                        Symbol = "OLDV",
+                        ShortVolume = 70,
+                        TotalVolume = 90,
+                    },
+                ];
+                if (call.Arg<DateOnly>() >= days[1])
+                    records.Add(
+                        new()
+                        {
+                            Symbol = "TESTV",
+                            ShortVolume = 150,
+                            TotalVolume = 260,
+                        }
+                    );
+                return records;
+            });
+
+        await BuildService(finraClient).Import(CancellationToken.None);
+
+        var rows = await StoredRows();
+        rows[days[0]].Should().Be(("OLDV", 70m), "the former symbol named the listing that day");
+        rows[days[1]]
+            .Should()
+            .Be(("TESTV", 150m), "a current-symbol record wins and is never summed with it");
+        rows.Where(row => row.Key > days[1])
+            .Should()
+            .NotBeEmpty()
+            .And.OnlyContain(
+                row => row.Value.Ticker == "TESTV" && row.Value.ShortVolume == 150m,
+                "the former symbol names nothing after its span"
+            );
+    }
+
+    [Fact]
+    public async Task Import_FormerSymbolAdmittedForAnotherListing_FilesItThereOnly()
+    {
+        await SeedStockAndLatestRow();
+        var holder = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Cik: "0000000778",
+            Ticker: "OLDV",
+            Name: "Current Holder Inc."
+        );
+        DbContext.Add(holder);
+        var holderListing = Equibles.TestSupport.NativeListingSeed.ForStock(
+            DbContext,
+            holder,
+            "OLDV"
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var days = WindowTradingDays();
+        await RecordFormerSymbol("OLDV", days[0].AddDays(-30), days[^1]);
+        var finraClient = Substitute.For<IFinraClient>();
+        finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new List<ShortVolumeRecord>
+                {
+                    new()
+                    {
+                        Symbol = "OLDV",
+                        ShortVolume = 70,
+                        TotalVolume = 90,
+                    },
+                }
+            );
+
+        await BuildService(finraClient).Import(CancellationToken.None);
+
+        (await StoredRows()).Should().NotContain(row => row.Value.Ticker == "OLDV");
+        await using var verify = Fixture.CreateDbContext();
+        (
+            await verify
+                .Set<DailyShortVolume>()
+                .AnyAsync(v => v.EquityListingId == holderListing.Id && v.ShortVolume == 70)
+        )
+            .Should()
+            .BeTrue("a listing admitted for the symbol today always keeps it");
+    }
+
+    [Fact]
+    public async Task Import_StoredRowUnderAnotherSymbol_IsNeverOverwrittenByAFormerSymbolsRecord()
+    {
+        await SeedStockAndLatestRow();
+        var days = WindowTradingDays();
+        DbContext.Add(
+            new DailyShortVolume
+            {
+                EquityListingId = _stock.Presentation.Listing.Id,
+                ListedTicker = "TESTV",
+                Date = days[0],
+                ShortVolume = 5,
+                TotalVolume = 5,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        await RecordFormerSymbol("OLDV", days[0].AddDays(-30), days[0]);
+        var finraClient = Substitute.For<IFinraClient>();
+        finraClient
+            .GetDailyShortVolume(Arg.Any<DateOnly>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new List<ShortVolumeRecord>
+                {
+                    new()
+                    {
+                        Symbol = "OLDV",
+                        ShortVolume = 70,
+                        TotalVolume = 90,
+                    },
+                }
+            );
+
+        await BuildService(finraClient).Import(CancellationToken.None);
+
+        (await StoredRows())[days[0]].Should().Be(("TESTV", 5m));
+        (
+            await DbContext
+                .Set<FinraImportPartition>()
+                .AnyAsync(row =>
+                    row.Dataset == ShortVolumeImportService.Dataset && row.PartitionDate == days[0]
+                )
+        )
+            .Should()
+            .BeTrue("the stored row stands without failing the date");
     }
 
     [Fact]

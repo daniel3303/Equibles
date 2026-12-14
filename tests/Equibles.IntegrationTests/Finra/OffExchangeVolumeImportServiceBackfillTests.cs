@@ -124,6 +124,51 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
     }
 
     [Fact]
+    public async Task Import_WeekWholeWithinAFormerSymbolsSpan_FilesItsRecordUnderTheRenamedListing()
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "AAPL",
+            Name: "Fixture issuer",
+            Cik: "0000000001"
+        );
+        var listing = Equibles.TestSupport.NativeListingSeed.ForStock(_dbContext, stock);
+        var covered = WeekStart(DateOnly.FromDateTime(Now.UtcDateTime)).AddDays(-14);
+        var straddling = covered.AddDays(7);
+        // The span ends mid-week, so the following week mixes the listing's days with the next
+        // holder's and stays unfiled.
+        _dbContext.Add(
+            new EquityListingFormerSymbol
+            {
+                EquityListingId = listing.Id,
+                Ticker = "OLDA",
+                HeldFrom = covered.AddDays(-30),
+                HeldThrough = straddling.AddDays(2),
+                EvidenceSource = ListingFormerSymbolService.EvidenceSource,
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+        _workerOptions.MinSyncDate = covered.ToDateTime(TimeOnly.MinValue);
+        _finraClient
+            .GetWeeklyOffExchangeVolume(Arg.Any<DateOnly>())
+            .Returns(new List<OffExchangeWeeklyRecord>());
+        _finraClient
+            .GetWeeklyOffExchangeVolume(covered)
+            .Returns(MakeRecords(ats: 5000, otc: 3000, symbol: "OLDA"));
+        _finraClient
+            .GetWeeklyOffExchangeVolume(straddling)
+            .Returns(MakeRecords(ats: 7000, otc: 1000, symbol: "OLDA"));
+
+        await _service.Import(CancellationToken.None);
+
+        var row = _volumeRepo.GetAll().Single();
+        row.EquityListingId.Should().Be(listing.Id);
+        row.WeekStartDate.Should().Be(covered);
+        row.ListedTicker.Should().Be("OLDA");
+        row.AtsVolume.Should().Be(5000);
+    }
+
+    [Fact]
     public async Task Import_StoredWeekBetweenFloorAndToday_BackfillsEarlierSkipsStoredAndFetchesForward()
     {
         EquityIssuer apple = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -410,11 +455,15 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
             }
         );
 
-    private static List<OffExchangeWeeklyRecord> MakeRecords(long ats, long otc) =>
+    private static List<OffExchangeWeeklyRecord> MakeRecords(
+        long ats,
+        long otc,
+        string symbol = "AAPL"
+    ) =>
         [
             new()
             {
-                Symbol = "AAPL",
+                Symbol = symbol,
                 TierIdentifier = "T1",
                 SummaryTypeCode = "ATS_W_SMBL",
                 TotalWeeklyShareQuantity = ats,
@@ -422,7 +471,7 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
             },
             new()
             {
-                Symbol = "AAPL",
+                Symbol = symbol,
                 TierIdentifier = "T2",
                 SummaryTypeCode = "OTC_W_SMBL",
                 TotalWeeklyShareQuantity = otc,
@@ -430,7 +479,7 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
             },
             new()
             {
-                Symbol = "AAPL",
+                Symbol = symbol,
                 TierIdentifier = "OTCE",
                 SummaryTypeCode = "OTC_W_SMBL",
                 TotalWeeklyShareQuantity = 0,

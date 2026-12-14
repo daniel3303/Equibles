@@ -781,6 +781,34 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("EquityListingCusipEvidence");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingFormerSymbol", b =>
+                {
+                    b.Property<Guid>("EquityListingId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Ticker")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("EvidenceSource")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateOnly>("HeldFrom")
+                        .HasColumnType("date");
+
+                    b.Property<DateOnly>("HeldThrough")
+                        .HasColumnType("date");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("EquityListingId", "Ticker");
+
+                    b.ToTable("EquityListingFormerSymbol");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingRetirementEvidence", b =>
                 {
                     b.Property<Guid>("Id")
@@ -8961,6 +8989,17 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Issuer");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingFormerSymbol", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.EquityListing", "Listing")
+                        .WithMany()
+                        .HasForeignKey("EquityListingId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired();
+
+                    b.Navigation("Listing");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.EquityListingRetirementEvidence", b =>
