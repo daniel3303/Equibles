@@ -57,6 +57,75 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
 
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
+        await DrainDocuments(stoppingToken);
+        await JudgeDueBalanceSheets(stoppingToken);
+    }
+
+    // A release of a new balance-sheet evaluator leaves issuers judged by the older one; a restart must not wait
+    // a full interval to judge them again.
+    protected override async Task<DateTimeOffset?> ReadLastCycleCompletion(
+        CancellationToken stoppingToken
+    )
+    {
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var gate = scope.ServiceProvider.GetRequiredService<BalanceSheetRefusalGate>();
+        if ((await gate.IssuersDue(1, [], stoppingToken)).Count > 0)
+            return null;
+        return await base.ReadLastCycleCompletion(stoppingToken);
+    }
+
+    // Issuers with stored filing-XBRL balance sheets an older evaluator judged, or none did, are judged again
+    // from what is stored: only those issuers, never a re-parse of their documents. An issuer Company Facts
+    // returns nothing for reaches the evaluator only here and through its own new fills.
+    private async Task JudgeDueBalanceSheets(CancellationToken stoppingToken)
+    {
+        var batchSize = Math.Max(1, _options.BatchSize);
+        var failed = new List<Guid>();
+        var judged = 0;
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var gate = scope.ServiceProvider.GetRequiredService<BalanceSheetRefusalGate>();
+            var due = await gate.IssuersDue(batchSize, failed, stoppingToken);
+            foreach (var issuerId in due)
+            {
+                try
+                {
+                    await using (await gate.Hold(issuerId, stoppingToken))
+                        await gate.Judge(issuerId, [], incomingWins: false, stoppingToken);
+                    judged++;
+                }
+                catch (Exception ex)
+                    when (ex is not OperationCanceledException
+                        || !stoppingToken.IsCancellationRequested
+                    )
+                {
+                    failed.Add(issuerId);
+                    Logger.LogWarning(
+                        ex,
+                        "Balance-sheet judgement failed for issuer {IssuerId}; will retry next cycle.",
+                        issuerId
+                    );
+                    await ErrorReporter.Report(
+                        ErrorSource,
+                        "XbrlFactsExtraction.JudgeBalanceSheets",
+                        ex,
+                        $"issuerId: {issuerId}"
+                    );
+                }
+            }
+            if (due.Count < batchSize)
+                break;
+        }
+        if (judged > 0)
+            Logger.LogInformation(
+                "XBRL facts extraction cycle: balance sheets of {Issuers} issuer(s) judged again.",
+                judged
+            );
+    }
+
+    private async Task DrainDocuments(CancellationToken stoppingToken)
+    {
         var batchSize = Math.Max(1, _options.BatchSize);
 
         while (!stoppingToken.IsCancellationRequested)

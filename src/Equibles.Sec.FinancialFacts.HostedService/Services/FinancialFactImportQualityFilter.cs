@@ -22,9 +22,9 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 /// report already states for the exact same period adds nothing, so rank decides.
 /// Two further rules need no rank: a period ending after its filing date is a schedule, not a
 /// report, and a filing whose restatements are a scale factor off two agreeing earlier filings
-/// is refused whole for that series (<see cref="MisscaledAccessions" />); a liability line its
-/// own balance sheet proves impossible is refused before that vote and casts none
-/// (<see cref="ExceedsItsOwnBalanceSheet" />).
+/// is refused whole for that series (<see cref="MisscaledAccessions" />). Consolidated balances of
+/// the balance sheet are judged with every source's figures by <see cref="BalanceSheetEvaluator" />
+/// instead (<see cref="BalanceSheetRefusalGate" />), so they cast no vote here.
 /// </remarks>
 internal static class FinancialFactImportQualityFilter
 {
@@ -48,12 +48,6 @@ internal static class FinancialFactImportQualityFilter
     // filing is judged against; one earlier filing alone could itself be the mis-scaled one.
     private const int MinimumCorroboratingAccessions = 2;
 
-    // A liability line is refused only above twice its filing's total liabilities and ten times its
-    // total assets, so an insolvent filer's debt, a typo just past the total (Alpha Investment's
-    // current liabilities of 5,019,540 beside 5,019,440) and a line beside a mis-tagged total stay.
-    private const decimal ImpossibleLiabilityToLiabilities = 2m;
-    private const decimal ImpossibleLiabilityToAssets = 10m;
-
     internal static FilterResult Apply(
         IReadOnlyCollection<FinancialFact> facts,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds
@@ -71,9 +65,7 @@ internal static class FinancialFactImportQualityFilter
                 rejected.Add(fact);
         }
 
-        var impossible = ExceedsItsOwnBalanceSheet(facts, conceptIds).ToHashSet();
-        rejected.UnionWith(impossible);
-
+        var balanceSheet = BalanceSheetConceptIds(conceptIds);
         foreach (
             var series in facts.GroupBy(f =>
                 (
@@ -92,12 +84,12 @@ internal static class FinancialFactImportQualityFilter
                     rejected.Add(candidate);
             }
 
-            // A line its own balance sheet refused casts no vote: two 10-Qs repeating Solitron
-            // Devices' long-term debt a thousand-fold outvoted the 10-K that stated it right. A
-            // figure refused for another reason still counts against its filing, so National
-            // HealthCare's FY2025 10-K, which restated two earlier years a million-fold, goes
-            // whole.
-            var voting = rows.Where(f => !impossible.Contains(f)).ToList();
+            // A consolidated balance the balance-sheet evaluator judges casts no vote: two 10-Qs
+            // repeating Solitron Devices' long-term debt a thousand-fold outvoted the 10-K that
+            // stated it right. A figure refused for another reason still counts against its
+            // filing, so National HealthCare's FY2025 10-K, which restated two earlier years a
+            // million-fold, goes whole.
+            var voting = rows.Where(f => !IsJudgedBalance(f, balanceSheet)).ToList();
             foreach (var accession in MisscaledAccessions(voting))
             {
                 foreach (var fact in voting.Where(f => f.AccessionNumber == accession))
@@ -136,6 +128,19 @@ internal static class FinancialFactImportQualityFilter
             facts.Where(rejected.Contains).ToList()
         );
     }
+
+    private static HashSet<Guid> BalanceSheetConceptIds(
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds
+    ) =>
+        conceptIds
+            .Where(concept => BalanceSheetEvaluator.Judges(concept.Key.Taxonomy, concept.Key.Tag))
+            .Select(concept => concept.Value)
+            .ToHashSet();
+
+    private static bool IsJudgedBalance(FinancialFact fact, HashSet<Guid> balanceSheet) =>
+        fact.PeriodType == FactPeriodType.Instant
+        && fact.DimensionsKey == string.Empty
+        && balanceSheet.Contains(fact.FinancialConceptId);
 
     private static IReadOnlyDictionary<Guid, Guid> BuildAliasFamilies(
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds
@@ -276,108 +281,6 @@ internal static class FinancialFactImportQualityFilter
 
         return false;
     }
-
-    // Liability lines above twice their own filing's total liabilities and ten times its total
-    // assets at that date, refused whatever other filings state: only a scale error lifts a part
-    // that far above its own total (Solitron Devices' long-term debt of 3,684,000 tagged a
-    // thousand-fold beside liabilities of 6,904,000). A filing without both totals at that date, or
-    // whose totals are themselves mis-scaled (UnderstatedTotals), is not judged.
-    private static IEnumerable<FinancialFact> ExceedsItsOwnBalanceSheet(
-        IReadOnlyCollection<FinancialFact> facts,
-        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds
-    )
-    {
-        var liabilityLines = ConceptIdsOf(
-                FinancialStatementConcepts.LiabilityComponents.SelectMany(line => line.Concepts),
-                conceptIds
-            )
-            .Concat(
-                BalanceSheetDebtConcepts.Debt.Select(tag =>
-                    conceptIds.GetValueOrDefault((FactTaxonomy.UsGaap, tag))
-                )
-            )
-            .Where(id => id != Guid.Empty)
-            .ToHashSet();
-        var liabilitiesTotals = TotalsByFilingDate(
-            facts,
-            AliasConceptIds("total-liabilities", conceptIds)
-        );
-        var assetsTotals = TotalsByFilingDate(facts, AliasConceptIds("total-assets", conceptIds));
-        var understated = UnderstatedTotals(liabilitiesTotals)
-            .Concat(UnderstatedTotals(assetsTotals))
-            .ToHashSet();
-
-        foreach (var fact in facts)
-        {
-            if (
-                fact.PeriodType != FactPeriodType.Instant
-                || fact.DimensionsKey != string.Empty
-                || fact.Value <= 0
-                || !LooksLikeCurrency(fact.Unit)
-                || !liabilityLines.Contains(fact.FinancialConceptId)
-                || understated.Contains((fact.EquityIssuerId, fact.AccessionNumber))
-            )
-                continue;
-
-            var key = (fact.EquityIssuerId, fact.AccessionNumber, fact.PeriodEnd, fact.Unit);
-            if (
-                liabilitiesTotals.TryGetValue(key, out var liabilities)
-                && assetsTotals.TryGetValue(key, out var assets)
-                && fact.Value > ImpossibleLiabilityToLiabilities * liabilities
-                && fact.Value > ImpossibleLiabilityToAssets * assets
-            )
-                yield return fact;
-        }
-    }
-
-    // A filing's consolidated total at each of its balance-sheet dates; the larger figure when it
-    // states two, so a disagreement inside one filing never makes a line look impossible.
-    private static Dictionary<
-        (Guid Issuer, string Accession, DateOnly End, string Unit),
-        decimal
-    > TotalsByFilingDate(
-        IReadOnlyCollection<FinancialFact> facts,
-        IReadOnlySet<Guid> totalConceptIds
-    ) =>
-        facts
-            .Where(f =>
-                totalConceptIds.Contains(f.FinancialConceptId)
-                && f.PeriodType == FactPeriodType.Instant
-                && f.DimensionsKey == string.Empty
-            )
-            .GroupBy(f => (f.EquityIssuerId, f.AccessionNumber, f.PeriodEnd, f.Unit))
-            .ToDictionary(g => g.Key, g => g.Max(f => f.Value));
-
-    // Filings that state a total a thousand- or million-fold below another filing's for the same
-    // date: their totals carry the scale error, so their lines are not judged by them (Atrion's
-    // FY2023 10-K tagged total assets of 260,825 beside its earlier filings' 264,712,000 and its
-    // 10-Qs' 260,825,000).
-    private static IEnumerable<(Guid Issuer, string Accession)> UnderstatedTotals(
-        Dictionary<(Guid Issuer, string Accession, DateOnly End, string Unit), decimal> totals
-    ) =>
-        totals
-            .GroupBy(total => (total.Key.Issuer, total.Key.End, total.Key.Unit))
-            .SelectMany(date =>
-                date.Where(total =>
-                    date.Any(other =>
-                        other.Value > total.Value && IsSuspectScaleOf(total.Value, other.Value)
-                    )
-                )
-            )
-            .Select(total => (total.Key.Issuer, total.Key.Accession));
-
-    private static IReadOnlySet<Guid> AliasConceptIds(
-        string alias,
-        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds
-    ) =>
-        FinancialConceptAliases.TryResolve(alias, out var concepts)
-            ? ConceptIdsOf(concepts, conceptIds).Where(id => id != Guid.Empty).ToHashSet()
-            : new HashSet<Guid>();
-
-    private static IEnumerable<Guid> ConceptIdsOf(
-        IEnumerable<FinancialConceptAliases.ConceptRef> concepts,
-        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds
-    ) => concepts.Select(c => conceptIds.GetValueOrDefault((c.Taxonomy, c.Tag)));
 
     // Accessions whose every restatement of a period that other filings agree on is a thousand-fold
     // (or million-fold) off that agreed value, where the agreeing filings outnumber those stating

@@ -21,6 +21,7 @@ using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -37,7 +38,7 @@ public class FinancialFactsImportService
     // Bump whenever parsing, fiscal identity, or quality filtering changes existing rows. The
     // per-company checkpoint forces a full Company Facts replay without racing the old worker
     // during an additive migration rollout.
-    internal const int CurrentImporterVersion = 8;
+    internal const int CurrentImporterVersion = 9;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISecEdgarClient _secEdgarClient;
@@ -46,6 +47,7 @@ public class FinancialFactsImportService
     private readonly FiscalCalendarEvidenceReader _calendarReader;
     private readonly int _insertBatchSize;
     private readonly FinancialFactsImportAttempts _attempts;
+    private readonly BalanceSheetRefusalGate _refusalGate;
 
     public FinancialFactsImportService(
         IServiceScopeFactory scopeFactory,
@@ -54,10 +56,18 @@ public class FinancialFactsImportService
         ErrorReporter errorReporter,
         FiscalCalendarEvidenceReader calendarReader = null,
         IOptions<FinancialFactsPersistenceOptions> persistenceOptions = null,
-        TimeProvider timeProvider = null
+        TimeProvider timeProvider = null,
+        BalanceSheetRefusalGate refusalGate = null
     )
     {
         _scopeFactory = scopeFactory;
+        _refusalGate =
+            refusalGate
+            ?? new BalanceSheetRefusalGate(
+                scopeFactory,
+                NullLogger<BalanceSheetRefusalGate>.Instance,
+                timeProvider
+            );
         _attempts = new FinancialFactsImportAttempts(
             scopeFactory,
             timeProvider ?? TimeProvider.System
@@ -211,6 +221,9 @@ public class FinancialFactsImportService
 
         if (parsed.Count == 0)
         {
+            // Nothing to import, but the stored balance sheets (filing-XBRL fills included) are still judged.
+            await using (await _refusalGate.Hold(stock.Id, cancellationToken))
+                await _refusalGate.Judge(stock.Id, [], incomingWins: true, cancellationToken);
             await _attempts.Complete(
                 stock.Id,
                 attemptId,
@@ -461,16 +474,28 @@ public class FinancialFactsImportService
 
         var facts = CollapseToNaturalKey(quality.Accepted.ToList());
 
-        await BatchPersister.Persist(
-            facts,
-            _insertBatchSize,
-            items => FlushFacts(items, cancellationToken)
-        );
-        await DeleteSupersededFilingFills(
-            stock,
-            parsed.Select(p => p.Accession).Distinct().ToList(),
-            cancellationToken
-        );
+        // Held from the judgement to the last write, so the fill lane never judges this issuer half-written.
+        await using (await _refusalGate.Hold(stock.Id, cancellationToken))
+        {
+            var verdict = await _refusalGate.Judge(
+                stock.Id,
+                facts,
+                incomingWins: true,
+                cancellationToken
+            );
+            facts = facts.Where(fact => !verdict.Refuses(fact)).ToList();
+
+            await BatchPersister.Persist(
+                facts,
+                _insertBatchSize,
+                items => FlushFacts(items, cancellationToken)
+            );
+            await DeleteSupersededFilingFills(
+                stock,
+                parsed.Select(p => p.Accession).Distinct().ToList(),
+                cancellationToken
+            );
+        }
 
         _logger.LogInformation(
             "Imported {Count} financial facts for {Ticker} (CIK {Cik})",

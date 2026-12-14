@@ -222,7 +222,16 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             var scopes = ServiceScopeSubstitute.Create(
                 (typeof(EquiblesFinancialDbContext), DbContext),
                 (typeof(DocumentRepository), new DocumentRepository(DbContext)),
-                (typeof(XbrlFactExtractionService), BuildSut(true))
+                (typeof(XbrlFactExtractionService), BuildSut(true)),
+                (
+                    typeof(BalanceSheetRefusalGate),
+                    new BalanceSheetRefusalGate(
+                        ServiceScopeSubstitute.Create(
+                            (typeof(EquiblesFinancialDbContext), DbContext)
+                        ),
+                        NullLogger<BalanceSheetRefusalGate>()
+                    )
+                )
             );
             var worker = new XbrlFactsExtractionWorker(
                 NullLogger<XbrlFactsExtractionWorker>(),

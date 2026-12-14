@@ -19,6 +19,7 @@ using FlexLabs.EntityFrameworkCore.Upsert;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 
 namespace Equibles.Sec.FinancialFacts.HostedService.Services;
@@ -189,6 +190,7 @@ public class XbrlFactExtractionService
     private readonly FiscalCalendarEvidenceReader _calendarReader;
     private readonly int _insertBatchSize;
     private readonly ILogger<XbrlFactExtractionService> _logger;
+    private readonly BalanceSheetRefusalGate _refusalGate;
 
     public XbrlFactExtractionService(
         IServiceScopeFactory scopeFactory,
@@ -197,10 +199,17 @@ public class XbrlFactExtractionService
         IFileManager fileManager,
         ILogger<XbrlFactExtractionService> logger,
         FiscalCalendarEvidenceReader calendarReader = null,
-        IOptions<FinancialFactsPersistenceOptions> persistenceOptions = null
+        IOptions<FinancialFactsPersistenceOptions> persistenceOptions = null,
+        BalanceSheetRefusalGate refusalGate = null
     )
     {
         _scopeFactory = scopeFactory;
+        _refusalGate =
+            refusalGate
+            ?? new BalanceSheetRefusalGate(
+                scopeFactory,
+                NullLogger<BalanceSheetRefusalGate>.Instance
+            );
         _inlineParser = inlineParser;
         _standaloneParser = standaloneParser;
         _fileManager = fileManager;
@@ -385,6 +394,22 @@ public class XbrlFactExtractionService
         // Sets land before the facts that name them: a fact is never stored without its pairs.
         await PersistDimensionSets(dimensionsByKey, cancellationToken);
         await BatchPersister.Persist(facts, _insertBatchSize, items => FlushFacts(items, false));
+        // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
+        // fills are written, so Company Facts and this lane reach one verdict whichever lands first.
+        await using var hold =
+            consolidatedFills.Count > 0
+                ? await _refusalGate.Hold(stock.Id, cancellationToken)
+                : null;
+        if (consolidatedFills.Count > 0)
+        {
+            var verdict = await _refusalGate.Judge(
+                stock.Id,
+                consolidatedFills,
+                incomingWins: false,
+                cancellationToken
+            );
+            consolidatedFills = consolidatedFills.Where(fact => !verdict.Refuses(fact)).ToList();
+        }
         foreach (
             var group in consolidatedFills.GroupBy(fact =>
                 calendar.Resolve(fact.PeriodStart, fact.PeriodEnd) != null

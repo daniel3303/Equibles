@@ -51,6 +51,11 @@
       Link="Sec/Fixtures/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />
+    <Content
+      Include="../Equibles.UnitTests/Sec/Fixtures/*-universe-pharmaceuticals-*.json;../Equibles.UnitTests/Sec/Fixtures/filing-xbrl-trx-gold-*.json"
+      Link="Sec/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
   </ItemGroup>
 
