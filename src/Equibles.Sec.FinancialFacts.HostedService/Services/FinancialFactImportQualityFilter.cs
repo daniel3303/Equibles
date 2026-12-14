@@ -98,11 +98,9 @@ internal static class FinancialFactImportQualityFilter
             // HealthCare's FY2025 10-K, which restated two earlier years a million-fold, goes
             // whole.
             var voting = rows.Where(f => !impossible.Contains(f)).ToList();
+            var votingByAccession = voting.ToLookup(f => f.AccessionNumber);
             foreach (var accession in MisscaledAccessions(voting))
-            {
-                foreach (var fact in voting.Where(f => f.AccessionNumber == accession))
-                    rejected.Add(fact);
-            }
+                rejected.UnionWith(votingByAccession[accession]);
         }
 
         var scaleClean = facts.Where(f => !rejected.Contains(f)).ToList();
@@ -395,17 +393,16 @@ internal static class FinancialFactImportQualityFilter
         var byPeriod = series
             .Where(f => f.Value != 0)
             .GroupBy(f => (f.PeriodType, f.PeriodStart, f.PeriodEnd))
-            .ToDictionary(g => g.Key, g => g.ToList());
+            .ToDictionary(g => g.Key, g => new PeriodVotes(g.ToList()));
 
-        foreach (var accession in series.Select(f => f.AccessionNumber).Distinct())
+        foreach (var filing in series.GroupBy(f => f.AccessionNumber))
         {
             var scaledMisses = 0;
             var consistent = false;
-            foreach (var fact in series.Where(f => f.AccessionNumber == accession && f.Value != 0))
+            foreach (var fact in filing.Where(f => f.Value != 0))
             {
                 var period = byPeriod[(fact.PeriodType, fact.PeriodStart, fact.PeriodEnd)];
-                var others = period.Where(f => f.AccessionNumber != accession).ToList();
-                var reference = CorroboratedValue(others);
+                var reference = period.CorroboratedValueWithout(filing.Key);
                 if (reference == null)
                     continue;
 
@@ -415,7 +412,7 @@ internal static class FinancialFactImportQualityFilter
                     break;
                 }
 
-                var ownSupport = Support(period, fact.Value);
+                var ownSupport = period.Support(fact.Value);
                 if (
                     IsSuspectScaleOf(fact.Value, reference.Value.Value)
                     && reference.Value.Support > ownSupport
@@ -429,31 +426,69 @@ internal static class FinancialFactImportQualityFilter
             }
 
             if (!consistent && scaledMisses > 0)
-                yield return accession;
+                yield return filing.Key;
         }
     }
 
-    // The value stated by the most distinct accessions, when at least two agree on it.
-    private static (decimal Value, int Support)? CorroboratedValue(
-        IReadOnlyList<FinancialFact> others
-    )
+    // One period's non-zero figures in a series, with each value's support (the distinct accessions
+    // stating it) counted once. Recounting it for every filing that states the period made the vote
+    // cubic in the filings per period: a filer with 1,578 filings did not finish in 20 minutes, and
+    // now takes seconds. Without a filing, a value's support is this count less one when that
+    // filing states it too.
+    private sealed class PeriodVotes
     {
-        (decimal Value, int Support)? best = null;
-        foreach (var fact in others)
-        {
-            var support = Support(others, fact.Value);
-            if (best == null || support > best.Value.Support)
-                best = (fact.Value, support);
-        }
-        return best is { Support: >= MinimumCorroboratingAccessions } ? best : null;
-    }
+        private readonly List<FinancialFact> _facts;
+        private readonly int[] _support;
+        private readonly Dictionary<decimal, int> _supportByValue = [];
+        private readonly ILookup<string, decimal> _valuesByAccession;
 
-    private static int Support(IReadOnlyList<FinancialFact> facts, decimal value) =>
-        facts
-            .Where(f => ApproximatelyEqual(f.Value, value))
-            .Select(f => f.AccessionNumber)
-            .Distinct()
-            .Count();
+        public PeriodVotes(List<FinancialFact> facts)
+        {
+            _facts = facts;
+            _support = new int[facts.Count];
+            for (var i = 0; i < facts.Count; i++)
+                _support[i] = Support(facts[i].Value);
+            _valuesByAccession = facts.ToLookup(f => f.AccessionNumber, f => f.Value);
+        }
+
+        public int Support(decimal value)
+        {
+            if (!_supportByValue.TryGetValue(value, out var support))
+            {
+                support = _facts
+                    .Where(f => ApproximatelyEqual(f.Value, value))
+                    .Select(f => f.AccessionNumber)
+                    .Distinct()
+                    .Count();
+                _supportByValue[value] = support;
+            }
+            return support;
+        }
+
+        // The value stated by the most distinct other accessions, when at least two agree on it;
+        // the first such figure in series order on a tie.
+        public (decimal Value, int Support)? CorroboratedValueWithout(string accession)
+        {
+            var own = _valuesByAccession[accession];
+            (decimal Value, int Support)? best = null;
+            for (var i = 0; i < _facts.Count; i++)
+            {
+                var fact = _facts[i];
+                if (fact.AccessionNumber == accession)
+                    continue;
+                // The support without the accession is at most the full count, so a figure whose
+                // full count cannot beat the best so far is skipped unrecounted.
+                var support = _support[i];
+                if (best != null && support <= best.Value.Support)
+                    continue;
+                if (own.Any(value => ApproximatelyEqual(value, fact.Value)))
+                    support--;
+                if (best == null || support > best.Value.Support)
+                    best = (fact.Value, support);
+            }
+            return best is { Support: >= MinimumCorroboratingAccessions } ? best : null;
+        }
+    }
 
     private static bool IsSuspectScaleOf(decimal value, decimal reference)
     {
