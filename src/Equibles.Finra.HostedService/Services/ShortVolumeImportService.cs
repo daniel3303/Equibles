@@ -142,6 +142,17 @@ public class ShortVolumeImportService
         // scope hash like the starts: the consumers rebuild the hash without them.
         var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
         var universe = ListingFormerSymbols.Universe(tickerMap);
+        // A former symbol yields to every current line that holds it, so a filtered import still
+        // leaves it to a holder outside the filter.
+        var holders =
+            _workerOptions.TickersToSync?.Count > 0
+                ? (
+                    await _tickerMapService.BuildUnfilteredNativeListed(
+                        cancellationToken,
+                        StringComparer.Ordinal
+                    )
+                ).Lines
+                : tickerMap;
         foreach (var date in dates)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -150,7 +161,12 @@ public class ShortVolumeImportService
                 date,
                 admitted,
                 ListingFormerSymbols.Recovered(
-                    formerSymbols.Overlay(admitted, universe, date),
+                    formerSymbols.Overlay(
+                        admitted,
+                        universe,
+                        symbolStarts.Admitted(holders, date),
+                        date
+                    ),
                     admitted
                 ),
                 scopeKey,
@@ -200,10 +216,17 @@ public class ShortVolumeImportService
         {
             var records = await _finraClient.GetDailyShortVolume(date, cancellationToken);
             var aggregated = AggregateVolumesByStock(records, tickerMap, date);
-            // A former symbol's record files only where its listing's current symbol traded
-            // nothing that day; it never joins a current-symbol sum. It never repairs a case-fold
-            // collision either, so no stored current-symbol row is deleted because of it.
-            var recovered = AggregateVolumesByStock(records, formerSymbols, date)
+            // A former symbol sees only the records no current symbol resolved, and files only
+            // where its listing's current symbol traded nothing that day; it never joins a
+            // current-symbol sum. It never repairs a case-fold collision either, so no stored
+            // current-symbol row is deleted because of it.
+            var recovered = AggregateVolumesByStock(
+                records.Where(record =>
+                    !string.IsNullOrEmpty(record.Symbol) && !tickerMap.ContainsKey(record.Symbol)
+                ),
+                formerSymbols,
+                date
+            )
                 .Values.Where(volume => !aggregated.ContainsKey(volume.EquityListingId))
                 .ToList();
             var collisionOnlyStocks = CollisionOnlyStocks(records, tickerMap, aggregated);
@@ -414,7 +437,7 @@ public class ShortVolumeImportService
     }
 
     private static Dictionary<Guid, DailyShortVolume> AggregateVolumesByStock(
-        List<ShortVolumeRecord> records,
+        IEnumerable<ShortVolumeRecord> records,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
         DateOnly currentDate
     )

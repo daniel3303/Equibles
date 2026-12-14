@@ -44,19 +44,24 @@ public sealed class ListingFormerSymbols
     public Dictionary<string, EquityListingReference> Overlay(
         Dictionary<string, EquityListingReference> admitted,
         IReadOnlyDictionary<Guid, EquityListingReference> universe,
+        IReadOnlyDictionary<string, EquityListingReference> held,
         DateOnly date
-    ) => Overlay(admitted, universe, date, date);
+    ) => Overlay(admitted, universe, held, date, date);
 
     /// <summary>
     /// The map plus each former symbol that named a listing of <paramref name="universe"/> on every
     /// day from <paramref name="from"/> through <paramref name="through"/>, keyed by the symbol
     /// exactly as recorded and carrying it as the listed ticker; the same instance when none did.
-    /// A symbol the map already holds keeps its holder, and one that two listings' spans reach
-    /// within the range names neither.
+    /// A symbol the map or <paramref name="held"/> holds keeps its holder, and one that two
+    /// listings' spans reach within the range names neither.
     /// </summary>
+    /// <param name="held">
+    /// The symbols every current listing holds, those a map filtered to a subset leaves out too.
+    /// </param>
     public Dictionary<string, EquityListingReference> Overlay(
         Dictionary<string, EquityListingReference> admitted,
         IReadOnlyDictionary<Guid, EquityListingReference> universe,
+        IReadOnlyDictionary<string, EquityListingReference> held,
         DateOnly from,
         DateOnly through
     )
@@ -65,7 +70,7 @@ public sealed class ListingFormerSymbols
             return admitted;
 
         var recovered = _spans
-            .Where(entry => !admitted.ContainsKey(entry.Key))
+            .Where(entry => !admitted.ContainsKey(entry.Key) && !held.ContainsKey(entry.Key))
             .Select(entry =>
                 (
                     Ticker: entry.Key,
