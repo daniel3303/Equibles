@@ -70,7 +70,7 @@ public class OffExchangeVolumeImportService
         var now = _timeProvider.GetUtcNow();
         var today = DateOnly.FromDateTime(now.UtcDateTime);
         var configuredFloor = ToWeekStart(SyncDateResolver.Resolve(default, _workerOptions));
-        var currentDatasetFloor = PublishedFrom(today);
+        var currentDatasetFloor = ToWeekStart(today.AddYears(-1).AddDays(7));
         var startWeek =
             configuredFloor > currentDatasetFloor ? configuredFloor : currentDatasetFloor;
         var endWeek = ToWeekStart(today);
@@ -391,10 +391,6 @@ public class OffExchangeVolumeImportService
         current.NonAtsOtcVolume = volume.NonAtsOtcVolume;
         current.NonAtsOtcTradeCount = volume.NonAtsOtcTradeCount;
     }
-
-    /// <summary>The first week FINRA still publishes, so the first week this import can read.</summary>
-    public static DateOnly PublishedFrom(DateOnly today) =>
-        ToWeekStart(today.AddYears(-1).AddDays(7));
 
     private static DateOnly ToWeekStart(DateOnly date)
     {

@@ -13,9 +13,10 @@ namespace Equibles.Finra.HostedService.Services;
 /// Records, for each active US listing, the symbols that named it before its current one and the
 /// span each did (<see cref="ListingFormerSymbolRule"/>). The FINRA imports map today's symbols
 /// onto every historical file, so without the spans a renamed listing carries no daily
-/// short-volume, short-interest or weekly off-exchange rows from before its rename. A new or widened span reopens
-/// its newly covered dates for the imports to read again. Rows already filed under a former symbol
-/// are never deleted here: a span whose proof goes only stops further filing.
+/// short-volume, short-interest or weekly off-exchange rows from before its rename. Newly recorded
+/// spans are read on the importers' next universe replay, and no import marker is touched. Rows
+/// already filed under a former symbol are never deleted here: a span whose proof goes only stops
+/// further filing.
 /// </summary>
 [Service]
 public class ListingFormerSymbolService
@@ -27,7 +28,6 @@ public class ListingFormerSymbolService
     private readonly IssuerSecurityRegistrationRepository _registrations;
     private readonly EquityListingFormerSymbolRepository _formerSymbols;
     private readonly DailyShortVolumeRepository _shortVolumes;
-    private readonly FinraImportPartitionRepository _partitions;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<ListingFormerSymbolService> _logger;
 
@@ -37,7 +37,6 @@ public class ListingFormerSymbolService
         IssuerSecurityRegistrationRepository registrations,
         EquityListingFormerSymbolRepository formerSymbols,
         DailyShortVolumeRepository shortVolumes,
-        FinraImportPartitionRepository partitions,
         TimeProvider timeProvider,
         ILogger<ListingFormerSymbolService> logger
     )
@@ -47,14 +46,13 @@ public class ListingFormerSymbolService
         _registrations = registrations;
         _formerSymbols = formerSymbols;
         _shortVolumes = shortVolumes;
-        _partitions = partitions;
         _timeProvider = timeProvider;
         _logger = logger;
     }
 
     /// <summary>
-    /// Re-derives every span from today's cover-page statements and stored rows, stores the
-    /// difference, and reopens the import markers of the dates a span newly covers.
+    /// Re-derives every span from today's cover-page statements and stored rows and stores the
+    /// difference.
     /// </summary>
     /// <returns>The number of recorded spans after the refresh.</returns>
     public async Task<int> Refresh(CancellationToken cancellationToken)
@@ -155,19 +153,16 @@ public class ListingFormerSymbolService
             }
         }
 
-        await Store(derived, recorded, cancellationToken);
+        await Store(derived, recorded);
         return derived.Count;
     }
 
     private async Task Store(
         IReadOnlyDictionary<(Guid, string), ListingFormerSymbolRule.Span> derived,
-        IReadOnlyDictionary<(Guid, string), EquityListingFormerSymbol> recorded,
-        CancellationToken cancellationToken
+        IReadOnlyDictionary<(Guid, string), EquityListingFormerSymbol> recorded
     )
     {
         var now = _timeProvider.GetUtcNow().UtcDateTime;
-        await using var transaction = await _formerSymbols.BeginTransaction(cancellationToken);
-
         var lapsed = recorded
             .Where(entry => !derived.ContainsKey(entry.Key))
             .Select(entry => entry.Value)
@@ -182,17 +177,15 @@ public class ListingFormerSymbolService
             );
         }
 
-        var newlyCovered =
-            new List<(EquityListingFormerSymbol Row, DateOnly From, DateOnly Through)>();
         foreach (var ((listingId, ticker), span) in derived)
         {
             if (recorded.TryGetValue((listingId, ticker), out var row))
             {
-                newlyCovered.AddRange(Move(row, span, now));
+                Move(row, span, now);
             }
             else
             {
-                row = _formerSymbols.Add(
+                _formerSymbols.Add(
                     new EquityListingFormerSymbol
                     {
                         EquityListingId = listingId,
@@ -203,94 +196,29 @@ public class ListingFormerSymbolService
                         RecordedAt = now,
                     }
                 );
-                newlyCovered.Add((row, span.HeldFrom, span.HeldThrough));
+                _logger.LogInformation(
+                    "Former symbol {Ticker} names listing {ListingId} from {HeldFrom} through {HeldThrough}",
+                    ticker,
+                    listingId,
+                    span.HeldFrom,
+                    span.HeldThrough
+                );
             }
         }
 
         await _formerSymbols.SaveChanges();
-        foreach (var (row, from, through) in newlyCovered)
-            await Reopen(row, from, through, cancellationToken);
-        await transaction.CommitAsync(cancellationToken);
     }
 
-    // Moves a recorded span to the derived one and returns the dates it newly covers, at most one
-    // range on either side; a span that narrows covers none.
-    private static List<(EquityListingFormerSymbol Row, DateOnly From, DateOnly Through)> Move(
+    private static void Move(
         EquityListingFormerSymbol row,
         ListingFormerSymbolRule.Span span,
         DateTime now
     )
     {
-        var newlyCovered =
-            new List<(EquityListingFormerSymbol Row, DateOnly From, DateOnly Through)>();
-        if (span.HeldFrom < row.HeldFrom)
-            newlyCovered.Add(
-                (row, span.HeldFrom, Earlier(row.HeldFrom.AddDays(-1), span.HeldThrough))
-            );
-        if (span.HeldThrough > row.HeldThrough)
-            newlyCovered.Add(
-                (row, Later(row.HeldThrough.AddDays(1), span.HeldFrom), span.HeldThrough)
-            );
-        if (row.HeldFrom != span.HeldFrom || row.HeldThrough != span.HeldThrough)
-        {
-            row.HeldFrom = span.HeldFrom;
-            row.HeldThrough = span.HeldThrough;
-            row.RecordedAt = now;
-        }
-        return newlyCovered;
+        if (row.HeldFrom == span.HeldFrom && row.HeldThrough == span.HeldThrough)
+            return;
+        row.HeldFrom = span.HeldFrom;
+        row.HeldThrough = span.HeldThrough;
+        row.RecordedAt = now;
     }
-
-    // Short interest needs none: its import re-fetches every stored date's missing listings. A
-    // weekly partition is keyed by its week's first day, which may fall before the first covered
-    // date; weeks FINRA no longer publishes keep their markers, since nothing reads them again.
-    private async Task Reopen(
-        EquityListingFormerSymbol row,
-        DateOnly from,
-        DateOnly through,
-        CancellationToken cancellationToken
-    )
-    {
-        var published = OffExchangeVolumeImportService.PublishedFrom(
-            DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime)
-        );
-        var weeklyFrom = Later(from.AddDays(-6), published);
-        var reopened = 0;
-        foreach (
-            var (dataset, start) in new[]
-            {
-                (Dataset: ShortVolumeImportService.Dataset, Start: from),
-                (Dataset: OffExchangeVolumeImportService.Dataset, Start: weeklyFrom),
-            }.Where(range => range.Start <= through)
-        )
-        {
-            foreach (
-                var prefix in new[]
-                {
-                    FinraImportScope.ListingUniversePrefix,
-                    FinraImportScope.ListingFilterPrefix,
-                }
-            )
-            {
-                reopened += await _partitions
-                    .GetRangeByScopePrefix(dataset, prefix, start, through)
-                    .ExecuteDeleteAsync(cancellationToken);
-            }
-        }
-        _logger.LogInformation(
-            "Former symbol {Ticker} names listing {ListingId} from {HeldFrom} through {HeldThrough}; reopened {Count} daily and weekly partitions in {From}..{Through}",
-            row.Ticker,
-            row.EquityListingId,
-            row.HeldFrom,
-            row.HeldThrough,
-            reopened,
-            from,
-            through
-        );
-    }
-
-    private static DateOnly Earlier(DateOnly first, DateOnly second) =>
-        first < second ? first : second;
-
-    private static DateOnly Later(DateOnly first, DateOnly second) =>
-        first > second ? first : second;
 }

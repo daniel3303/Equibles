@@ -35,7 +35,6 @@ public class ListingFormerSymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
             new IssuerSecurityRegistrationRepository(DbContext),
             new EquityListingFormerSymbolRepository(DbContext),
             new DailyShortVolumeRepository(DbContext),
-            new FinraImportPartitionRepository(DbContext),
             TimeProvider.System,
             Substitute.For<ILogger<ListingFormerSymbolService>>()
         );
@@ -93,58 +92,16 @@ public class ListingFormerSymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
             AccessionNumber = $"{issuer.Cik}-{filed:yyMMdd}",
         };
 
-    private async Task AddMarkers(params (string Dataset, DateOnly Date, string Scope)[] markers)
-    {
-        foreach (var (dataset, date, scope) in markers)
-        {
-            DbContext.Add(
-                new FinraImportPartition
-                {
-                    Dataset = dataset,
-                    PartitionDate = date,
-                    ScopeKey = scope,
-                }
-            );
-        }
-        await DbContext.SaveChangesAsync();
-        DbContext.ChangeTracker.Clear();
-    }
-
-    private async Task<List<(string Dataset, DateOnly Date, string Scope)>> Markers() => (
-            await DbContext
-                .Set<FinraImportPartition>()
-                .AsNoTracking()
-                .Select(row => new
-                {
-                    row.Dataset,
-                    row.PartitionDate,
-                    row.ScopeKey,
-                })
-                .ToListAsync()
-        ).Select(row => (row.Dataset, row.PartitionDate, row.ScopeKey)).ToList();
-
     private async Task<EquityListingFormerSymbol> StoredSpan(Guid listingId) =>
         await DbContext
             .Set<EquityListingFormerSymbol>()
             .AsNoTracking()
             .SingleAsync(row => row.EquityListingId == listingId);
 
-    private static DateOnly WeekStart(DateOnly date) =>
-        date.AddDays(-(((int)date.DayOfWeek + 6) % 7));
-
     [Fact]
-    public async Task Refresh_CoverPagesProveTheFormerSymbol_RecordsTheSpanAndReopensItsDates()
+    public async Task Refresh_CoverPagesProveTheFormerSymbol_RecordsTheSpan()
     {
         var (_, listing) = await SeedRename();
-        var inside = FormerFirst.AddDays(50);
-        var week = WeekStart(inside);
-        await AddMarkers(
-            (ShortVolumeImportService.Dataset, inside, "listings:current"),
-            (ShortVolumeImportService.Dataset, inside, "listing-filter:subset"),
-            (ShortVolumeImportService.Dataset, inside, "all"),
-            (ShortVolumeImportService.Dataset, FirstRow, "listings:current"),
-            (OffExchangeVolumeImportService.Dataset, week, "listings:current")
-        );
 
         await Service().Refresh(CancellationToken.None);
         DbContext.ChangeTracker.Clear();
@@ -154,44 +111,25 @@ public class ListingFormerSymbolServiceTests(ParadeDbFixture fixture) : ParadeDb
         span.HeldFrom.Should().Be(FormerFirst);
         span.HeldThrough.Should().Be(FirstRow.AddDays(-1));
         span.EvidenceSource.Should().Be(ListingFormerSymbolService.EvidenceSource);
-        (await Markers())
-            .Should()
-            .BeEquivalentTo(
-                [
-                    (ShortVolumeImportService.Dataset, inside, "all"),
-                    (ShortVolumeImportService.Dataset, FirstRow, "listings:current"),
-                ],
-                "the covered dates' listing markers reopen; the retired scope and later dates stay"
-            );
     }
 
     [Fact]
-    public async Task Refresh_SpanWidens_ReopensOnlyTheNewlyCoveredDates()
+    public async Task Refresh_EarlierStatementFound_MovesTheRecordedSpan()
     {
         var (issuer, listing) = await SeedRename();
         await Service().Refresh(CancellationToken.None);
         DbContext.ChangeTracker.Clear();
         var earlierFirst = FormerFirst.AddDays(-60);
-        var alreadyCovered = FormerFirst.AddDays(10);
-        var newlyCovered = earlierFirst.AddDays(10);
         DbContext.Add(Evidence(issuer, "OLDS", earlierFirst));
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
-        await AddMarkers(
-            (ShortVolumeImportService.Dataset, alreadyCovered, "listings:current"),
-            (ShortVolumeImportService.Dataset, newlyCovered, "listings:current")
-        );
 
         await Service().Refresh(CancellationToken.None);
         DbContext.ChangeTracker.Clear();
 
-        (await StoredSpan(listing.Id)).HeldFrom.Should().Be(earlierFirst);
-        (await Markers())
-            .Should()
-            .BeEquivalentTo(
-                [(ShortVolumeImportService.Dataset, alreadyCovered, "listings:current")],
-                "dates the span already covered were read with it"
-            );
+        var span = await StoredSpan(listing.Id);
+        span.HeldFrom.Should().Be(earlierFirst);
+        span.HeldThrough.Should().Be(FirstRow.AddDays(-1));
     }
 
     [Fact]
