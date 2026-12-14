@@ -55,6 +55,12 @@ public sealed record PresentedLine(
     /// </summary>
     public IReadOnlyList<string> RefusingEqualTags { get; init; } = [];
 
+    /// <summary>
+    /// The us-gaap tags of the operating and the finance leases due with the line, in that order, for a line that may
+    /// hold both and no debt (<see cref="HoldsLeasesAlone"/>).
+    /// </summary>
+    public (string Operating, string Finance)? LeaseTags { get; init; }
+
     private const string UsGaap = "us-gaap";
 
     // The classes of property, plant and equipment a balance sheet may state beside the line, such as oil and gas
@@ -164,6 +170,32 @@ public sealed record PresentedLine(
             })
             .ToList();
     }
+
+    /// <summary>
+    /// True when the row of <paramref name="tag"/> is labelled with leases and its <paramref name="value"/> is the
+    /// date's operating plus finance leases (<paramref name="leasesOf"/> a tag): AtriCure's "current maturities of debt
+    /// and leases" (31 December 2023: 2.533M) is 1.447M and 1.086M of them. The label matters, as BorgWarner's 49M of
+    /// notes payable only happens to be 47M and 2M (31 December 2020).
+    /// </summary>
+    public bool HoldsLeasesAlone(
+        ReportedStatementPayload payload,
+        string tag,
+        decimal value,
+        Func<string, IEnumerable<decimal>> leasesOf,
+        decimal precision
+    ) =>
+        LeaseTags is var (operating, finance)
+        && payload.Rows.Any(row =>
+            IsLine(row)
+            && row.Taxonomy == UsGaap
+            && row.Concept == tag
+            && ReportedParts.IsLeaseName(row.Label)
+        )
+        && leasesOf(operating)
+            .Where(amount => amount > 0m)
+            .Any(amount =>
+                leasesOf(finance).Any(other => Math.Abs(value - (amount + other)) <= precision)
+            );
 
     /// <summary>
     /// The smallest amount <paramref name="payload"/> prints: its <paramref name="scale"/> over the most decimals its

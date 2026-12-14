@@ -171,17 +171,17 @@ public class FinancialFactSeriesShaperPickPerDateTests
             .BeSameAs(year);
     }
 
-    // Made up: a 2024 report in yuan translates its newest year to dollars. Its prior year is in yuan only, so that is
-    // its currency, even where the filer's later reports are all in dollars. With nothing else to tell the two apart the
-    // same one answers in any order.
+    // Made up: a 2024 report in dollars translates its newest year to euros. Its prior year is in dollars only, so that
+    // is its currency, even where the filer's later reports are all in euros. With nothing else to tell the two apart
+    // the first by name answers, in any order.
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public void PickBestFact_OneFilingInTwoCurrencies_TakesTheFilingsOwn(bool translationFirst)
     {
-        var yuan = Year(Debt(2024, "CNY", 700m));
-        var dollars = Year(Debt(2024, "USD", 100m));
-        FinancialFact[] bucket = translationFirst ? [dollars, yuan] : [yuan, dollars];
+        var dollars = Year(Debt(2024, "USD", 700m));
+        var euros = Year(Debt(2024, "EUR", 600m));
+        FinancialFact[] bucket = translationFirst ? [euros, dollars] : [dollars, euros];
 
         FinancialFact Pick(params FinancialFact[] history) =>
             FinancialFactSeriesShaper.PickBestFact(
@@ -190,18 +190,18 @@ public class FinancialFactSeriesShaperPickPerDateTests
                 corroborationContext: history.Length == 0 ? null : [.. bucket, .. history]
             );
 
-        var priorYear = Year(Debt(2023, "CNY", 600m));
-        priorYear.AccessionNumber = yuan.AccessionNumber;
+        var priorYear = Year(Debt(2023, "USD", 500m));
+        priorYear.AccessionNumber = dollars.AccessionNumber;
         FinancialFact[] laterReports =
         [
-            Year(Debt(2025, "USD", 110m)),
-            Year(Debt(2026, "USD", 120m)),
-            Year(Debt(2027, "USD", 130m)),
+            Year(Debt(2025, "EUR", 610m)),
+            Year(Debt(2026, "EUR", 620m)),
+            Year(Debt(2027, "EUR", 630m)),
         ];
 
-        Pick([priorYear, .. laterReports]).Should().BeSameAs(yuan);
-        Pick(laterReports).Should().BeSameAs(dollars);
-        Pick().Should().BeSameAs(yuan);
+        Pick([priorYear, .. laterReports]).Should().BeSameAs(dollars);
+        Pick(laterReports).Should().BeSameAs(euros);
+        Pick().Should().BeSameAs(euros);
     }
 
     private static FinancialFact Debt(int year, string unit, decimal millions)

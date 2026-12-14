@@ -290,7 +290,8 @@ public static class AnchoredStandInFacts
     // the alias's own lines leave empty, which are the only ones the fold fills: reading every filing's statement
     // for a comparison of many issuers would load them all. A figure the fold drops (droppedIds) leaves its period
     // empty, for a line mayStandIn allows there (VacatedDebtDate.KeepsVintage). With stamps, only the facts of those periods are judged (FiscalStamps). A figure within the statement's
-    // rounding (PresentedLine.PrintedUnit) of a refusing tag's on the same date is that tag's, never the line's.
+    // rounding (PresentedLine.PrintedUnit) of a refusing tag's on the same date is that tag's, never the line's, and
+    // one that holds only leases is no debt (PresentedLine.HoldsLeasesAlone).
     private static async Task<List<FinancialFact>> LoadPresented(
         AnchoredStandIn standIn,
         FinancialFactRepository financialFactRepository,
@@ -305,7 +306,14 @@ public static class AnchoredStandInFacts
         if (issuerIds.Count == 0)
             return [];
         var line = standIn.Presented;
-        var readTags = line.Tags.Concat(line.RefusingEqualTags).Distinct().ToList();
+        var leaseTags = line.LeaseTags is var (operating, finance)
+            ? new[] { operating, finance }
+            : [];
+        var readTags = line
+            .Tags.Concat(line.RefusingEqualTags)
+            .Concat(leaseTags)
+            .Distinct()
+            .ToList();
         var concepts = await financialConceptRepository
             .GetAll()
             .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && readTags.Contains(c.Tag))
@@ -400,7 +408,7 @@ public static class AnchoredStandInFacts
             })
             .ToList();
         var refusingIds = concepts
-            .Where(c => line.RefusingEqualTags.Contains(c.Tag))
+            .Where(c => line.RefusingEqualTags.Contains(c.Tag) || leaseTags.Contains(c.Tag))
             .Select(c => c.Id)
             .ToList();
         if (presented.Count == 0 || refusingIds.Count == 0)
@@ -411,14 +419,30 @@ public static class AnchoredStandInFacts
             .Select(f => new FinancialFact
             {
                 EquityIssuerId = f.EquityIssuerId,
+                FinancialConceptId = f.FinancialConceptId,
                 PeriodEnd = f.PeriodEnd,
                 Unit = f.Unit,
                 Value = f.Value,
             })
             .ToListAsync(cancellationToken);
+        var leases = refusing.ToLookup(
+            f => (f.EquityIssuerId, f.PeriodEnd, f.Unit, tagById[f.FinancialConceptId]),
+            f => f.Value
+        );
         return PresentedLine.WithoutEqualFigures(
-            presented,
-            refusing,
+            presented.Where(f =>
+                !statementsByAccession[f.AccessionNumber]
+                    .Any(statement =>
+                        line.HoldsLeasesAlone(
+                            statement.Payload,
+                            tagById[f.FinancialConceptId],
+                            f.Value,
+                            tag => leases[(f.EquityIssuerId, f.PeriodEnd, f.Unit, tag)],
+                            PresentedLine.PrintedUnit(statement.Payload, statement.Scale)
+                        )
+                    )
+            ),
+            refusing.Where(f => line.RefusingEqualTags.Contains(tagById[f.FinancialConceptId])),
             f =>
                 statementsByAccession[f.AccessionNumber]
                     .Max(statement => PresentedLine.PrintedUnit(statement.Payload, statement.Scale))
@@ -734,6 +758,11 @@ public static class AnchoredStandInFacts
             var operatingLeases = others
                 .Where(f => !leaseRank.ContainsKey(f.FinancialConceptId))
                 .ToLookup(f => (f.EquityIssuerId, f.PeriodEnd, f.Unit), f => f.Value);
+            var otherTagById = concepts.ToDictionary(c => c.Id, c => c.Tag);
+            var leasesByTag = others.ToLookup(
+                f => (f.EquityIssuerId, f.PeriodEnd, f.Unit, otherTagById[f.FinancialConceptId]),
+                f => f.Value
+            );
             var lines = loaded.ToLookup(f => (f.AccessionNumber, f.PeriodEnd, f.Unit));
             var lineOf = new Dictionary<AnchoredStandIn.FactKey, PresentedDebtLine>();
             PresentedDebtLine LineOf(FinancialFact fact)
@@ -745,7 +774,8 @@ public static class AnchoredStandInFacts
                         balanceSheets[fact.AccessionNumber ?? ""],
                         lines[(fact.AccessionNumber, fact.PeriodEnd, fact.Unit)],
                         tagById,
-                        operatingLeases[(fact.EquityIssuerId, fact.PeriodEnd, fact.Unit)]
+                        operatingLeases[(fact.EquityIssuerId, fact.PeriodEnd, fact.Unit)],
+                        tag => leasesByTag[(fact.EquityIssuerId, fact.PeriodEnd, fact.Unit, tag)]
                     );
                 return line;
             }
@@ -899,7 +929,8 @@ public static class AnchoredStandInFacts
     // The one debt line of the alias's section a figure's filing presents on its balance sheets for the figure's date and
     // unit, or null: the line must be the alias's own us-gaap rung or the definition's combined line, show the filing's
     // figure of that tag, and, combined, pass the presented line's own checks and differ from the operating lease
-    // liability by more than the statement's rounding (PresentedLine.PrintedUnit). Statements that disagree give none.
+    // liability by more than the statement's rounding (PresentedLine.PrintedUnit) and hold more than leases
+    // (PresentedLine.HoldsLeasesAlone). Statements that disagree give none.
     private static PresentedDebtLine DebtLineOf(
         AnchoredStandIn standIn,
         IEnumerable<(
@@ -909,7 +940,8 @@ public static class AnchoredStandInFacts
         )> balanceSheets,
         IEnumerable<FinancialFact> filingFacts,
         IReadOnlyDictionary<Guid, string> tagById,
-        IEnumerable<decimal> operatingLeases
+        IEnumerable<decimal> operatingLeases,
+        Func<string, IEnumerable<decimal>> leasesOf
     )
     {
         var found = balanceSheets
@@ -920,7 +952,8 @@ public static class AnchoredStandInFacts
                     sheet.Scale,
                     filingFacts,
                     tagById,
-                    operatingLeases
+                    operatingLeases,
+                    leasesOf
                 )
             )
             .Where(line => line != null)
@@ -937,7 +970,8 @@ public static class AnchoredStandInFacts
         long scale,
         IEnumerable<FinancialFact> filingFacts,
         IReadOnlyDictionary<Guid, string> tagById,
-        IEnumerable<decimal> operatingLeases
+        IEnumerable<decimal> operatingLeases,
+        Func<string, IEnumerable<decimal>> leasesOf
     )
     {
         var tag = standIn.DebtSection is { } section
@@ -963,7 +997,12 @@ public static class AnchoredStandInFacts
         if (shown.Count != 1)
             return null;
         var unit = PresentedLine.PrintedUnit(payload, scale);
-        return combined && operatingLeases.Any(value => Math.Abs(value - shown[0]) <= unit)
+        return
+            combined
+            && (
+                operatingLeases.Any(value => Math.Abs(value - shown[0]) <= unit)
+                || standIn.Presented.HoldsLeasesAlone(payload, tag, shown[0], leasesOf, unit)
+            )
             ? null
             : new PresentedDebtLine(tag, shown[0], combined, unit);
     }

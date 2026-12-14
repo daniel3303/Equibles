@@ -14,13 +14,16 @@ public static class FinancialFactSeriesShaper
     /// <summary>
     /// One fact for a fiscal bucket, or null when no fact measures the bucket's granularity.
     /// <paramref name="corroborationContext"/> is the alias's whole history, which a FullYear
-    /// transition stub needs; without it such a stub fails closed.
+    /// transition stub needs; without it such a stub fails closed. <paramref name="unitsContext"/> holds
+    /// the rows that settle a filing in two currencies (<see cref="SeriesUnits"/>) for a caller that reads one
+    /// period; it lets no stub through.
     /// </summary>
     public static FinancialFact PickBestFact(
         IEnumerable<FinancialFact> bucket,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool asOriginallyReported = false,
-        IReadOnlyCollection<FinancialFact> corroborationContext = null
+        IReadOnlyCollection<FinancialFact> corroborationContext = null,
+        IReadOnlyCollection<FinancialFact> unitsContext = null
     )
     {
         // A quarter reads as the discrete three months, never the year-to-date total a 10-Q tags
@@ -72,7 +75,7 @@ public static class FinancialFactSeriesShaper
         // Reading the history's units is worth it only where the bucket holds several.
         var units =
             candidates.Select(f => f.Unit).Distinct().Count() > 1
-                ? new SeriesUnits(corroborationContext ?? candidates)
+                ? new SeriesUnits(unitsContext ?? corroborationContext ?? candidates)
                 : null;
 
         // Latest period end first: a filing re-reports comparative prior periods under its own

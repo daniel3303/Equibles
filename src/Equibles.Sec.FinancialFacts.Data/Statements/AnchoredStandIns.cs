@@ -255,6 +255,7 @@ public static class AnchoredStandIns
         )
         {
             RefusingEqualTags = ["OperatingLeaseLiabilityCurrent", "OperatingLeaseLiability"],
+            LeaseTags = ("OperatingLeaseLiabilityCurrent", "FinanceLeaseLiabilityCurrent"),
         },
         DebtSection = BalanceSheetDebtSection.Current,
         FinanceLeaseTags =

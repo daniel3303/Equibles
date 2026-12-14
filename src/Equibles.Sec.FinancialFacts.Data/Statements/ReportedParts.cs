@@ -99,6 +99,10 @@ public sealed record ReportedParts(
     public static bool IsDebtName(string name) =>
         name != null && NamesDebt.IsMatch(ConceptNames.Squeezed(name));
 
+    /// <summary>True when a line's label names leases, unless it says it leaves them out.</summary>
+    public static bool IsLeaseName(string name) =>
+        name != null && NamesLease.IsMatch(ConceptNames.Squeezed(name));
+
     /// <summary>
     /// One company line as one report anchors it: the IFRS concepts it is <paramref name="Under"/> (a part of) and
     /// <paramref name="Over"/> (wider than). <paramref name="Name"/> is its tag and label.
