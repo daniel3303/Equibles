@@ -69,12 +69,19 @@ public static class FinancialFactSeriesShaper
             return null;
         }
 
+        // Reading the history's units is worth it only where the bucket holds several.
+        var units =
+            candidates.Select(f => f.Unit).Distinct().Count() > 1
+                ? new SeriesUnits(corroborationContext ?? candidates)
+                : null;
+
         // Latest period end first: a filing re-reports comparative prior periods under its own
         // fiscal identity, and those tie the current figure on span and filed date.
         return OrderByAuthority(
                 candidates.OrderByDescending(f => f.PeriodEnd),
                 conceptPriority,
-                asOriginallyReported
+                asOriginallyReported,
+                units
             )
             .First();
     }
@@ -88,29 +95,35 @@ public static class FinancialFactSeriesShaper
         IEnumerable<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
         bool asOriginallyReported = false
-    ) =>
-        facts
-            .Where(f => f.PeriodStart == f.PeriodEnd)
+    )
+    {
+        var instants = facts.Where(f => f.PeriodStart == f.PeriodEnd).ToList();
+        var units = new SeriesUnits(instants);
+        return instants
             .GroupBy(f => f.PeriodEnd)
             .Select(date =>
             {
-                var value = ByAuthority(date, conceptPriority, asOriginallyReported)[0];
+                var value = ByAuthority(date, conceptPriority, asOriginallyReported, units)[0];
                 var own = date.OrderBy(f => f.FiscalYear).ThenBy(f => f.FiscalPeriod).First();
                 return value.FiscalYear == own.FiscalYear && value.FiscalPeriod == own.FiscalPeriod
                     ? value
                     : value.Restamped(own.FiscalYear, own.FiscalPeriod);
             })
             .ToList();
+    }
 
     /// <summary>
     /// The facts of one date in the order <see cref="PickPerDate"/> picks them, so a rule can judge what reads the date
-    /// once the first leaves.
+    /// once the first leaves. <paramref name="units"/> are those of the filer's whole series.
     /// </summary>
     internal static IReadOnlyList<FinancialFact> ByAuthority(
         IEnumerable<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
-        bool asOriginallyReported
-    ) => OrderByAuthority(facts.OrderBy(_ => 0), conceptPriority, asOriginallyReported).ToList();
+        bool asOriginallyReported,
+        SeriesUnits units
+    ) =>
+        OrderByAuthority(facts.OrderBy(_ => 0), conceptPriority, asOriginallyReported, units)
+            .ToList();
 
     /// <summary>
     /// One pick per actual reporting span. A date window can reduce a fiscal bucket to a comparative
@@ -124,19 +137,21 @@ public static class FinancialFactSeriesShaper
 
     // Canonical periodic source (a year the annual report's), then the alias's primary tag, then the
     // latest filing (or the earliest, as originally reported), with the accession as the stable
-    // same-day tiebreak.
+    // same-day tiebreak, and the filer's own currency within a filing (SeriesUnits).
     private static IOrderedEnumerable<FinancialFact> OrderByAuthority(
         IOrderedEnumerable<FinancialFact> facts,
         IReadOnlyDictionary<Guid, int> conceptPriority,
-        bool asOriginallyReported
+        bool asOriginallyReported,
+        SeriesUnits units
     )
     {
         var ranked = facts
             .ThenBy(f => FinancialFactSourcePriority.Rank(f.Form, f.PeriodStart, f.PeriodEnd))
             .ThenBy(f => conceptPriority.GetValueOrDefault(f.FinancialConceptId, int.MaxValue));
-        return asOriginallyReported
+        var byFiling = asOriginallyReported
             ? ranked.ThenBy(f => f.FiledDate).ThenBy(f => f.AccessionNumber)
             : ranked.ThenByDescending(f => f.FiledDate).ThenByDescending(f => f.AccessionNumber);
+        return units?.Settle(byFiling) ?? byFiling;
     }
 
     private static int Span(FinancialFact fact) =>
