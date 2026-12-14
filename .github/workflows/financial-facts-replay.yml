@@ -80,19 +80,20 @@ jobs:
           restore-keys: companyfacts-
 
       # SEC asks automated clients to name a contact in the User-Agent; the importer sends the same
-      # one (SecEdgarClient, Sec:ContactEmail). Set it as the repository variable SEC_CONTACT_EMAIL.
+      # one (SecEdgarClient, Sec:ContactEmail). It is the repository secret SEC_CONTACT_EMAIL, masked in
+      # this public log; a PR from a fork receives no secret and relies on the cached archive.
       - name: Download the archive from SEC
         if: steps.scope.outputs.corpus == 'true'
         id: download
         env:
-          SEC_CONTACT_EMAIL: ${{ vars.SEC_CONTACT_EMAIL }}
+          SEC_CONTACT_EMAIL: ${{ secrets.SEC_CONTACT_EMAIL }}
         run: |
           if [ -f corpus/companyfacts.zip ]; then
             echo "Using the cached archive."
             exit 0
           fi
           if [ -z "$SEC_CONTACT_EMAIL" ]; then
-            echo "::error::Set the repository variable SEC_CONTACT_EMAIL: SEC requires a contact in the User-Agent of automated requests."
+            echo "::error::No cached archive and no repository secret SEC_CONTACT_EMAIL: SEC requires a contact in the User-Agent of automated requests."
             exit 1
           fi
           mkdir -p corpus

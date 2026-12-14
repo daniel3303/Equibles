@@ -112,7 +112,7 @@ Hooks aren't authoritative — CI runs the tree-wide gates, so always run `prek 
 | [`functional.yml`](../../.github/workflows/functional.yml) | every PR | Playwright e2e on the Web host; uploads traces on failure |
 | [`codeql.yml`](../../.github/workflows/codeql.yml) | every PR + scheduled | GitHub CodeQL security scan |
 | [`lint-pr-title.yml`](../../.github/workflows/lint-pr-title.yml) | every PR | Conventional-Commits PR title check |
-| [`financial-facts-replay.yml`](../../.github/workflows/financial-facts-replay.yml) | every PR (returns at once unless the quality filter or what it reads changed) + weekly archive refresh | Replays `FinancialFactImportQualityFilter` at the base and the head over SEC's bulk Company Facts archive; fails when the head newly serves a wrong figure or refuses the plausible figure served at a line's latest period, unless `tests/Equibles.FinancialFactsReplay/acknowledged.json` names that figure and why. Needs the repository variable `SEC_CONTACT_EMAIL` for SEC's User-Agent |
+| [`financial-facts-replay.yml`](../../.github/workflows/financial-facts-replay.yml) | every PR (returns at once unless the quality filter or what it reads changed) + weekly archive refresh | Replays `FinancialFactImportQualityFilter` at the base and the head over SEC's bulk Company Facts archive; fails when the head newly serves a wrong figure or refuses the plausible figure served at a line's latest period, unless `tests/Equibles.FinancialFactsReplay/acknowledged.json` names that figure and why. Needs the repository secret `SEC_CONTACT_EMAIL` for SEC's User-Agent |
 
 `ci.yml` runs lint before test, and the test job depends on lint. A red CSharpier check fails the whole pipeline early.
 
