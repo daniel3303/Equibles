@@ -5,17 +5,16 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Sec.FinancialFacts.Repositories;
 
 /// <summary>
-/// The rows that tell a filing's own currency (<see cref="SeriesUnits"/>) to a reader that holds one period of an alias.
+/// Tells a filing's own currency (<see cref="SeriesUnits"/>) to a reader that holds one period of an alias.
 /// </summary>
 public static class FilingUnits
 {
     /// <summary>
-    /// The consolidated rows of each filing that states one of <paramref name="facts"/> in two units, for the facts'
-    /// fiscal years, or <paramref name="facts"/> themselves where none does. An alias can hold nothing else of the filer:
-    /// Ingersoll Rand tags LongTermDebt only for 31 December 2021, in euros and in dollars. A row carries only its
-    /// issuer, filing and unit.
+    /// The units of the filings that state one of <paramref name="facts"/> in two units, by issuer. All their
+    /// consolidated rows count, as the alias can hold nothing else of the filer and a filer can translate a whole year:
+    /// Ingersoll Rand tags LongTermDebt only for 31 December 2021, in euros and in dollars.
     /// </summary>
-    public static async Task<IReadOnlyCollection<FinancialFact>> Load(
+    public static async Task<IReadOnlyDictionary<Guid, SeriesUnits>> Load(
         FinancialFactRepository financialFactRepository,
         IReadOnlyCollection<FinancialFact> facts,
         CancellationToken cancellationToken = default
@@ -26,22 +25,34 @@ public static class FilingUnits
             .Where(g =>
                 g.Key.AccessionNumber != null && g.Select(f => f.Unit).Distinct().Count() > 1
             )
-            .SelectMany(g => g)
+            .Select(g => g.Key)
             .ToList();
         if (ambiguous.Count == 0)
-            return facts;
-        var issuers = ambiguous.Select(f => f.EquityIssuerId).Distinct().ToList();
-        var years = ambiguous.Select(f => f.FiscalYear).Distinct().ToList();
-        var filings = ambiguous.Select(f => f.AccessionNumber).Distinct().ToList();
-        return await financialFactRepository
-            .GetConsolidatedByIssuerIds(issuers)
-            .Where(f => years.Contains(f.FiscalYear) && filings.Contains(f.AccessionNumber))
-            .Select(f => new FinancialFact
+            return new Dictionary<Guid, SeriesUnits>();
+        var issuers = ambiguous.Select(key => key.EquityIssuerId).Distinct().ToList();
+        var filings = ambiguous.Select(key => key.AccessionNumber).Distinct().ToList();
+        var counts = await financialFactRepository
+            .GetByIssuerIds(issuers)
+            .Where(f => f.DimensionsKey == "" && filings.Contains(f.AccessionNumber))
+            .GroupBy(f => new
             {
-                EquityIssuerId = f.EquityIssuerId,
-                AccessionNumber = f.AccessionNumber,
-                Unit = f.Unit,
+                f.EquityIssuerId,
+                f.AccessionNumber,
+                f.Unit,
+            })
+            .Select(g => new
+            {
+                g.Key.EquityIssuerId,
+                g.Key.AccessionNumber,
+                g.Key.Unit,
+                Rows = g.Count(),
             })
             .ToListAsync(cancellationToken);
+        return counts
+            .GroupBy(c => c.EquityIssuerId)
+            .ToDictionary(
+                g => g.Key,
+                g => new SeriesUnits(g.Select(c => (c.AccessionNumber, c.Unit, c.Rows)).ToList())
+            );
     }
 }

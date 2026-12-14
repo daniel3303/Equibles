@@ -275,9 +275,7 @@ public class FinancialFactComparisonReader
                     .ToList();
             }
 
-            var unitsByIssuer = (await FilingUnits.Load(_financialFactRepository, facts)).ToLookup(
-                f => f.EquityIssuerId
-            );
+            var unitsByIssuer = await FilingUnits.Load(_financialFactRepository, facts);
 
             // Same deterministic pick as GetFinancialFact: canonical periodic
             // sources win before the alias's primary tag, then latest filing and
@@ -327,7 +325,7 @@ public class FinancialFactComparisonReader
                         Fact: FinancialFactSeriesShaper.PickBestFact(
                             candidates,
                             priority,
-                            unitsContext: [.. unitsByIssuer[g.Key]]
+                            units: unitsByIssuer.GetValueOrDefault(g.Key)
                         )
                     );
                 })
@@ -346,7 +344,7 @@ public class FinancialFactComparisonReader
                                     FinancialFactSeriesShaper.PickBestFact(
                                         stockFacts.Where(f => c.Ids.Contains(f.FinancialConceptId)),
                                         c.Priority,
-                                        unitsContext: [.. unitsByIssuer[entry.Key]]
+                                        units: unitsByIssuer.GetValueOrDefault(entry.Key)
                                     )
                                 )
                                 .ToList();
