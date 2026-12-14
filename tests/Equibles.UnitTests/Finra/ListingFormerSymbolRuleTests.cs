@@ -141,6 +141,22 @@ public class ListingFormerSymbolRuleTests
     }
 
     [Fact]
+    public void Derive_FirstRowAfterTheCurrentSymbolsFirstStatement_HoldsNoLaterThanTheDayBeforeIt()
+    {
+        // Another issuer took the old symbol the day the listing first stated its new one, though
+        // its own first filing came two months later.
+        var spans = SpansOf(
+            "NEWC",
+            "2021-03-02",
+            "2021-03-10",
+            Stated("OLDC", Own, "2021-01-10", "2021-03-01"),
+            Stated("OLDC", Other, "2021-05-01", "2026-11-01")
+        );
+
+        spans.Should().Equal(new Span("OLDC", D("2021-01-10"), D("2021-03-01")));
+    }
+
+    [Fact]
     public void Derive_SilenceLongerThanTheBridge_HoldsOnlyUntilTheLastStatement()
     {
         // Four years pass between the last statement of the old symbol and the first row under the

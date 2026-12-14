@@ -85,7 +85,7 @@ public static class ListingFormerSymbolRule
             .Select(entry => new Span(
                 entry.Candidate.Symbol,
                 entry.Candidate.FirstFiled,
-                HeldThrough(entry.Candidate, candidates, entry.Others, firstRow)
+                HeldThrough(entry.Candidate, candidates, entry.Others, firstRow, firstCurrent)
             ))
             .Where(span => span.HeldFrom <= span.HeldThrough)
             .OrderBy(span => span.HeldFrom)
@@ -110,7 +110,8 @@ public static class ListingFormerSymbolRule
         Statement candidate,
         IEnumerable<Statement> candidates,
         IEnumerable<SymbolClaim> others,
-        DateOnly? firstRow
+        DateOnly? firstRow,
+        DateOnly firstCurrent
     )
     {
         var next = candidates
@@ -128,7 +129,15 @@ public static class ListingFormerSymbolRule
             && next == null
             && bridged.DayNumber - candidate.LastFiled.DayNumber <= BridgeDays
         )
-            through = bridged.AddDays(-1);
+            // Once another issuer states the symbol later, it may have taken it the day the listing
+            // first stated its new one, so the bridge stops before that statement.
+            through = DateOnly.FromDayNumber(
+                (
+                    others.Any(claim => claim.FirstFiled > candidate.LastFiled)
+                        ? Math.Min(bridged.DayNumber, firstCurrent.DayNumber)
+                        : bridged.DayNumber
+                ) - 1
+            );
 
         if (next is { } nextFirst && nextFirst.AddDays(-1) < through)
             through = nextFirst.AddDays(-1);
