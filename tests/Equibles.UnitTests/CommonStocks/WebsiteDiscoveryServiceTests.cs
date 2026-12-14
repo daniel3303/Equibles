@@ -66,7 +66,8 @@ public class WebsiteDiscoveryServiceTests
         IBus bus = null,
         IServiceScopeFactory errorScopes = null,
         int? recheckBatchSize = null,
-        IStealthBrowserClient sidecar = null
+        IStealthBrowserClient sidecar = null,
+        int unsharedSettledFrom = WebsiteDiscoveryVersion.UnsharedSettledFrom
     )
     {
         var stealth = sidecar ?? Substitute.For<IStealthBrowserClient>();
@@ -93,7 +94,10 @@ public class WebsiteDiscoveryServiceTests
             Substitute.For<ILogger<WebsiteDiscoveryService>>(),
             Options.Create(discoveryOptions),
             bus ?? Substitute.For<IBus>()
-        );
+        )
+        {
+            UnsharedSettledFrom = unsharedSettledFrom,
+        };
     }
 
     private static async Task<EquityIssuer> SeedVenueStock(
@@ -916,6 +920,8 @@ public class WebsiteDiscoveryServiceTests
         sql.Should().Contain("WebsiteDiscoveryVersion");
     }
 
+    // A bump scoped to shared hosts: the current rules change a website held alone only when it
+    // was judged before version 1.
     [Fact]
     public async Task Recheck_HandsOverWebsitesSharingAHost_Flagged_AndSettlesOneHeldAlone()
     {
@@ -933,7 +939,7 @@ public class WebsiteDiscoveryServiceTests
         await SeedJudgedWebsite(options, "DDD", "https://www.unjudged.com", version: 0);
         var source = new StubSource(10, []);
 
-        await BuildSut(options, [source]).Import(CancellationToken.None);
+        await BuildSut(options, [source], unsharedSettledFrom: 1).Import(CancellationToken.None);
 
         source
             .RecheckedStocks.Select(s => (s.Ticker, s.SharesWebsiteHost))
@@ -960,7 +966,8 @@ public class WebsiteDiscoveryServiceTests
         }
         var source = new StubSource(10, []);
 
-        await BuildSut(options, [source], recheckBatchSize: 1).Import(CancellationToken.None);
+        await BuildSut(options, [source], recheckBatchSize: 1, unsharedSettledFrom: 1)
+            .Import(CancellationToken.None);
 
         source.RecheckedStocks.Should().BeEmpty();
         foreach (var stock in seeded)

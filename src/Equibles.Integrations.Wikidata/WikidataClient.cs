@@ -67,7 +67,7 @@ public partial class WikidataClient : IWikidataClient
 
     internal Func<TimeSpan, CancellationToken, Task> Delay { get; init; } = Task.Delay;
 
-    public Task<IReadOnlyDictionary<string, string>> GetOfficialWebsitesByCik(
+    public Task<IReadOnlyDictionary<string, OfficialWebsites>> GetOfficialWebsitesByCik(
         IReadOnlyCollection<string> ciks,
         CancellationToken cancellationToken
     )
@@ -84,7 +84,7 @@ public partial class WikidataClient : IWikidataClient
         return ResolveWebsites(CikProperty, "CIKs", queryKeyToOriginal, cancellationToken);
     }
 
-    public Task<IReadOnlyDictionary<string, string>> GetOfficialWebsitesByLei(
+    public Task<IReadOnlyDictionary<string, OfficialWebsites>> GetOfficialWebsitesByLei(
         IReadOnlyCollection<string> leis,
         CancellationToken cancellationToken
     )
@@ -101,41 +101,34 @@ public partial class WikidataClient : IWikidataClient
         return ResolveWebsites(LeiProperty, "LEIs", queryKeyToOriginal, cancellationToken);
     }
 
-    private async Task<IReadOnlyDictionary<string, string>> ResolveWebsites(
+    private async Task<IReadOnlyDictionary<string, OfficialWebsites>> ResolveWebsites(
         string property,
         string identifierLabel,
         Dictionary<string, string> queryKeyToOriginal,
         CancellationToken cancellationToken
     )
     {
-        var websites = new Dictionary<string, string>();
+        var statements = new Dictionary<string, List<(string Website, string Language)>>();
         foreach (var chunk in queryKeyToOriginal.Keys.Chunk(ChunkSize))
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            foreach (var binding in await Query(property, chunk, cancellationToken))
+            var rows = (await Query(property, chunk, cancellationToken)).Where(b =>
+                b.Key?.Value != null && queryKeyToOriginal.ContainsKey(b.Key.Value)
+            );
+            foreach (var binding in rows)
             {
-                var key = binding.Key?.Value;
-                var website = binding.Website?.Value;
-                if (key == null || string.IsNullOrWhiteSpace(website))
-                    continue;
-                if (!queryKeyToOriginal.TryGetValue(key, out var original))
-                    continue;
-
-                // P856 often holds many localised variants (apple.com/de/, …);
-                // the shortest URL is the canonical root. Ordinal tie-break keeps
-                // the pick deterministic.
-                if (
-                    !websites.TryGetValue(original, out var current)
-                    || website.Length < current.Length
-                    || (
-                        website.Length == current.Length
-                        && string.CompareOrdinal(website, current) < 0
-                    )
-                )
-                    websites[original] = website;
+                var original = queryKeyToOriginal[binding.Key.Value];
+                if (!statements.TryGetValue(original, out var entity))
+                    statements[original] = entity = [];
+                entity.Add((binding.Website?.Value, binding.Language?.Value));
             }
         }
+
+        var websites = statements
+            .Select(e => (Original: e.Key, Official: OfficialWebsites.From(e.Value)))
+            .Where(e => e.Official != null)
+            .ToDictionary(e => e.Original, e => e.Official);
 
         _logger.LogDebug(
             "Wikidata resolved websites for {Found} of {Requested} {Identifier}",
@@ -152,11 +145,15 @@ public partial class WikidataClient : IWikidataClient
         CancellationToken cancellationToken
     )
     {
+        // Best-rank statements are the ones wdt:P856 reads; each comes with its language
+        // qualifier (P407), one row per language.
         var values = string.Join(' ', keys.Select(key => $"\"{key}\""));
         var sparql =
-            "SELECT ?key ?website WHERE { "
+            "SELECT ?key ?website ?language WHERE { "
             + $"VALUES ?key {{ {values} }} "
-            + $"?item wdt:{property} ?key ; wdt:P856 ?website . }}";
+            + $"?item wdt:{property} ?key ; p:P856 ?statement . "
+            + "?statement ps:P856 ?website ; a wikibase:BestRank . "
+            + "OPTIONAL { ?statement pq:P407 ?language . } }";
 
         var url = $"{Endpoint}?query={Uri.EscapeDataString(sparql)}";
         for (var attempt = 1; ; attempt++)
