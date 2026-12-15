@@ -98,27 +98,28 @@ public class BalanceSheetRefusalGate
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         var known = await Load(dbContext, issuerId, cancellationToken);
 
-        // Company Facts states its own figures anew on every import, and stands in for a 10-Q or 10-K fill from the
-        // moment it carries the accession.
+        // Company Facts states a filing's figures anew on every import, and stands in for a 10-Q or 10-K fill from the
+        // moment it carries the accession. What it leaves out only the store or the ledger holds: the other fills,
+        // some labelled Company Facts because they were stored before facts carried a source.
         var emitted = facts.Select(fact => fact.AccessionNumber).ToHashSet();
-        bool IsCurrentFill(FinancialFact fact) =>
-            fact.Source == FinancialFactSource.FilingXbrl
-            && !(
-                emitted.Contains(fact.AccessionNumber)
-                && XbrlFactExtractionService.DomesticPeriodicForms.Contains(fact.Form)
+        bool IsLeftOut(FinancialFact fact) =>
+            !emitted.Contains(fact.AccessionNumber)
+            || (
+                fact.Source == FinancialFactSource.FilingXbrl
+                && !XbrlFactExtractionService.DomesticPeriodicForms.Contains(fact.Form)
             );
-        var refusedFills = known
+        var refusedBefore = known
             .Recorded.Select(refusal => refusal.ToFact())
-            .Where(IsCurrentFill)
+            .Where(IsLeftOut)
             .DistinctBy(FactKey.Of)
             .ToList();
         var (quality, refused, suspected) = JudgeImport(
             facts,
             conceptIds,
             known.Concepts,
-            refusedFills.Concat(
+            refusedBefore.Concat(
                 known.Stored.Where(fact =>
-                    fact.Source == FinancialFactSource.CompanyFacts || IsCurrentFill(fact)
+                    fact.Source == FinancialFactSource.CompanyFacts || IsLeftOut(fact)
                 )
             )
         );
@@ -130,6 +131,12 @@ public class BalanceSheetRefusalGate
                 Outvoted(quality, known.Concepts, conceptIds)
                     .Where(refusal => refusal.Fact.PeriodEnd <= refusal.Fact.FiledDate)
             )
+            // A filing no longer stated has no vote to count again.
+            .Concat(
+                known
+                    .Recorded.Where(row => IsVote(row) && !emitted.Contains(row.AccessionNumber))
+                    .Select(Standing)
+            )
             .ToList();
         var stated = facts.Select(FactKey.Of).ToHashSet();
         await Apply(
@@ -138,7 +145,7 @@ public class BalanceSheetRefusalGate
             known,
             refusals,
             suspected,
-            refusedFills.Where(fact => !stated.Contains(FactKey.Of(fact))),
+            refusedBefore.Where(fact => !stated.Contains(FactKey.Of(fact))),
             reopenCompanyFacts: false,
             cancellationToken
         );
@@ -229,14 +236,7 @@ public class BalanceSheetRefusalGate
             dbContext,
             issuerId,
             known,
-            [
-                .. judgement.Refused.Values,
-                .. votes.Select(vote => new Refusal(
-                    vote.ToFact(),
-                    BalanceSheetRule.OutvotedByOtherFilings,
-                    vote.Evidence
-                )),
-            ],
+            [.. judgement.Refused.Values, .. votes.Select(Standing)],
             judgement.Suspected,
             lifted,
             reopenCompanyFacts: inDoubt && isNewEvidence,
@@ -289,6 +289,9 @@ public class BalanceSheetRefusalGate
 
     private static bool IsVote(FinancialFactRefusal refusal) =>
         refusal.Rule == nameof(BalanceSheetRule.OutvotedByOtherFilings);
+
+    private static Refusal Standing(FinancialFactRefusal vote) =>
+        new(vote.ToFact(), BalanceSheetRule.OutvotedByOtherFilings, vote.Evidence);
 
     private static async Task<Known> Load(
         EquiblesFinancialDbContext dbContext,

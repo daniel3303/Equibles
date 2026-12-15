@@ -370,6 +370,55 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
             ]);
     }
 
+    // A fill stored before facts carried a source is labelled Company Facts, which never states it: its refusal
+    // outlives every import, and the fact comes back once the evidence goes.
+    [Fact]
+    public async Task Import_RefusedFactOfAFilingItLeavesOut_KeepsTheRefusalAndRestoresTheFactOnceLifted()
+    {
+        var issuer = await SeedIssuer("OLD", "0001000012");
+        await Store(
+            issuer,
+            FinancialFactSource.CompanyFacts,
+            OwnSheet("old-6k", YearEnd, debt: 5_000_000_000m)
+        );
+        var totals = Vouched("10k", YearEnd, debt: 0m).Where(fact => fact.Tag != Debt).ToList();
+
+        await Import(issuer, CompanyFacts(totals));
+        await ForceReplay(issuer);
+        await Import(issuer, CompanyFacts(totals));
+
+        (await RulesOf(issuer, 5_000_000_000m)).Should().BeEquivalentTo(AboveOwnTotal);
+        (await Stored(issuer)).Should().NotContain(fact => fact.Tag == Debt);
+
+        await ForceReplay(issuer);
+        await Import(issuer, CompanyFacts([.. totals, .. Contradiction(YearEnd)]));
+
+        (await RulesOf(issuer, 5_000_000_000m)).Should().BeEmpty();
+        (await Stored(issuer))
+            .Should()
+            .Contain(new StoredFact(Debt, YearEnd, "old-6k", 5_000_000_000m));
+    }
+
+    // The vote that refused a filing's figure is not counted again once Company Facts drops the filing.
+    [Fact]
+    public async Task Import_OutvotedFilingDropsOutOfCompanyFacts_StaysRefused()
+    {
+        var issuer = await SeedIssuer("DROP", "0001000013");
+        await Import(issuer, CompanyFacts(RefusedByBothRules()));
+        var refusals = await Refusals(issuer);
+
+        await ForceReplay(issuer);
+        await Import(
+            issuer,
+            CompanyFacts(RefusedByBothRules().Where(fact => fact.Accession != "off").ToList())
+        );
+
+        (await Refusals(issuer)).Should().BeEquivalentTo(refusals);
+        (await Stored(issuer))
+            .Should()
+            .NotContain(fact => fact.Tag == Debt && fact.Accession == "off");
+    }
+
     // A fact another source has stored under the key meanwhile stays, and the restored one yields to it.
     [Fact]
     public async Task FillLane_RestoringAFactWhoseKeyAnotherSourceHolds_KeepsTheStoredOne()
