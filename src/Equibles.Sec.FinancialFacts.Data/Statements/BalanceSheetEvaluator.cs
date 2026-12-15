@@ -334,6 +334,9 @@ public static class BalanceSheetEvaluator
         private readonly Dictionary<(string, string), bool> _vouched = [];
         private readonly HashSet<string> _contradicted;
         private readonly ILookup<(DateOnly, string), BalanceSheetFigure> _totals;
+
+        // The latest date each filing states total assets at, by currency: its own sheet, not a comparative column.
+        private readonly Dictionary<(string, string), DateOnly> _ownSheetDates;
         private readonly HashSet<BalanceSheetFigure> _aboveOwnLimit;
 
         private readonly Dictionary<
@@ -372,6 +375,10 @@ public static class BalanceSheetEvaluator
             _totals = figures
                 .Where(figure => Totals.Contains(Key(figure)))
                 .ToLookup(figure => (figure.Date, figure.Unit));
+            _ownSheetDates = figures
+                .Where(figure => TotalAssets.Contains(Key(figure)))
+                .GroupBy(figure => (figure.Accession, figure.Unit))
+                .ToDictionary(sheet => sheet.Key, sheet => sheet.Max(figure => figure.Date));
             // The import judges Company Facts alone, so a fill neither passes its limit nor sets it.
             _aboveOwnLimit = Figures(
                 OwnSheetLiabilityLimit.Above([
@@ -815,19 +822,24 @@ public static class BalanceSheetEvaluator
             var balanced = Balances(column);
             if (!untrusted && RefuseTotalsBelow(over, column, balanced, refused))
                 return;
-            var widest =
+            var provable =
                 !untrusted
                 && balanced
                 && IsVouched(key.Accession, key.Unit)
-                && !NeighboursVeto(column, assets, liabilities, equity, refused)
-                    ? WidestTotalsOf(column)
-                    : null;
+                && !NeighboursVeto(column, assets, liabilities, equity, refused);
+            var anotherCompanys = provable ? FilingsOfAnotherCompany(column) : [];
             foreach (
                 var (line, totals) in over.Concat(
                     aboveLimit.Select(line => (line, StatedOf(assets, liabilities, equity)))
                 )
             )
             {
+                var widest = provable
+                    ? WidestTotalsOf(
+                        column,
+                        [.. anotherCompanys.Where(accession => !StatesAlike(accession, line))]
+                    )
+                    : null;
                 if (
                     widest != null
                     && IsImpossible(line, assets, liabilities, equity, widest)
@@ -864,13 +876,18 @@ public static class BalanceSheetEvaluator
                 Math.Max(Liabilities.Value, Assets.Value - Equity.Value);
         }
 
-        private WidestTotals WidestTotalsOf(List<BalanceSheetFigure> column)
+        private WidestTotals WidestTotalsOf(
+            List<BalanceSheetFigure> column,
+            HashSet<string> excluded
+        )
         {
             var own = column
                 .Where(figure => Totals.Contains(Key(figure)) && figure.Value != 0)
                 .ToList();
             var stated = _totals[(column[0].Date, column[0].Unit)]
-                .Where(figure => !Refused.ContainsKey(figure))
+                .Where(figure =>
+                    !Refused.ContainsKey(figure) && !excluded.Contains(figure.Accession)
+                )
                 .ToList();
             return new WidestTotals(
                 stated
@@ -893,6 +910,89 @@ public static class BalanceSheetEvaluator
             static bool IsSameTotal(BalanceSheetFigure left, BalanceSheetFigure right) =>
                 Key(left) == Key(right)
                 || (TotalAssets.Contains(Key(left)) && TotalAssets.Contains(Key(right)));
+        }
+
+        // The filings whose totals for this sheet's date are another company's. A shell and the group it merged into
+        // report under one filer, each its own sheet of one date (CoinShares' annual report states the shell's assets
+        // of 60,422,000 where its later reports state the group's 5,382,278,000), and the group's bounds then excuse
+        // any line of the shell's. Both sheets must balance, with all three totals apart and none by a scale factor:
+        // one total apart is a mistag. An independent filing must state this sheet alike, and one of the two must have
+        // it as its own sheet: a comparative column repeated under a wrong date is confirmed by every filing that
+        // copies it.
+        private HashSet<string> FilingsOfAnotherCompany(List<BalanceSheetFigure> column)
+        {
+            if (CompleteSheetOf(column) is not { } own)
+                return [];
+            var others = _totals[(own.Assets.Date, own.Assets.Unit)]
+                .Where(figure => figure.Accession != own.Assets.Accession)
+                .GroupBy(figure => figure.Accession)
+                .Select(filing => CompleteSheetOf([.. filing]))
+                .OfType<CompleteSheet>()
+                .ToList();
+            var confirmed = others.Exists(other =>
+                Independent(other.Assets, own.Assets)
+                && own.All(other, WithinRounding)
+                && (IsOwnSheet(own) || IsOwnSheet(other))
+            );
+            return confirmed
+                ? others
+                    .Where(other => own.All(other, IsAnotherAmount))
+                    .Select(other => other.Assets.Accession)
+                    .ToHashSet()
+                : [];
+
+            bool IsOwnSheet(CompleteSheet sheet) =>
+                _ownSheetDates[(sheet.Assets.Accession, sheet.Assets.Unit)] == sheet.Assets.Date;
+
+            // By magnitude: a small equity restated across zero is still one company's. A zero may be an empty tag and
+            // sets nothing apart.
+            static bool IsAnotherAmount(decimal left, decimal right) =>
+                left != 0
+                && right != 0
+                && Relate(Math.Abs(left), Math.Abs(right)).Kind == Kind.Moved;
+        }
+
+        private sealed record CompleteSheet(
+            BalanceSheetFigure Assets,
+            BalanceSheetFigure Liabilities,
+            BalanceSheetFigure Equity
+        )
+        {
+            public bool All(CompleteSheet other, Func<decimal, decimal, bool> relation) =>
+                relation(Assets.Value, other.Assets.Value)
+                && relation(Liabilities.Value, other.Liabilities.Value)
+                && relation(Equity.Value, other.Equity.Value);
+        }
+
+        // A filing's standing total assets, total liabilities and equity at one date, where they balance.
+        private CompleteSheet CompleteSheetOf(List<BalanceSheetFigure> column)
+        {
+            var standing = column.Where(figure => !Refused.ContainsKey(figure)).ToList();
+            var assets = standing
+                .Where(figure => StatedAssets.Contains(Key(figure)))
+                .MaxBy(figure => figure.Value);
+            var liabilities = standing
+                .Where(figure => TotalLiabilities.Contains(Key(figure)))
+                .MaxBy(figure => figure.Value);
+            if (assets == null || liabilities == null)
+                return null;
+            var equity = standing.Find(figure =>
+                Equity.Contains(Key(figure))
+                && WithinRounding(liabilities.Value + figure.Value, assets.Value)
+            );
+            return equity == null ? null : new CompleteSheet(assets, liabilities, equity);
+        }
+
+        // Whether the filing states the line's amount for its date on the same side of the sheet, under any concept:
+        // its totals then bear on the line, whichever company they are (U.S. Gold's report and the annual report of
+        // the company it merged into both state borrowings of 1,340,000, as two different concepts).
+        private bool StatesAlike(string accession, BalanceSheetFigure line)
+        {
+            var side = AssetLines.Contains(Key(line)) ? AssetLines : LiabilityLines;
+            return _columns[(accession, line.Date, line.Unit)]
+                .Exists(figure =>
+                    side.Contains(Key(figure)) && WithinRounding(figure.Value, line.Value)
+                );
         }
 
         // Whether a line passes its limit under its own sheet's totals and, where a filing contradicts them, under the

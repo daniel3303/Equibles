@@ -331,6 +331,93 @@ public class BalanceSheetEvaluatorTests
         judgement.Refused.Should().BeEmpty();
     }
 
+    // CoinShares' annual report states the shell it was listed as, and quotes the 1,000,000,000 of debt that ends its
+    // emerging-growth status; its later reports state the date as the merged group. The group's totals leave room for
+    // that debt, and say nothing about the shell's. Totals of which one alone is apart, that do not balance, that sit
+    // near a scale factor away, or whose equity only crossed zero may still be the one company's: the line stays.
+    [Theory]
+    [InlineData(5_382_278_000, 4_905_311_000, 476_967_000, true)]
+    [InlineData(5_382_278_000, 61_832_000, -1_410_000, false)]
+    [InlineData(5_382_278_000, 4_905_311_000, 100_000_000, false)]
+    [InlineData(42_295_400_000, 43_282_400_000, -987_000_000, false)]
+    [InlineData(5_382_278_000, 5_380_868_000, 1_410_000, false)]
+    [InlineData(5_382_278_000, 5_382_278_000, 0, false)]
+    public void Evaluate_AnotherCompanysTotalsLeaveRoomForTheLine_RefusesItOnlyWhenTheWholeSheetIsAnothers(
+        decimal assets,
+        decimal liabilities,
+        decimal equity,
+        bool refused
+    )
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. ShellBesideItsGroup(assets, liabilities, equity),
+        ]);
+
+        IsShellDebtRefused(judgement).Should().Be(refused);
+    }
+
+    // A column repeated under a wrong date is confirmed by every filing that copies it, so one of the filings that
+    // agree must have the date as its own sheet.
+    [Theory]
+    [InlineData(new string[0], true)]
+    [InlineData(new[] { "annual" }, true)]
+    [InlineData(new[] { "registration" }, true)]
+    [InlineData(new[] { "annual", "registration" }, false)]
+    public void Evaluate_SheetBesideAnotherCompanys_RefusesTheLineOnlyWhenAFilingHasItAsItsOwn(
+        string[] comparativeIn,
+        bool refused
+    )
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. ShellBesideItsGroup(),
+            .. comparativeIn.Select(accession =>
+                Figure(
+                    "Assets",
+                    accession,
+                    YearEnd.AddDays(90),
+                    61_000_000m,
+                    filed: YearEnd.AddDays(120)
+                )
+            ),
+        ]);
+
+        IsShellDebtRefused(judgement).Should().Be(refused);
+    }
+
+    // U.S. Gold's report and the annual report of the company it merged into state the same borrowings as two
+    // concepts: the other company's totals then bear on the line after all.
+    [Theory]
+    [InlineData("NotesPayable", 1_000_000_000, false)]
+    [InlineData("NotesPayable", 40_000_000, true)]
+    [InlineData("CashAndCashEquivalentsAtCarryingValue", 1_000_000_000, true)]
+    public void Evaluate_LineBesideAnotherCompanysSheet_KeepsItWhenThatSheetStatesItToo(
+        string tag,
+        decimal value,
+        bool refused
+    )
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. ShellBesideItsGroup(),
+            Figure(tag, "group", YearEnd, value, filed: YearEnd.AddDays(200)),
+        ]);
+
+        IsShellDebtRefused(judgement).Should().Be(refused);
+    }
+
+    // Total assets stated alike vouch for the sheet's scale, but only a whole sheet stated alike shows that two
+    // companies report the date.
+    [Fact]
+    public void Evaluate_SheetBesideAnotherCompanysThatNoFilingConfirmsWhole_OnlySuspectsTheLine()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            ShellBesideItsGroup()
+                .Where(figure => figure.Accession != "registration" || figure.Tag == "Assets")
+        );
+
+        IsShellDebtRefused(judgement).Should().BeFalse();
+        judgement.Suspected.Should().Contain(verdict => verdict.Figure.Tag == "ConvertibleDebt");
+    }
+
     [Fact]
     public void Evaluate_OneFilingAgainstOneAtOneDate_RefusesNeitherAndCountsTheTie()
     {
@@ -1127,6 +1214,50 @@ public class BalanceSheetEvaluatorTests
                 .Should()
                 .BeEquivalentTo(expected, options => options.WithStrictOrdering());
         }
+    }
+
+    private static bool IsShellDebtRefused(BalanceSheetJudgement judgement) =>
+        judgement.Refused.Any(verdict =>
+            verdict.Figure.Tag == "ConvertibleDebt"
+            && verdict.Rule == BalanceSheetRule.LineAboveOwnTotal
+        );
+
+    // CoinShares at 2025-12-31: the shell's annual report, a registration restating it, and the merged group's report.
+    private static IEnumerable<BalanceSheetFigure> ShellBesideItsGroup(
+        decimal assets = 5_382_278_000m,
+        decimal liabilities = 4_905_311_000m,
+        decimal equity = 476_967_000m
+    )
+    {
+        return
+        [
+            Figure("ConvertibleDebt", "annual", YearEnd, 1_000_000_000m),
+            .. Totals("annual", 60_422_000m, 61_832_000m, -1_410_000m, filedAfter: 60),
+            .. Totals("registration", 60_422_000m, 61_832_000m, -1_410_000m, filedAfter: 120),
+            .. Totals("group", assets, liabilities, equity, filedAfter: 200),
+        ];
+
+        static IEnumerable<BalanceSheetFigure> Totals(
+            string accession,
+            decimal assets,
+            decimal liabilities,
+            decimal equity,
+            int filedAfter
+        ) =>
+            new[]
+            {
+                ("Assets", assets),
+                ("Liabilities", liabilities),
+                ("StockholdersEquity", equity),
+            }.Select(total =>
+                Figure(
+                    total.Item1,
+                    accession,
+                    YearEnd,
+                    total.Item2,
+                    filed: YearEnd.AddDays(filedAfter)
+                )
+            );
     }
 
     // The sheet, and a later filing restating its totals alone.
