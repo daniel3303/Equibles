@@ -61,6 +61,9 @@ public class StockPriceTools
     // Optional: a host that resolves a retired US ticker reads its retired line's stored bars, led by its note.
     private readonly IRetiredTickerSource _retiredTickers;
 
+    // Optional as-traded closes; with none registered the daily table keeps its columns.
+    private readonly IDailyRawCloseSource _rawCloses;
+
     public StockPriceTools(
         EquityDailyStockPriceRepository priceRepository,
         EquityIssuerRepository commonStockRepository,
@@ -69,10 +72,12 @@ public class StockPriceTools
         ILogger<StockPriceTools> logger,
         IEnumerable<IDailyBarRelease> releases = null,
         IEnumerable<ITechnicalIndicatorMarket> markets = null,
-        IRetiredTickerSource retiredTickers = null
+        IRetiredTickerSource retiredTickers = null,
+        IEnumerable<IDailyRawCloseSource> rawCloses = null
     )
     {
         _retiredTickers = retiredTickers;
+        _rawCloses = rawCloses?.FirstOrDefault();
         _priceRepository = priceRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
@@ -187,25 +192,35 @@ public class StockPriceTools
                 // not certify one universal split basis across every raw window.
                 var hasAdjustment = records.Any(p => p.AdjustedClose != p.Close);
                 var listingTitle = ListingTitle(listing);
+                var rawCloses = await RawCloses(records);
+                var rawHeader = rawCloses == null ? "" : " Raw Close |";
+                var rawRule = rawCloses == null ? "" : "-----------|";
 
                 var result = hasAdjustment
                     ? StartTable(
                         $"Daily prices for {listingTitle}:",
-                        "| Date | Open | High | Low | Close | Adj Close | Volume |",
-                        "|------|------|------|-----|-------|-----------|--------|"
+                        "| Date | Open | High | Low | Close | Adj Close | Volume |" + rawHeader,
+                        "|------|------|------|-----|-------|-----------|--------|" + rawRule
                     )
                     : StartTable(
                         $"Daily prices for {listingTitle}:",
-                        "| Date | Open | High | Low | Close | Volume |",
-                        "|------|------|------|-----|-------|--------|"
+                        "| Date | Open | High | Low | Close | Volume |" + rawHeader,
+                        "|------|------|------|-----|-------|--------|" + rawRule
                     );
 
                 result.AppendRows(
                     records.OrderBy(p => p.Date),
                     p =>
-                        hasAdjustment
-                            ? $"| {p.Date:yyyy-MM-dd} | {McpFormat.Price(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.Price(p.AdjustedClose)} | {McpFormat.WholeNumber(p.Volume)} |"
-                            : $"| {p.Date:yyyy-MM-dd} | {McpFormat.Price(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.WholeNumber(p.Volume)} |"
+                        (
+                            hasAdjustment
+                                ? $"| {p.Date:yyyy-MM-dd} | {McpFormat.Price(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.Price(p.AdjustedClose)} | {McpFormat.WholeNumber(p.Volume)} |"
+                                : $"| {p.Date:yyyy-MM-dd} | {McpFormat.Price(p.Open)} | {McpFormat.Price(p.High)} | {McpFormat.Price(p.Low)} | {McpFormat.Price(p.Close)} | {McpFormat.WholeNumber(p.Volume)} |"
+                        )
+                        + (
+                            rawCloses == null
+                                ? ""
+                                : $" {McpFormat.PriceOrDash(rawCloses.TryGetValue(p.Date, out var raw) ? raw : null)} |"
+                        )
                 );
 
                 AppendNewestKeptTruncationNote(result, records.Count, total);
@@ -216,6 +231,10 @@ public class StockPriceTools
                         ? "_Adj Close is the closing price adjusted for splits and cash dividends. Captured splits and cash dividends trigger a full-history refresh, but stored rows do not certify which split basis the provider returned. Do not infer a consistent total-return window from reconciliation status alone._"
                         : "_Adj Close equals Close on every row shown. Captured splits and cash dividends trigger a full-history refresh, but equality does not prove that a split-spanning window uses one basis._"
                 );
+                if (rawCloses != null)
+                    result.AppendLine(
+                        "_Raw Close is the recorded as-traded close for that session, before any later split or cash distribution adjustment. A dash means no verified as-traded close is available for that day._"
+                    );
 
                 McpResultCapture.Record(
                     new StockPriceHistoryCapture(
@@ -225,7 +244,8 @@ public class StockPriceTools
                         end,
                         total,
                         records.OrderBy(p => p.Date).Select(DailyBar).ToList(),
-                        holdNote
+                        holdNote,
+                        rawCloses
                     )
                 );
                 return WithDelistedNotice(
@@ -1216,6 +1236,25 @@ public class StockPriceTools
                 : null,
             listing.Venue == null ? null : QuoteUnit(listing.Venue)
         );
+
+    // The as-traded closes for the rows a daily answer shows, keyed only by those rows' dates, so a source that
+    // answers more never adds a row or a cell. Null when no source is registered; empty when the rows span more
+    // than one listing, since a close belongs to exactly one.
+    private async Task<IReadOnlyDictionary<DateOnly, decimal>> RawCloses(
+        IReadOnlyList<EquityDailyStockPrice> records
+    )
+    {
+        if (_rawCloses == null)
+            return null;
+        var listingIds = records.Select(p => p.EquityListingId).Distinct().ToList();
+        if (listingIds.Count != 1)
+            return new Dictionary<DateOnly, decimal>();
+        var dates = records.Select(p => p.Date).ToHashSet();
+        var answer = await _rawCloses.GetRawCloses(listingIds[0], dates);
+        return (answer ?? new Dictionary<DateOnly, decimal>())
+            .Where(pair => dates.Contains(pair.Key) && pair.Value > 0m)
+            .ToDictionary(pair => pair.Key, pair => pair.Value);
+    }
 
     private static PriceBar DailyBar(EquityDailyStockPrice price) =>
         new(
