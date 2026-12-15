@@ -252,7 +252,6 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
             new(Debt, YearEnd, "10k", 5_000_000m, "10-K", YearEnd.AddDays(60)),
             new(Debt, YearEnd, "10q-1", 5_000_000_000m, "10-Q", YearEnd.AddDays(130)),
             new("Assets", YearEnd, "10q-1", 25_000_000m, "10-Q", YearEnd.AddDays(130)),
-            new("Liabilities", YearEnd, "10q-1", 7_000_000m, "10-Q", YearEnd.AddDays(130)),
             new("StockholdersEquity", YearEnd, "10q-1", 18_000_000m, "10-Q", YearEnd.AddDays(130)),
             new(
                 "LiabilitiesAndStockholdersEquity",
@@ -269,7 +268,20 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
 
         await FillLane(
             issuer,
-            Fill("6k", [new("Assets", YearEnd, "6k", 25_000_000m, "6-K", YearEnd.AddDays(250))])
+            Fill(
+                "6k",
+                [
+                    new("Assets", YearEnd, "6k", 25_000_000m, "6-K", YearEnd.AddDays(250)),
+                    new(
+                        "StockholdersEquity",
+                        YearEnd,
+                        "6k",
+                        18_000_000m,
+                        "6-K",
+                        YearEnd.AddDays(250)
+                    ),
+                ]
+            )
         );
         await Import(issuer, facts);
 
