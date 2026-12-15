@@ -27,7 +27,7 @@ namespace Equibles.IntegrationTests.Holdings;
 /// follow the listing, and nothing may move when the stored facts leave the owner in doubt.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
-public class ListedCusipTransferServiceTests : IAsyncLifetime
+public partial class ListedCusipTransferServiceTests : IAsyncLifetime
 {
     private const string FundTicker = "XLF";
     private const string FundCusip = "81369Y605";
@@ -1841,7 +1841,7 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
         return holding.Id;
     }
 
-    private ListedCusipTransferService CreateService()
+    private ListedCusipTransferService CreateService(params IListedCusipTransferVeto[] vetoes)
     {
         var context = FreshContext();
         return new ListedCusipTransferService(
@@ -1849,7 +1849,8 @@ public class ListedCusipTransferServiceTests : IAsyncLifetime
                 (typeof(EquiblesFinancialDbContext), context),
                 (typeof(EquityIssuerRepository), new EquityIssuerRepository(context))
             ),
-            Substitute.For<ILogger<ListedCusipTransferService>>()
+            Substitute.For<ILogger<ListedCusipTransferService>>(),
+            vetoes
         );
     }
 
