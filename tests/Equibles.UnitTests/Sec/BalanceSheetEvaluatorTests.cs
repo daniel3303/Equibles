@@ -352,6 +352,42 @@ public class BalanceSheetEvaluatorTests
         judgement.Refused.Should().BeEmpty();
     }
 
+    // A structured-notes issuer files a balance sheet with every pricing supplement: 1,578 filings restate the same
+    // six dates. Every figure is judged against the others of its date, never every pair, so such a filer is judged in
+    // seconds while the issuer is held.
+    [Fact(Timeout = 20_000)]
+    public async Task Evaluate_ThousandsOfFilingsRestatingOneDate_JudgesThemAll()
+    {
+        var figures = Enumerable
+            .Range(0, 1_600)
+            .SelectMany(filing =>
+                new[]
+                {
+                    ("Assets", 100_000_000m),
+                    ("Liabilities", 50_000_000m),
+                    ("CashAndCashEquivalentsAtCarryingValue", 10_000_000m),
+                }.SelectMany(line =>
+                    Enumerable
+                        .Range(0, 6)
+                        .Select(quarter =>
+                            Figure(
+                                line.Item1,
+                                $"filing-{filing}",
+                                YearEnd.AddMonths(-3 * quarter),
+                                line.Item2 + 1_000_000m * quarter,
+                                filed: YearEnd.AddDays(filing)
+                            )
+                        )
+                )
+            )
+            .Append(Figure("Assets", "off", YearEnd, 100_000m, filed: YearEnd.AddDays(800)))
+            .ToList();
+
+        var judgement = await Task.Run(() => BalanceSheetEvaluator.Evaluate(figures));
+
+        judgement.Refused.Should().ContainSingle().Which.Figure.Accession.Should().Be("off");
+    }
+
     [Fact]
     public void Evaluate_FiguresInAnyOrder_ReachesTheSameVerdicts()
     {

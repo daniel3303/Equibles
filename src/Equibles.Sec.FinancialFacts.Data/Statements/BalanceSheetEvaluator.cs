@@ -261,6 +261,11 @@ public static class BalanceSheetEvaluator
                     column => column.OrderBy(Order, StringComparer.Ordinal).ToList()
                 );
 
+        private readonly Dictionary<
+            (List<BalanceSheetFigure>, HashSet<BalanceSheetFigure>, IReadOnlySet<string>),
+            (bool, BalanceSheetFigure)
+        > _references = [];
+
         // The filings identified as off by a scale factor, with that factor.
         private readonly Dictionary<string, (Relation Scale, List<Dispute> Disputes)> _misscaled =
         [];
@@ -306,12 +311,25 @@ public static class BalanceSheetEvaluator
                         && !Refused.ContainsKey(figure)
                     )
                     .ToList();
-                foreach (var figure in stated)
+                // Sorted by size, so each figure looks only at the figures a scale factor or the same size away: a
+                // filer whose hundreds of filings restate one date is read in n log n, not every pair.
+                var bySize = stated
+                    .Select((figure, index) => (Size: Math.Abs(figure.Value), Index: index))
+                    .OrderBy(entry => entry.Size)
+                    .ToArray();
+                for (var index = 0; index < stated.Count; index++)
                 {
-                    var others = stated
+                    var figure = stated[index];
+                    var size = Math.Abs(figure.Value);
+                    var scaled = ScaleFactors
+                        .SelectMany(factor =>
+                            Near(bySize, size * factor / Band, size * factor * Band)
+                                .Concat(Near(bySize, size / factor / Band, size / factor * Band))
+                        )
+                        .Distinct()
+                        .Order()
+                        .Select(other => stated[other])
                         .Where(other => other.Accession != figure.Accession)
-                        .ToList();
-                    var scaled = others
                         .Select(other =>
                             (Other: other, Relation: Relate(figure.Value, other.Value))
                         )
@@ -331,15 +349,43 @@ public static class BalanceSheetEvaluator
                                 : new Relation(Kind.Unknown),
                             [.. scaled.Select(pair => pair.Other)],
                             [
-                                .. others.Where(other =>
-                                    Relate(figure.Value, other.Value).Kind == Kind.Same
-                                ),
+                                .. Near(bySize, size / Band, size * Band)
+                                    .Order()
+                                    .Select(other => stated[other])
+                                    .Where(other =>
+                                        other.Accession != figure.Accession
+                                        && Relate(figure.Value, other.Value).Kind == Kind.Same
+                                    ),
                             ]
                         )
                     );
                 }
             }
             return disputes;
+        }
+
+        // The positions in stated order of the figures whose size lies within [low, high].
+        private static IEnumerable<int> Near(
+            (decimal Size, int Index)[] bySize,
+            decimal low,
+            decimal high
+        )
+        {
+            // A hair wider than the bands, so a figure on an edge is left to Relate, which has the last word.
+            low *= 0.999m;
+            high *= 1.001m;
+            var lo = 0;
+            var hi = bySize.Length;
+            while (lo < hi)
+            {
+                var mid = (lo + hi) / 2;
+                if (bySize[mid].Size < low)
+                    lo = mid + 1;
+                else
+                    hi = mid;
+            }
+            for (var at = lo; at < bySize.Length && bySize[at].Size <= high; at++)
+                yield return bySize[at].Index;
         }
 
         // Refuses the disputed figures of each filing the disputes identify as the off side, and returns the filings
@@ -763,28 +809,59 @@ public static class BalanceSheetEvaluator
             {
                 if (Math.Abs(date.DayNumber - figure.Date.DayNumber) > NeighbourReachDays)
                     return null;
-                var stated = series[date]
-                    .Where(other =>
-                        !refused.Contains(other)
-                        && other.Value != 0
-                        && excluded?.Contains(other.Accession) != true
-                    )
-                    .ToList();
-                if (stated.Count == 0)
-                    continue;
-                if (
-                    stated.Any(left =>
-                        stated.Any(right => Relate(left.Value, right.Value).Kind == Kind.Scaled)
-                    )
-                )
-                    return null;
-                return stated
-                    .OrderBy(other => FinancialFactSourcePriority.Rank(other.Form))
-                    .ThenByDescending(other => other.Filed)
-                    .ThenByDescending(other => other.Accession, StringComparer.Ordinal)
-                    .First();
+                var (empty, reference) = DateReference(series[date], refused, excluded);
+                if (!empty)
+                    return reference;
             }
             return null;
+        }
+
+        // One date's reference figure, read once per refusal snapshot and exclusion: the figure of the best form,
+        // then the latest filed, or none when the date's figures disagree by a scale factor among themselves. Empty
+        // when nothing is stated there.
+        private (bool Empty, BalanceSheetFigure Reference) DateReference(
+            List<BalanceSheetFigure> date,
+            HashSet<BalanceSheetFigure> refused,
+            IReadOnlySet<string> excluded
+        )
+        {
+            var key = (date, refused, excluded);
+            if (_references.TryGetValue(key, out var known))
+                return known;
+            var stated = date.Where(other =>
+                    !refused.Contains(other)
+                    && other.Value != 0
+                    && excluded?.Contains(other.Accession) != true
+                )
+                .ToList();
+            var bySize = stated
+                .Select((figure, index) => (Size: Math.Abs(figure.Value), Index: index))
+                .OrderBy(entry => entry.Size)
+                .ToArray();
+            var disagree = stated.Any(left =>
+                ScaleFactors
+                    .SelectMany(factor =>
+                        Near(
+                            bySize,
+                            Math.Abs(left.Value) * factor / Band,
+                            Math.Abs(left.Value) * factor * Band
+                        )
+                    )
+                    .Any(right => Relate(left.Value, stated[right].Value).Kind == Kind.Scaled)
+            );
+            var result =
+                stated.Count == 0 ? (true, null)
+                : disagree ? (false, null)
+                : (
+                    false,
+                    stated
+                        .OrderBy(other => FinancialFactSourcePriority.Rank(other.Form))
+                        .ThenByDescending(other => other.Filed)
+                        .ThenByDescending(other => other.Accession, StringComparer.Ordinal)
+                        .First()
+                );
+            _references[key] = result;
+            return result;
         }
 
         private void Refuse(
