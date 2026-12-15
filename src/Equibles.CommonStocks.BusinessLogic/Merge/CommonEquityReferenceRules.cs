@@ -118,6 +118,9 @@ public static class CommonEquityReferenceRules
         new("HolderPositionCostBasis") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderSignals") { OnCollision = EquityReferenceCollision.KeepSurvivor },
         new("StockQuarterlyHolderOverlap") { OnCollision = EquityReferenceCollision.KeepSurvivor },
+        // A book carries the revision of its own issuer's positions, a count per issuer: moved, it could match the
+        // survivor's count and be served, or exceed it, which the builder never overwrites.
+        new("Stock13FQuarterSummary") { DropRetired = true },
         new("HoldingsCusipRescan"),
         // A subcontract pair names its prime and its subcontractor without foreign keys, as a party names the company
         // it resolved to; each follows its company.
