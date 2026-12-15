@@ -33,6 +33,7 @@ namespace Equibles.IntegrationTests.Sec;
 public class BalanceSheetRefusalGateTests : IAsyncLifetime
 {
     private const string Debt = "LongTermDebt";
+    private const string Inventory = "InventoryNet";
     private const string Outvoted = nameof(BalanceSheetRule.OutvotedByOtherFilings);
     private const string AboveOwnTotal = nameof(BalanceSheetRule.LineAboveOwnTotal);
 
@@ -242,15 +243,15 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
         (await Ledger(issuer)).Should().BeEmpty();
     }
 
-    // Two 10-Qs outvote the 10-K that states the debt right. A fill then vouches for the totals one of them cannot fit,
-    // the evaluator refuses that one's debt, and the vote counted again is a tie: the 10-K's figure comes back.
+    // Two 10-Qs outvote the 10-K that states the inventory right. A fill then vouches for the totals one of them cannot fit,
+    // the evaluator refuses that one's inventory, and the vote counted again is a tie: the 10-K's figure comes back.
     [Fact]
     public async Task FillLane_ProvingTheMajorityWrong_RestoresTheOutvotedFigure()
     {
         var issuer = await SeedIssuer("VOTE", "0001000003");
         var facts = CompanyFacts([
-            new(Debt, YearEnd, "10k", 5_000_000m, "10-K", YearEnd.AddDays(60)),
-            new(Debt, YearEnd, "10q-1", 5_000_000_000m, "10-Q", YearEnd.AddDays(130)),
+            new(Inventory, YearEnd, "10k", 5_000_000m, "10-K", YearEnd.AddDays(60)),
+            new(Inventory, YearEnd, "10q-1", 5_000_000_000m, "10-Q", YearEnd.AddDays(130)),
             new("Assets", YearEnd, "10q-1", 25_000_000m, "10-Q", YearEnd.AddDays(130)),
             new("StockholdersEquity", YearEnd, "10q-1", 18_000_000m, "10-Q", YearEnd.AddDays(130)),
             new(
@@ -261,7 +262,7 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
                 "10-Q",
                 YearEnd.AddDays(130)
             ),
-            new(Debt, YearEnd, "10q-2", 5_000_000_000m, "10-Q", YearEnd.AddDays(220)),
+            new(Inventory, YearEnd, "10q-2", 5_000_000_000m, "10-Q", YearEnd.AddDays(220)),
         ]);
         await Import(issuer, facts);
         (await RulesOf(issuer, 5_000_000m)).Should().BeEquivalentTo(Outvoted);
@@ -286,9 +287,9 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
         await Import(issuer, facts);
 
         (await Stored(issuer))
-            .Where(fact => fact.Tag == Debt)
+            .Where(fact => fact.Tag == Inventory)
             .Should()
-            .Contain(new StoredFact(Debt, YearEnd, "10k", 5_000_000m))
+            .Contain(new StoredFact(Inventory, YearEnd, "10k", 5_000_000m))
             .And.NotContain(fact => fact.Accession == "10q-1");
         (await Ledger(issuer))
             .Should()
@@ -350,6 +351,7 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
                 {
                     ("Assets", 25_000_000m),
                     ("Liabilities", 7_000_000m),
+                    ("StockholdersEquity", 18_000_000m),
                     ("LiabilitiesAndStockholdersEquity", 25_000_000m),
                 }.Select(total => new Stated(
                     total.Item1,

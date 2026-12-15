@@ -807,12 +807,12 @@ public static class BalanceSheetEvaluator
             var balanced = Balances(column);
             if (!untrusted && RefuseTotalsBelow(over, column, balanced, refused))
                 return;
-            var versions =
+            var widest =
                 !untrusted
                 && balanced
                 && IsVouched(key.Accession, key.Unit)
                 && !NeighboursVeto(column, assets, liabilities, equity, refused)
-                    ? VersionsOf(column)
+                    ? WidestTotalsOf(column)
                     : null;
             foreach (
                 var (line, totals) in over.Concat(
@@ -820,12 +820,12 @@ public static class BalanceSheetEvaluator
                 )
             )
             {
-                if (versions != null && IsImpossible(line, assets, liabilities, equity, versions))
+                if (widest != null && IsImpossible(line, assets, liabilities, equity, widest))
                     Refuse(
                         line,
                         BalanceSheetRule.LineAboveOwnTotal,
-                        versions.Contradicted || aboveLimit.Contains(line)
-                            ? [.. totals, .. versions.Bounds]
+                        widest.Contradicted || aboveLimit.Contains(line)
+                            ? [.. totals, .. widest.Bounds]
                             : totals
                     );
                 else
@@ -836,16 +836,14 @@ public static class BalanceSheetEvaluator
         private static List<BalanceSheetFigure> StatedOf(params BalanceSheetFigure[] totals) =>
             totals.Where(figure => figure != null).ToList();
 
-        // Every standing filing's totals of one date and currency, as the widest bounds they leave a line. Contradicted
-        // when one of them states a total at another size; the bounds then speak for the contradicting filings only
-        // where each states the totals they rest on, since a total it leaves out agrees with nothing.
-        private sealed record TotalVersions(
+        // The widest bounds the standing filings' totals of one date and currency leave a line: the largest assets and
+        // liabilities and the smallest equity any of them states. Contradicted when one states a total at another
+        // size; a total it leaves out neither supports this sheet's nor vetoes anything.
+        private sealed record WidestTotals(
             BalanceSheetFigure Assets,
             BalanceSheetFigure Liabilities,
             BalanceSheetFigure Equity,
-            bool Contradicted,
-            bool BoundsAssets,
-            bool BoundsLiabilities
+            bool Contradicted
         )
         {
             public IEnumerable<BalanceSheetFigure> Bounds => StatedOf(Assets, Liabilities, Equity);
@@ -854,7 +852,7 @@ public static class BalanceSheetEvaluator
                 Math.Max(Liabilities.Value, Assets.Value - Equity.Value);
         }
 
-        private TotalVersions VersionsOf(List<BalanceSheetFigure> column)
+        private WidestTotals WidestTotalsOf(List<BalanceSheetFigure> column)
         {
             var own = column
                 .Where(figure => Totals.Contains(Key(figure)) && figure.Value != 0)
@@ -862,44 +860,31 @@ public static class BalanceSheetEvaluator
             var stated = _totals[(column[0].Date, column[0].Unit)]
                 .Where(figure => !Refused.ContainsKey(figure))
                 .ToList();
-            var assets = stated.Where(figure => TotalAssets.Contains(Key(figure))).ToList();
-            var liabilities = stated
-                .Where(figure => TotalLiabilities.Contains(Key(figure)))
-                .ToList();
-            var equity = stated.Where(figure => Equity.Contains(Key(figure))).ToList();
-            // The two asset totals are one balance, so either contradicts the other across filings.
-            var contradicting = stated
-                .Where(other =>
+            return new WidestTotals(
+                stated
+                    .Where(figure => TotalAssets.Contains(Key(figure)))
+                    .MaxBy(figure => figure.Value),
+                stated
+                    .Where(figure => TotalLiabilities.Contains(Key(figure)))
+                    .MaxBy(figure => figure.Value),
+                stated.Where(figure => Equity.Contains(Key(figure))).MinBy(figure => figure.Value),
+                stated.Exists(other =>
                     other.Accession != column[0].Accession
                     && own.Exists(total =>
-                        (
-                            Key(total) == Key(other)
-                            || (
-                                TotalAssets.Contains(Key(total)) && TotalAssets.Contains(Key(other))
-                            )
-                        )
+                        IsSameTotal(total, other)
                         && Relate(total.Value, other.Value).Kind != Kind.Same
                     )
                 )
-                .Select(figure => figure.Accession)
-                .ToHashSet();
-            var boundsAssets = contradicting.IsSubsetOf(Filings(assets));
-            return new TotalVersions(
-                assets.MaxBy(figure => figure.Value),
-                liabilities.MaxBy(figure => figure.Value),
-                equity.MinBy(figure => figure.Value),
-                contradicting.Count > 0,
-                boundsAssets,
-                boundsAssets
-                    && contradicting.IsSubsetOf(Filings(liabilities))
-                    && contradicting.IsSubsetOf(Filings(equity))
             );
 
-            static HashSet<string> Filings(List<BalanceSheetFigure> figures) =>
-                figures.Select(figure => figure.Accession).ToHashSet();
+            // The two asset totals are one balance, so either contradicts the other across filings.
+            static bool IsSameTotal(BalanceSheetFigure left, BalanceSheetFigure right) =>
+                Key(left) == Key(right)
+                || (TotalAssets.Contains(Key(left)) && TotalAssets.Contains(Key(right)));
         }
 
-        // Whether a line passes its limit under its own sheet's totals and under every other filing's version of them.
+        // Whether a line passes its limit under its own sheet's totals and, where a filing contradicts them, under the
+        // widest bounds any filing leaves.
         // A liability line needs both total liabilities and equity stated: assets less a mistagged equity understates
         // the liabilities by any amount, and filings copy such a tag (Microelectronics Technology's equity of 110,400,
         // printed as a deficit of 181,606, stands in five of them beside its correct liabilities of 308,106).
@@ -908,30 +893,19 @@ public static class BalanceSheetEvaluator
             BalanceSheetFigure assets,
             BalanceSheetFigure liabilities,
             BalanceSheetFigure equity,
-            TotalVersions versions
+            WidestTotals widest
         )
         {
             if (AssetLines.Contains(Key(line)))
                 return line.Value > AssetLineLimit * assets.Value
-                    && (
-                        !versions.Contradicted
-                        || (
-                            versions.BoundsAssets
-                            && line.Value > AssetLineLimit * versions.Assets.Value
-                        )
-                    );
-            if (
-                assets == null
-                || liabilities == null
-                || equity == null
-                || (versions.Contradicted && !versions.BoundsLiabilities)
-            )
+                    && (!widest.Contradicted || line.Value > AssetLineLimit * widest.Assets.Value);
+            if (assets == null || liabilities == null || equity == null)
                 return false;
             if (
                 IsAboveTotals(line, assets, liabilities, equity)
                 && (
-                    !versions.Contradicted
-                    || line.Value > LiabilityLineLimit * versions.LargestLiabilities
+                    !widest.Contradicted
+                    || line.Value > LiabilityLineLimit * widest.LargestLiabilities
                 )
             )
                 return true;
@@ -941,8 +915,8 @@ public static class BalanceSheetEvaluator
                 && WithinRounding(liabilities.Value, assets.Value - equity.Value)
                 && OwnSheetLiabilityLimit.Exceeds(
                     line.Value,
-                    versions.LargestLiabilities,
-                    versions.Assets.Value
+                    widest.LargestLiabilities,
+                    widest.Assets.Value
                 );
         }
 

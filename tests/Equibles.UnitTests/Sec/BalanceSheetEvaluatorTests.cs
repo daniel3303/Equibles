@@ -813,13 +813,12 @@ public class BalanceSheetEvaluatorTests
             .Be("LongTermDebt");
     }
 
-    // A filing that contradicts the sheet's totals vetoes the refusal only while its own version leaves the line
-    // possible: liabilities of 900 million do, 20 million do not, and a filing that states its assets alone says
-    // nothing of its liabilities.
+    // A filing that contradicts the sheet's totals vetoes the refusal only while what it states leaves the line
+    // possible: liabilities of 900 million do, 20 million do not, nor do assets of 80 million stated alone.
     [Theory]
     [InlineData(900_000_000, 910_000_000, true, false)]
     [InlineData(20_000_000, 80_000_000, true, true)]
-    [InlineData(20_000_000, 80_000_000, false, false)]
+    [InlineData(20_000_000, 80_000_000, false, true)]
     public void Evaluate_TotalsAnotherFilingContradicts_RefusesOnlyALineAboveEveryVersion(
         int liabilities,
         int assets,
@@ -838,6 +837,28 @@ public class BalanceSheetEvaluatorTests
                     filed: YearEnd.AddDays(400)
                 )
                 .Where(figure => whole || figure.Tag == "Assets"),
+        ]);
+
+        judgement.Refused.Should().HaveCount(refused ? 1 : 0);
+        judgement
+            .Suspected.Any(verdict => verdict.Figure.Tag == "LongTermDebt")
+            .Should()
+            .Be(!refused);
+    }
+
+    // A later filing often restates a date's equity alone. A deficit that leaves room for the line keeps it served; one
+    // that does not still leaves it above every bound.
+    [Theory]
+    [InlineData(-3_700_000_000, false)]
+    [InlineData(-30_000_000, true)]
+    public void Evaluate_EquityAloneRestatedLower_RefusesOnlyALineAboveAssetsLessIt(
+        long equity,
+        bool refused
+    )
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. Vouched("off-note", YearEnd, debt: 3_684_000_000m),
+            Figure("StockholdersEquity", "restated", YearEnd, equity, filed: YearEnd.AddDays(400)),
         ]);
 
         judgement.Refused.Should().HaveCount(refused ? 1 : 0);
