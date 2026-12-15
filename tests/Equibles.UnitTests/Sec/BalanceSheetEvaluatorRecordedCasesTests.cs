@@ -118,8 +118,8 @@ public class BalanceSheetEvaluatorRecordedCasesTests
         refusal.Rule.Should().Be(BalanceSheetRule.LineAboveOwnTotal);
     }
 
-    // Pointer Telocation's 2018 20-F tags both lease figures above its assets. It states no total liabilities and no
-    // other filing states its equity, so nothing proves what bounds the liability: only the asset is refused.
+    // Pointer Telocation's 2018 20-F tags both lease figures above its assets. It states no total liabilities, so
+    // nothing proves what bounds the liability: only the asset is refused.
     [Fact]
     public void Evaluate_LeaseFiguresAboveTotalAssetsWithoutALiabilitiesTotal_RefusesTheAssetAlone()
     {
@@ -140,6 +140,64 @@ public class BalanceSheetEvaluatorRecordedCasesTests
             .ContainSingle(verdict => verdict.Figure.Value == 5_000_000_000m)
             .Which.Rule.Should()
             .Be(BalanceSheetRule.UnresolvedIdentity);
+    }
+
+    // Both sheets tag no total liabilities and a wrong equity: Microelectronics Technology's 110,400 is printed as a
+    // deficit of 181,606 and repeated by later filings, America Great Health's -15,241 as a deficit of 155,241.
+    [Theory]
+    [InlineData("microelectronics-technology", "0001255294-12-000693", 308_106)]
+    [InlineData("america-great-health", "0001002334-12-000145", 170_820)]
+    public void Evaluate_CorrectLiabilityBesideAMistaggedEquity_OnlySuspectsTheLiability(
+        string company,
+        string accession,
+        int value
+    )
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            BalanceSheetFixtures.CompanyFacts($"{company}-balance-sheet")
+        );
+
+        judgement.Refused.Should().NotContain(verdict => verdict.Figure.Value == value);
+        judgement
+            .Suspected.Should()
+            .Contain(verdict =>
+                verdict.Figure.Value == value
+                && verdict.Figure.Accession == accession
+                && verdict.Rule == BalanceSheetRule.UnresolvedIdentity
+            );
+    }
+
+    // Icon Vapor's 10-K tags goodwill of 5,553,514 it had impaired, beside assets of 248,093. Two later filings
+    // contradict its equity and liabilities, but no filing's assets for the date pass 328,579.
+    [Fact]
+    public void Evaluate_LineAboveEveryContradictingFilingsTotals_RefusesTheLine()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            BalanceSheetFixtures.CompanyFacts("icon-vapor-balance-sheet")
+        );
+
+        Refusal(judgement, "Goodwill", "0001213900-15-002688", new DateOnly(2014, 12, 31))
+            .Evidence.Should()
+            .Contain(figure => figure.Tag == "Assets" && figure.Value == 328_579m);
+    }
+
+    // Protalex's 10-K tags a credit facility repaid before the date, 4.8 times its total liabilities of 2,731,098,
+    // which are exactly its assets less its equity.
+    [Fact]
+    public void Evaluate_LineUnderFiveTimesTheLiabilitiesTheIdentityProves_RefusesTheLine()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            BalanceSheetFixtures.CompanyFacts("protalex-balance-sheet")
+        );
+
+        Refusal(
+            judgement,
+            "LinesOfCreditCurrent",
+            "0001144204-18-049024",
+            new DateOnly(2018, 5, 31)
+        )
+            .Figure.Value.Should()
+            .Be(13_050_000m);
     }
 
     [Fact]

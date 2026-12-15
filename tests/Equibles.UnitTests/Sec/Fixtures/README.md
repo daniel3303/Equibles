@@ -44,6 +44,10 @@ Recorded 2026-12-15 UTC from SEC's bulk file of the same record, `https://www.se
 | File | Source | SHA-256 |
 |---|---|---|
 | `companyfacts-aios-tech-balance-sheet.json` | AIOS Tech, CIK 1603993, 2024-12-31 to 2025-12-31: the annual report that states the 6-K below's opening totals alike | `cc37a796fe0a64475fd6a52460f47f67449f01e95089001dc9f8ae271f210a53` |
+| `companyfacts-microelectronics-technology-balance-sheet.json` | Microelectronics Technology, CIK 1329136, 2011-03-31 to 2011-09-30: correct current liabilities beside an equity several filings mistag | `430bf30b49f40151baa882e70435111e7da6322d5932edbd4fce5d7d91c89cb8` |
+| `companyfacts-america-great-health-balance-sheet.json` | America Great Health, CIK 1098009, 2012-06-30 to 2012-12-31: correct current liabilities beside a mistagged equity | `4560732ec010b1a047a3d2f5b8b3e3b74da50d04915d141b9d28f3617ca2f913` |
+| `companyfacts-icon-vapor-balance-sheet.json` | Icon Vapor, CIK 1563915, 2013-12-31 to 2015-03-31, cut further to the totals and `Goodwill` | `c6678fa4cb921b41d084bf5a66f6205ec92d38af6043bd8ba2daf3d86861f8b5` |
+| `companyfacts-protalex-balance-sheet.json` | Protalex, CIK 1099215, 2017-05-31 to 2018-08-31, cut further to the totals and `LinesOfCreditCurrent` | `2a8752bc653e7960c64f69140cb972a9e110629c83c99c19d338024fa8856cae` |
 
 Recorded 2026-12-14 UTC from the filing's inline XBRL documents under `https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/`, filings Company Facts does not carry: every consolidated instant of a balance-sheet concept `BalanceSheetEvaluator` reads, nil facts left out, as `{cik, accession, form, filed, facts: [{taxonomy, tag, unit, date, value}]}`.
 

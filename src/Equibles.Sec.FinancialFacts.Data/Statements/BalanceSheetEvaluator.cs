@@ -30,11 +30,6 @@ public static class BalanceSheetEvaluator
     private const decimal AssetLineLimit = 2m;
     private const decimal LiabilityLineLimit = 5m;
 
-    // Without equity, assets less equity is unknown: a liability line must then pass twice total liabilities and ten
-    // times total assets, so an insolvent filer's debt and a line beside a mis-tagged total stay.
-    private const decimal LiabilityToLiabilitiesWithoutEquity = 2m;
-    private const decimal LiabilityToAssetsWithoutEquity = 10m;
-
     // Two figures are the same balance within this factor, and a scale factor apart within it of the factor: a
     // balance also moves between two sheets, and filings restate.
     private const decimal Band = 2m;
@@ -330,6 +325,8 @@ public static class BalanceSheetEvaluator
 
         private readonly Dictionary<(string, string), bool> _vouched = [];
         private readonly HashSet<string> _contradicted;
+        private readonly ILookup<(DateOnly, string), BalanceSheetFigure> _totals;
+        private readonly HashSet<BalanceSheetFigure> _aboveOwnLimit;
 
         private readonly Dictionary<
             (Statements, HashSet<BalanceSheetFigure>, IReadOnlySet<string>),
@@ -364,6 +361,15 @@ public static class BalanceSheetEvaluator
                     filing => filing.Key,
                     filing => (filing.First().Form, filing.Max(figure => figure.Date))
                 );
+            _totals = figures
+                .Where(figure => Totals.Contains(Key(figure)))
+                .ToLookup(figure => (figure.Date, figure.Unit));
+            // The import judges Company Facts alone, so a fill neither passes its limit nor sets it.
+            _aboveOwnLimit = Figures(
+                OwnSheetLiabilityLimit.Above([
+                    .. figures.Where(figure => figure.Source == FinancialFactSource.CompanyFacts),
+                ])
+            );
             _contradicted = _statements
                 .Where(statements => Totals.Contains(Key(statements.Figures[0])))
                 .SelectMany(statements => statements.Scaled)
@@ -769,6 +775,8 @@ public static class BalanceSheetEvaluator
                 // Total assets and total liabilities and equity a scale factor apart: one of them is off.
                 if (!untrusted)
                     SettleOwnTotals(assetTotals, refused);
+                foreach (var line in column.Where(_aboveOwnLimit.Contains))
+                    Suspect(line, BalanceSheetRule.UnresolvedIdentity, assetTotals);
                 return;
             }
 
@@ -786,44 +794,207 @@ public static class BalanceSheetEvaluator
                     LiabilityLines.Contains(Key(line))
                     && IsAboveTotals(line, assets, liabilities, equity)
                 )
-                    over.Add(
-                        (
-                            line,
-                            [
-                                .. new[] { assets, liabilities, equity }.Where(figure =>
-                                    figure != null
-                                ),
-                            ]
-                        )
-                    );
+                    over.Add((line, StatedOf(assets, liabilities, equity)));
             }
-            if (over.Count == 0)
+            var aboveLimit = column
+                .Where(line =>
+                    _aboveOwnLimit.Contains(line) && !over.Exists(item => item.Line == line)
+                )
+                .ToList();
+            if (over.Count == 0 && aboveLimit.Count == 0)
                 return;
 
             var balanced = Balances(column);
             if (!untrusted && RefuseTotalsBelow(over, column, balanced, refused))
                 return;
-            var standing =
+            var versions =
                 !untrusted
                 && balanced
                 && IsVouched(key.Accession, key.Unit)
-                && column
-                    .Where(figure => Totals.Contains(Key(figure)) && figure.Value != 0)
-                    .All(total => !IsContradicted(total) && !NeighboursScale(total, refused));
-            // Total liabilities and equity bound a liability line between them, so one of them mistagged leaves the other
-            // to hold. Where the sheet states one alone, another filing must state that one alike.
-            var lone =
-                liabilities == null ? equity
-                : equity == null ? liabilities
-                : null;
-            var bounded = lone == null || IsRestated(lone);
-            foreach (var (line, totals) in over)
+                && !NeighboursVeto(column, assets, liabilities, equity, refused)
+                    ? VersionsOf(column)
+                    : null;
+            foreach (
+                var (line, totals) in over.Concat(
+                    aboveLimit.Select(line => (line, StatedOf(assets, liabilities, equity)))
+                )
+            )
             {
-                if (standing && (bounded || AssetLines.Contains(Key(line))))
-                    Refuse(line, BalanceSheetRule.LineAboveOwnTotal, totals);
+                if (versions != null && IsImpossible(line, assets, liabilities, equity, versions))
+                    Refuse(
+                        line,
+                        BalanceSheetRule.LineAboveOwnTotal,
+                        versions.Contradicted || aboveLimit.Contains(line)
+                            ? [.. totals, .. versions.Bounds]
+                            : totals
+                    );
                 else
                     Suspect(line, BalanceSheetRule.UnresolvedIdentity, totals);
             }
+        }
+
+        private static List<BalanceSheetFigure> StatedOf(params BalanceSheetFigure[] totals) =>
+            totals.Where(figure => figure != null).ToList();
+
+        // Every standing filing's totals of one date and currency, as the widest bounds they leave a line. Contradicted
+        // when one of them states a total at another size; the bounds then speak for the contradicting filings only
+        // where each states the totals they rest on, since a total it leaves out agrees with nothing.
+        private sealed record TotalVersions(
+            BalanceSheetFigure Assets,
+            BalanceSheetFigure Liabilities,
+            BalanceSheetFigure Equity,
+            bool Contradicted,
+            bool BoundsAssets,
+            bool BoundsLiabilities
+        )
+        {
+            public IEnumerable<BalanceSheetFigure> Bounds => StatedOf(Assets, Liabilities, Equity);
+
+            public decimal LargestLiabilities =>
+                Math.Max(Liabilities.Value, Assets.Value - Equity.Value);
+        }
+
+        private TotalVersions VersionsOf(List<BalanceSheetFigure> column)
+        {
+            var own = column
+                .Where(figure => Totals.Contains(Key(figure)) && figure.Value != 0)
+                .ToList();
+            var stated = _totals[(column[0].Date, column[0].Unit)]
+                .Where(figure => !Refused.ContainsKey(figure))
+                .ToList();
+            var assets = stated.Where(figure => TotalAssets.Contains(Key(figure))).ToList();
+            var liabilities = stated
+                .Where(figure => TotalLiabilities.Contains(Key(figure)))
+                .ToList();
+            var equity = stated.Where(figure => Equity.Contains(Key(figure))).ToList();
+            // The two asset totals are one balance, so either contradicts the other across filings.
+            var contradicting = stated
+                .Where(other =>
+                    other.Accession != column[0].Accession
+                    && own.Exists(total =>
+                        (
+                            Key(total) == Key(other)
+                            || (
+                                TotalAssets.Contains(Key(total)) && TotalAssets.Contains(Key(other))
+                            )
+                        )
+                        && Relate(total.Value, other.Value).Kind != Kind.Same
+                    )
+                )
+                .Select(figure => figure.Accession)
+                .ToHashSet();
+            var boundsAssets = contradicting.IsSubsetOf(Filings(assets));
+            return new TotalVersions(
+                assets.MaxBy(figure => figure.Value),
+                liabilities.MaxBy(figure => figure.Value),
+                equity.MinBy(figure => figure.Value),
+                contradicting.Count > 0,
+                boundsAssets,
+                boundsAssets
+                    && contradicting.IsSubsetOf(Filings(liabilities))
+                    && contradicting.IsSubsetOf(Filings(equity))
+            );
+
+            static HashSet<string> Filings(List<BalanceSheetFigure> figures) =>
+                figures.Select(figure => figure.Accession).ToHashSet();
+        }
+
+        // Whether a line passes its limit under its own sheet's totals and under every other filing's version of them.
+        // A liability line needs both total liabilities and equity stated: assets less a mistagged equity understates
+        // the liabilities by any amount, and filings copy such a tag (Microelectronics Technology's equity of 110,400,
+        // printed as a deficit of 181,606, stands in five of them beside its correct liabilities of 308,106).
+        private bool IsImpossible(
+            BalanceSheetFigure line,
+            BalanceSheetFigure assets,
+            BalanceSheetFigure liabilities,
+            BalanceSheetFigure equity,
+            TotalVersions versions
+        )
+        {
+            if (AssetLines.Contains(Key(line)))
+                return line.Value > AssetLineLimit * assets.Value
+                    && (
+                        !versions.Contradicted
+                        || (
+                            versions.BoundsAssets
+                            && line.Value > AssetLineLimit * versions.Assets.Value
+                        )
+                    );
+            if (
+                assets == null
+                || liabilities == null
+                || equity == null
+                || (versions.Contradicted && !versions.BoundsLiabilities)
+            )
+                return false;
+            if (
+                IsAboveTotals(line, assets, liabilities, equity)
+                && (
+                    !versions.Contradicted
+                    || line.Value > LiabilityLineLimit * versions.LargestLiabilities
+                )
+            )
+                return true;
+            // The sheet's identity proves the liabilities total, so the import's own, lower limit is enough, read
+            // against the widest bounds any filing leaves.
+            return _aboveOwnLimit.Contains(line)
+                && WithinRounding(liabilities.Value, assets.Value - equity.Value)
+                && OwnSheetLiabilityLimit.Exceeds(
+                    line.Value,
+                    versions.LargestLiabilities,
+                    versions.Assets.Value
+                );
+        }
+
+        // Whether the neighbouring sheets put a total this sheet judges by off scale. Liabilities and equity also move
+        // a thousand-fold in truth (a shell's first loan, equity crossing zero), so a warning on them alone is
+        // disregarded where the two bounding the sheet add up to its total assets, which nothing puts off scale, and
+        // every other statement of either fits that sum too.
+        private bool NeighboursVeto(
+            List<BalanceSheetFigure> column,
+            BalanceSheetFigure assets,
+            BalanceSheetFigure liabilities,
+            BalanceSheetFigure equity,
+            HashSet<BalanceSheetFigure> refused
+        )
+        {
+            var warned = column
+                .Where(figure =>
+                    Totals.Contains(Key(figure))
+                    && figure.Value != 0
+                    && NeighboursScale(figure, refused)
+                )
+                .ToList();
+            if (warned.Count == 0)
+                return false;
+            if (
+                warned.Exists(total => TotalAssets.Contains(Key(total)))
+                || liabilities == null
+                || equity == null
+                || !column.Exists(figure => StatedAssets.Contains(Key(figure)))
+            )
+                return true;
+            var minority =
+                column.Find(figure => MinorityInterest.Contains(Key(figure)))?.Value ?? 0;
+            return !WithinRounding(liabilities.Value + equity.Value, assets.Value)
+                || _totals[(assets.Date, assets.Unit)]
+                    .Where(total => !Refused.ContainsKey(total))
+                    .Any(total =>
+                        !(
+                            TotalAssets.Contains(Key(total))
+                                ? WithinRounding(total.Value, assets.Value)
+                            : TotalLiabilities.Contains(Key(total))
+                                ? WithinRounding(total.Value + equity.Value, assets.Value)
+                            : WithinRounding(liabilities.Value + total.Value, assets.Value)
+                                || (
+                                    ParentEquity.Contains(Key(total))
+                                    && WithinRounding(
+                                        liabilities.Value + total.Value + minority,
+                                        assets.Value
+                                    )
+                                )
+                        )
+                    );
         }
 
         // Refuses each total a line stands far above when the line fits its neighbouring sheets, the total's put it a
@@ -945,15 +1116,6 @@ public static class BalanceSheetEvaluator
                     && WithinRounding(other.Value, figure.Value)
                 );
 
-        // Whether another filing states a total of the same date at a different size.
-        private bool IsContradicted(BalanceSheetFigure total) =>
-            _statementsOf[total]
-                .Figures.Any(other =>
-                    other.Accession != total.Accession
-                    && !Refused.ContainsKey(other)
-                    && Relate(total.Value, other.Value).Kind != Kind.Same
-                );
-
         private bool NeighboursScale(
             BalanceSheetFigure total,
             HashSet<BalanceSheetFigure> refused
@@ -985,7 +1147,8 @@ public static class BalanceSheetEvaluator
                     .Any(total => sums.Any(sum => WithinRounding(sum, total.Value)));
         }
 
-        // Whether a liability line passes what the sheet's totals allow.
+        // Whether a liability line passes what the sheet's totals allow. Where the sheet states only one of total
+        // liabilities and equity this raises a suspicion and refuses nothing.
         private static bool IsAboveTotals(
             BalanceSheetFigure line,
             BalanceSheetFigure assets,
@@ -997,11 +1160,10 @@ public static class BalanceSheetEvaluator
                 return false;
             if (equity == null)
                 return liabilities != null
-                    && line.Value > LiabilityToLiabilitiesWithoutEquity * liabilities.Value
-                    && line.Value > LiabilityToAssetsWithoutEquity * assets.Value;
+                    && OwnSheetLiabilityLimit.Exceeds(line.Value, liabilities.Value, assets.Value);
+            // Assets less equity alone is a difference a wrong equity figure throws off by any amount: the line must
+            // then also stand above what bounds an asset line.
             var limit = Math.Max(liabilities?.Value ?? 0, assets.Value - equity.Value);
-            // Without stated total liabilities, assets less equity is a difference a wrong equity figure throws off by
-            // any amount: the line must then also stand above what bounds an asset line.
             return limit > 0
                 && line.Value > LiabilityLineLimit * limit
                 && (liabilities != null || line.Value > AssetLineLimit * assets.Value);

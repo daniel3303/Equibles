@@ -98,12 +98,20 @@ public class BalanceSheetEvaluatorTests
     {
         var judgement = BalanceSheetEvaluator.Evaluate(
             Vouched(
-                "small-total",
-                YearEnd,
-                debt: 2_325_500_000m,
-                liabilities: 10_800_000m,
-                assets: 4_631_600_000m
-            )
+                    "small-total",
+                    YearEnd,
+                    debt: 2_325_500_000m,
+                    liabilities: 10_800_000m,
+                    assets: 4_631_600_000m
+                )
+                .Select(figure =>
+                    figure.Tag == "StockholdersEquity"
+                        ? figure with
+                        {
+                            Value = 1_200_000_000m,
+                        }
+                        : figure
+                )
         );
 
         judgement.Refused.Should().BeEmpty();
@@ -782,35 +790,153 @@ public class BalanceSheetEvaluatorTests
         judgement.Refused.Should().BeEmpty();
     }
 
-    // America Great Health's 10-Q tags its deficit of 155,241 as 15,241 and no total liabilities, so assets less equity
-    // gives 30,820 for liabilities that are 170,820. A second filing stating that equity alike is what proves the bound.
+    // Total liabilities and equity bound a liability line between them. A sheet that states one alone leaves its line
+    // served, another filing restating that one included: filings copy a mistagged equity.
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void Evaluate_LiabilityAboveABoundOneFigureGives_RefusesItOnlyWhenAnotherFilingStatesThatFigure(
-        bool restated
+    [InlineData("Liabilities")]
+    [InlineData("StockholdersEquity")]
+    [InlineData(null)]
+    public void Evaluate_LiabilityFarAboveItsBound_RefusesItOnlyWhenTheSheetStatesBothTotals(
+        string unstated
     )
     {
-        var later = YearEnd.AddDays(150);
-        List<BalanceSheetFigure> figures =
-        [
-            Figure("Assets", "10q", YearEnd, 15_579m),
-            Figure("LiabilitiesAndStockholdersEquity", "10q", YearEnd, 15_579m),
-            Figure("StockholdersEquity", "10q", YearEnd, -15_241m),
-            Figure("LiabilitiesCurrent", "10q", YearEnd, 170_820m),
-            Figure("Assets", "later", YearEnd, 15_579m, filed: later),
-        ];
-        if (restated)
-            figures.Add(Figure("StockholdersEquity", "later", YearEnd, -15_241m, filed: later));
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            Vouched("off-note", YearEnd, debt: 3_684_000_000m)
+                .Where(figure => figure.Tag != unstated)
+        );
 
-        var judgement = BalanceSheetEvaluator.Evaluate(figures);
-
-        judgement.Refused.Should().HaveCount(restated ? 1 : 0);
-        (restated ? judgement.Refused : judgement.Suspected)
+        judgement.Refused.Should().HaveCount(unstated == null ? 1 : 0);
+        (unstated == null ? judgement.Refused : judgement.Suspected)
             .Should()
             .ContainSingle()
             .Which.Figure.Tag.Should()
-            .Be("LiabilitiesCurrent");
+            .Be("LongTermDebt");
+    }
+
+    // A filing that contradicts the sheet's totals vetoes the refusal only while its own version leaves the line
+    // possible: liabilities of 900 million do, 20 million do not, and a filing that states its assets alone says
+    // nothing of its liabilities.
+    [Theory]
+    [InlineData(900_000_000, 910_000_000, true, false)]
+    [InlineData(20_000_000, 80_000_000, true, true)]
+    [InlineData(20_000_000, 80_000_000, false, false)]
+    public void Evaluate_TotalsAnotherFilingContradicts_RefusesOnlyALineAboveEveryVersion(
+        int liabilities,
+        int assets,
+        bool whole,
+        bool refused
+    )
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. Vouched("off-note", YearEnd, debt: 3_684_000_000m),
+            .. Sheet(
+                    "restated",
+                    YearEnd,
+                    debt: 0,
+                    liabilities: liabilities,
+                    assets: assets,
+                    filed: YearEnd.AddDays(400)
+                )
+                .Where(figure => whole || figure.Tag == "Assets"),
+        ]);
+
+        judgement.Refused.Should().HaveCount(refused ? 1 : 0);
+        judgement
+            .Suspected.Any(verdict => verdict.Figure.Tag == "LongTermDebt")
+            .Should()
+            .Be(!refused);
+    }
+
+    // The same veto in another currency is no contradiction: the two sheets are never compared.
+    [Fact]
+    public void Evaluate_OtherCurrencysTotalsAboveTheLine_RefusesTheLine()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. Vouched("off-note", YearEnd, debt: 3_684_000_000m),
+            .. Sheet(
+                    "yen",
+                    YearEnd,
+                    debt: 0,
+                    liabilities: 900_000_000m,
+                    assets: 3_800_000_000m,
+                    filed: YearEnd.AddDays(400)
+                )
+                .Select(figure => figure with { Unit = "JPY" }),
+        ]);
+
+        judgement.Refused.Should().ContainSingle().Which.Figure.Tag.Should().Be("LongTermDebt");
+    }
+
+    // Equity crossing zero moves a thousand-fold between two sheets in truth. The warning is disregarded only while
+    // liabilities and equity add up to steady assets and no other filing's equity spoils that sum.
+    [Theory]
+    [InlineData("StockholdersEquity", null, true)]
+    [InlineData("StockholdersEquity", 21_000_000, false)]
+    [InlineData("Assets", null, false)]
+    public void Evaluate_TotalANeighbourPutsOffScale_RefusesTheLineOnlyWhenTheIdentityHoldsIt(
+        string warned,
+        int? competing,
+        bool refused
+    )
+    {
+        List<BalanceSheetFigure> figures =
+        [
+            .. Vouched("off-note", YearEnd, debt: 3_684_000_000m),
+            Figure(warned, "earlier", YearEnd.AddDays(-92), warned == "Assets" ? 25_940m : 19_803m),
+        ];
+        if (competing is { } equity)
+            figures.Add(
+                Figure(
+                    "StockholdersEquity",
+                    "competing",
+                    YearEnd,
+                    equity,
+                    filed: YearEnd.AddDays(400)
+                )
+            );
+
+        var judgement = BalanceSheetEvaluator.Evaluate(figures);
+
+        judgement.Refused.Any(verdict => verdict.Figure.Tag == "LongTermDebt").Should().Be(refused);
+    }
+
+    // Four times the liabilities of a sheet whose identity gives them exactly, and over ten times its assets: below the
+    // five-fold limit, refused. Liabilities the identity does not bear out, a line under ten times the assets, a fill,
+    // which the import never judged, and a filing restating larger assets each leave it served.
+    [Theory]
+    [InlineData(6_000_000, 100_000, FinancialFactSource.CompanyFacts, null, true)]
+    [InlineData(6_500_000, 100_000, FinancialFactSource.CompanyFacts, null, false)]
+    [InlineData(6_000_000, 2_500_000, FinancialFactSource.CompanyFacts, null, false)]
+    [InlineData(6_000_000, 100_000, FinancialFactSource.FilingXbrl, null, false)]
+    [InlineData(6_000_000, 100_000, FinancialFactSource.CompanyFacts, 180_000, true)]
+    [InlineData(6_000_000, 1_500_000, FinancialFactSource.CompanyFacts, 2_900_000, false)]
+    public void Evaluate_LineBetweenTwoAndFiveTimesItsLiabilities_RefusesItOnlyWhenTheIdentityGivesThem(
+        int owed,
+        int assets,
+        FinancialFactSource source,
+        int? restatedAssets,
+        bool refused
+    )
+    {
+        List<BalanceSheetFigure> figures =
+        [
+            Figure("LongTermDebt", "off-note", YearEnd, 24_000_000m),
+            Figure("Liabilities", "off-note", YearEnd, owed),
+            Figure("Assets", "off-note", YearEnd, assets),
+            Figure("LiabilitiesAndStockholdersEquity", "off-note", YearEnd, assets),
+            Figure("StockholdersEquity", "off-note", YearEnd, assets - 6_000_000m),
+            Figure("Assets", "later", YearEnd, assets, filed: YearEnd.AddDays(150)),
+        ];
+        if (restatedAssets is { } restated)
+            figures.Add(
+                Figure("Assets", "restated", YearEnd, restated, filed: YearEnd.AddDays(400))
+            );
+
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            figures.Select(figure => figure with { Source = source })
+        );
+
+        judgement.Refused.Should().HaveCount(refused ? 1 : 0);
     }
 
     // A structured-notes issuer files a balance sheet with every pricing supplement: 1,578 filings restate the same
@@ -921,6 +1047,7 @@ public class BalanceSheetEvaluatorTests
             Figure("Liabilities", accession, date, liabilities, form, filed),
             Figure("Assets", accession, date, assets, form, filed),
             Figure("LiabilitiesAndStockholdersEquity", accession, date, assets, form, filed),
+            Figure("StockholdersEquity", accession, date, assets - liabilities, form, filed),
         ];
 
     private static BalanceSheetFigure Figure(
