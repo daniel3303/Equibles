@@ -168,19 +168,45 @@ public class ShortInterestImportService
         // earlier holder: the listing is neither imported nor counted missing on that date, so the
         // gap retry never asks for it again.
         var symbolStarts = await _tickerMapService.LoadSymbolStarts(cancellationToken);
+        // A settlement within a former symbol's recorded span reports the renamed listing under
+        // that symbol: the listing is tracked on it and its gap retry asks for the symbol too.
+        var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
+        var universe = ListingFormerSymbols.Universe(tickerMap);
+        // A former symbol yields to every current line that holds it or its class-share spelling,
+        // so a filtered import still leaves it to a holder outside the filter.
+        var (holders, holderSecondary) =
+            _workerOptions.TickersToSync?.Count > 0
+                ? await _tickerMapService.BuildUnfilteredNativeListed(
+                    cancellationToken,
+                    StringComparer.Ordinal
+                )
+                : (tickerMap, secondaryListings);
+        var heldSpellings = FinraClassShareSymbols.WithCompressedSpellings(
+            holders,
+            StringComparer.Ordinal,
+            holderSecondary
+        );
         foreach (var date in datesToProcess)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
             var admittedMap = symbolStarts.Admitted(tickerMap, date);
+            var overlaid = formerSymbols.Overlay(
+                admittedMap,
+                universe,
+                symbolStarts.Admitted(heldSpellings, date),
+                date
+            );
+            var recovered = ListingFormerSymbols.Recovered(overlaid, admittedMap);
             var imported = await ImportDate(
                 date,
                 admittedMap,
                 symbolStarts.Admitted(compressedIndex, date),
-                reverseMap,
-                ReferenceEquals(admittedMap, tickerMap)
+                recovered,
+                recovered.Count == 0 ? reverseMap : WithFormerSymbols(reverseMap, recovered),
+                ReferenceEquals(overlaid, tickerMap)
                     ? trackedListings
-                    : admittedMap.Values.Select(row => row.EquityListingId).ToHashSet(),
+                    : overlaid.Values.Select(row => row.EquityListingId).ToHashSet(),
                 correctionFloor,
                 cancellationToken
             );
@@ -198,11 +224,31 @@ public class ShortInterestImportService
         );
     }
 
+    // The request spellings of each listing plus the former symbols that name it on the date.
+    private static Dictionary<Guid, List<string>> WithFormerSymbols(
+        Dictionary<Guid, List<string>> reverseMap,
+        Dictionary<string, EquityListingReference> formerSymbols
+    )
+    {
+        var extended = new Dictionary<Guid, List<string>>(reverseMap);
+        foreach (var (symbol, listing) in formerSymbols)
+        {
+            extended[listing.EquityListingId] =
+            [
+                .. extended.GetValueOrDefault(listing.EquityListingId, []),
+                symbol,
+            ];
+        }
+        return extended;
+    }
+
     /// <returns>Number of records imported, or -1 if the date was already complete.</returns>
+    /// <param name="formerSymbols">The former symbols that name a listing of the map that day.</param>
     private async Task<int> ImportDate(
         DateOnly date,
         Dictionary<string, EquityListingReference> tickerMap,
         Dictionary<string, EquityListingReference> compressedIndex,
+        Dictionary<string, EquityListingReference> formerSymbols,
         Dictionary<Guid, List<string>> reverseMap,
         HashSet<Guid> trackedListings,
         DateOnly correctionFloor,
@@ -236,27 +282,49 @@ public class ShortInterestImportService
                 return 0;
             }
 
-            var items = records
+            // A former symbol matches only its exact spelling, and its record files only where no
+            // record of the listing's current symbol came for the date.
+            var current = records
                 .Select(r =>
                     (
                         Record: r,
-                        Listing: FinraClassShareSymbols.TryResolve(
+                        Resolved: FinraClassShareSymbols.TryResolve(
                             tickerMap,
                             compressedIndex,
                             r.Symbol,
                             out var listing
-                        )
-                            ? (EquityListingReference?)listing
-                            : null
+                        ),
+                        Listing: listing
                     )
                 )
-                .Where(x =>
-                    x.Listing is { } listing && trackedListings.Contains(listing.EquityListingId)
+                .ToList();
+            var currentListings = current
+                .Where(x => x.Resolved)
+                .Select(x => x.Listing.EquityListingId)
+                .ToHashSet();
+            var former = current
+                .Where(x => !x.Resolved && !string.IsNullOrEmpty(x.Record.Symbol))
+                .Select(x =>
+                    (
+                        x.Record,
+                        Resolved: formerSymbols.TryGetValue(x.Record.Symbol, out var listing),
+                        Listing: listing
+                    )
                 )
+                .Where(x => x.Resolved && !currentListings.Contains(x.Listing.EquityListingId))
+                .ToList();
+            var recoveredListings = former
+                .Select(x => x.Listing.EquityListingId)
+                .Where(trackedListings.Contains)
+                .ToHashSet();
+            var items = current
+                .Where(x => x.Resolved)
+                .Concat(former)
+                .Where(x => trackedListings.Contains(x.Listing.EquityListingId))
                 .Select(x => new ShortInterest
                 {
-                    EquityListingId = x.Listing.Value.EquityListingId,
-                    ListedTicker = x.Listing.Value.ListedTicker,
+                    EquityListingId = x.Listing.EquityListingId,
+                    ListedTicker = x.Listing.ListedTicker,
                     SettlementDate = date,
                     CurrentShortPosition = x.Record.CurrentShortPosition ?? 0,
                     PreviousShortPosition = x.Record.PreviousShortPosition ?? 0,
@@ -268,7 +336,7 @@ public class ShortInterestImportService
             var inserted = await BatchPersister.Persist(
                 items,
                 InsertBatchSize,
-                batch => ValidateAndPersistBatch(batch, date, cancellationToken)
+                batch => ValidateAndPersistBatch(batch, recoveredListings, date, cancellationToken)
             );
 
             _logger.LogInformation(
@@ -331,8 +399,10 @@ public class ShortInterestImportService
     }
 
     // Revalidate captured listing IDs before writing a batch from the source snapshot.
+    // recoveredListings are those whose rows carry a former symbol's record.
     private async Task ValidateAndPersistBatch(
         List<ShortInterest> batch,
+        IReadOnlySet<Guid> recoveredListings,
         DateOnly date,
         CancellationToken cancellationToken
     )
@@ -366,7 +436,15 @@ public class ShortInterestImportService
         var existing = await repo.GetBySettlementDate(date)
             .Where(row => listingIds.Contains(row.EquityListingId))
             .ToDictionaryAsync(row => row.EquityListingId, cancellationToken);
-        foreach (var row in validBatch)
+        // A former symbol's record never rewrites a row stored under another symbol.
+        var filed = validBatch
+            .Where(row =>
+                !recoveredListings.Contains(row.EquityListingId)
+                || !existing.TryGetValue(row.EquityListingId, out var stored)
+                || string.Equals(stored.ListedTicker, row.ListedTicker, StringComparison.Ordinal)
+            )
+            .ToList();
+        foreach (var row in filed)
         {
             if (!existing.TryGetValue(row.EquityListingId, out var current))
             {

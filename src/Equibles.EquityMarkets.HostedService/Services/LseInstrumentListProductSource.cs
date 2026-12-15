@@ -30,6 +30,9 @@ public abstract class LseInstrumentListProductSource(
     protected abstract string Noun { get; }
     protected abstract string PayloadLines { get; }
 
+    // Whether the sheets are the exchange's own commodity and note lists, which its rows then state.
+    protected virtual bool ListsCommoditiesAndNotes => false;
+
     public bool Supports(EquityMarket market) =>
         market?.DirectorySource == LseEquityMarketDirectorySource.Key && market.Contains("XLON");
 
@@ -38,15 +41,7 @@ public abstract class LseInstrumentListProductSource(
         CancellationToken cancellationToken
     )
     {
-        var previous = await records
-            .GetSnapshotStates()
-            .AsNoTracking()
-            .Where(row =>
-                row.Source == SourceKey
-                && row.SourceRecordKey == LseInstrumentListClient.PublisherPage.AbsoluteUri
-            )
-            .Select(row => row.SourceRecord.PayloadJson)
-            .SingleOrDefaultAsync(cancellationToken);
+        var previous = await CommittedPayload(cancellationToken);
         var list = await client.GetInstruments(Sheets, cancellationToken);
         // The file's address never changes, so a stale copy would reconcile an older list and withdraw newer lines.
         if (
@@ -103,6 +98,7 @@ public abstract class LseInstrumentListProductSource(
                     SourceUrl = new(list.PageUrl, "#" + identifier),
                     SourceSecurityIdentifier = line.Isin,
                     SourceListingIdentifier = identifier,
+                    ListedAsCommodityOrNote = ListsCommoditiesAndNotes,
                 }
             );
         }
@@ -133,6 +129,39 @@ public abstract class LseInstrumentListProductSource(
             Excluded = excluded,
         };
     }
+
+    // The committed list, not a new download: the register's debt rows are then kept for exactly the lines a directory
+    // pass reads next.
+    public async Task<IReadOnlyCollection<string>> GetCommodityAndNoteIsins(
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !ListsCommoditiesAndNotes
+            || await CommittedPayload(cancellationToken) is not { } committed
+        )
+            return [];
+        using var payload = JsonDocument.Parse(committed);
+        return
+        [
+            .. payload
+                .RootElement.GetProperty(PayloadLines)
+                .EnumerateArray()
+                .Select(line => line.GetProperty(nameof(LseInstrument.Isin)).GetString())
+                .Distinct(StringComparer.Ordinal),
+        ];
+    }
+
+    private Task<string> CommittedPayload(CancellationToken cancellationToken) =>
+        records
+            .GetSnapshotStates()
+            .AsNoTracking()
+            .Where(row =>
+                row.Source == SourceKey
+                && row.SourceRecordKey == LseInstrumentListClient.PublisherPage.AbsoluteUri
+            )
+            .Select(row => row.SourceRecord.PayloadJson)
+            .SingleOrDefaultAsync(cancellationToken);
 
     public Task<EquityMarketDirectoryProduct> Resolve(
         EquityMarket market,

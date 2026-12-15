@@ -22,8 +22,8 @@ public class FinraScraperWorker : BaseScraperWorker
     // at the top of every DoWork, mirroring the base class resetting its own retry flag.
     private bool _pollWaitRequested;
 
-    // The symbol starts follow SEC cover pages and the stored daily rows, both of which change at
-    // most daily; null until the first cycle of this process tries a refresh.
+    // The symbol starts and former symbols follow SEC cover pages and the stored daily rows, which
+    // change at most daily; null until the first cycle of this process tries a refresh.
     private static readonly TimeSpan SymbolStartRefreshInterval = TimeSpan.FromHours(24);
     private DateTimeOffset? _symbolStartsRefreshedAt;
 
@@ -102,13 +102,13 @@ public class FinraScraperWorker : BaseScraperWorker
             );
             _pollWaitRequested = true;
             RequestRetrySoon();
-            await RefreshSymbolStarts(stoppingToken);
+            await RefreshListingSymbols(stoppingToken);
             // Skip the slow-cadence import while minute-polling so we don't hammer it.
             return;
         }
 
         await RunOffExchangeVolumeImport(stoppingToken);
-        await RefreshSymbolStarts(stoppingToken);
+        await RefreshListingSymbols(stoppingToken);
     }
 
     // What the poll is still waiting on, for the log line. shortInterestOutstanding implies a
@@ -128,9 +128,10 @@ public class FinraScraperWorker : BaseScraperWorker
     }
 
     // After the imports, so no refresh failure holds one back; the next cycle's imports read the new
-    // starts. The attempt is stamped first, so a refresh that keeps failing retries daily, not every
-    // cycle, and a database failure keeps the recorded starts.
-    private async Task RefreshSymbolStarts(CancellationToken stoppingToken)
+    // starts and former symbols. The attempt is stamped first, so a refresh that keeps failing
+    // retries daily, not every cycle, and a database failure keeps the recorded ones. Each refresh
+    // fails alone, so one failing never skips the other.
+    private async Task RefreshListingSymbols(CancellationToken stoppingToken)
     {
         var now = UtcNow();
         if (now - _symbolStartsRefreshedAt < SymbolStartRefreshInterval)
@@ -157,6 +158,28 @@ public class FinraScraperWorker : BaseScraperWorker
                 "Refreshing listing symbol starts failed; keeping the recorded ones"
             );
             await ErrorReporter.Report(ErrorSource, "SymbolStarts.Refresh", ex);
+        }
+
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            var service = scope.ServiceProvider.GetRequiredService<ListingFormerSymbolService>();
+            var count = await service.Refresh(stoppingToken);
+            Logger.LogInformation("{Count} former symbol spans recorded", count);
+        }
+        catch (Exception ex)
+            when (ex
+                    is DbException
+                        or DbUpdateException
+                        or InvalidOperationException
+                        or TimeoutException
+            )
+        {
+            Logger.LogError(
+                ex,
+                "Refreshing listing former symbols failed; keeping the recorded ones"
+            );
+            await ErrorReporter.Report(ErrorSource, "FormerSymbols.Refresh", ex);
         }
     }
 

@@ -130,14 +130,43 @@ public class OffExchangeVolumeImportService
         // A week's rows count for a listing once any of its days falls on or after the date its
         // symbol started naming the listing; earlier weeks belonged to the symbol's earlier holder.
         var symbolStarts = await _tickerMapService.LoadSymbolStarts(cancellationToken);
+        // A former symbol names a renamed listing's week only when its recorded span holds every
+        // day of it. Kept out of the scope hash like the starts.
+        var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
+        var universe = ListingFormerSymbols.Universe(tickerMap);
+        // A former symbol yields to every current line that holds it or its class-share spelling,
+        // so a filtered import still leaves it to a holder outside the filter.
+        var (holders, holderSecondary) =
+            _workerOptions.TickersToSync?.Count > 0
+                ? await _tickerMapService.BuildUnfilteredNativeListed(
+                    cancellationToken,
+                    StringComparer.Ordinal
+                )
+                : (tickerMap, secondaryListings);
+        var heldSpellings = FinraClassShareSymbols.WithCompressedSpellings(
+            holders,
+            StringComparer.Ordinal,
+            holderSecondary
+        );
         foreach (var week in weeks)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var lastDay = week.AddDays(6);
+            var admitted = symbolStarts.Admitted(tickerMap, lastDay);
             await ImportWeek(
                 week,
-                symbolStarts.Admitted(tickerMap, lastDay),
+                admitted,
                 symbolStarts.Admitted(compressedIndex, lastDay),
+                ListingFormerSymbols.Recovered(
+                    formerSymbols.Overlay(
+                        admitted,
+                        universe,
+                        symbolStarts.Admitted(heldSpellings, lastDay),
+                        week,
+                        lastDay
+                    ),
+                    admitted
+                ),
                 scopeKey,
                 now.UtcDateTime,
                 cancellationToken
@@ -168,10 +197,12 @@ public class OffExchangeVolumeImportService
         }
     }
 
+    /// <param name="formerSymbols">The former symbols that name a listing of the map all week.</param>
     private async Task ImportWeek(
         DateOnly weekStartDate,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
         IReadOnlyDictionary<string, EquityListingReference> compressedIndex,
+        IReadOnlyDictionary<string, EquityListingReference> formerSymbols,
         string scopeKey,
         DateTime importedAt,
         CancellationToken cancellationToken
@@ -202,7 +233,31 @@ public class OffExchangeVolumeImportService
                 compressedIndex,
                 weekStartDate
             );
-            await UpsertWeek(merged.Values, weekStartDate, cancellationToken);
+            // A former symbol sees only the records no current symbol resolved, class-share
+            // spellings included, and files only where its listing's current symbol traded nothing
+            // that week. Its symbols carry no separator, so no class-share bridge applies.
+            var recovered = OffExchangeVolumeMerger
+                .Merge(
+                    records.Where(record =>
+                        !FinraClassShareSymbols.TryResolve(
+                            tickerMap,
+                            compressedIndex,
+                            record.Symbol,
+                            out _
+                        )
+                    ),
+                    formerSymbols,
+                    new Dictionary<string, EquityListingReference>(),
+                    weekStartDate
+                )
+                .Values.Where(volume => !merged.ContainsKey(volume.EquityListingId))
+                .ToList();
+            var imported = await UpsertWeek(
+                merged.Values,
+                recovered,
+                weekStartDate,
+                cancellationToken
+            );
             await _partitionTracker.MarkImported(
                 Dataset,
                 scopeKey,
@@ -213,7 +268,7 @@ public class OffExchangeVolumeImportService
 
             _logger.LogInformation(
                 "Imported {Count} off-exchange volume records for week {Week}",
-                merged.Count,
+                imported,
                 weekStartDate
             );
         }
@@ -269,8 +324,9 @@ public class OffExchangeVolumeImportService
         );
     }
 
-    private async Task UpsertWeek(
+    private async Task<int> UpsertWeek(
         IEnumerable<OffExchangeVolume> volumes,
+        IEnumerable<OffExchangeVolume> recovered,
         DateOnly weekStartDate,
         CancellationToken cancellationToken
     )
@@ -280,7 +336,12 @@ public class OffExchangeVolumeImportService
         var repo = scope.ServiceProvider.GetRequiredService<OffExchangeVolumeRepository>();
 
         var batch = volumes.ToList();
-        var listingIds = batch.Select(row => row.EquityListingId).Distinct().ToList();
+        var recoveredBatch = recovered.ToList();
+        var listingIds = batch
+            .Concat(recoveredBatch)
+            .Select(row => row.EquityListingId)
+            .Distinct()
+            .ToList();
         var retainedIds = (
             await listingRepo
                 .GetAll()
@@ -289,7 +350,13 @@ public class OffExchangeVolumeImportService
                 .ToListAsync(cancellationToken)
         ).ToHashSet();
         var validBatch = batch.Where(row => retainedIds.Contains(row.EquityListingId)).ToList();
-        LogDroppedRows(batch.Count - validBatch.Count, weekStartDate);
+        var validRecovered = recoveredBatch
+            .Where(row => retainedIds.Contains(row.EquityListingId))
+            .ToList();
+        LogDroppedRows(
+            batch.Count + recoveredBatch.Count - validBatch.Count - validRecovered.Count,
+            weekStartDate
+        );
 
         var existing = await repo.GetByWeek(weekStartDate)
             .ToDictionaryAsync(volume => volume.EquityListingId, cancellationToken);
@@ -307,10 +374,19 @@ public class OffExchangeVolumeImportService
                 throw new InvalidOperationException(
                     $"FINRA source attribution disagrees for listing {volume.EquityListingId}; original observations were retained."
                 );
-        foreach (var volume in validBatch)
+        // A former symbol's record never replaces a row stored under another symbol: the stored
+        // row stands and the week still completes.
+        var filedRecovered = validRecovered
+            .Where(volume =>
+                !existing.TryGetValue(volume.EquityListingId, out var stored)
+                || string.Equals(stored.ListedTicker, volume.ListedTicker, StringComparison.Ordinal)
+            )
+            .ToList();
+        foreach (var volume in validBatch.Concat(filedRecovered))
             UpsertVolume(repo, existing, volume);
 
         await repo.SaveChanges();
+        return validBatch.Count + filedRecovered.Count;
     }
 
     private void LogDroppedRows(int dropped, DateOnly weekStartDate)

@@ -390,6 +390,29 @@ public class FilingsWebsiteSourceTests
     }
 
     [Fact]
+    public async Task FindReplacements_OnASharedHost_ReadsTheAnnualReportsAddressAcrossAChunkCut()
+    {
+        var options = NewDbOptions();
+        var stockId = Guid.NewGuid();
+        await SeedFiling(
+            options,
+            stockId,
+            DocumentType.TenK,
+            new DateOnly(2026, 2, 25),
+            RecordedWebsitePassages.TrustAnnualReportChunkCutInTheAddress,
+            RecordedWebsitePassages.TrustAnnualReportNextChunk
+        );
+
+        var results = await BuildSut(options)
+            .FindReplacements(
+                [Stored(stockId, "https://www.proxyvote.com", sharesHost: true)],
+                CancellationToken.None
+            );
+
+        results[stockId].Should().Be("etfs.grayscale.com");
+    }
+
+    [Fact]
     public async Task FindReplacements_OnAHostHeldAlone_NeverMovesOnTheAnnualReport()
     {
         var options = NewDbOptions();

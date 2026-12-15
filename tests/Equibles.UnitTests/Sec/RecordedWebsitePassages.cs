@@ -7,7 +7,15 @@ internal static class RecordedWebsitePassages
     public const string TrustAnnualReport =
         "The Trust creates and redeems Shares from time to time but only in Baskets. A Basket equals a block of 10,000 Shares. See “—Description of Creation and Redemption of Shares.” The Sponsor will determine the Trust’s NAV on each business day as of 4:00 p.m., New York time, or as soon thereafter as practicable. The Sponsor will also determine the NAV per Share, which equals the NAV divided by the number of outstanding Shares. Each business day, the Sponsor will publish the Trust’s NAV and NAV per Share on the Trust’s website, etfs.grayscale.com/gbtc, as soon as practicable after the Trust’s NAV and NAV per Share have been determined by the Sponsor. See “—Valuation of Bitcoin and Determination of NAV.”";
 
-    // The same trust's DEF 14A, filed 2024-02-23.
+    // Another trust's 10-K, filed 2026-02-25: the end of one stored chunk, cut inside the
+    // address, and the start of the next, which the chunker began before that end.
+    public const string TrustAnnualReportChunkCutInTheAddress =
+        "The Trust creates and redeems Shares from time to time but only in Baskets. A Basket equals a block of 10,000 Shares. See “—Description of Creation and Redemption of Shares.” The Sponsor will determine the Trust’s NAV on each business day as of 4:00 p.m., New York time, or as soon thereafter as practicable. The Sponsor will also determine the NAV per Share, which equals the NAV divided by the number of outstanding Shares. Each business day, the Sponsor will publish the Trust’s NAV and NAV per Share on the Trust’s website, etfs.grayscale.";
+
+    public const string TrustAnnualReportNextChunk =
+        "from time to time but only in Baskets. A Basket equals a block of 10,000 Shares. See “—Description of Creation and Redemption of Shares.” The Sponsor will determine the Trust’s NAV on each business day as of 4:00 p.m., New York time, or as soon thereafter as practicable. The Sponsor will also determine the NAV per Share, which equals the NAV divided by the number of outstanding Shares. Each business day, the Sponsor will publish the Trust’s NAV and NAV per Share on the Trust’s website, etfs.grayscale.com/eth, as soon as practicable after the Trust’s NAV and NAV per Share have been determined by the Sponsor. See “—Valuation of Ether and Determination of NAV.”";
+
+    // The first trust's DEF 14A, filed 2024-02-23.
     public const string TrustProxy =
         "You can also view these consent materials on the internet at our website at www.proxyvote.com. You may also obtain other information about us by visiting our website at www.etfs.grayscale.com/gbtc. Other than the Consent Solicitation Statement, information contained on our website is not part of this Consent Solicitation Statement.";
 

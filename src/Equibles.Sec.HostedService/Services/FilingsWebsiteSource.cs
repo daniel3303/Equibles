@@ -115,7 +115,7 @@ public class FilingsWebsiteSource : IWebsiteSource
         CancellationToken cancellationToken
     )
     {
-        var annualReport = await LoadLatestFilingText(
+        var annualReport = await LoadLatestFilingChunks(
             stockId,
             DocumentType.TenK,
             cancellationToken
@@ -137,16 +137,18 @@ public class FilingsWebsiteSource : IWebsiteSource
         CancellationToken cancellationToken
     )
     {
+        // One chunk list across filings: a mention ending a filing's last chunk reads as cut off,
+        // which drops it only where no other chunk repeats it.
         var site = RegistrableDomain.Of(storedHost);
         var mentions = new List<string>();
         foreach (var filingType in FilingTypes)
         {
-            var text = await LoadLatestFilingText(stockId, filingType, cancellationToken, site);
-            if (text != null)
-                mentions.Add(text);
+            mentions.AddRange(
+                await LoadLatestFilingChunks(stockId, filingType, cancellationToken, site)
+            );
         }
 
-        return FilingWebsiteExtractor.Disowns(string.Join("\n", mentions), storedHost);
+        return FilingWebsiteExtractor.Disowns(mentions, storedHost);
     }
 
     private static string HostOf(string website)
@@ -165,8 +167,8 @@ public class FilingsWebsiteSource : IWebsiteSource
     {
         foreach (var filingType in FilingTypes)
         {
-            var text = await LoadLatestFilingText(stockId, filingType, cancellationToken);
-            var website = FilingWebsiteExtractor.Extract(text);
+            var chunks = await LoadLatestFilingChunks(stockId, filingType, cancellationToken);
+            var website = FilingWebsiteExtractor.Extract(chunks);
             if (website != null)
             {
                 _logger.LogDebug(
@@ -184,14 +186,13 @@ public class FilingsWebsiteSource : IWebsiteSource
 
     /// <summary>
     /// Loads the normalised text of the stock's most recent filing of
-    /// <paramref name="filingType"/>, or null when it has none. The filing body is
-    /// not stored on <c>Document.Content</c> — the ingestion pipeline splits it into
-    /// ordered <c>Chunk</c> rows (for retrieval), so the text is reassembled from
-    /// those. Each document gets its own short-lived scope instead of accumulating a
-    /// whole batch's chunks in one change tracker. With <paramref name="mentioning"/>, only
-    /// the chunks containing that text are joined.
+    /// <paramref name="filingType"/> as its chunks in order, none when it has no such filing.
+    /// The filing body is not stored on <c>Document.Content</c> — the ingestion pipeline splits
+    /// it into ordered <c>Chunk</c> rows (for retrieval). Each document gets its own short-lived
+    /// scope instead of accumulating a whole batch's chunks in one change tracker. With
+    /// <paramref name="mentioning"/>, only the chunks containing that text are loaded.
     /// </summary>
-    private async Task<string> LoadLatestFilingText(
+    private async Task<IReadOnlyList<string>> LoadLatestFilingChunks(
         Guid stockId,
         DocumentType filingType,
         CancellationToken cancellationToken,
@@ -209,19 +210,17 @@ public class FilingsWebsiteSource : IWebsiteSource
             .Select(d => (Guid?)d.Id)
             .FirstOrDefaultAsync(cancellationToken);
         if (documentId is not { } id)
-            return null;
+            return [];
 
-        // Chunks tile the document in order and overlap at their boundaries, so the
-        // website disclosure is always wholly inside a chunk, and joining in Index
-        // order preserves URL order for the extractor's corporate-over-IR preference.
+        // Chunks tile the document in order and overlap at their boundaries, so an address one
+        // chunk's end cuts off is whole in the next, and Index order preserves URL order for the
+        // extractor's corporate-over-IR preference.
         var documentChunks = chunks.GetAll().Where(c => c.DocumentId == id);
         if (mentioning != null)
             documentChunks = documentChunks.Where(c => c.Content.ToLower().Contains(mentioning));
-        var parts = await documentChunks
+        return await documentChunks
             .OrderBy(c => c.Index)
             .Select(c => c.Content)
             .ToListAsync(cancellationToken);
-
-        return parts.Count == 0 ? null : string.Join("\n", parts);
     }
 }

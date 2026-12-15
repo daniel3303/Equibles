@@ -188,6 +188,30 @@ public class TickerMapService
     }
 
     /// <summary>
+    /// Every current US primary, reference and secondary line with no ticker filter, and the
+    /// secondary lines among them: each symbol's holder today, whatever subset an import syncs.
+    /// </summary>
+    public async Task<(
+        Dictionary<string, EquityListingReference> Lines,
+        Dictionary<string, EquityListingReference> Secondary
+    )> BuildUnfilteredNativeListed(
+        CancellationToken cancellationToken,
+        StringComparer comparer = null
+    )
+    {
+        var lines = await BuildNativeListed([], cancellationToken, comparer);
+        var secondary = await BuildSecondaryNativeListed(
+            lines.Keys,
+            [],
+            cancellationToken,
+            comparer
+        );
+        foreach (var (ticker, listing) in secondary)
+            lines.TryAdd(ticker, listing);
+        return (lines, secondary);
+    }
+
+    /// <summary>
     /// The recorded first dates each symbol names its listing; a map built from today's tickers
     /// admits a listing on an earlier date only through <see cref="ListingSymbolStarts.Admitted"/>.
     /// </summary>
@@ -197,6 +221,19 @@ public class TickerMapService
         var repository = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
         return new ListingSymbolStarts(
             await repository.GetSymbolStarts().AsNoTracking().ToListAsync(cancellationToken)
+        );
+    }
+
+    /// <summary>
+    /// The recorded spans each former symbol named its listing; a map built from today's tickers
+    /// files a former symbol's rows only through the <see cref="ListingFormerSymbols"/> overlay.
+    /// </summary>
+    public async Task<ListingFormerSymbols> LoadFormerSymbols(CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var repository = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
+        return new ListingFormerSymbols(
+            await repository.GetFormerSymbols().AsNoTracking().ToListAsync(cancellationToken)
         );
     }
 

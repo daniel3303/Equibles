@@ -1,7 +1,9 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 using System.Security.Cryptography;
 using System.Text;
 using Equibles.Core.AutoWiring;
+using Equibles.EquityMarkets.BusinessLogic.Directory;
 using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.EquityMarkets.Data.Models;
 using Equibles.EquityMarkets.Repositories;
@@ -16,9 +18,11 @@ namespace Equibles.EquityMarkets.BusinessLogic.Firds;
 // Keeps the FIRDS universe current per authority: shares, plus exchange-traded funds, commodities and notes on venues the
 // catalog covers. Each CFI category's newest complete full set replaces that category's rows, then every delta published
 // since is applied in order. A file is read again only for a venue the catalog started covering after it was read.
+// Debt is kept only for the commodities and notes an exchange's own list names (ReadNamedDebt), never as a universe.
 [Service]
 public class FirdsUniverseImporter(
     IEnumerable<IFirdsFileIndex> indexes,
+    IEnumerable<IExchangeTradedProductDirectorySource> productSources,
     IServiceScopeFactory scopeFactory,
     ILogger<FirdsUniverseImporter> logger
 ) : IImporter
@@ -64,24 +68,21 @@ public class FirdsUniverseImporter(
                 category,
                 cancellationToken
             );
+        var namedDebt = await NamedDebtLines(index.Authority, runs, cancellationToken);
+        latestFull[Debt] =
+            namedDebt.Count == 0
+                ? null
+                : await runs.GetLatestFullPublication(index.Authority, Debt, cancellationToken);
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         // A category with no full set yet looks back far enough to find its first one.
-        var since = Categories.Min(category =>
+        var since = (namedDebt.Count == 0 ? Categories : [.. Categories, Debt]).Min(category =>
             latestFull[category] ?? today.AddDays(-IndexLookback.Days)
         );
         var files = await index.ListEquityFiles(since, cancellationToken);
         var readNow = new HashSet<char>();
         foreach (var category in Categories)
         {
-            var newest = files
-                .Where(file =>
-                    file.FileType == FirdsFileType.Full
-                    && FirdsFileNames.FullCategory(file.FileName) == category
-                )
-                .GroupBy(file => file.PublishedOn)
-                .Where(set => IsCompleteSet(index.Authority, set.Key, set.ToList()))
-                .OrderByDescending(set => set.Key)
-                .FirstOrDefault();
+            var newest = NewestCompleteSet(index.Authority, files, category);
             if (newest == null && latestFull[category] == null)
             {
                 logger.LogWarning(
@@ -146,6 +147,34 @@ public class FirdsUniverseImporter(
                 index.Authority
             );
         }
+        // Nor may a failed debt read: without its marker the next pass reads the set and the deltas since again.
+        if (namedDebt.Count > 0)
+            try
+            {
+                latestFull[Debt] = await ReadNamedDebt(
+                    index,
+                    runs,
+                    records,
+                    files,
+                    namedDebt,
+                    latestFull[Debt],
+                    cancellationToken
+                );
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                logger.LogError(
+                    exception,
+                    "{Authority} debt rows of exchange-listed commodities and notes could not be read; the next pass retries",
+                    index.Authority
+                );
+                await runs.SetMarker(
+                    index.Authority,
+                    FirdsImportRunRepository.NamedDebtPrefix,
+                    null,
+                    cancellationToken
+                );
+            }
         // Shares drive the delta walk, as before; a delta older than a category's full set must not rewind that category.
         if (latestFull['E'] is not { } sharesFrom)
             return;
@@ -165,11 +194,153 @@ public class FirdsUniverseImporter(
                 records,
                 delta,
                 record => latestFull[record.Cfi[0]] is { } from && delta.PublishedOn >= from,
-                cancellationToken
+                cancellationToken,
+                namedDebt
             );
             runs.Add(run);
             await runs.SaveChanges();
         }
+    }
+
+    // Every commodity or note an exchange's own committed list names, on each register venue of its market: the only lines
+    // whose debt rows are kept. A list that cannot be read names none and forgets the marker, so the next pass reads the
+    // rows its deltas would have updated again.
+    private async Task<HashSet<(string Isin, string Mic)>> NamedDebtLines(
+        string authority,
+        FirdsImportRunRepository runs,
+        CancellationToken cancellationToken
+    )
+    {
+        var named = new HashSet<(string Isin, string Mic)>();
+        try
+        {
+            foreach (
+                var market in EquityMarketCatalog.All.Where(m => m.FirdsAuthority == authority)
+            )
+            {
+                foreach (var source in productSources.Where(source => source.Supports(market)))
+                {
+                    var isins = await source.GetCommodityAndNoteIsins(cancellationToken);
+                    named.UnionWith(
+                        isins.SelectMany(isin => market.FirdsVenueCodes.Select(mic => (isin, mic)))
+                    );
+                }
+            }
+            return named;
+        }
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        {
+            logger.LogError(
+                exception,
+                "{Authority} exchange-listed commodities and notes could not be read; no debt row is kept in this pass",
+                authority
+            );
+            await runs.SetMarker(
+                authority,
+                FirdsImportRunRepository.NamedDebtPrefix,
+                null,
+                cancellationToken
+            );
+            return [];
+        }
+    }
+
+    // Reads the newest debt set for the named lines when it is new or the exchange's list changed since the last read, then
+    // the deltas already recorded since that set, which kept no debt row for a line not named then. Nothing is stored
+    // until all of it is read, so a failure never revives a line a delta ended. Answers the set the stored rows stand on.
+    private async Task<DateOnly?> ReadNamedDebt(
+        IFirdsFileIndex index,
+        FirdsImportRunRepository runs,
+        FirdsInstrumentRecordRepository records,
+        IReadOnlyList<FirdsFile> files,
+        HashSet<(string Isin, string Mic)> named,
+        DateOnly? latest,
+        CancellationToken cancellationToken
+    )
+    {
+        var marker =
+            FirdsImportRunRepository.NamedDebtPrefix
+            + Fingerprint(named.Select(line => line.Isin + ":" + line.Mic));
+        var listRead = await runs.Exists(index.Authority, marker, cancellationToken);
+        var newest = NewestCompleteSet(index.Authority, files, Debt);
+        if (newest == null || newest.Key < latest)
+        {
+            if (!listRead)
+                logger.LogWarning(
+                    "{Authority} lists no complete debt full set to read exchange-listed commodities and notes from",
+                    index.Authority
+                );
+            return latest;
+        }
+        if (listRead && newest.Key == latest)
+            return latest;
+        var startedAt = DateTime.UtcNow;
+        var held = new Dictionary<(string Isin, string Mic), FirdsInstrumentRecord>();
+        async Task<int> Collect(FirdsFile file)
+        {
+            var read = 0;
+            await foreach (var record in ReadRecords(index, file, cancellationToken))
+            {
+                read++;
+                var line = (record.Isin, record.Mic);
+                if (!named.Contains(line))
+                    continue;
+                // A delta that moves the line out of debt leaves it to its new category's rows.
+                if (record.Cfi[0] == Debt)
+                    held[line] = Map(index.Authority, record, DateTime.UtcNow);
+                else
+                    held.Remove(line);
+            }
+            return read;
+        }
+        var parts = new List<(FirdsFile File, int Read, int Stored)>();
+        foreach (var part in newest.OrderBy(part => part.FileName))
+        {
+            var before = held.Count;
+            var read = await Collect(part);
+            parts.Add((part, read, held.Count - before));
+        }
+        foreach (
+            var delta in files
+                .Where(file =>
+                    file.FileType == FirdsFileType.Delta && file.PublishedOn >= newest.Key
+                )
+                .OrderBy(file => file.PublishedOn)
+                .ThenBy(file => file.FileName)
+        )
+        {
+            if (await runs.Exists(index.Authority, delta.FileName, cancellationToken))
+                await Collect(delta);
+        }
+        foreach (var batch in held.Values.Chunk(BatchSize))
+            await records.UpsertRange(batch, cancellationToken);
+        var removed = await records.MarkRemovedBefore(
+            index.Authority,
+            Debt,
+            startedAt,
+            DateTime.UtcNow,
+            cancellationToken
+        );
+        if (newest.Key != latest)
+        {
+            foreach (var (file, read, stored) in parts)
+                runs.Add(Run(index.Authority, file, read, stored));
+        }
+        await runs.SetMarker(
+            index.Authority,
+            FirdsImportRunRepository.NamedDebtPrefix,
+            marker,
+            cancellationToken
+        );
+        logger.LogInformation(
+            "{Authority} full debt set {PublishedOn} read for {Named} exchange-listed commodity and note lines: {Stored} rows stored, {Removed} rows retired",
+            index.Authority,
+            newest.Key,
+            named.Count,
+            held.Count,
+            removed
+        );
+        return newest.Key;
     }
 
     // Products are stored only on covered venues, so a venue the catalog starts covering holds none of its rows until
@@ -256,19 +427,34 @@ public class FirdsUniverseImporter(
     // The covered venue set as one stored marker per authority.
     private static readonly string Coverage =
         FirdsImportRunRepository.CoveragePrefix
-        + Convert.ToHexString(
+        + Fingerprint(EquityMarketCatalog.All.SelectMany(market => market.FirdsVenueCodes));
+
+    private static string Fingerprint(IEnumerable<string> values) =>
+        Convert.ToHexString(
             SHA256.HashData(
                 Encoding.UTF8.GetBytes(
                     string.Join(
                         ',',
-                        EquityMarketCatalog
-                            .All.SelectMany(market => market.FirdsVenueCodes)
-                            .Distinct(StringComparer.Ordinal)
-                            .Order(StringComparer.Ordinal)
+                        values.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)
                     )
                 )
             )
         )[..16];
+
+    private IGrouping<DateOnly, FirdsFile> NewestCompleteSet(
+        string authority,
+        IReadOnlyList<FirdsFile> files,
+        char category
+    ) =>
+        files
+            .Where(file =>
+                file.FileType == FirdsFileType.Full
+                && FirdsFileNames.FullCategory(file.FileName) == category
+            )
+            .GroupBy(file => file.PublishedOn)
+            .Where(set => IsCompleteSet(authority, set.Key, set.ToList()))
+            .OrderByDescending(set => set.Key)
+            .FirstOrDefault();
 
     // Parts are named NNofMM; a set is complete only when every part is listed once and all agree on the total.
     private bool IsCompleteSet(string authority, DateOnly publishedOn, List<FirdsFile> parts)
@@ -347,28 +533,28 @@ public class FirdsUniverseImporter(
         FirdsInstrumentRecordRepository records,
         FirdsFile file,
         Func<FirdsRecord, bool> admits,
-        CancellationToken cancellationToken
+        CancellationToken cancellationToken,
+        IReadOnlySet<(string Isin, string Mic)> namedDebt = null
     )
     {
-        using var download = await index.Download(file, cancellationToken);
         var observedAt = DateTime.UtcNow;
         var read = 0;
         var stored = 0;
         var batch = new Dictionary<(string Isin, string Mic), FirdsInstrumentRecord>();
-        await using (var xml = download.OpenXml())
+        await foreach (var record in ReadRecords(index, file, cancellationToken))
         {
-            await foreach (var record in FirdsRecordReader.Read(xml, cancellationToken))
+            read++;
+            var stores =
+                IsStored(record)
+                || record.Cfi[0] == Debt && namedDebt?.Contains((record.Isin, record.Mic)) == true;
+            if (!stores || !admits(record))
+                continue;
+            batch[(record.Isin, record.Mic)] = Map(index.Authority, record, observedAt);
+            if (batch.Count >= BatchSize)
             {
-                read++;
-                if (!IsStored(record) || !admits(record))
-                    continue;
-                batch[(record.Isin, record.Mic)] = Map(index.Authority, record, observedAt);
-                if (batch.Count >= BatchSize)
-                {
-                    await records.UpsertRange(batch.Values, cancellationToken);
-                    stored += batch.Count;
-                    batch.Clear();
-                }
+                await records.UpsertRange(batch.Values, cancellationToken);
+                stored += batch.Count;
+                batch.Clear();
             }
         }
         if (batch.Count > 0)
@@ -383,9 +569,25 @@ public class FirdsUniverseImporter(
             read,
             stored
         );
-        return new FirdsImportRun
+        return Run(index.Authority, file, read, stored);
+    }
+
+    private static async IAsyncEnumerable<FirdsRecord> ReadRecords(
+        IFirdsFileIndex index,
+        FirdsFile file,
+        [EnumeratorCancellation] CancellationToken cancellationToken
+    )
+    {
+        using var download = await index.Download(file, cancellationToken);
+        await using var xml = download.OpenXml();
+        await foreach (var record in FirdsRecordReader.Read(xml, cancellationToken))
+            yield return record;
+    }
+
+    private static FirdsImportRun Run(string authority, FirdsFile file, int read, int stored) =>
+        new()
         {
-            Authority = index.Authority,
+            Authority = authority,
             Kind = file.FileType == FirdsFileType.Full ? FirdsFileKind.Full : FirdsFileKind.Delta,
             FileName = file.FileName,
             PublishedOn = file.PublishedOn,
@@ -394,9 +596,9 @@ public class FirdsUniverseImporter(
             RowsRead = read,
             RowsStored = stored,
         };
-    }
 
     private static readonly char[] Categories = ['E', 'C'];
+    private const char Debt = 'D';
 
     // Exchange-traded products are kept only on venues a catalog market reads: the register holds millions of structured
     // products under equity CFI codes elsewhere.

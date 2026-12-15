@@ -124,6 +124,140 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
     }
 
     [Fact]
+    public async Task Import_WeekWholeWithinAFormerSymbolsSpan_FilesItsRecordUnderTheRenamedListing()
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "AAPL",
+            Name: "Fixture issuer",
+            Cik: "0000000001"
+        );
+        var listing = Equibles.TestSupport.NativeListingSeed.ForStock(_dbContext, stock);
+        var covered = WeekStart(DateOnly.FromDateTime(Now.UtcDateTime)).AddDays(-14);
+        var straddling = covered.AddDays(7);
+        // The span ends mid-week, so the following week mixes the listing's days with the next
+        // holder's and stays unfiled.
+        _dbContext.Add(
+            new EquityListingFormerSymbol
+            {
+                EquityListingId = listing.Id,
+                Ticker = "OLDA",
+                HeldFrom = covered.AddDays(-30),
+                HeldThrough = straddling.AddDays(2),
+                EvidenceSource = ListingFormerSymbolService.EvidenceSource,
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+        _workerOptions.MinSyncDate = covered.ToDateTime(TimeOnly.MinValue);
+        _finraClient
+            .GetWeeklyOffExchangeVolume(Arg.Any<DateOnly>())
+            .Returns(new List<OffExchangeWeeklyRecord>());
+        _finraClient
+            .GetWeeklyOffExchangeVolume(covered)
+            .Returns(MakeRecords(ats: 5000, otc: 3000, symbol: "OLDA"));
+        _finraClient
+            .GetWeeklyOffExchangeVolume(straddling)
+            .Returns(MakeRecords(ats: 7000, otc: 1000, symbol: "OLDA"));
+
+        await _service.Import(CancellationToken.None);
+
+        var row = _volumeRepo.GetAll().Single();
+        row.EquityListingId.Should().Be(listing.Id);
+        row.WeekStartDate.Should().Be(covered);
+        row.ListedTicker.Should().Be("OLDA");
+        row.AtsVolume.Should().Be(5000);
+    }
+
+    // Seeds the other issuers, then a listing NEWW whose former symbol spans the one week FINRA
+    // returns a record for, spelled as that symbol.
+    private async Task<DateOnly> SeedRenamedListing(
+        string formerSymbol,
+        params EquityIssuer[] others
+    )
+    {
+        foreach (var other in others)
+            Equibles.TestSupport.NativeListingSeed.ForStock(_dbContext, other);
+        var renamed = Equibles.TestSupport.NativeListingSeed.ForStock(
+            _dbContext,
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "NEWW",
+                Name: "Renamed issuer",
+                Cik: "0000000002"
+            )
+        );
+        var week = WeekStart(DateOnly.FromDateTime(Now.UtcDateTime)).AddDays(-14);
+        _dbContext.Add(
+            new EquityListingFormerSymbol
+            {
+                EquityListingId = renamed.Id,
+                Ticker = formerSymbol,
+                HeldFrom = week.AddDays(-30),
+                HeldThrough = week.AddDays(30),
+                EvidenceSource = ListingFormerSymbolService.EvidenceSource,
+            }
+        );
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+        _workerOptions.MinSyncDate = week.ToDateTime(TimeOnly.MinValue);
+        _finraClient
+            .GetWeeklyOffExchangeVolume(Arg.Any<DateOnly>())
+            .Returns(new List<OffExchangeWeeklyRecord>());
+        _finraClient
+            .GetWeeklyOffExchangeVolume(week)
+            .Returns(MakeRecords(ats: 5000, otc: 3000, symbol: formerSymbol));
+        return week;
+    }
+
+    [Fact]
+    public async Task Import_RecordACurrentClassShareResolves_IsNeverAlsoFiledUnderAFormerSymbol()
+    {
+        // BFB is the compressed spelling of the current BF-B and, that week, another listing's
+        // former symbol: the record is BF-B's alone.
+        var week = await SeedRenamedListing(
+            "BFB",
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "BF-B",
+                Name: "Class share issuer",
+                Cik: "0000000001"
+            )
+        );
+
+        await _service.Import(CancellationToken.None);
+
+        var row = _volumeRepo.GetAll().Single();
+        row.ListedTicker.Should().Be("BF-B");
+        row.WeekStartDate.Should().Be(week);
+        row.AtsVolume.Should().Be(5000);
+    }
+
+    [Theory]
+    [InlineData("OLDW", "OLDW")]
+    [InlineData("BF-B", "BFB")]
+    public async Task Import_FilteredToTheRenamedListing_LeavesTheFormerSymbolToItsHolderOutsideTheFilter(
+        string holderTicker,
+        string formerSymbol
+    )
+    {
+        var week = await SeedRenamedListing(
+            formerSymbol,
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: holderTicker,
+                Name: "Current holder",
+                Cik: "0000000001"
+            )
+        );
+        _workerOptions.TickersToSync = ["NEWW"];
+
+        await _service.Import(CancellationToken.None);
+
+        _volumeRepo
+            .GetAll()
+            .Should()
+            .BeEmpty("the line that holds the symbol today keeps it, though the import skips it");
+        _partitionRepo.GetAll().Select(row => row.PartitionDate).Should().Contain(week);
+    }
+
+    [Fact]
     public async Task Import_StoredWeekBetweenFloorAndToday_BackfillsEarlierSkipsStoredAndFetchesForward()
     {
         EquityIssuer apple = Equibles.TestSupport.EquityIssuerSeed.Create(
@@ -410,11 +544,15 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
             }
         );
 
-    private static List<OffExchangeWeeklyRecord> MakeRecords(long ats, long otc) =>
+    private static List<OffExchangeWeeklyRecord> MakeRecords(
+        long ats,
+        long otc,
+        string symbol = "AAPL"
+    ) =>
         [
             new()
             {
-                Symbol = "AAPL",
+                Symbol = symbol,
                 TierIdentifier = "T1",
                 SummaryTypeCode = "ATS_W_SMBL",
                 TotalWeeklyShareQuantity = ats,
@@ -422,7 +560,7 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
             },
             new()
             {
-                Symbol = "AAPL",
+                Symbol = symbol,
                 TierIdentifier = "T2",
                 SummaryTypeCode = "OTC_W_SMBL",
                 TotalWeeklyShareQuantity = otc,
@@ -430,7 +568,7 @@ public class OffExchangeVolumeImportServiceBackfillTests : IDisposable
             },
             new()
             {
-                Symbol = "AAPL",
+                Symbol = symbol,
                 TierIdentifier = "OTCE",
                 SummaryTypeCode = "OTC_W_SMBL",
                 TotalWeeklyShareQuantity = 0,

@@ -11,5 +11,7 @@ public readonly record struct PendingDividendSnapshot(
     decimal AmountPerShare,
     CashDividendSource Source,
     Guid EquityListingId,
-    string Currency
+    string Currency,
+    // The recorded alternate date on which the provider's history serves this payment.
+    DateOnly? SupersededPriceExDate = null
 );

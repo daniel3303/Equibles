@@ -4,8 +4,8 @@ using Equibles.Integrations.Lse;
 namespace Equibles.EquityMarkets.HostedService.Services;
 
 // London's exchange-traded commodities and notes, from the instrument list's ETC and ETN sheets, reconciled apart from
-// its funds. The sheet a line sits on never decides its kind: the gate admits a line only when FIRDS records it as a live
-// product on the market (CFI EY, a note), so the many lines FCA files as debt are refused, never stored at a guess.
+// its funds. The sheet alone never admits a line: FIRDS must also record its ISIN live on the market, as a note (CFI EY)
+// or, as FCA files most of them, as debt (CFI D); the two statements together make it an exchange-traded note.
 public class LseExchangeTradedCommodityAndNoteSource(
     LseInstrumentListClient client,
     EquityDirectorySourceRecordRepository records
@@ -22,4 +22,5 @@ public class LseExchangeTradedCommodityAndNoteSource(
     protected override string EvidenceSource => "lse-instrument-list-etcs-etns-v1";
     protected override string Noun => "ETC and ETN";
     protected override string PayloadLines => "Products";
+    protected override bool ListsCommoditiesAndNotes => true;
 }
