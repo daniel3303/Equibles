@@ -141,6 +141,16 @@ public sealed class EquityReferenceRekeyer
             );
             return;
         }
+        if (rule?.DropRetired == true)
+        {
+            await Execute(
+                $"DELETE FROM {Quote(table)} WHERE {Quote(column)} = @key",
+                cancellationToken,
+                ("key", from)
+            );
+            _report.Change(table, column).Dropped += count;
+            return;
+        }
         if (rule?.RefuseAnyRow == true)
         {
             Refuse($"{table}.{column} holds {count} rows that never follow a merge.");

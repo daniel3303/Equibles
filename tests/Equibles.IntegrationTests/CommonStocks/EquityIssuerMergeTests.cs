@@ -4,6 +4,8 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Data;
+using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
@@ -614,6 +616,53 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         (await DbContext.Set<EquityIssuer>().SingleAsync())
             .NameAliases.Should()
             .Contain(["First", "Second"]);
+    }
+
+    // The retired book's revision is above the survivor's, so a moved one could never be overwritten.
+    [Fact]
+    public async Task ARetiredQuarterBookIsDroppedAndTheSurvivorsIsBuiltFromTheMovedPositions()
+    {
+        var quarter = new DateOnly(2026, 6, 30);
+        var retired = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "OLD", Name: "Old");
+        var survivor = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "NEW", Name: "New");
+        var holder = new InstitutionalHolder { Cik = "0000000042", Name = "Holder" };
+        var position = new InstitutionalHolding
+        {
+            EquityIssuerId = retired.Id,
+            InstitutionalHolder = holder,
+            ReportDate = quarter,
+            FilingDate = quarter.AddDays(30),
+            FilingType = FilingType.Form13F,
+            ShareType = ShareType.Shares,
+            Shares = 100,
+            Value = 1_000,
+            AccessionNumber = "0000000042-26-000001",
+        };
+        DbContext.AddRange(retired, survivor, holder, position);
+        DbContext.Add(new AumQuarterlySnapshot { ReportDate = quarter, StockCount = 1 });
+        DbContext.Add(
+            new StockQuarterlyActivity { EquityIssuerId = retired.Id, ReportDate = quarter }
+        );
+        await DbContext.SaveChangesAsync();
+        foreach (var shares in new[] { 200, 300, 400 })
+        {
+            position.Shares = shares;
+            await DbContext.SaveChangesAsync();
+        }
+        var books = new Stock13FQuarterSummaryRepository(DbContext);
+        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        var evidence = await Evidence();
+
+        var report = await Manager().Merge(Request(retired.Id, survivor.Id, evidence.Id));
+
+        report.Refusals.Should().BeEmpty();
+        (await DbContext.Set<Stock13FQuarterSummary>().CountAsync()).Should().Be(0);
+        (await books.RefreshBatch(CancellationToken.None)).Published.Should().Be(1);
+        (await books.ReadCurrent(survivor.Id, [quarter], CancellationToken.None))
+            .Should()
+            .ContainSingle()
+            .Which.Shares.Should()
+            .Equal(400);
     }
 
     [Theory]

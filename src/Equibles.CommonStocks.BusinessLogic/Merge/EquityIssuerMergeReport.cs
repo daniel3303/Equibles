@@ -37,6 +37,9 @@ public sealed class EquityReferenceChange
 
     // Retired rows dropped because the survivor holds the same unique key.
     public long DroppedDuplicates { get; set; }
+
+    // Retired rows dropped because their builder derives the survivor's again.
+    public long Dropped { get; set; }
 }
 
 /// <summary>A dropped duplicate row and the survivor row that replaced it.</summary>

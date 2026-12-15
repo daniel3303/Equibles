@@ -31,6 +31,10 @@ public sealed record EquityReferenceRule(string Table)
     // Rows that must never follow a merge, such as issuer-scoped prices observed on another venue.
     public bool RefuseAnyRow { get; init; }
 
+    // Rows derived from tables that follow the merge: the retired issuer's are dropped, never moved, and their builder
+    // derives the survivor's again.
+    public bool DropRetired { get; init; }
+
     // Rows guarded by insert-time identity triggers are lifted out and re-inserted after the securities move.
     public bool Reinsert { get; init; }
 
