@@ -661,11 +661,13 @@ public class CorporateActionPriceReconciliationManager
     {
         var ownedDates = locked.Select(dividend => dividend.ExDate).ToHashSet();
         return locked
-            .Where(dividend =>
-                dividend.SupersededPriceExDate is { } alias && expectedByDate.ContainsKey(alias)
+            .Where(dividend => dividend.SupersededPriceExDate.HasValue)
+            .GroupBy(dividend => dividend.SupersededPriceExDate.GetValueOrDefault())
+            .Where(claims =>
+                expectedByDate.ContainsKey(claims.Key)
+                && claims.Count() == 1
+                && !ownedDates.Contains(claims.Key)
             )
-            .GroupBy(dividend => dividend.SupersededPriceExDate.Value)
-            .Where(claims => claims.Count() == 1 && !ownedDates.Contains(claims.Key))
             .Select(claims => (Dividend: claims.Single(), Expected: expectedByDate[claims.Key]))
             .Where(claim =>
                 IsPricePending(claim.Dividend)
