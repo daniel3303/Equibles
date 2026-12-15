@@ -14,7 +14,13 @@ public class BalanceSheetEvaluatorTests
     [Fact]
     public void Evaluate_QuarterlyReportsRepeatAThousandFoldDebt_KeepsTheAnnualReportsFigure()
     {
-        var figures = BalanceSheetFixtures.CompanyFacts("solitron-long-term-debt");
+        var cut = BalanceSheetFixtures.CompanyFacts("solitron-long-term-debt");
+        // The cut leaves out total liabilities and equity, which every one of these filings states equal to its assets.
+        var figures = cut.Concat(
+                cut.Where(figure => figure.Tag == "Assets")
+                    .Select(figure => figure with { Tag = "LiabilitiesAndStockholdersEquity" })
+            )
+            .ToList();
 
         var judgement = BalanceSheetEvaluator.Evaluate(figures);
 
@@ -235,6 +241,151 @@ public class BalanceSheetEvaluatorTests
         judgement.Refused.Should().BeEmpty();
     }
 
+    // Kaanapali Land: the one filing in dollars is bracketed by filings in unscaled thousands, but a later 10-K in
+    // dollars contradicts one of those at another date. The anchors disagree, so the dollars filing stays.
+    [Fact]
+    public void Evaluate_BracketedFilingWhoseCounterpartiesALaterFilingContradicts_RefusesNothing()
+    {
+        var equity = "StockholdersEquity";
+        var yearAfter = YearEnd.AddYears(1);
+
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            Figure(equity, "thousands-q2", YearEnd, 102_113m, filed: YearEnd.AddDays(224)),
+            Figure(equity, "dollars-q3", YearEnd, 102_113_000m, filed: YearEnd.AddDays(318)),
+            Figure(equity, "thousands-10k", YearEnd, 102_113m, filed: YearEnd.AddDays(454)),
+            Figure("Assets", "thousands-10k", yearAfter, 132_782m, filed: YearEnd.AddDays(454)),
+            Figure("Assets", "thousands-q1", yearAfter, 132_782m, filed: YearEnd.AddDays(497)),
+            Figure("Assets", "dollars-10k", yearAfter, 132_782_000m, filed: YearEnd.AddDays(1824)),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+        judgement
+            .Suspected.Should()
+            .Contain(verdict =>
+                verdict.Rule == BalanceSheetRule.UnresolvedDisagreement
+                && verdict.Figure.Accession == "dollars-q3"
+            );
+    }
+
+    // A blank-check company before its listing: assets of 432,208 beside a sponsor loan line of 2,500,000, and assets
+    // of 809 million the next quarter. A liability above a small total is no proof the total is off, so the totals
+    // stay and the line is only suspected.
+    [Fact]
+    public void Evaluate_ShellBeforeItsListingWithALoanAboveItsAssets_KeepsTheTotals()
+    {
+        var quarterEnd = new DateOnly(2020, 9, 30);
+
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            Figure("Assets", "pre-listing", quarterEnd, 432_208m),
+            Figure("LiabilitiesAndStockholdersEquity", "pre-listing", quarterEnd, 432_208m),
+            Figure("StockholdersEquity", "pre-listing", quarterEnd, 20_208m),
+            Figure("ShortTermBankLoansAndNotesPayable", "pre-listing", quarterEnd, 2_500_000m),
+            Figure("Assets", "listed", quarterEnd.AddMonths(3), 809_064_800m),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+        judgement
+            .Suspected.Should()
+            .Contain(verdict =>
+                verdict.Rule == BalanceSheetRule.UnresolvedIdentity
+                && verdict.Figure.Tag == "ShortTermBankLoansAndNotesPayable"
+            );
+    }
+
+    // Kopin's FY2016 10-K tags 2,729,000 as assets, with no total beside it, where the group held 19,767,889 of cash.
+    [Fact]
+    public void Evaluate_PartialAssetsFigureNothingVouchesFor_KeepsTheLine()
+    {
+        var cash = "CashAndCashEquivalentsAtCarryingValue";
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            Figure(cash, "annual", YearEnd, 19_767_889m),
+            Figure("Assets", "annual", YearEnd, 2_729_000m),
+            Figure("Assets", "quarterly", YearEnd.AddDays(-90), 101_215_000m),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+        judgement.Suspected.Should().Contain(verdict => verdict.Figure.Tag == cash);
+    }
+
+    // Cambell's 10-K tags its non-current assets of 2,625 as the total beside cash of 37,978, quarter after quarter.
+    [Fact]
+    public void Evaluate_NonCurrentAssetsTaggedAsTheTotal_KeepsTheCash()
+    {
+        var cash = "CashAndCashEquivalentsAtCarryingValue";
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            Figure("Assets", "quarterly", YearEnd.AddDays(-92), 2_800m),
+            Figure("Assets", "annual", YearEnd, 2_625m),
+            Figure(cash, "annual", YearEnd, 37_978m),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+        judgement.Suspected.Should().Contain(verdict => verdict.Figure.Tag == cash);
+    }
+
+    // Gold Rock's 10-K mistypes both its totals as 52,121; another filing states 152,121, all of it cash.
+    [Fact]
+    public void Evaluate_BalancedTotalsAnotherFilingContradicts_KeepsTheLine()
+    {
+        var cash = "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents";
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            Figure("Assets", "annual", YearEnd, 52_121m),
+            Figure("LiabilitiesAndStockholdersEquity", "annual", YearEnd, 52_121m),
+            Figure(cash, "annual", YearEnd, 152_121m),
+            Figure("Assets", "later", YearEnd, 152_121m, filed: YearEnd.AddDays(150)),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+        judgement.Suspected.Should().Contain(verdict => verdict.Figure.Tag == cash);
+    }
+
+    // Spirits Time wrote its inventory off at year end and left the old figure tagged beside totals that balance.
+    [Fact]
+    public void Evaluate_BalancedTotalsCollapsingBesideAStaleLine_KeepsTheTotals()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            Figure("Assets", "quarterly", YearEnd.AddDays(-92), 275_377m),
+            Figure("Assets", "annual", YearEnd, 493m),
+            Figure("LiabilitiesAndStockholdersEquity", "annual", YearEnd, 493m),
+            Figure("InventoryNet", "annual", YearEnd, 275_000m),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+    }
+
+    // AAON held 13,000 of cash beside 12,078,000 including restricted cash, in a statement in thousands: both true.
+    [Fact]
+    public void Evaluate_CashSpentBesideSteadyRestrictedCash_RefusesNothing()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            Figure("CashAndCashEquivalentsAtCarryingValue", "before", YearEnd, 8_385_000m),
+            Figure("CashAndCashEquivalentsAtCarryingValue", "after", YearEnd.AddDays(91), 13_000m),
+            Figure(
+                "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+                "after",
+                YearEnd.AddDays(91),
+                12_078_000m
+            ),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+    }
+
+    // Luvu Brands' deferred revenue of 16,965 is right: the quarter before overstated it, at more than its assets.
+    [Fact]
+    public void Evaluate_DropFromAFigureTheSheetCouldNotHold_KeepsTheFigure()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            Figure("DeferredRevenueCurrent", "before", YearEnd, 16_854_000m),
+            Figure("DeferredRevenueCurrent", "after", YearEnd.AddDays(91), 16_965m),
+            Figure("Assets", "after", YearEnd.AddDays(91), 10_246_000m),
+            Figure("AccountsPayableCurrent", "after", YearEnd.AddDays(91), 2_669_000m),
+            Figure("InventoryNet", "after", YearEnd.AddDays(91), 3_103_000m),
+            Figure("PropertyPlantAndEquipmentNet", "after", YearEnd.AddDays(91), 1_877_000m),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+    }
+
     // A filing's debt a thousand-fold below the previous sheet, beside the same filing's current portion that held
     // steady: total borrowings and their current portion are different balances, so nothing names the debt off.
     [Fact]
@@ -424,6 +575,7 @@ public class BalanceSheetEvaluatorTests
             Figure("LongTermDebt", accession, date, debt, form, filed),
             Figure("Liabilities", accession, date, liabilities, form, filed),
             Figure("Assets", accession, date, assets, form, filed),
+            Figure("LiabilitiesAndStockholdersEquity", accession, date, assets, form, filed),
         ];
 
     private static BalanceSheetFigure Figure(
