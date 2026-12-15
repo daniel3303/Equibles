@@ -13,7 +13,7 @@ namespace Equibles.IntegrationTests.Mcp;
 /// <para>
 /// Captured splits and cash dividends trigger a full-series provider-history refresh, but the
 /// stored rows do not certify which split basis the provider returned. The tool exposes the
-/// provider-adjusted values without promising a universally consistent total-return window.
+/// closes adjusted for splits and cash dividends without promising a universally consistent total-return window.
 /// </para>
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
@@ -45,7 +45,9 @@ public class StockPriceToolsAdjustedCloseTests : ParadeDbMcpTestBase
 
         result.Should().Contain("| Date | Open | High | Low | Close | Adj Close | Volume |");
         result.Should().Contain("97.00");
-        result.Should().Contain("provider-adjusted close");
+        result
+            .Should()
+            .Contain("Adj Close is the closing price adjusted for splits and cash dividends.");
         result.Should().Contain("full-history refresh");
         result.Should().Contain("stored rows do not certify which split basis");
         result.Should().Contain("Do not infer a consistent total-return window");
