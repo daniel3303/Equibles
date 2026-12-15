@@ -134,6 +134,7 @@
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.Repositories\Equibles.EquityMarkets.Repositories.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.BusinessLogic\Equibles.EquityMarkets.BusinessLogic.csproj" />
     <ProjectReference Include="..\..\src\Equibles.EquityMarkets.HostedService\Equibles.EquityMarkets.HostedService.csproj" />
+    <ProjectReference Include="..\Equibles.FinancialFactsReplay\Equibles.FinancialFactsReplay.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Compile Include="../Shared/FakeObjectStore.cs" Link="Helpers/FakeObjectStore.cs" />

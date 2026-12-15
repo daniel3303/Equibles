@@ -102,11 +102,12 @@ internal static class FinancialFactImportQualityFilter
             // HealthCare's FY2025 10-K, which restated two earlier years a million-fold, goes
             // whole.
             var judged = rows.Where(f => !impossible.Contains(f)).ToList();
+            var judgedByAccession = judged.ToLookup(f => f.AccessionNumber);
             foreach (
                 var vote in MisscaledAccessions(judged.Where(f => !refused.Contains(f)).ToList())
             )
             {
-                foreach (var fact in judged.Where(f => f.AccessionNumber == vote.Accession))
+                foreach (var fact in judgedByAccession[vote.Accession])
                 {
                     rejected.Add(fact);
                     outvoted[fact] = vote;
@@ -338,43 +339,38 @@ internal static class FinancialFactImportQualityFilter
             yield break;
 
         var stated = series.Where(f => f.Value != 0).ToList();
-        var periods = stated
+        var byPeriod = stated
             .GroupBy(f => (f.PeriodType, f.PeriodStart, f.PeriodEnd))
-            .ToDictionary(g => g.Key, g => new PeriodVotes(g));
+            .ToDictionary(g => g.Key, g => new PeriodVotes(g.ToList()));
 
         foreach (var filing in stated.GroupBy(f => f.AccessionNumber))
         {
             var misses = new List<OutvotedPeriod>();
             var consistent = false;
-            foreach (var own in filing.GroupBy(f => (f.PeriodType, f.PeriodStart, f.PeriodEnd)))
+            foreach (var fact in filing)
             {
-                var period = periods[own.Key];
-                if (period.CorroboratedValueWithout(filing.Key, own) is not { } reference)
+                var period = byPeriod[(fact.PeriodType, fact.PeriodStart, fact.PeriodEnd)];
+                if (period.CorroboratedValueWithout(filing.Key) is not { } reference)
                     continue;
 
-                foreach (var fact in own)
+                var ownSupport = period.Support(fact.Value);
+                if (
+                    ScaleErrors.ApproximatelyEqual(fact.Value, reference.Value)
+                    || !ScaleErrors.IsScaleOf(fact.Value, reference.Value)
+                    || reference.Support <= ownSupport
+                )
                 {
-                    var ownSupport = period.Support(fact.Value);
-                    if (
-                        ScaleErrors.ApproximatelyEqual(fact.Value, reference.Value)
-                        || !ScaleErrors.IsScaleOf(fact.Value, reference.Value)
-                        || reference.Support <= ownSupport
-                    )
-                    {
-                        consistent = true;
-                        break;
-                    }
-                    misses.Add(
-                        new OutvotedPeriod(
-                            fact,
-                            ownSupport,
-                            reference.Support,
-                            period.Witnesses(reference.Value, filing.Key)
-                        )
-                    );
-                }
-                if (consistent)
+                    consistent = true;
                     break;
+                }
+                misses.Add(
+                    new OutvotedPeriod(
+                        fact,
+                        ownSupport,
+                        reference.Support,
+                        period.Witnesses(reference.Value, filing.Key)
+                    )
+                );
             }
 
             if (!consistent && misses.Count > 0)
@@ -382,79 +378,74 @@ internal static class FinancialFactImportQualityFilter
         }
     }
 
-    // One period's figures, counted once per distinct value: an issuer whose every pricing
-    // supplement repeats its balance sheet states one date in over a thousand filings.
-    private sealed class PeriodVotes(IEnumerable<FinancialFact> facts)
+    // One period's non-zero figures in a series, with each value's support (the distinct accessions
+    // stating it) counted once. Recounting it for every filing that states the period made the vote
+    // cubic in the filings per period: a filer with 1,578 filings did not finish in 20 minutes, and
+    // now takes seconds. Without a filing, a value's support is this count less one when that
+    // filing states it too.
+    private sealed class PeriodVotes
     {
-        // Distinct values in the order the period first states them, which breaks a tie in support.
-        private readonly List<(
-            decimal Value,
-            List<(int Position, FinancialFact Fact)> Facts
-        )> _values =
-        [
-            .. facts
-                .Select((fact, position) => (Position: position, Fact: fact))
-                .GroupBy(entry => entry.Fact.Value)
-                .Select(value => (value.Key, value.ToList())),
-        ];
+        private readonly List<FinancialFact> _facts;
+        private readonly int[] _support;
+        private readonly Dictionary<decimal, int> _supportByValue = [];
+        private readonly ILookup<string, decimal> _valuesByAccession;
 
-        private readonly Dictionary<decimal, int> _support = [];
+        public PeriodVotes(List<FinancialFact> facts)
+        {
+            _facts = facts;
+            _support = new int[facts.Count];
+            for (var i = 0; i < facts.Count; i++)
+                _support[i] = Support(facts[i].Value);
+            _valuesByAccession = facts.ToLookup(f => f.AccessionNumber, f => f.Value);
+        }
 
-        // How many filings state about this value.
         public int Support(decimal value)
         {
-            if (!_support.TryGetValue(value, out var support))
-                _support[value] = support = _values
-                    .Where(other => ScaleErrors.ApproximatelyEqual(other.Value, value))
-                    .SelectMany(other => other.Facts)
-                    .Select(entry => entry.Fact.AccessionNumber)
+            if (!_supportByValue.TryGetValue(value, out var support))
+            {
+                support = _facts
+                    .Where(f => ScaleErrors.ApproximatelyEqual(f.Value, value))
+                    .Select(f => f.AccessionNumber)
                     .Distinct()
                     .Count();
+                _supportByValue[value] = support;
+            }
             return support;
         }
 
-        // The value stated by the most filings other than this one, when at least two agree on it.
-        public (decimal Value, int Support)? CorroboratedValueWithout(
-            string accession,
-            IEnumerable<FinancialFact> own
-        )
+        // The value stated by the most distinct other accessions, when at least two agree on it;
+        // the first such figure in series order on a tie.
+        public (decimal Value, int Support)? CorroboratedValueWithout(string accession)
         {
-            var ownValues = own.Select(fact => fact.Value).Distinct().ToList();
-            (decimal Value, int Support, int Position)? best = null;
-            foreach (var (value, stated) in _values)
+            var own = _valuesByAccession[accession];
+            (decimal Value, int Support)? best = null;
+            for (var i = 0; i < _facts.Count; i++)
             {
-                var first = stated.FindIndex(entry => entry.Fact.AccessionNumber != accession);
-                if (first < 0)
+                var fact = _facts[i];
+                if (fact.AccessionNumber == accession)
                     continue;
-                var position = stated[first].Position;
-                var support =
-                    Support(value)
-                    - (
-                        ownValues.Exists(mine => ScaleErrors.ApproximatelyEqual(mine, value))
-                            ? 1
-                            : 0
-                    );
-                if (
-                    best == null
-                    || support > best.Value.Support
-                    || (support == best.Value.Support && position < best.Value.Position)
-                )
-                    best = (value, support, position);
+                // The support without the accession is at most the full count, so a figure whose
+                // full count cannot beat the best so far is skipped unrecounted.
+                var support = _support[i];
+                if (best != null && support <= best.Value.Support)
+                    continue;
+                if (own.Any(value => ScaleErrors.ApproximatelyEqual(value, fact.Value)))
+                    support--;
+                if (best == null || support > best.Value.Support)
+                    best = (fact.Value, support);
             }
-            return best is { Support: >= MinimumCorroboratingAccessions }
-                ? (best.Value.Value, best.Value.Support)
-                : null;
+            return best is { Support: >= MinimumCorroboratingAccessions } ? best : null;
         }
 
         // As many filings stating the value as corroborate it, the earliest filed: enough to read the
         // vote back without listing every filing that cast one.
         public IReadOnlyList<FinancialFact> Witnesses(decimal value, string accession) =>
             [
-                .. _values
-                    .Where(other => ScaleErrors.ApproximatelyEqual(other.Value, value))
-                    .SelectMany(other => other.Facts)
-                    .Select(entry => entry.Fact)
-                    .Where(fact => fact.AccessionNumber != accession)
+                .. _facts
+                    .Where(fact =>
+                        fact.AccessionNumber != accession
+                        && ScaleErrors.ApproximatelyEqual(fact.Value, value)
+                    )
                     .OrderBy(fact => fact.FiledDate)
                     .ThenBy(fact => fact.AccessionNumber, StringComparer.Ordinal)
                     .DistinctBy(fact => fact.AccessionNumber)

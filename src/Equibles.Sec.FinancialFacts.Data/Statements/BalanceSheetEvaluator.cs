@@ -40,6 +40,11 @@ public static class BalanceSheetEvaluator
     // A sheet more than about a year from another is too far to compare with it.
     private const int NeighbourReachDays = 400;
 
+    // Prior total assets this many times a sheet's own fall short of a scale factor, yet a sheet a thousand-fold low
+    // that also grew sits here.
+    private const decimal LowestUnprovenGap = 200m;
+    private const decimal HighestUnprovenGap = 500m;
+
     // A line other filings repeat counts against its own filing's total only when this many state it alike.
     private const int MinimumLineWitnesses = 2;
 
@@ -114,16 +119,19 @@ public static class BalanceSheetEvaluator
         (FactTaxonomy.IfrsFull, "EquityAttributableToOwnersOfParent"),
     ];
 
+    private static readonly HashSet<(FactTaxonomy, string)> Cash =
+    [
+        (FactTaxonomy.UsGaap, "CashAndCashEquivalentsAtCarryingValue"),
+        (FactTaxonomy.UsGaap, "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"),
+        (FactTaxonomy.IfrsFull, "CashAndCashEquivalents"),
+    ];
+
     // Concepts that state one balance, so a filing's two of them agree. A total and a part of it never do: total
     // borrowings and their current portion, or long-term debt with and without its current portion. The two equities
     // are one balance only once the minority interest between them is stated (Equivalents).
     private static readonly IReadOnlyList<HashSet<(FactTaxonomy, string)>> EquivalentBalances =
     [
-        [
-            (FactTaxonomy.UsGaap, "CashAndCashEquivalentsAtCarryingValue"),
-            (FactTaxonomy.UsGaap, "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"),
-            (FactTaxonomy.IfrsFull, "CashAndCashEquivalents"),
-        ],
+        Cash,
         TotalAssets,
     ];
 
@@ -820,7 +828,11 @@ public static class BalanceSheetEvaluator
                 )
             )
             {
-                if (widest != null && IsImpossible(line, assets, liabilities, equity, widest))
+                if (
+                    widest != null
+                    && IsImpossible(line, assets, liabilities, equity, widest)
+                    && !FitsFarLargerPriorAssets(line, assets, refused)
+                )
                     Refuse(
                         line,
                         BalanceSheetRule.LineAboveOwnTotal,
@@ -919,6 +931,33 @@ public static class BalanceSheetEvaluator
                     widest.Assets.Value
                 );
         }
+
+        // Whether two independent filings agree exactly on a prior sheet's total assets, hundreds of times this
+        // sheet's, and the line is of their size: the totals may then be the figures off (assets of 24,000,000, then
+        // 60,000,000 tagged 60,000 beside cash of 20,000,000) though the gap is no scale factor.
+        private bool FitsFarLargerPriorAssets(
+            BalanceSheetFigure line,
+            BalanceSheetFigure assets,
+            HashSet<BalanceSheetFigure> refused
+        ) =>
+            _totals
+                .Where(sheet =>
+                    sheet.Key.Item2 == assets.Unit
+                    && sheet.Key.Item1 < assets.Date
+                    && assets.Date.DayNumber - sheet.Key.Item1.DayNumber <= NeighbourReachDays
+                )
+                .SelectMany(sheet =>
+                    sheet
+                        .Where(total =>
+                            TotalAssets.Contains(Key(total))
+                            && !refused.Contains(total)
+                            && total.Value >= LowestUnprovenGap * assets.Value
+                            && total.Value <= HighestUnprovenGap * assets.Value
+                            && Within(line.Value / total.Value, 1m)
+                        )
+                        .GroupBy(total => total.Value)
+                )
+                .Any(alike => alike.Any(left => alike.Any(right => Independent(left, right))));
 
         // Whether the neighbouring sheets put a total this sheet judges by off scale. Liabilities and equity also move
         // a thousand-fold in truth (a shell's first loan, equity crossing zero), so a warning on them alone is
@@ -1205,7 +1244,11 @@ public static class BalanceSheetEvaluator
                 )
                 .Select(other => other.Source)
                 .FirstOrDefault();
-            if (equivalent != null)
+            if (
+                equivalent != null
+                && !IsCashRiseWithinAssets(figure, jump, column)
+                && IsScaleSupported(previous, figure, settled)
+            )
             {
                 Refuse(
                     figure,
@@ -1236,6 +1279,73 @@ public static class BalanceSheetEvaluator
             }
 
             Suspect(figure, BalanceSheetRule.UnprovenJump, [previous]);
+        }
+
+        // Cash that rose a thousand-fold and still fits the sheet's assets may be right, after a previous sheet and
+        // beside an equivalent both tagged a thousand-fold low.
+        private static bool IsCashRiseWithinAssets(
+            BalanceSheetFigure figure,
+            Relation jump,
+            List<BalanceSheetFigure> column
+        ) =>
+            jump.High
+            && Cash.Contains(Key(figure))
+            && column.Exists(other =>
+                TotalAssets.Contains(Key(other)) && figure.Value <= other.Value
+            );
+
+        // Whether a third filing bears out the previous figure's scale, stating its balance alike for its date or at
+        // its scale for the next sheet before it, and none states it a scale factor apart at either: the previous
+        // figure may itself be the one off.
+        private bool IsScaleSupported(
+            BalanceSheetFigure previous,
+            BalanceSheetFigure judged,
+            HashSet<BalanceSheetFigure> settled
+        )
+        {
+            var date = _statementsOf[previous];
+            var beyond = date
+                .Series.Take(date.Index)
+                .LastOrDefault(earlier => earlier.ByAuthority.Exists(Stands));
+            if (
+                beyond != null
+                && previous.Date.DayNumber - beyond.Date.DayNumber > NeighbourReachDays
+            )
+                beyond = null;
+            return (
+                    date.ByAuthority.Exists(other =>
+                        IsThird(other) && WithinRounding(other.Value, previous.Value)
+                    )
+                    || beyond?.ByAuthority.Exists(other =>
+                        IsThird(other) && Relate(other.Value, previous.Value).Kind == Kind.Same
+                    ) == true
+                )
+                && !StatedByThirds(previous.Date)
+                    .Concat(beyond == null ? [] : StatedByThirds(beyond.Date))
+                    .Any(value => Relate(value, previous.Value).Kind == Kind.Scaled);
+
+            bool Stands(BalanceSheetFigure other) => !settled.Contains(other);
+
+            bool IsThird(BalanceSheetFigure other) =>
+                Stands(other)
+                && other.Accession != previous.Accession
+                && other.Accession != judged.Accession;
+
+            // What every third filing states the balance as at a date, under its own concept or an equivalent one.
+            IEnumerable<decimal> StatedByThirds(DateOnly at) =>
+                _figures
+                    .Where(other =>
+                        other.Date == at && other.Unit == previous.Unit && IsThird(other)
+                    )
+                    .GroupBy(other => other.Accession)
+                    .SelectMany(filing =>
+                    {
+                        var sheet = filing.ToList();
+                        return sheet
+                            .Where(other => Key(other) == Key(previous))
+                            .Select(other => other.Value)
+                            .Concat(Equivalents(previous, sheet).Select(other => other.Value));
+                    });
         }
 
         // How a figure stands against its nearest earlier and later sheets within reach: a scale factor off when one

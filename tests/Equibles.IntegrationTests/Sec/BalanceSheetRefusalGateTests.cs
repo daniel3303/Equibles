@@ -1,22 +1,31 @@
+using System.Reflection;
+using System.Text;
 using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models.Responses;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.HostedService;
+using Equibles.Sec.FinancialFacts.HostedService.Configuration;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Options;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
@@ -330,6 +339,179 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
             .BePositive();
     }
 
+    // No lane brings an exchange disclosure back once deleted, so the rules neither judge it nor read it: its
+    // impossible debt stays, and its total assets, a thousand-fold above the filings', lift no refusal.
+    [Fact]
+    public async Task AnyLane_ExchangeDisclosureTheRulesWouldRefuse_KeepsItAndReadsNoEvidenceInIt()
+    {
+        var issuer = await SeedIssuer("DISC", "0001000004");
+        var earlier = YearEnd.AddYears(-1);
+        List<Stated> disclosed =
+        [
+            .. Vouched("disclosure", earlier, debt: 5_000_000_000m),
+            .. Contradiction(YearEnd),
+        ];
+        await Store(issuer, FinancialFactSource.ExchangeDisclosure, disclosed);
+        var facts = CompanyFacts(Vouched("10k", YearEnd, debt: 5_000_000_000m));
+
+        await FillLane(issuer, Fill("other-6k", OwnSheet("other-6k", earlier, debt: 5_000_000m)));
+        await Import(issuer, facts);
+        await ForceReplay(issuer);
+        await Import(issuer, facts);
+        await FillLane(issuer, Fill("last-6k", OwnSheet("last-6k", earlier, debt: 5_000_000m)));
+
+        (await Stored(issuer, FinancialFactSource.ExchangeDisclosure))
+            .Should()
+            .BeEquivalentTo(disclosed.Select(fact => Fact(fact)));
+        (await Refusals(issuer))
+            .Should()
+            .BeEquivalentTo([
+                (new StoredFact(Debt, YearEnd, "10k", 5_000_000_000m), AboveOwnTotal),
+            ]);
+    }
+
+    // A fact another source has stored under the key meanwhile stays, and the restored one yields to it.
+    [Fact]
+    public async Task FillLane_RestoringAFactWhoseKeyAnotherSourceHolds_KeepsTheStoredOne()
+    {
+        var issuer = await SeedIssuer("HELD", "0001000005");
+        await Import(issuer, CompanyFacts(Vouched("10k", YearEnd, debt: 5_000_000_000m)));
+        var printed = new Stated(Debt, YearEnd, "10k", 5_000_000m, "10-K", YearEnd.AddDays(60));
+        await Store(issuer, FinancialFactSource.ReportedStatement, [printed]);
+
+        await FillLane(issuer, Fill("6k", Contradiction(YearEnd)));
+
+        (await Ledger(issuer)).Should().BeEmpty();
+        (await Stored(issuer)).Where(fact => fact.Tag == Debt).Should().Equal(Fact(printed));
+    }
+
+    [Fact]
+    public async Task FillLane_RestoringAFactWhoseDocumentIsGone_RestoresItWithoutTheLink()
+    {
+        var issuer = await SeedIssuer("GONE", "0001000006");
+        await Import(issuer, CompanyFacts(Vouched("10k", YearEnd, debt: 5_000_000_000m)));
+        await using (var context = _fixture.CreateDbContext())
+            await context
+                .Set<FinancialFactRefusal>()
+                .Where(row => row.EquityIssuerId == issuer.Id)
+                .ExecuteUpdateAsync(setters =>
+                    setters.SetProperty(row => row.DocumentId, Guid.NewGuid())
+                );
+
+        await FillLane(issuer, Fill("6k", Contradiction(YearEnd)));
+
+        await using var verify = _fixture.CreateDbContext();
+        var restored = await verify
+            .Set<FinancialFact>()
+            .SingleAsync(fact =>
+                fact.EquityIssuerId == issuer.Id && fact.FinancialConcept.Tag == Debt
+            );
+        restored.Value.Should().Be(5_000_000_000m);
+        restored.DocumentId.Should().BeNull();
+    }
+
+    // The extraction of a 6-K keeps the debt its own totals, which another filing states alike, make impossible out
+    // of the store, and stores the rest.
+    [Fact]
+    public async Task Extract_FillTheGateRefuses_StoresTheFilingWithoutIt()
+    {
+        var issuer = await SeedIssuer("WIRE", "0001000007");
+        await Import(issuer, CompanyFacts(Vouched("10k", YearEnd, debt: 5_000_000m)));
+
+        await Extract(issuer, "6k", OwnSheet("6k", YearEnd, debt: 5_000_000_000m));
+
+        (await Stored(issuer, FinancialFactSource.FilingXbrl))
+            .Select(fact => fact.Tag)
+            .Should()
+            .BeEquivalentTo([
+                "Assets",
+                "Liabilities",
+                "StockholdersEquity",
+                "LiabilitiesAndStockholdersEquity",
+            ]);
+        (await RulesOf(issuer, 5_000_000_000m)).Should().BeEquivalentTo(AboveOwnTotal);
+    }
+
+    // Either lane waits for the other to leave the issuer, so neither judges half-written facts.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Lane_IssuerHeldByTheOtherLane_WritesNothingUntilItIsReleased(bool import)
+    {
+        var issuer = await SeedIssuer("LOCK", "0001000008");
+        var facts = Vouched("10k", YearEnd, debt: 5_000_000m);
+        var gate = Gate();
+        var hold = await gate.Hold(issuer.Id, CancellationToken.None);
+
+        var lane = import
+            ? Import(issuer, CompanyFacts(facts))
+            : Extract(issuer, "10k", OwnSheet("10k", YearEnd, debt: 5_000_000m));
+        await WaitForLockedLane(lane);
+        (await Stored(issuer)).Should().BeEmpty();
+        await hold.DisposeAsync();
+        await lane;
+
+        (await Stored(issuer)).Should().NotBeEmpty();
+    }
+
+    // An import that claims its attempt after the gate read the issuer, and before the gate saves, has judged without
+    // the fill: it must not record itself complete.
+    [Fact]
+    public async Task FillLane_AttemptClaimedWhileTheGateJudges_ReopensTheImportAndClearsTheAttempt()
+    {
+        var issuer = await SeedIssuer("RACE", "0001000009");
+        await Import(issuer, CompanyFacts(Vouched("10k", YearEnd, debt: 5_000_000_000m)));
+        var claim = new ClaimBeforeSave(_fixture, issuer.Id);
+
+        await FillLane(issuer, Fill("6k", Contradiction(YearEnd)), claim);
+
+        claim.Claimed.Should().BeTrue();
+        await using var verify = _fixture.CreateDbContext();
+        var status = await verify
+            .Set<FinancialFactsSyncStatus>()
+            .SingleAsync(row => row.EquityIssuerId == issuer.Id);
+        status.ImporterVersion.Should().Be(0);
+        status.ImportAttemptId.Should().BeNull();
+    }
+
+    // Fills stored before the evaluator existed are judged by the worker's sweep, once.
+    [Fact]
+    public async Task Sweep_FillsNoEvaluatorHasJudged_RefusesAndLeavesNobodyDue()
+    {
+        var issuer = await SeedIssuer("DUE", "0001000010");
+        await Store(
+            issuer,
+            FinancialFactSource.FilingXbrl,
+            Vouched("6k", YearEnd, debt: 5_000_000_000m)
+        );
+        var untouched = await SeedIssuer("NONE", "0001000011");
+        await Store(
+            untouched,
+            FinancialFactSource.CompanyFacts,
+            Vouched("10k", YearEnd, debt: 5_000_000m)
+        );
+        var gate = Gate();
+        (await gate.IssuersDue(10, [], CancellationToken.None)).Should().Equal(issuer.Id);
+
+        var worker = new XbrlFactsExtractionWorker(
+            NullLogger<XbrlFactsExtractionWorker>.Instance,
+            ScopeFactory(),
+            Substitute.For<ErrorReporter>(
+                Substitute.For<IServiceScopeFactory>(),
+                Substitute.For<ILogger<ErrorReporter>>()
+            ),
+            Options.Create(new XbrlFactsExtractionOptions { BatchSize = 1 })
+        );
+        await (Task)
+            typeof(XbrlFactsExtractionWorker)
+                .GetMethod("DoWork", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(worker, [CancellationToken.None])!;
+
+        (await RulesOf(issuer, 5_000_000_000m)).Should().BeEquivalentTo(AboveOwnTotal);
+        (await Stored(issuer)).Should().NotContain(fact => fact.Tag == Debt);
+        (await gate.IssuersDue(10, [], CancellationToken.None)).Should().BeEmpty();
+    }
+
     // A filing whose debt stands far above totals another filing states alike, and whose debt at two dates two other
     // filings outvote.
     private static List<Stated> RefusedByBothRules() =>
@@ -364,6 +546,10 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
             ),
         ];
 
+    // The 10-K's sheet alone.
+    private static List<Stated> OwnSheet(string accession, DateOnly date, decimal debt) =>
+        Vouched(accession, date, debt).Where(fact => fact.Accession == accession).ToList();
+
     // Total assets a thousand-fold above what the other filings state.
     private static List<Stated> Contradiction(DateOnly date) =>
         [new("Assets", date, "6k", 25_000_000_000m, "6-K", date.AddDays(250))];
@@ -378,6 +564,165 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
     );
 
     private sealed record StoredFact(string Tag, DateOnly Date, string Accession, decimal Value);
+
+    private static StoredFact Fact(Stated fact) =>
+        new(fact.Tag, fact.Date, fact.Accession, fact.Value);
+
+    // Claims an import attempt from another connection just before the gate saves.
+    private sealed class ClaimBeforeSave(ParadeDbFixture fixture, Guid issuerId)
+        : SaveChangesInterceptor
+    {
+        public bool Claimed { get; private set; }
+
+        public override async ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            await using var other = fixture.CreateDbContext();
+            Claimed |=
+                await other
+                    .Set<FinancialFactsSyncStatus>()
+                    .Where(row => row.EquityIssuerId == issuerId)
+                    .ExecuteUpdateAsync(
+                        setters => setters.SetProperty(row => row.ImportAttemptId, Guid.NewGuid()),
+                        cancellationToken
+                    ) == 1;
+            return result;
+        }
+    }
+
+    private BalanceSheetRefusalGate Gate(params IInterceptor[] interceptors) =>
+        new(ScopeFactory(interceptors), NullLogger<BalanceSheetRefusalGate>.Instance);
+
+    // Stores facts as another lane would have, past the gate.
+    private async Task Store(
+        EquityIssuer issuer,
+        FinancialFactSource source,
+        IReadOnlyCollection<Stated> facts
+    )
+    {
+        var concepts = await Concepts(facts.Select(fact => ("us-gaap", fact.Tag)).Distinct());
+        await using var context = _fixture.CreateDbContext();
+        context.AddRange(
+            facts.Select(fact => new FinancialFact
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConceptId = concepts[("us-gaap", fact.Tag)],
+                Unit = "USD",
+                PeriodType = FactPeriodType.Instant,
+                PeriodStart = fact.Date,
+                PeriodEnd = fact.Date,
+                Value = fact.Value,
+                FiscalYear = fact.Date.Year,
+                Form = DocumentType.FromDisplayName(fact.Form),
+                FiledDate = fact.Filed,
+                AccessionNumber = fact.Accession,
+                Source = source,
+            })
+        );
+        await context.SaveChangesAsync();
+    }
+
+    // Runs the extraction of one captured 6-K stating these balances.
+    private async Task Extract(EquityIssuer issuer, string accession, IReadOnlyList<Stated> facts)
+    {
+        var envelope = Encoding.UTF8.GetBytes(Envelope(issuer.Cik, facts));
+        var documentId = Guid.NewGuid();
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.Add(
+                new Document
+                {
+                    Id = documentId,
+                    EquityIssuerId = issuer.Id,
+                    Content = File("primary-doc", [0x20]),
+                    DocumentType = DocumentType.SixK,
+                    ReportingDate = facts[0].Filed,
+                    ReportingForDate = facts[0].Date,
+                    AccessionNumber = accession,
+                    XbrlStatus = XbrlCaptureStatus.Captured,
+                    XbrlType = XbrlType.InlineIxbrl,
+                    XbrlContent = File("xbrl-envelope", GzipCompressor.Compress(envelope)),
+                    XbrlUncompressedSize = envelope.Length,
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+        await using var context = _fixture.CreateDbContext();
+        var document = await context
+            .Set<Document>()
+            .Include(row => row.Issuer)
+            .Include(row => row.XbrlContent)
+                .ThenInclude(file => file.FileContent)
+            .SingleAsync(row => row.Id == documentId);
+        await Extraction().Extract(document, CancellationToken.None);
+
+        static Equibles.Media.Data.Models.File File(string name, byte[] bytes) =>
+            new()
+            {
+                Name = name,
+                Extension = "bin",
+                ContentType = "application/octet-stream",
+                Size = bytes.Length,
+                FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = bytes },
+            };
+    }
+
+    private XbrlFactExtractionService Extraction()
+    {
+        var fileManager = Substitute.For<IFileManager>();
+        fileManager
+            .GetContent(Arg.Any<Equibles.Media.Data.Models.File>())
+            .Returns(call => ((Equibles.Media.Data.Models.File)call[0]).FileContent.Bytes);
+        return new XbrlFactExtractionService(
+            ScopeFactory(),
+            new InlineXbrlParser(),
+            new StandaloneXbrlParser(),
+            fileManager,
+            NullLogger<XbrlFactExtractionService>.Instance
+        );
+    }
+
+    private static string Envelope(string cik, IReadOnlyList<Stated> facts) =>
+        $"""
+            <html xmlns="http://www.w3.org/1999/xhtml" xmlns:ix="http://www.xbrl.org/2013/inlineXBRL"
+                xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:us-gaap="http://fasb.org/us-gaap/2025">
+            <body><div style="display:none"><ix:header><ix:resources>
+            <xbrli:context id="Now"><xbrli:entity>
+            <xbrli:identifier scheme="http://www.sec.gov/CIK">{cik}</xbrli:identifier></xbrli:entity>
+            <xbrli:period><xbrli:instant>{facts[
+                0
+            ].Date:yyyy-MM-dd}</xbrli:instant></xbrli:period></xbrli:context>
+            <xbrli:unit id="usd"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>
+            </ix:resources></ix:header></div>
+            {string.Concat(
+                facts.Select(fact =>
+                    $"<ix:nonFraction name=\"us-gaap:{fact.Tag}\" contextRef=\"Now\" unitRef=\"usd\" decimals=\"0\" scale=\"0\">{fact.Value}</ix:nonFraction>"
+                )
+            )}
+            </body></html>
+            """;
+
+    // Returns once the lane waits on the issuer's lock, and fails when it gets past it.
+    private async Task WaitForLockedLane(Task lane)
+    {
+        await using var context = _fixture.CreateDbContext();
+        var deadline = DateTime.UtcNow.AddMinutes(2);
+        while (
+            !await context
+                .Database.SqlQuery<bool>(
+                    $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted) AS \"Value\""
+                )
+                .SingleAsync()
+        )
+        {
+            lane.IsCompleted.Should().BeFalse("the issuer is held");
+            DateTime.UtcNow.Should().BeBefore(deadline);
+            await Task.Delay(50);
+        }
+    }
 
     private async Task<EquityIssuer> SeedIssuer(string ticker, string cik)
     {
@@ -476,7 +821,11 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
 
     // What XbrlFactExtractionService does with a filing's consolidated fills: judge them with the issuer's stored
     // balance sheets while holding the issuer, then store the survivors without replacing a stored fact.
-    private async Task FillLane(EquityIssuer issuer, JObject filing)
+    private async Task FillLane(
+        EquityIssuer issuer,
+        JObject filing,
+        params IInterceptor[] interceptors
+    )
     {
         var accession = (string)filing["accession"];
         var form = DocumentType.FromDisplayName((string)filing["form"]);
@@ -508,10 +857,7 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
             })
             .ToList();
 
-        var gate = new BalanceSheetRefusalGate(
-            ScopeFactory(),
-            NullLogger<BalanceSheetRefusalGate>.Instance
-        );
+        var gate = Gate(interceptors);
         await using (await gate.Hold(issuer.Id, CancellationToken.None))
         {
             var verdict = await gate.JudgeFills(issuer.Id, fills, CancellationToken.None);
@@ -568,7 +914,10 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
         return result;
     }
 
-    private async Task<List<StoredFact>> Stored(EquityIssuer issuer)
+    private async Task<List<StoredFact>> Stored(
+        EquityIssuer issuer,
+        FinancialFactSource? source = null
+    )
     {
         await using var verify = _fixture.CreateDbContext();
         return await verify
@@ -577,6 +926,7 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
                 fact.EquityIssuerId == issuer.Id
                 && fact.PeriodType == FactPeriodType.Instant
                 && fact.DimensionsKey == ""
+                && (source == null || fact.Source == source)
             )
             .Select(fact => new StoredFact(
                 fact.FinancialConcept.Tag,
@@ -620,14 +970,16 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
     private static string Read(string name) =>
         File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Sec", "Fixtures", name));
 
-    private IServiceScopeFactory ScopeFactory()
+    private IServiceScopeFactory ScopeFactory(params IInterceptor[] interceptors)
     {
         var scopeFactory = Substitute.For<IServiceScopeFactory>();
         scopeFactory
             .CreateScope()
             .Returns(_ =>
             {
-                var context = _fixture.CreateDbContext();
+                var context = _fixture.CreateDbContext(options =>
+                    options.AddInterceptors(interceptors)
+                );
                 _contexts.Add(context);
                 var provider = Substitute.For<IServiceProvider>();
                 provider.GetService(typeof(EquiblesFinancialDbContext)).Returns(context);
@@ -643,6 +995,13 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
                 provider
                     .GetService(typeof(DocumentRepository))
                     .Returns(new DocumentRepository(context));
+                provider
+                    .GetService(typeof(EquityListingRepository))
+                    .Returns(new EquityListingRepository(context));
+                provider
+                    .GetService(typeof(BalanceSheetRefusalGate))
+                    .Returns(_ => Gate(interceptors));
+                provider.GetService(typeof(XbrlFactExtractionService)).Returns(_ => Extraction());
                 var scope = Substitute.For<IServiceScope>();
                 scope.ServiceProvider.Returns(provider);
                 return scope;

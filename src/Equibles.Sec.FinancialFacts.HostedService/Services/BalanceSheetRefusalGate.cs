@@ -1,6 +1,8 @@
 using System.Text.Json;
+using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -12,7 +14,7 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
 /// <summary>
 /// Judges an issuer's balance sheets as a whole, from every lane at once, before new facts are stored: the stored
-/// consolidated balances of both sources, the facts refused earlier and the incoming ones. A fact the
+/// consolidated balances of Company Facts and filing XBRL, the facts refused earlier and the incoming ones. A fact the
 /// <see cref="BalanceSheetEvaluator"/> or the import's vote refuses is deleted, recorded in
 /// <see cref="FinancialFactRefusal"/> and never stored again while the evidence stands; a refusal later evidence lifts
 /// is withdrawn and its fact restored.
@@ -27,6 +29,14 @@ public class BalanceSheetRefusalGate
 {
     // pg_advisory_lock's first key, naming this lock family; the second is the issuer's.
     private const int LockFamily = 1163282531;
+
+    // The lanes that bring a deleted fact back, the import by restating it and the fill lane from the ledger. A fact
+    // of any other source is neither judged nor evidence: nothing would ever restore it.
+    internal static readonly FinancialFactSource[] JudgedSources =
+    [
+        FinancialFactSource.CompanyFacts,
+        FinancialFactSource.FilingXbrl,
+    ];
 
     private static readonly JsonSerializerOptions EvidenceJson = new()
     {
@@ -102,25 +112,20 @@ public class BalanceSheetRefusalGate
             .Where(IsCurrentFill)
             .DistinctBy(FactKey.Of)
             .ToList();
-        var judgement = Evaluate(
-            known.Concepts,
-            refusedFills,
-            known.Stored.Where(fact =>
-                fact.Source == FinancialFactSource.CompanyFacts || IsCurrentFill(fact)
-            ),
-            FinancialFactsImportService.CollapseToNaturalKey(
-                facts.Where(fact => known.Concepts.ContainsKey(fact.FinancialConceptId)).ToList()
-            )
-        );
-        var quality = FinancialFactImportQualityFilter.Apply(
+        var (quality, refused, suspected) = JudgeImport(
             facts,
             conceptIds,
-            judgement.Refused.Keys.ToHashSet()
+            known.Concepts,
+            refusedFills.Concat(
+                known.Stored.Where(fact =>
+                    fact.Source == FinancialFactSource.CompanyFacts || IsCurrentFill(fact)
+                )
+            )
         );
 
         // A period ending after its filing is never stored, so its refusal could restore nothing.
-        var refusals = judgement
-            .Refused.Values.Where(refusal => refusal.Fact.PeriodEnd <= refusal.Fact.FiledDate)
+        var refusals = refused
+            .Values.Where(refusal => refusal.Fact.PeriodEnd <= refusal.Fact.FiledDate)
             .Concat(
                 Outvoted(quality, known.Concepts, conceptIds)
                     .Where(refusal => refusal.Fact.PeriodEnd <= refusal.Fact.FiledDate)
@@ -132,11 +137,42 @@ public class BalanceSheetRefusalGate
             issuerId,
             known,
             refusals,
-            judgement.Suspected,
+            suspected,
             refusedFills.Where(fact => !stated.Contains(FactKey.Of(fact))),
+            reopenCompanyFacts: false,
             cancellationToken
         );
         return quality;
+    }
+
+    // What an import of these facts refuses beside the issuer's other facts: the evaluator's refusals, then the quality
+    // filter's without them. Pure, and called by tests/Equibles.FinancialFactsReplay by name, so a pull request's replay
+    // measures the import as it works.
+    internal static ImportJudgement JudgeImport(
+        IReadOnlyCollection<FinancialFact> facts,
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIds,
+        IReadOnlyDictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> concepts,
+        IEnumerable<FinancialFact> others
+    )
+    {
+        var read = BalanceSheetEvaluator.ConceptsRead.ToHashSet();
+        var balances = concepts
+            .Where(concept => read.Contains(concept.Value))
+            .ToDictionary(concept => concept.Key, concept => concept.Value);
+        var (refused, suspected) = Evaluate(
+            balances,
+            others,
+            FinancialFactsImportService.CollapseToNaturalKey(
+                facts
+                    .Where(fact => IsBalance(fact) && balances.ContainsKey(fact.FinancialConceptId))
+                    .ToList()
+            )
+        );
+        return new ImportJudgement(
+            FinancialFactImportQualityFilter.Apply(facts, conceptIds, refused.Keys.ToHashSet()),
+            refused,
+            suspected
+        );
     }
 
     /// <summary>
@@ -185,13 +221,9 @@ public class BalanceSheetRefusalGate
             || known.State?.Suspected > 0
             || judgement.Refused.Count > 0
             || judgement.Suspected > 0;
-        if (
-            inDoubt
-            && incoming.Any(fact =>
-                !earlier.TryGetValue(FactKey.Of(fact), out var value) || value != fact.Value
-            )
-        )
-            await ReopenCompanyFacts(dbContext, issuerId, cancellationToken);
+        var isNewEvidence = incoming.Any(fact =>
+            !earlier.TryGetValue(FactKey.Of(fact), out var value) || value != fact.Value
+        );
 
         await Apply(
             dbContext,
@@ -207,6 +239,7 @@ public class BalanceSheetRefusalGate
             ],
             judgement.Suspected,
             lifted,
+            reopenCompanyFacts: inDoubt && isNewEvidence,
             cancellationToken
         );
         return new BalanceSheetGateVerdict(
@@ -218,21 +251,23 @@ public class BalanceSheetRefusalGate
     }
 
     // An import under way has judged without these fills: clearing its attempt keeps it from recording itself as
-    // complete, so the replay still runs once its cooldown ends.
-    private static async Task ReopenCompanyFacts(
+    // complete, so the replay still runs once its cooldown ends. One statement on the row as it stands, so an attempt
+    // claimed at any moment before it is cleared too.
+    private static Task<int> ReopenCompanyFacts(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
         CancellationToken cancellationToken
-    )
-    {
-        var status = await dbContext
+    ) =>
+        dbContext
             .Set<FinancialFactsSyncStatus>()
-            .FirstOrDefaultAsync(row => row.EquityIssuerId == issuerId, cancellationToken);
-        if (status == null)
-            return;
-        status.ImporterVersion = 0;
-        status.ImportAttemptId = null;
-    }
+            .Where(row => row.EquityIssuerId == issuerId)
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(row => row.ImporterVersion, 0)
+                        .SetProperty(row => row.ImportAttemptId, (Guid?)null),
+                cancellationToken
+            );
 
     private sealed record Known(
         Dictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> Concepts,
@@ -241,7 +276,13 @@ public class BalanceSheetRefusalGate
         BalanceSheetJudgementState State
     );
 
-    private sealed record Refusal(FinancialFact Fact, BalanceSheetRule Rule, string Evidence);
+    internal sealed record Refusal(FinancialFact Fact, BalanceSheetRule Rule, string Evidence);
+
+    internal sealed record ImportJudgement(
+        FinancialFactImportQualityFilter.FilterResult Quality,
+        Dictionary<FactKey, Refusal> Refused,
+        int Suspected
+    );
 
     private static bool IsBalance(FinancialFact fact) =>
         fact.DimensionsKey == string.Empty && fact.PeriodType == FactPeriodType.Instant;
@@ -266,6 +307,7 @@ public class BalanceSheetRefusalGate
                     && fact.DimensionsKey == ""
                     && fact.PeriodType == FactPeriodType.Instant
                     && conceptIds.Contains(fact.FinancialConceptId)
+                    && JudgedSources.Contains(fact.Source)
                 )
                 .ToListAsync(cancellationToken),
             await dbContext
@@ -343,6 +385,7 @@ public class BalanceSheetRefusalGate
         IReadOnlyCollection<Refusal> refusals,
         int suspected,
         IEnumerable<FinancialFact> restorable,
+        bool reopenCompanyFacts,
         CancellationToken cancellationToken
     )
     {
@@ -368,11 +411,11 @@ public class BalanceSheetRefusalGate
         }
         var lifted = recorded.Count;
         dbContext.RemoveRange(recorded.Values);
-        var storedKeys = known.Stored.Select(FactKey.Of).ToHashSet();
-        dbContext.AddRange(
-            restorable.Where(fact =>
-                !refusedKeys.Contains(FactKey.Of(fact)) && !storedKeys.Contains(FactKey.Of(fact))
-            )
+        await Restore(
+            dbContext,
+            issuerId,
+            restorable.Where(fact => !refusedKeys.Contains(FactKey.Of(fact))).ToList(),
+            cancellationToken
         );
 
         var state = known.State;
@@ -384,7 +427,22 @@ public class BalanceSheetRefusalGate
         state.EvaluatorVersion = BalanceSheetEvaluator.Version;
         state.Suspected = suspected;
         state.JudgedAt = now;
-        await dbContext.SaveChangesAsync(cancellationToken);
+        await dbContext
+            .Database.CreateExecutionStrategy()
+            .ExecuteAsync(async () =>
+            {
+                await using var transaction = await dbContext.Database.BeginTransactionAsync(
+                    cancellationToken
+                );
+                await dbContext.SaveChangesAsync(
+                    acceptAllChangesOnSuccess: false,
+                    cancellationToken
+                );
+                if (reopenCompanyFacts)
+                    await ReopenCompanyFacts(dbContext, issuerId, cancellationToken);
+                await transaction.CommitAsync(cancellationToken);
+            });
+        dbContext.ChangeTracker.AcceptAllChanges();
 
         if (added > 0 || lifted > 0)
             _logger.LogWarning(
@@ -395,6 +453,51 @@ public class BalanceSheetRefusalGate
                 lifted,
                 suspected
             );
+    }
+
+    // Adds back the facts whose key no stored fact holds, of any source: the unique index does not tell sources apart.
+    // A document deleted since the refusal is no longer a link the fact can keep.
+    private static async Task Restore(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        IReadOnlyCollection<FinancialFact> facts,
+        CancellationToken cancellationToken
+    )
+    {
+        if (facts.Count == 0)
+            return;
+        var conceptIds = facts.Select(fact => fact.FinancialConceptId).Distinct().ToList();
+        var accessions = facts.Select(fact => fact.AccessionNumber).Distinct().ToList();
+        var taken = (
+            await dbContext
+                .Set<FinancialFact>()
+                .AsNoTracking()
+                .Where(fact =>
+                    fact.EquityIssuerId == issuerId
+                    && fact.DimensionsKey == ""
+                    && conceptIds.Contains(fact.FinancialConceptId)
+                    && accessions.Contains(fact.AccessionNumber)
+                )
+                .ToListAsync(cancellationToken)
+        )
+            .Select(FactKey.Of)
+            .ToHashSet();
+        var linked = facts
+            .Where(fact => fact.DocumentId != null)
+            .Select(fact => fact.DocumentId.Value)
+            .Distinct()
+            .ToList();
+        var documents = await dbContext
+            .Set<Document>()
+            .Where(document => linked.Contains(document.Id))
+            .Select(document => document.Id)
+            .ToHashSetAsync(cancellationToken);
+        foreach (var fact in facts.Where(fact => !taken.Contains(FactKey.Of(fact))))
+        {
+            if (fact.DocumentId is { } documentId && !documents.Contains(documentId))
+                fact.DocumentId = null;
+            dbContext.Add(fact);
+        }
     }
 
     /// <summary>Issuers whose stored filing-XBRL balance sheets an older evaluator version judged, or none has.</summary>
@@ -410,18 +513,23 @@ public class BalanceSheetRefusalGate
             .Set<BalanceSheetJudgementState>()
             .Where(state => state.EvaluatorVersion >= BalanceSheetEvaluator.Version)
             .Select(state => state.EquityIssuerId);
+        // From the issuers, probing each one's fills, so the hourly check reads no fill when nobody is due.
         return await dbContext
-            .Set<FinancialFact>()
-            .Where(fact =>
-                fact.Source == FinancialFactSource.FilingXbrl
-                && fact.DimensionsKey == ""
-                && fact.PeriodType == FactPeriodType.Instant
-                && !current.Contains(fact.EquityIssuerId)
-                && !excluded.Contains(fact.EquityIssuerId)
+            .Set<EquityIssuer>()
+            .Where(issuer =>
+                !current.Contains(issuer.Id)
+                && !excluded.Contains(issuer.Id)
+                && dbContext
+                    .Set<FinancialFact>()
+                    .Any(fact =>
+                        fact.EquityIssuerId == issuer.Id
+                        && fact.Source == FinancialFactSource.FilingXbrl
+                        && fact.DimensionsKey == ""
+                        && fact.PeriodType == FactPeriodType.Instant
+                    )
             )
-            .Select(fact => fact.EquityIssuerId)
-            .Distinct()
-            .OrderBy(issuerId => issuerId)
+            .OrderBy(issuer => issuer.Id)
+            .Select(issuer => issuer.Id)
             .Take(limit)
             .ToListAsync(cancellationToken);
     }

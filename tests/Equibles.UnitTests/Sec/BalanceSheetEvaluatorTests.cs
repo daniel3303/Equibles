@@ -9,6 +9,9 @@ namespace Equibles.UnitTests.Sec;
 public class BalanceSheetEvaluatorTests
 {
     private static readonly DateOnly YearEnd = new(2023, 12, 31);
+    private const string Cash = "CashAndCashEquivalentsAtCarryingValue";
+    private const string CashWithRestricted =
+        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents";
 
     // Solitron's quarterly reports repeat its annual report's debt a thousand-fold.
     [Fact]
@@ -681,38 +684,136 @@ public class BalanceSheetEvaluatorTests
     }
 
     // A filing's cash a thousand-fold below the previous sheet, while the same filing's cash including restricted
-    // cash, the same balance, held steady: the cash is the figure off.
-    [Fact]
-    public void Evaluate_JumpBesideASteadyEquivalentBalance_RefusesTheJump()
+    // cash, the same balance, held steady. The cash is the figure off only where a third filing bears the previous
+    // sheet's scale out, at its date or the sheet before it, and none contradicts it there.
+    [Theory]
+    [InlineData(null, null, null, false)]
+    [InlineData(-3, 4_437_000, null, true)]
+    [InlineData(-3, 4_800_000, null, false)]
+    [InlineData(-6, 4_800_000, null, true)]
+    [InlineData(-6, 9_900_000, null, false)]
+    [InlineData(-18, 4_800_000, null, false)]
+    [InlineData(-3, 4_437_000, 4_800, false)]
+    public void Evaluate_JumpBesideASteadyEquivalentBalance_RefusesItOnlyWithAThirdFilingsSupport(
+        int? thirdMonth,
+        int? thirdCash,
+        int? contradictingCash,
+        bool refuses
+    )
     {
-        var previous = YearEnd.AddMonths(-3);
+        var figures = new List<BalanceSheetFigure>
+        {
+            Figure(Cash, "previous", YearEnd.AddMonths(-3), 4_437_000m),
+            Figure(Cash, "jump", YearEnd, 4_198m, filed: YearEnd.AddDays(40)),
+            Figure(CashWithRestricted, "jump", YearEnd, 4_198_000m, filed: YearEnd.AddDays(40)),
+        };
+        if (thirdMonth is { } month)
+            figures.Add(
+                Figure(
+                    Cash,
+                    "third",
+                    YearEnd.AddMonths(month),
+                    thirdCash.Value,
+                    filed: YearEnd.AddDays(-100)
+                )
+            );
+        if (contradictingCash is { } contradicting)
+            figures.Add(
+                Figure(
+                    Cash,
+                    "contradicting",
+                    YearEnd.AddMonths(-6),
+                    contradicting,
+                    filed: YearEnd.AddDays(130)
+                )
+            );
+
+        var judgement = BalanceSheetEvaluator.Evaluate(figures);
+
+        judgement
+            .Refused.Select(verdict => (verdict.Figure.Value, verdict.Rule))
+            .Should()
+            .BeEquivalentTo(
+                refuses ? new[] { (4_198m, BalanceSheetRule.JumpAgainstEquivalentBalance) } : []
+            );
+        if (!refuses)
+            judgement
+                .Suspected.Should()
+                .Contain(verdict =>
+                    verdict.Figure.Value == 4_198m && verdict.Rule == BalanceSheetRule.UnprovenJump
+                );
+    }
+
+    // The previous sheet's cash and this sheet's other cash balance are both a thousand-fold low, so the right figure
+    // looks like the jump, however many earlier filings were low too.
+    [Theory]
+    [InlineData(Cash, CashWithRestricted, false)]
+    [InlineData(Cash, CashWithRestricted, true)]
+    [InlineData(CashWithRestricted, Cash, false)]
+    [InlineData(CashWithRestricted, Cash, true)]
+    public void Evaluate_CashRisingAThousandFoldWithinTotalAssets_OnlySuspectsIt(
+        string right,
+        string low,
+        bool secondLowFiling
+    )
+    {
+        var date = new DateOnly(2024, 12, 31);
+        var previous = new DateOnly(2024, 9, 30);
+        var earlier = new DateOnly(2024, 6, 30);
+        var figures = new List<BalanceSheetFigure>
+        {
+            Figure("Assets", "10q", previous, 24_000_000m),
+            Figure(right, "10q", previous, 4_800m),
+            Figure("Assets", "10k", date, 25_000_000m, DocumentType.TenK),
+            Figure(right, "10k", date, 5_000_000m, DocumentType.TenK),
+            Figure(low, "10k", date, 5_000m, DocumentType.TenK),
+        };
+        if (secondLowFiling)
+            figures.Add(Figure(right, "earlier-10q", earlier, 4_700m));
+
+        var judgement = BalanceSheetEvaluator.Evaluate(figures);
+
+        judgement.Refused.Should().BeEmpty();
+        judgement
+            .Suspected.Should()
+            .Contain(verdict =>
+                verdict.Figure.Value == 5_000_000m && verdict.Rule == BalanceSheetRule.UnprovenJump
+            );
+    }
+
+    // The 2024 column is tagged a thousand-fold low after assets that grew two and a half times, a gap of 400 that no
+    // scale factor explains: cash of the prior assets' size may be the figure that is right.
+    [Theory]
+    [InlineData(20_000_000, false)]
+    [InlineData(60_000_000, true)]
+    public void Evaluate_LineAboveTotalsFarBelowTwoFilingsPriorAssets_RefusesItOnlyBeyondThoseAssets(
+        int cash,
+        bool refuses
+    )
+    {
+        var date = new DateOnly(2024, 12, 31);
+        var prior = new DateOnly(2023, 12, 31);
 
         var judgement = BalanceSheetEvaluator.Evaluate([
-            Figure("CashAndCashEquivalentsAtCarryingValue", "previous", previous, 4_437_000m),
-            Figure(
-                "CashAndCashEquivalentsAtCarryingValue",
-                "jump",
-                YearEnd,
-                4_198m,
-                filed: YearEnd.AddDays(40)
-            ),
-            Figure(
-                "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
-                "jump",
-                YearEnd,
-                4_198_000m,
-                filed: YearEnd.AddDays(40)
-            ),
+            Figure("Assets", "10k-2023", prior, 24_000_000m, DocumentType.TenK),
+            Figure("Assets", "10k-2024", prior, 24_000_000m, DocumentType.TenK, date.AddDays(60)),
+            Figure("Assets", "10k-2024", date, 60_000m, DocumentType.TenK),
+            Figure("Liabilities", "10k-2024", date, 18_000m, DocumentType.TenK),
+            Figure("StockholdersEquity", "10k-2024", date, 42_000m, DocumentType.TenK),
+            Figure(Cash, "10k-2024", date, cash, DocumentType.TenK),
         ]);
 
         judgement
-            .Refused.Should()
-            .ContainSingle()
-            .Which.Should()
-            .Match<BalanceSheetVerdict>(verdict =>
-                verdict.Figure.Value == 4_198m
-                && verdict.Rule == BalanceSheetRule.JumpAgainstEquivalentBalance
-            );
+            .Refused.Select(verdict => verdict.Figure.Value)
+            .Should()
+            .BeEquivalentTo(refuses ? new decimal[] { cash } : []);
+        if (!refuses)
+            judgement
+                .Suspected.Should()
+                .Contain(verdict =>
+                    verdict.Figure.Tag == Cash
+                    && verdict.Rule == BalanceSheetRule.UnresolvedIdentity
+                );
     }
 
     // A later amendment states the figure right: the refusal is the mis-scaled filing's alone.

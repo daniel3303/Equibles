@@ -45,7 +45,7 @@ dotnet csharpier format .    # fix formatting in place
 
 ## Tests
 
-Four test projects, each with a distinct scope. The `dotnet test` filter at the top level decides which run where:
+Four test projects and a replay tool, each with a distinct scope. The `dotnet test` filter at the top level decides which run where:
 
 | Project | Scope | Category filter | Where it runs |
 |---|---|---|---|
@@ -53,6 +53,7 @@ Four test projects, each with a distinct scope. The `dotnet test` filter at the 
 | [`tests/Equibles.IntegrationTests`](../../tests/Equibles.IntegrationTests) | EF Core + Testcontainers (real Postgres in Docker) | none | every PR (`ci.yml`) |
 | [`tests/Equibles.FunctionalTests`](../../tests/Equibles.FunctionalTests) | Playwright e2e against a real running Web host | `Category=Functional` | every PR (`functional.yml`, separate workflow) |
 | [`tests/Equibles.Benchmarks`](../../tests/Equibles.Benchmarks) | BenchmarkDotNet perf harness | not run by `dotnet test` | manual |
+| [`tests/Equibles.FinancialFactsReplay`](../../tests/Equibles.FinancialFactsReplay) | Replays what the Company Facts import refuses, balance-sheet evaluator and quality filter together, at a PR's base and head over SEC's bulk archive | not run by `dotnet test` | PRs that change the filter or what it reads (`financial-facts-replay.yml`) |
 
 ### Common test commands
 
@@ -111,6 +112,7 @@ Hooks aren't authoritative — CI runs the tree-wide gates, so always run `prek 
 | [`functional.yml`](../../.github/workflows/functional.yml) | every PR | Playwright e2e on the Web host; uploads traces on failure |
 | [`codeql.yml`](../../.github/workflows/codeql.yml) | every PR + scheduled | GitHub CodeQL security scan |
 | [`lint-pr-title.yml`](../../.github/workflows/lint-pr-title.yml) | every PR | Conventional-Commits PR title check |
+| [`financial-facts-replay.yml`](../../.github/workflows/financial-facts-replay.yml) | every PR (returns at once unless the quality filter or what it reads changed) + weekly archive refresh | Replays the import's refusals (`BalanceSheetEvaluator`, then `FinancialFactImportQualityFilter`) at the base and the head over SEC's bulk Company Facts archive; fails when the head newly serves a wrong figure or refuses the plausible figure served at a line's latest period, unless `tests/Equibles.FinancialFactsReplay/acknowledged.json` names that figure and why. Needs the repository secret `SEC_CONTACT_EMAIL` for SEC's User-Agent |
 
 `ci.yml` runs lint before test, and the test job depends on lint. A red CSharpier check fails the whole pipeline early.
 

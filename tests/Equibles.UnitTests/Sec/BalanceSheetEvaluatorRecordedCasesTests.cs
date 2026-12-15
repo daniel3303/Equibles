@@ -6,6 +6,28 @@ namespace Equibles.UnitTests.Sec;
 // The balance sheets of Sec/Fixtures/README.md that state a figure that cannot be true, and one that only looks so.
 public class BalanceSheetEvaluatorRecordedCasesTests
 {
+    // Hill-Rom's FY2021 10-K tags its cash as 271.8 beside cash including restricted cash of 271,800,000, after a June
+    // sheet of 272,500,000 that the filings before it bear out.
+    [Fact]
+    public void Evaluate_CashAMillionFoldBelowItsEquivalentAndThePreviousSheet_RefusesTheCash()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            BalanceSheetFixtures.CompanyFacts("hill-rom-balance-sheet")
+        );
+
+        Refusal(
+                judgement,
+                "CashAndCashEquivalentsAtCarryingValue",
+                "0000047518-21-000084",
+                new DateOnly(2021, 9, 30)
+            )
+            .Should()
+            .Match<BalanceSheetVerdict>(verdict =>
+                verdict.Figure.Value == 271.8m
+                && verdict.Rule == BalanceSheetRule.JumpAgainstEquivalentBalance
+            );
+    }
+
     [Fact]
     public void Evaluate_LeaseLiabilitiesFarAboveTheFilingsOwnTotals_RefusesTheLine()
     {

@@ -909,6 +909,8 @@ public class FinancialFactsImportService
                 && f.DimensionsKey == ""
                 && accessions.Contains(f.AccessionNumber)
                 && conceptIds.Contains(f.FinancialConceptId)
+                // Another source's fact under the same key was never Company Facts' to refuse.
+                && BalanceSheetRefusalGate.JudgedSources.Contains(f.Source)
             )
             .ToListAsync(cancellationToken);
         var rows = candidates.Where(f => keys.Contains(NaturalKey(f))).ToList();

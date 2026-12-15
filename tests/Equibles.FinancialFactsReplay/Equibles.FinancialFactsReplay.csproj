@@ -1,0 +1,26 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <IsPackable>false</IsPackable>
+    <!-- A console replay of the Company Facts quality filter, run by the financial-facts-replay
+         workflow; dotnet test skips it. -->
+    <IsTestProject>false</IsTestProject>
+    <ServerGarbageCollection>true</ServerGarbageCollection>
+    <RootNamespace>Equibles.FinancialFactsReplay</RootNamespace>
+  </PropertyGroup>
+
+  <!-- The workflow builds only the replay at a PR's base (-p:ReplayOnly=true): these files read
+       nothing but the filter and its inputs, so a head that changes what the judges read still
+       compiles against the base. -->
+  <PropertyGroup Condition="'$(ReplayOnly)' == 'true'">
+    <DefineConstants>$(DefineConstants);REPLAY_ONLY</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(ReplayOnly)' == 'true'">
+    <Compile Remove="**/*.cs" />
+    <Compile Include="CompanyFactsCorpus.cs;Filer.cs;Program.cs;QualityFilterReplay.cs;ReplayLine.cs;ReplayOptions.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Equibles.Sec.FinancialFacts.HostedService\Equibles.Sec.FinancialFacts.HostedService.csproj" />
+  </ItemGroup>
+</Project>
