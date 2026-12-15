@@ -30,10 +30,15 @@ public static partial class FilingWebsiteExtractor
     /// filing discloses both a corporate and an investor-relations address, the
     /// corporate one wins — downstream IR discovery derives the IR page from it.
     /// </summary>
-    public static string Extract(string filingText)
+    public static string Extract(string filingText) => Extract([filingText]);
+
+    /// <summary>
+    /// <see cref="Extract(string)"/> over a filing stored as its overlapping chunks, in order.
+    /// </summary>
+    public static string Extract(IReadOnlyList<string> chunks)
     {
         string firstInvestorRelationsHost = null;
-        foreach (var disclosure in Disclosures(filingText).Where(d => d.NamesUrl))
+        foreach (var disclosure in Disclosures(chunks).Where(d => d.NamesUrl))
         {
             // Prefer the corporate host over an investor-relations one, regardless of
             // which the filing discloses first.
@@ -52,10 +57,16 @@ public static partial class FilingWebsiteExtractor
     /// URL takes ("sold through our website and Amazon.com"), which an earlier extractor
     /// stored as the company website.
     /// </summary>
-    public static bool Disowns(string filingText, string host)
+    public static bool Disowns(string filingText, string host) => Disowns([filingText], host);
+
+    /// <summary>
+    /// <see cref="Disowns(string, string)"/> over a filing stored as its overlapping chunks, in
+    /// order.
+    /// </summary>
+    public static bool Disowns(IReadOnlyList<string> chunks, string host)
     {
         var site = RegistrableDomain.Of(host.ToLowerInvariant());
-        var mentions = Disclosures(filingText)
+        var mentions = Disclosures(chunks)
             .Where(d => RegistrableDomain.Of(d.Host) == site)
             .ToList();
         return mentions.Count > 0 && !mentions.Any(d => d.NamesUrl);
@@ -65,22 +76,35 @@ public static partial class FilingWebsiteExtractor
     /// True when the filing names <paramref name="host"/>'s site as the company's own anywhere,
     /// even beside another site it also calls its own.
     /// </summary>
-    public static bool Names(string filingText, string host)
+    public static bool Names(string filingText, string host) => Names([filingText], host);
+
+    /// <summary>
+    /// <see cref="Names(string, string)"/> over a filing stored as its overlapping chunks, in order.
+    /// </summary>
+    public static bool Names(IReadOnlyList<string> chunks, string host)
     {
         var site = RegistrableDomain.Of(host.ToLowerInvariant());
-        return Disclosures(filingText).Any(d => d.NamesUrl && RegistrableDomain.Of(d.Host) == site);
+        return Disclosures(chunks).Any(d => d.NamesUrl && RegistrableDomain.Of(d.Host) == site);
     }
 
     // Every URL that follows a self-reference within the context window, with whether that
-    // self-reference names it (see NamesThisUrl).
+    // self-reference names it (see NamesThisUrl). The chunker may end a chunk inside an address
+    // ("etfs.grayscale." of etfs.grayscale.com) and starts the next one before that end, so an
+    // address a chunk's end cuts off is skipped: the next chunk holds it whole.
     private static IEnumerable<(string Host, bool NamesUrl, bool InvestorRelations)> Disclosures(
-        string filingText
+        IReadOnlyList<string> chunks
     )
     {
-        if (string.IsNullOrWhiteSpace(filingText))
+        if (chunks == null || chunks.All(string.IsNullOrWhiteSpace))
             yield break;
 
-        foreach (Match match in UrlRegex().Matches(filingText))
+        var filingText = string.Join("\n", chunks);
+        var chunkEnds = ChunkEnds(chunks);
+        foreach (
+            var match in UrlRegex()
+                .Matches(filingText)
+                .Where(m => !EndsAtAChunkCut(filingText, m, chunkEnds))
+        )
         {
             var host = HostOf(match.Value);
             if (host == null || IsExcludedHost(host))
@@ -102,6 +126,37 @@ public static partial class FilingWebsiteExtractor
                 IsInvestorRelationsCandidate(host, nearest.Value)
             );
         }
+    }
+
+    // Where each chunk but the last ends in the joined text: a later chunk follows it.
+    private static List<int> ChunkEnds(IReadOnlyList<string> chunks)
+    {
+        var ends = new List<int>();
+        var offset = 0;
+        for (var i = 0; i < chunks.Count - 1; i++)
+        {
+            offset += chunks[i]?.Length ?? 0;
+            ends.Add(offset);
+            offset++;
+        }
+        return ends;
+    }
+
+    // Nothing but punctuation stands between the address and its chunk's end.
+    private static bool EndsAtAChunkCut(string filingText, Match match, List<int> chunkEnds)
+    {
+        var matchEnd = match.Index + match.Length;
+        var next = chunkEnds.BinarySearch(matchEnd);
+        if (next < 0)
+            next = ~next;
+        if (next == chunkEnds.Count)
+            return false;
+        for (var i = matchEnd; i < chunkEnds[next]; i++)
+        {
+            if (char.IsLetterOrDigit(filingText[i]))
+                return false;
+        }
+        return true;
     }
 
     /// <summary>

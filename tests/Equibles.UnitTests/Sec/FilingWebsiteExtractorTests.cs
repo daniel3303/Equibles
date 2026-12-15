@@ -256,6 +256,27 @@ public class FilingWebsiteExtractorTests
     }
 
     [Fact]
+    public void AddressAChunkEndCutsOff_IsReadWholeFromTheNextChunk()
+    {
+        FilingWebsiteExtractor
+            .Extract([
+                RecordedWebsitePassages.TrustAnnualReportChunkCutInTheAddress,
+                RecordedWebsitePassages.TrustAnnualReportNextChunk,
+            ])
+            .Should()
+            .Be("etfs.grayscale.com");
+    }
+
+    [Fact]
+    public void AddressEndingTheLastChunk_IsTheFilingsOwnEnd()
+    {
+        FilingWebsiteExtractor
+            .Extract(["Item 1. Business.", "Our website address is www.acme.com."])
+            .Should()
+            .Be("www.acme.com");
+    }
+
+    [Fact]
     public void ItsAfterASentenceNamingTheCompany_BelongsToTheThirdParty()
     {
         var text =
