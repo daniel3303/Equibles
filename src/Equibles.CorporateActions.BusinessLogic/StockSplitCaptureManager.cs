@@ -19,6 +19,9 @@ namespace Equibles.CorporateActions.BusinessLogic;
 // source series clears PriceAdjustmentAppliedTime for another reconciliation. A caller holding a
 // source's complete report also lets that source retire its own rows on dates it moved away from,
 // including a definition whose ratio it revised.
+// Called inside an open transaction on the same context, a capture joins it: nothing is visible until
+// the caller commits, and a refused capture writes nothing and leaves the transaction to the caller,
+// who uses ReadCommitted and takes the directory lock before any issuer lock, as a capture does.
 [Service]
 public class StockSplitCaptureManager
 {
@@ -139,10 +142,12 @@ public class StockSplitCaptureManager
         if (splits == null || splits.Count == 0)
             return 0;
 
-        await using var transaction = await _splitRepository.CreateTransaction(
-            IsolationLevel.ReadCommitted,
-            cancellationToken
-        );
+        await using var transaction = _splitRepository.HasActiveTransaction()
+            ? null
+            : await _splitRepository.CreateTransaction(
+                IsolationLevel.ReadCommitted,
+                cancellationToken
+            );
         await _stockRepository.BeginDirectoryIdentityWrite(cancellationToken);
         EquityIssuer stock = await _stockRepository.GetForUpdate(commonStockId, cancellationToken);
         var requestedTicker = TickerNormalizer.NormalizeListed(listedTicker);
@@ -168,7 +173,8 @@ public class StockSplitCaptureManager
         var listing = candidates.Count == 1 ? candidates[0] : null;
         if (listing == null)
         {
-            await transaction.RollbackAsync(cancellationToken);
+            if (transaction != null)
+                await transaction.RollbackAsync(cancellationToken);
             return 0;
         }
 
@@ -181,7 +187,8 @@ public class StockSplitCaptureManager
                 .AnyAsync(cancellationToken)
         )
         {
-            await transaction.RollbackAsync(cancellationToken);
+            if (transaction != null)
+                await transaction.RollbackAsync(cancellationToken);
             return 0;
         }
 
@@ -198,7 +205,8 @@ public class StockSplitCaptureManager
             )
         )
         {
-            await transaction.RollbackAsync(cancellationToken);
+            if (transaction != null)
+                await transaction.RollbackAsync(cancellationToken);
             return 0;
         }
 
@@ -284,7 +292,8 @@ public class StockSplitCaptureManager
         if (changes > 0)
             await _splitRepository.SaveChanges();
 
-        await transaction.CommitAsync(cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
         return changes;
     }
 
