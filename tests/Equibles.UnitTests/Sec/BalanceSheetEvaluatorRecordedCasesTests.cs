@@ -118,22 +118,28 @@ public class BalanceSheetEvaluatorRecordedCasesTests
         refusal.Rule.Should().Be(BalanceSheetRule.LineAboveOwnTotal);
     }
 
-    // Pointer Telocation's 2018 20-F states no total liabilities, so the lease liability is judged against assets
-    // less equity.
+    // Pointer Telocation's 2018 20-F tags both lease figures above its assets. It states no total liabilities and no
+    // other filing states its equity, so nothing proves what bounds the liability: only the asset is refused.
     [Fact]
-    public void Evaluate_LeaseFiguresAboveTotalAssetsWithoutALiabilitiesTotal_RefusesBoth()
+    public void Evaluate_LeaseFiguresAboveTotalAssetsWithoutALiabilitiesTotal_RefusesTheAssetAlone()
     {
         var judgement = BalanceSheetEvaluator.Evaluate(
             BalanceSheetFixtures.CompanyFacts("pointer-telocation-balance-sheet")
         );
 
-        var date = new DateOnly(2018, 12, 31);
-        Refusal(judgement, "OperatingLeaseLiability", "0001213900-19-005500", date)
-            .Figure.Value.Should()
-            .Be(5_000_000_000m);
-        Refusal(judgement, "OperatingLeaseRightOfUseAsset", "0001213900-19-005500", date)
+        Refusal(
+            judgement,
+            "OperatingLeaseRightOfUseAsset",
+            "0001213900-19-005500",
+            new DateOnly(2018, 12, 31)
+        )
             .Figure.Value.Should()
             .Be(2_500_000_000m);
+        judgement
+            .Suspected.Should()
+            .ContainSingle(verdict => verdict.Figure.Value == 5_000_000_000m)
+            .Which.Rule.Should()
+            .Be(BalanceSheetRule.UnresolvedIdentity);
     }
 
     [Fact]

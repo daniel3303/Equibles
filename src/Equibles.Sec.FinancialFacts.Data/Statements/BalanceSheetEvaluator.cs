@@ -810,9 +810,16 @@ public static class BalanceSheetEvaluator
                 && column
                     .Where(figure => Totals.Contains(Key(figure)) && figure.Value != 0)
                     .All(total => !IsContradicted(total) && !NeighboursScale(total, refused));
+            // Total liabilities and equity bound a liability line between them, so one of them mistagged leaves the other
+            // to hold. Where the sheet states one alone, another filing must state that one alike.
+            var lone =
+                liabilities == null ? equity
+                : equity == null ? liabilities
+                : null;
+            var bounded = lone == null || IsRestated(lone);
             foreach (var (line, totals) in over)
             {
-                if (standing)
+                if (standing && (bounded || AssetLines.Contains(Key(line))))
                     Refuse(line, BalanceSheetRule.LineAboveOwnTotal, totals);
                 else
                     Suspect(line, BalanceSheetRule.UnresolvedIdentity, totals);
@@ -925,14 +932,18 @@ public static class BalanceSheetEvaluator
                 && total.Unit == unit
                 && total.Value != 0
                 && Totals.Contains(Key(total))
-                && _statementsOf[total]
-                    .Figures.Any(other =>
-                        Independent(other, total)
-                        && !Refused.ContainsKey(other)
-                        && WithinRounding(other.Value, total.Value)
-                    )
+                && IsRestated(total)
             );
         }
+
+        // Whether an independent filing states the figure alike for its date.
+        private bool IsRestated(BalanceSheetFigure figure) =>
+            _statementsOf[figure]
+                .Figures.Any(other =>
+                    Independent(other, figure)
+                    && !Refused.ContainsKey(other)
+                    && WithinRounding(other.Value, figure.Value)
+                );
 
         // Whether another filing states a total of the same date at a different size.
         private bool IsContradicted(BalanceSheetFigure total) =>

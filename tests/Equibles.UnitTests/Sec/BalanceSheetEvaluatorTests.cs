@@ -15,10 +15,29 @@ public class BalanceSheetEvaluatorTests
     public void Evaluate_QuarterlyReportsRepeatAThousandFoldDebt_KeepsTheAnnualReportsFigure()
     {
         var cut = BalanceSheetFixtures.CompanyFacts("solitron-long-term-debt");
-        // The cut leaves out total liabilities and equity, which every one of these filings states equal to its assets.
+        // The cut leaves out equity and total liabilities and equity, which every one of these filings states.
         var figures = cut.Concat(
                 cut.Where(figure => figure.Tag == "Assets")
-                    .Select(figure => figure with { Tag = "LiabilitiesAndStockholdersEquity" })
+                    .SelectMany(assets =>
+                        new[]
+                        {
+                            assets with
+                            {
+                                Tag = "LiabilitiesAndStockholdersEquity",
+                            },
+                            assets with
+                            {
+                                Tag = "StockholdersEquity",
+                                Value =
+                                    assets.Value
+                                    - cut.Single(figure =>
+                                        figure.Tag == "Liabilities"
+                                        && figure.Accession == assets.Accession
+                                        && figure.Date == assets.Date
+                                    ).Value,
+                            },
+                        }
+                    )
             )
             .ToList();
 
@@ -711,8 +730,16 @@ public class BalanceSheetEvaluatorTests
                         filed: YearEnd.AddDays(90)
                     )
                 )
-                .Append(
-                    Figure("Assets", "next-10q", YearEnd, 264_712_000m, filed: YearEnd.AddDays(150))
+                .Concat(
+                    Sheet(
+                            "next-10q",
+                            YearEnd,
+                            debt: 0,
+                            liabilities: 25_171_000m,
+                            assets: 264_712_000m,
+                            filed: YearEnd.AddDays(150)
+                        )
+                        .Skip(1)
                 )
         );
 
@@ -748,9 +775,42 @@ public class BalanceSheetEvaluatorTests
             Figure("LiabilitiesAndStockholdersEquity", "10q", YearEnd, 3_846_120m),
             Figure("StockholdersEquity", "10q", YearEnd, 3_294_118m),
             Figure("LiabilitiesCurrent", "10q", YearEnd, 4_441_262m),
+            Figure("Assets", "later", YearEnd, 3_846_120m, filed: YearEnd.AddDays(150)),
+            Figure("StockholdersEquity", "later", YearEnd, 3_294_118m, filed: YearEnd.AddDays(150)),
         ]);
 
         judgement.Refused.Should().BeEmpty();
+    }
+
+    // America Great Health's 10-Q tags its deficit of 155,241 as 15,241 and no total liabilities, so assets less equity
+    // gives 30,820 for liabilities that are 170,820. A second filing stating that equity alike is what proves the bound.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Evaluate_LiabilityAboveABoundOneFigureGives_RefusesItOnlyWhenAnotherFilingStatesThatFigure(
+        bool restated
+    )
+    {
+        var later = YearEnd.AddDays(150);
+        List<BalanceSheetFigure> figures =
+        [
+            Figure("Assets", "10q", YearEnd, 15_579m),
+            Figure("LiabilitiesAndStockholdersEquity", "10q", YearEnd, 15_579m),
+            Figure("StockholdersEquity", "10q", YearEnd, -15_241m),
+            Figure("LiabilitiesCurrent", "10q", YearEnd, 170_820m),
+            Figure("Assets", "later", YearEnd, 15_579m, filed: later),
+        ];
+        if (restated)
+            figures.Add(Figure("StockholdersEquity", "later", YearEnd, -15_241m, filed: later));
+
+        var judgement = BalanceSheetEvaluator.Evaluate(figures);
+
+        judgement.Refused.Should().HaveCount(restated ? 1 : 0);
+        (restated ? judgement.Refused : judgement.Suspected)
+            .Should()
+            .ContainSingle()
+            .Which.Figure.Tag.Should()
+            .Be("LiabilitiesCurrent");
     }
 
     // A structured-notes issuer files a balance sheet with every pricing supplement: 1,578 filings restate the same
