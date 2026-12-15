@@ -668,13 +668,17 @@ public class ListedCusipTransferService
             foreach (var veto in _vetoes)
                 vetoed.UnionWith(await veto.Contradicted(pairs, cancellationToken));
         }
-        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+        catch (Exception exception)
+            when (exception is not OperationCanceledException
+                || !cancellationToken.IsCancellationRequested
+            )
         {
+            // One line for the failed check: it contradicted nothing, so no pair is named.
             _logger.LogWarning(
                 exception,
                 "Listed-CUSIP transfer: the share-class check failed, so no retired security's CUSIP moves this pass"
             );
-            vetoed.UnionWith(pairs);
+            return candidates.Where(candidate => candidate.SecurityId == null).ToList();
         }
         foreach (var pair in vetoed)
             _logger.LogWarning(
