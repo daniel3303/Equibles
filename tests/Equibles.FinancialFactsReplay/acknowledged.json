@@ -1,1 +1,422 @@
-[]
+[
+  {
+    "kind": "refuses-served-latest",
+    "cik": 47518,
+    "concept": "us-gaap:CashAndCashEquivalentsAtCarryingValue",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2021-09-30",
+    "value": 271.8,
+    "reason": "Right refusal: the sheet is in millions and prints 271.8, so the balance is 271.8 million; this filing's balance sheet column is tagged without its scale."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 47518,
+    "concept": "us-gaap:OperatingLeaseLiability",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2021-09-30",
+    "value": 73300000,
+    "reason": "Correct: the filing prints 73.3 in millions. Its balance sheet totals are the mistagged lines, tagged without their scale (total assets 4,999.1)."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 825322,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2016-03-31",
+    "value": 4330288,
+    "reason": "Printed as tagged: total current liabilities of 4,330,288. The total liabilities tag is the wrong line: it carries 1,015,040, while the printed sheet has no such total and assets less the deficit leave 4,545,641."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1103577,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2011-06-30",
+    "value": 11041389,
+    "reason": "The amendment only furnishes the tagged data and prints no sheet, so this is judged from Company Facts: the filing's own current liability lines add up to exactly 11,041,389, as do its assets of 400,626 less its deficit of 10,640,763. Its total liabilities tag repeats total assets, 400,626."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1103577,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2011-09-30",
+    "value": 12474523,
+    "reason": "Printed as tagged: total current liabilities of 12,474,523. The total liabilities tag is the wrong line: it carries 524,822, the printed total liabilities and stockholders' deficit."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1111118,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2010-12-31",
+    "value": 479726,
+    "reason": "The filing prints no balance sheet in its main document, so this is judged from Company Facts: 0001111118-11-000008 states the same 479,726, and assets of 32,737 less the deficit of 446,989 give it exactly. The total liabilities tag repeats total assets, 32,737."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1111118,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2011-06-30",
+    "value": 728430,
+    "reason": "The amendment only furnishes the tagged data and prints no sheet, so this is judged from Company Facts: the filing's own current liability lines add up to exactly 728,430, as do its assets of 43,316 less its deficit of 685,114. Its total liabilities tag repeats total assets, 43,316."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1111118,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2011-09-30",
+    "value": 786125,
+    "reason": "The filing's liquidity section prints current liabilities of 786,125 beside a working capital deficit of 750,525. The total liabilities tag is the wrong line: it repeats total assets, 35,600."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1206133,
+    "concept": "us-gaap:LongTermDebtAndCapitalLeaseObligationsCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2012-12-31",
+    "value": 170350000,
+    "reason": "Wrong, accepted: printed 170,350 and tagged a thousand-fold high. A neighbouring sheet states total assets and total liabilities and equity a scale factor apart, so nothing proves which figure is off."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1286181,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2014-11-30",
+    "value": 4816252,
+    "reason": "Printed as tagged: total current liabilities of 4,816,252. The total liabilities tag is the wrong line: it carries 118,524, the printed total long term liabilities."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1286181,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2015-05-31",
+    "value": 6797716,
+    "reason": "Printed as tagged: total current liabilities of 6,797,716. The total liabilities tag is the wrong line: it carries 570,884, the printed total long term liabilities."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1286181,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2015-08-31",
+    "value": 4631382,
+    "reason": "Printed as tagged: total current liabilities of 4,631,382. The total liabilities tag is the wrong line: it carries 450,044, the printed total long term liabilities."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1326917,
+    "concept": "us-gaap:NotesPayable",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2013-12-31",
+    "value": 400000,
+    "reason": "Wrong, accepted: the filing prints 400,000 in the wrong column, for a note signed on 20 January 2014, beside total liabilities of 106,295. It is under five times the bound, and a neighbouring sheet's totals are a scale factor apart, so nothing proves it."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1374536,
+    "concept": "us-gaap:AccruedLiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2010-12-31",
+    "value": 353916,
+    "reason": "Printed as tagged: accrued expenses of 353,916. The total liabilities tag is the wrong line: it carries 20,867, the printed total liabilities and stockholders' deficit, where the sheet prints total liabilities of 452,030."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1376074,
+    "concept": "us-gaap:LongTermDebt",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2012-06-30",
+    "value": 56739000000,
+    "reason": "Wrong, accepted: printed 56,739 in thousands and tagged a thousand-fold high. The sheet tags no equity, so the filing does not prove it."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1487782,
+    "concept": "us-gaap:NotesPayableRelatedPartiesClassifiedCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2012-09-30",
+    "value": 500000,
+    "reason": "Wrong, accepted: the sheet prints 15,000 of shareholder notes; the notes of 500,000 were issued on 18 October 2012, after the date. It is under five times the bound of 205,965, and a neighbouring sheet's totals are a scale factor apart, so nothing proves it."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1582962,
+    "concept": "us-gaap:ConvertibleDebt",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2017-12-31",
+    "value": 18988836,
+    "reason": "Wrong, accepted: the filing prints 30,040, and 18,988,836 is a number of shares. It is under five times the bound of 4,621,950, and the tagged liabilities are not assets less equity, so nothing proves it."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1614106,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2015-09-30",
+    "value": 6351,
+    "reason": "Printed as tagged: current liabilities of 6,351. The total liabilities tag is the wrong line: it carries 461, the printed total liabilities and stockholders' equity, where the sheet prints total liabilities of 35,502."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1650101,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2016-09-30",
+    "value": 20600,
+    "reason": "Printed as tagged: total current liabilities of 20,600. The total liabilities tag is the wrong line: it carries 6,169, the printed total assets, and total assets are tagged 1,747, the printed total fixed assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1652871,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2018-12-31",
+    "value": 55267,
+    "reason": "Printed as tagged: total current liabilities of 55,267. The total liabilities tag is the wrong line: it carries 25,189, the printed total assets, and total assets are tagged 5,135, the printed total fixed assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1678848,
+    "concept": "us-gaap:AccountsPayableCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-12-31",
+    "value": 1914,
+    "reason": "Printed as tagged: accounts payable of 1,914. The total liabilities tag is the wrong line: it carries 54, the printed total assets, and total assets are tagged 80, the printed total fixed assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1678848,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-09-30",
+    "value": 4970,
+    "reason": "Printed as tagged: total current liabilities of 4,970. The total liabilities tag is the wrong line: it carries 106, the printed total assets, and total assets are tagged 81, the printed total fixed assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1678848,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-12-31",
+    "value": 9481,
+    "reason": "Printed as tagged: total current liabilities of 9,481. The total liabilities tag is the wrong line: it carries 54, the printed total assets, and total assets are tagged 80, the printed total fixed assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1681769,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-01-31",
+    "value": 19858,
+    "reason": "Printed as tagged: total current liabilities of 19,858. The total liabilities tag is the wrong line: it carries 9,857, the printed total assets, and total assets are tagged 493, the printed equipment."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1685570,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-02-28",
+    "value": 39526,
+    "reason": "The sheet's liabilities are all current, and it prints their total as 39,526, as tagged. The total liabilities tag is the wrong line: it carries 551, the printed total liabilities and stockholders' deficit."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1687926,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-12-31",
+    "value": 7694,
+    "reason": "Printed as tagged: total current liabilities of 7,694. The total liabilities tag is the wrong line: it carries 242, the printed total assets; the sheet leaves its total liabilities line blank."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1687926,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2020-03-31",
+    "value": 12166,
+    "reason": "Printed as tagged: total current liabilities of 12,166. The total liabilities tag is the wrong line: it carries 81, the printed total assets; the sheet leaves its total liabilities line blank."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1692981,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-01-31",
+    "value": 31900,
+    "reason": "Printed as tagged: total current liabilities of 31,900. The total liabilities tag is the wrong line: it carries 7,679, the printed total assets, and total assets are tagged 1,136, the printed total non-current assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1696195,
+    "concept": "us-gaap:AccountsPayableCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2024-09-30",
+    "value": 21639,
+    "reason": "Printed as tagged: accounts payable to others of 21,639. The total liabilities tag is the wrong line: it carries 21, the printed total liabilities and stockholders' deficit."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1696195,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2024-09-30",
+    "value": 244994,
+    "reason": "Printed as tagged: total current liabilities of 244,994. The total liabilities tag is the wrong line: it carries 21, the printed total liabilities and stockholders' deficit."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1696898,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2020-04-30",
+    "value": 30550,
+    "reason": "Printed as tagged: total current liabilities of 30,550. The total liabilities tag is the wrong line: it carries 1,519, the printed total assets, where the sheet prints total liabilities of 30,550."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1697884,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-04-30",
+    "value": 25950,
+    "reason": "Printed as tagged: total current liabilities of 25,950. The total liabilities tag is the wrong line: it carries 10,521, the printed total assets, and total assets are tagged 1,312, the printed total fixed assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1697884,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-07-31",
+    "value": 23360,
+    "reason": "Printed as tagged: total current liabilities of 23,360. The total liabilities tag is the wrong line: it carries 8,694, the printed total assets, and total assets are tagged 1,200, the printed total fixed assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1699709,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-01-31",
+    "value": 36696,
+    "reason": "The sheet prints 36,696 due to a related party as its only liability and its total, as tagged. The total liabilities tag is the wrong line: it carries 50, the printed total assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1700844,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2020-11-30",
+    "value": 11917,
+    "reason": "Printed as tagged: total current liabilities of 11,917. The total liabilities tag is the wrong line: it carries 763, the printed total assets, where the sheet prints total liabilities of 11,917."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1710495,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2018-10-31",
+    "value": 9100,
+    "reason": "Printed as tagged: total current liabilities of 9,100. The total liabilities tag is the wrong line: it carries 738, the printed total assets, and total assets are tagged 632, the printed total fixed assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1714379,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2020-07-31",
+    "value": 18413,
+    "reason": "Printed as tagged: total current liabilities of 18,413. The total liabilities tag is the wrong line: it carries 439, the printed total assets, where the sheet prints total liabilities of 18,413."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1724787,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-05-31",
+    "value": 6575,
+    "reason": "Printed as tagged: total current liabilities of 6,575. The total liabilities tag is the wrong line: it carries 2,100, the printed total assets, and total assets are tagged 619, the printed total non-current assets."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1753373,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-11-30",
+    "value": 16676,
+    "reason": "Printed as tagged: total current liabilities of 16,676. The total liabilities tag is the wrong line: it carries -16,285, the printed stockholders' deficit, where the sheet prints total liabilities of 16,676."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1765048,
+    "concept": "us-gaap:AccountsPayableCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-03-31",
+    "value": 2975,
+    "reason": "Printed as tagged: accounts payable of 2,975. The total liabilities tag is the wrong line: it carries 284, the printed total assets, where the sheet prints total liabilities of 4,729."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1765048,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-03-31",
+    "value": 4729,
+    "reason": "Printed as tagged: total current liabilities of 4,729. The total liabilities tag is the wrong line: it carries 284, the printed total assets, where the sheet prints total liabilities of 4,729."
+  },
+  {
+    "kind": "newly-serves-wrong",
+    "cik": 1765048,
+    "concept": "us-gaap:LiabilitiesCurrent",
+    "unit": "USD",
+    "periodStart": null,
+    "periodEnd": "2019-12-31",
+    "value": 10603,
+    "reason": "Printed as tagged: total current liabilities of 10,603. The total liabilities tag is the wrong line: it carries -10,407, the printed stockholders' equity, where the sheet prints total liabilities of 10,603."
+  }
+]

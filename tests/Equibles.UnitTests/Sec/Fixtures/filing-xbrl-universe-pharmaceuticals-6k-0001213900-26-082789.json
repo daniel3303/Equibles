@@ -1,0 +1,309 @@
+{
+ "cik": 1809616,
+ "accession": "0001213900-26-082789",
+ "form": "6-K",
+ "filed": "2026-07-29",
+ "facts": [
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AccountsPayableCurrent",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 1669785
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AccountsPayableCurrent",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 3754356
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AccountsReceivableNetCurrent",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 13008117
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AccountsReceivableNetCurrent",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 14956055
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AccumulatedOtherComprehensiveIncomeLossNetOfTax",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": -1813522
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AccumulatedOtherComprehensiveIncomeLossNetOfTax",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": -743156
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "Assets",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 69303440
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "Assets",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 71465699
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AssetsCurrent",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 53603675
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "AssetsCurrent",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 55209423
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+   "unit": "USD",
+   "date": "2024-09-30",
+   "value": 29497693
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+   "unit": "USD",
+   "date": "2025-03-31",
+   "value": 47272851
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 33592025
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 27559730
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "ContractWithCustomerLiabilityCurrent",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 40708
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "ContractWithCustomerLiabilityCurrent",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 42012
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "FiniteLivedIntangibleAssetsNet",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 296785
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "FiniteLivedIntangibleAssetsNet",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 309750
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "InventoryNet",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 2193179
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "InventoryNet",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 1979795
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "Liabilities",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 13173930
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "Liabilities",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 15820636
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LiabilitiesAndStockholdersEquity",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 69303440
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LiabilitiesAndStockholdersEquity",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 71465699
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LiabilitiesCurrent",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 13173930
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LiabilitiesCurrent",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 13646093
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LoansPayableToBankCurrent",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 2107038
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LongTermDebtCurrent",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 2107038
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "LongTermLoansFromBank",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 2174543
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "OtherNotesPayableCurrent",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 856572
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "OtherNotesPayableCurrent",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 1405962
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "PropertyPlantAndEquipmentNet",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 3583553
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "PropertyPlantAndEquipmentNet",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 3787567
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "ReceivablesNetCurrent",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 5223594
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "RetainedEarningsAccumulatedDeficit",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": -13843623
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "RetainedEarningsAccumulatedDeficit",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": -15398436
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "ShortTermBorrowings",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 7149881
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "ShortTermBorrowings",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 7378950
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "ShortTermInvestments",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 1490203
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquity",
+   "unit": "USD",
+   "date": "2024-09-30",
+   "value": 45502941
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquity",
+   "unit": "USD",
+   "date": "2025-03-31",
+   "value": 55184953
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquity",
+   "unit": "USD",
+   "date": "2025-09-30",
+   "value": 56129510
+  },
+  {
+   "taxonomy": "us-gaap",
+   "tag": "StockholdersEquity",
+   "unit": "USD",
+   "date": "2026-03-31",
+   "value": 55645063
+  }
+ ]
+}

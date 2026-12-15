@@ -28,6 +28,8 @@ public class FinancialFactImportQualityFilterScaleEvidenceTests
             [(FactTaxonomy.UsGaap, "Assets")] = AssetsId,
         };
 
+    // Two 10-Qs repeat the debt a thousand-fold beside totals it cannot fit, so neither votes against the 10-K that
+    // states it right. Refusing them is the evaluator's.
     [Fact]
     public void Apply_QuarterlyReportsRepeatAThousandFoldDebt_KeepsTheAnnualReportsFigure()
     {
@@ -43,12 +45,6 @@ public class FinancialFactImportQualityFilterScaleEvidenceTests
         );
         annual.Value.Should().Be(3_765_000m);
         result.Accepted.Should().Contain(annual);
-        result
-            .Rejected.Where(debt.Contains)
-            .Should()
-            .BeEquivalentTo(debt.Where(f => f.Value >= 1_000_000_000m))
-            .And.HaveCount(5);
-        result.Accepted.Should().Contain(debt.Where(f => f.Value < 1_000_000_000m));
     }
 
     // The FY2025 10-K restated FY2023 and FY2024 a million-fold, and the year only it states goes
@@ -190,10 +186,9 @@ public class FinancialFactImportQualityFilterScaleEvidenceTests
         result.Accepted.Where(f => f.FinancialConceptId == LongTermDebtId).Should().HaveCount(3);
     }
 
-    // With no other filing to show its totals are the mis-scaled figures, a filing whose totals are
-    // both a thousand-fold low loses a correct line: the date reads no debt rather than a wrong one.
+    // A line its own totals make impossible only loses its vote: which of them is off is the evaluator's to say.
     [Fact]
-    public void Apply_BothTotalsAThousandFoldLowAndNothingToCompare_RefusesTheLine()
+    public void Apply_LineFarAboveItsOwnTotals_RefusesNothing()
     {
         var facts = SheetOf(
             "thousands-10k",
@@ -206,11 +201,105 @@ public class FinancialFactImportQualityFilterScaleEvidenceTests
 
         var result = FinancialFactImportQualityFilter.Apply(facts, BalanceSheetConcepts);
 
-        result
-            .Rejected.Should()
-            .ContainSingle()
-            .Which.FinancialConceptId.Should()
-            .Be(LongTermDebtId);
+        result.Rejected.Should().BeEmpty();
+    }
+
+    // Two filings state the debt a thousand-fold high beside one that is right. Once the evaluator has refused both,
+    // neither votes; before it has, they outvote the right one.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Apply_MajorityTheEvaluatorRefused_OutvotesNobody(bool evaluated)
+    {
+        var end = new DateOnly(2026, 2, 28);
+        var right = Instant(LongTermDebtId, "10k", DocumentType.TenK, end, 3_765_000m, null);
+        FinancialFact[] wrong =
+        [
+            Instant(
+                LongTermDebtId,
+                "10q-1",
+                DocumentType.TenQ,
+                end,
+                3_765_000_000m,
+                end.AddDays(130)
+            ),
+            Instant(
+                LongTermDebtId,
+                "10q-2",
+                DocumentType.TenQ,
+                end,
+                3_765_000_000m,
+                end.AddDays(220)
+            ),
+        ];
+
+        var result = FinancialFactImportQualityFilter.Apply(
+            [right, .. wrong],
+            BalanceSheetConcepts,
+            evaluated ? wrong.Select(FactKey.Of).ToHashSet() : null
+        );
+
+        result.Rejected.Should().BeEquivalentTo(evaluated ? wrong : [right]);
+        result.Outvoted.Keys.Should().BeEquivalentTo(evaluated ? [] : new[] { right });
+    }
+
+    // The ledger reads the vote back from this: the figure, both camps' sizes and the first filings of the majority.
+    [Fact]
+    public void Apply_OutvotedBalance_NamesTheFilingsThatOutvotedIt()
+    {
+        var end = new DateOnly(2026, 2, 28);
+        var outvoted = Instant(LongTermDebtId, "10k", DocumentType.TenK, end, 3_765_000_000m, null);
+        var majority = new[] { "10q-1", "10q-2", "10q-3" }
+            .Select(
+                (accession, index) =>
+                    Instant(
+                        LongTermDebtId,
+                        accession,
+                        DocumentType.TenQ,
+                        end,
+                        3_765_000m,
+                        end.AddDays(130 + 90 * index)
+                    )
+            )
+            .ToList();
+
+        var result = FinancialFactImportQualityFilter.Apply(
+            [outvoted, .. majority],
+            BalanceSheetConcepts
+        );
+
+        var period = result.Outvoted[outvoted].Periods.Should().ContainSingle().Subject;
+        period.Fact.Should().BeSameAs(outvoted);
+        period.StatedBy.Should().Be(1);
+        period.OutvotedBy.Should().Be(3);
+        period.Witnesses.Select(fact => fact.AccessionNumber).Should().Equal("10q-1", "10q-2");
+    }
+
+    // A structured-notes issuer restates one date in over a thousand filings, each with other series of its own: the
+    // vote counts distinct values, not pairs of filings.
+    [Fact(Timeout = 20_000)]
+    public async Task Apply_ThousandsOfFilingsRestatingOneDate_CountsTheVoteOnce()
+    {
+        var end = new DateOnly(2026, 2, 28);
+        var facts = Enumerable
+            .Range(0, 4_000)
+            .Select(filing =>
+                Instant(
+                    AssetsId,
+                    $"filing-{filing}",
+                    DocumentType.EightK,
+                    end,
+                    filing == 7 ? 100_000m : 100_000_000m,
+                    end.AddDays(1 + filing % 300)
+                )
+            )
+            .ToList();
+
+        var result = await Task.Run(() =>
+            FinancialFactImportQualityFilter.Apply(facts, BalanceSheetConcepts)
+        );
+
+        result.Rejected.Should().ContainSingle().Which.Value.Should().Be(100_000m);
     }
 
     private static FinancialFact[] SheetOf(

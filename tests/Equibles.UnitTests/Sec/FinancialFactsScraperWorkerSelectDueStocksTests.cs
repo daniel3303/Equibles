@@ -1,3 +1,4 @@
+using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 
@@ -33,6 +34,36 @@ public class FinancialFactsScraperWorkerSelectDueStocksTests
         );
         due.Should().Equal(expired);
     }
+
+    // A release that bumps the import contract runs the startup cycle even when the last one is fresh, so the
+    // replay starts at once; issuers still cooling down after a failed attempt do not hold it open.
+    [Fact]
+    public void OutdatedImportsDue_OlderContractPastItsCooldown_IsDueAndCoolingDownIsNot()
+    {
+        var outdated = Status(
+            FinancialFactsImportService.CurrentImporterVersion - 1,
+            nextAttempt: Now
+        );
+        var coolingDown = Status(
+            FinancialFactsImportService.CurrentImporterVersion - 1,
+            nextAttempt: Now.AddMinutes(1)
+        );
+        var current = Status(FinancialFactsImportService.CurrentImporterVersion, nextAttempt: null);
+
+        var due = FinancialFactsScraperWorker
+            .OutdatedImportsDue(new[] { outdated, coolingDown, current }.AsQueryable(), Now)
+            .ToList();
+
+        due.Should().Equal(outdated);
+    }
+
+    private static FinancialFactsSyncStatus Status(int importerVersion, DateTime? nextAttempt) =>
+        new()
+        {
+            EquityIssuerId = Guid.NewGuid(),
+            ImporterVersion = importerVersion,
+            NextAttemptAt = nextAttempt,
+        };
 
     [Fact]
     public void NeverCheckedStocksComeFirst()

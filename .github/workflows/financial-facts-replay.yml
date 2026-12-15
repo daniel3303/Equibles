@@ -1,7 +1,8 @@
 name: Financial Facts Replay
 
-# Replays the Company Facts quality filter at a PR's base and at its head over SEC's bulk Company
-# Facts archive (tests/Equibles.FinancialFactsReplay), and fails when the head newly serves a wrong
+# Replays what the Company Facts import refuses (its balance-sheet evaluator, then its quality
+# filter) at a PR's base and at its head over SEC's bulk Company Facts archive
+# (tests/Equibles.FinancialFactsReplay), and fails when the head newly serves a wrong
 # figure or wrongly refuses a figure on a served latest period that the PR's
 # tests/Equibles.FinancialFactsReplay/acknowledged.json does not name. The job runs on every PR so
 # it can be a required check, and returns at once when nothing the filter reads changed.
@@ -52,9 +53,10 @@ jobs:
           # A pull_request checkout is the merge commit: its first parent is the base.
           if [ "$EVENT" = "pull_request" ]; then base=$(git rev-parse HEAD^1); else base=$(git rev-parse "$DISPATCH_BASE"); fi
           echo "base=$base" >> "$GITHUB_OUTPUT"
-          # The filter, everything it reads (aliases, statement and debt concepts, source ranks,
-          # form names, the fact and Company Facts models), and this replay.
-          paths='^(src/Equibles\.Sec\.FinancialFacts\.HostedService/Services/FinancialFactImportQualityFilter\.cs|src/Equibles\.Sec\.FinancialFacts\.Data/(Statements/|Enums/|FinancialFactSourcePriority\.cs|Models/FinancialFact\.cs)|src/Equibles\.Sec\.Data/Models/DocumentType\.cs|src/Equibles\.Integrations\.Sec/Models/Responses/|tests/Equibles\.FinancialFactsReplay/|\.github/workflows/financial-facts-replay\.yml)'
+          # The filter, the gate that runs it after the evaluator, everything they read (aliases,
+          # statement and debt concepts, source ranks, form names, the fact and Company Facts models),
+          # and this replay.
+          paths='^(src/Equibles\.Sec\.FinancialFacts\.HostedService/Services/(FinancialFactImportQualityFilter|BalanceSheetRefusalGate)\.cs|src/Equibles\.Sec\.FinancialFacts\.Data/(Statements/|Enums/|FinancialFactSourcePriority\.cs|Models/FinancialFact\.cs)|src/Equibles\.Sec\.Data/Models/DocumentType\.cs|src/Equibles\.Integrations\.Sec/Models/Responses/|tests/Equibles\.FinancialFactsReplay/|\.github/workflows/financial-facts-replay\.yml)'
           changed=$(git diff --name-only "$base" HEAD | grep -E "$paths" || true)
           if [ -z "$changed" ] && [ "$EVENT" = "pull_request" ]; then
             echo "Nothing the quality filter reads changed; no replay needed." >> "$GITHUB_STEP_SUMMARY"

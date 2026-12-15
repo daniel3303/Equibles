@@ -135,6 +135,26 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
             .HasForeignKey(state => state.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
 
+        builder.Entity<FinancialFactRefusal>(b =>
+        {
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(row => row.FinancialConcept)
+                .WithMany()
+                .HasForeignKey(row => row.FinancialConceptId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.Property(e => e.Form)
+                .HasConversion(v => v.Value, v => StatementTableForms.FromStored(v));
+        });
+        builder
+            .Entity<BalanceSheetJudgementState>()
+            .HasOne(state => state.Issuer)
+            .WithMany()
+            .HasForeignKey(state => state.EquityIssuerId)
+            .OnDelete(DeleteBehavior.Restrict);
+
         builder
             .Entity<IssuerSecurityRegistration>()
             .HasOne(row => row.Issuer)

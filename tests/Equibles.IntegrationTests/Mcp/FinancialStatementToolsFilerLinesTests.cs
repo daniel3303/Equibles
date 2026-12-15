@@ -158,7 +158,9 @@ public class FinancialStatementToolsFilerLinesTests(ParadeDbFixture fixture)
         );
         DbContext.Set<EquityIssuer>().Add(issuer);
 
-        var response = JsonConvert.DeserializeObject<CompanyFactsResponse>(Asset("companyfacts"));
+        var response = JsonConvert.DeserializeObject<CompanyFactsResponse>(
+            Asset("companyfacts-bitgo")
+        );
         foreach (var (tag, concept) in response.Facts["us-gaap"])
         {
             var stored = Concept(FactTaxonomy.UsGaap, tag);
