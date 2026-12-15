@@ -95,13 +95,19 @@ namespace Equibles.Holdings.HostedService.Services;
 /// issuer was made for the symbol before SEC named the fund's trust, the fails archive stamped
 /// the fund's CUSIP on it, and the trust's listing then started as a fresh security with none.
 /// That CUSIP moves, as a claim dated from the fails archive, only when the earlier security is
-/// its issuer's presentation with one US listing, retired, never reference listed and with no
-/// delisting date, under an issuer with no live listing; carries no ISIN and a CUSIP with a valid
-/// check digit no other security, claim or alias holds; and the archive pairs that CUSIP with the
-/// symbol on or after the listing issuer's recorded symbol start. The listing it moves to is a
-/// live reference listing that is not its issuer's presentation, on a security with no CUSIP or
-/// ISIN, with no claim for the symbol anywhere, and the fund-series and issuer-number proofs
-/// below apply unchanged. A host may veto the move (<see cref="IListedCusipTransferVeto"/>) when
+/// its issuer's presentation with one US listing, retired, never reference listed, under an
+/// issuer with no live listing that never delisted the symbol (no listing of it with a delisting
+/// date, no retirement record for it); carries no ISIN and a CUSIP with a valid check digit no
+/// other security, claim or alias holds; no other issuer keeps a leftover of the same shape on
+/// the symbol, whatever its evidence; and the archive pairs that CUSIP with the symbol on or
+/// after the listing issuer's recorded symbol start. Where no start is recorded the date test
+/// always passes and the claim can be dated before the listing existed: the issuer-number or LEI
+/// proof is what keeps a recycled symbol out. The listing it moves to is the one live US listing
+/// of the symbol outside the earlier issuer, a reference listing that is not its issuer's
+/// presentation, on a security with no CUSIP or ISIN, with no claim for the symbol anywhere, and
+/// the fund-series and issuer-number proofs below apply unchanged; the LEI witness is read per
+/// candidate, over the stored claims of its issuer number and its own CUSIP, so other
+/// candidates never change it. A host may veto the move (<see cref="IListedCusipTransferVeto"/>) when
 /// its own evidence says the CUSIP trades as another share class. Its positions were stored with
 /// no label, so they move relabelled with the symbol; the earlier issuer's other CUSIPs stay.
 /// </para>
@@ -243,6 +249,7 @@ public class ListedCusipTransferService
                 JOIN LATERAL (
                     SELECT min(ts."EquityIssuerId"::text)::uuid AS "ToIssuerId",
                            count(DISTINCT ts."EquityIssuerId") AS "Issuers",
+                           count(*) AS "Listings",
                            bool_and(tl."IsReferenceListed") AS "Reference",
                            bool_or(tp."EquityListingId" IS NOT NULL) AS "Presentation",
                            bool_or(ts."Cusip" IS NOT NULL OR ts."Isin" IS NOT NULL) AS "Identified",
@@ -254,7 +261,8 @@ public class ListedCusipTransferService
                       ON start."EquityListingId" = tl."Id" AND start."Ticker" = tl."Ticker"
                     WHERE tl."MarketCountryCode" = 'US' AND tl."Ticker" = l."Ticker"
                       AND tl."Active" AND ts."EquityIssuerId" <> s."EquityIssuerId"
-                ) AS lister ON lister."Issuers" = 1 AND lister."Reference"
+                ) AS lister ON lister."Issuers" = 1 AND lister."Listings" = 1
+                               AND lister."Reference"
                                AND NOT lister."Presentation" AND NOT lister."Identified"
                 JOIN "EquityIssuer" AS issuer ON issuer."Id" = lister."ToIssuerId"
                 WHERE ({listedTicker}::text IS NULL OR l."Ticker" = {listedTicker}::text)
@@ -271,6 +279,37 @@ public class ListedCusipTransferService
                       SELECT 1 FROM "EquityListing" AS o
                       JOIN "EquitySecurity" AS os ON os."Id" = o."EquitySecurityId"
                       WHERE os."EquityIssuerId" = s."EquityIssuerId" AND o."Active")
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "EquityListing" AS o
+                      JOIN "EquitySecurity" AS os ON os."Id" = o."EquitySecurityId"
+                      WHERE os."EquityIssuerId" = s."EquityIssuerId"
+                        AND o."MarketCountryCode" = 'US' AND o."Ticker" = l."Ticker"
+                        AND o."DelistedOn" IS NOT NULL)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "EquityListingRetirementEvidence" AS gone
+                      WHERE gone."EquityIssuerId" = s."EquityIssuerId"
+                        AND gone."ListedTicker" = l."Ticker")
+                  AND NOT EXISTS (
+                      SELECT 1 FROM "EquityIssuerPresentation" AS tp
+                      JOIN "EquityListing" AS tl ON tl."Id" = tp."EquityListingId"
+                      JOIN "EquitySecurity" AS ts
+                        ON ts."Id" = tl."EquitySecurityId"
+                       AND ts."EquityIssuerId" = tp."EquityIssuerId"
+                      WHERE tl."MarketCountryCode" = 'US' AND tl."Ticker" = l."Ticker"
+                        AND NOT tl."Active" AND tl."DelistedOn" IS NULL
+                        AND ts."EquityIssuerId" <> s."EquityIssuerId"
+                        AND ts."Cusip" IS NOT NULL
+                        AND NOT EXISTS (
+                            SELECT 1 FROM "EquityListing" AS o
+                            JOIN "EquitySecurity" AS os ON os."Id" = o."EquitySecurityId"
+                            WHERE os."EquityIssuerId" = ts."EquityIssuerId"
+                              AND (o."Active"
+                                   OR (o."MarketCountryCode" = 'US' AND o."Ticker" = l."Ticker"
+                                       AND o."DelistedOn" IS NOT NULL)))
+                        AND NOT EXISTS (
+                            SELECT 1 FROM "EquityListingRetirementEvidence" AS gone
+                            WHERE gone."EquityIssuerId" = ts."EquityIssuerId"
+                              AND gone."ListedTicker" = l."Ticker"))
                   AND NOT EXISTS (
                       SELECT 1 FROM "EquitySecurity" AS o
                       WHERE o."Id" <> s."Id" AND upper(o."Cusip") = upper(s."Cusip"))
@@ -296,9 +335,6 @@ public class ListedCusipTransferService
                 SELECT r."Id", r."EquityIssuerId", r."ListedTicker", r."Cusip",
                        r."IssuerNumber", r."ToIssuerId", r."ToCik", r."Id"
                 FROM retired AS r
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM retired AS twin
-                    WHERE twin."ListedTicker" = r."ListedTicker" AND twin."Id" <> r."Id")
             ), fund AS MATERIALIZED (
                 SELECT live."Id", live."EquityIssuerId", live."ListedTicker", live."Cusip",
                        live."IssuerNumber", live."ToIssuerId", live."ToCik", live."SecurityId"
@@ -396,17 +432,24 @@ public class ListedCusipTransferService
                              AND upper(left(held."Cusip", 6)) = fund."IssuerNumber")) AS "Held"
                 FROM destined AS fund
             ), peer AS MATERIALIZED (
-                SELECT DISTINCT need."IssuerNumber", upper(e."Cusip") AS "Cusip"
+                SELECT pooled."IssuerNumber", pooled."Cusip", bool_or(pooled."Claimed") AS "Claimed"
                 FROM (
-                    SELECT DISTINCT "IssuerNumber" FROM numbered
-                    WHERE NOT "Held" AND "ToCik" IS NOT NULL
-                ) AS need
-                JOIN "EquityListingCusipEvidence" AS e
-                  ON upper(left(e."Cusip", 6)) = need."IssuerNumber"
-                UNION
-                SELECT numbered."IssuerNumber", upper(numbered."Cusip") FROM numbered
+                    SELECT need."IssuerNumber", upper(e."Cusip") AS "Cusip", true AS "Claimed"
+                    FROM (
+                        SELECT DISTINCT "IssuerNumber" FROM numbered
+                        WHERE NOT "Held" AND "ToCik" IS NOT NULL
+                    ) AS need
+                    JOIN "EquityListingCusipEvidence" AS e
+                      ON upper(left(e."Cusip", 6)) = need."IssuerNumber"
+                    UNION ALL
+                    SELECT numbered."IssuerNumber", upper(numbered."Cusip"),
+                           numbered."SecurityId" IS NULL
+                    FROM numbered
+                ) AS pooled
+                GROUP BY 1, 2
             ), said AS MATERIALIZED (
-                SELECT peer."IssuerNumber", peer."Cusip", named."Lei", named."Reporter"
+                SELECT peer."IssuerNumber", peer."Cusip", peer."Claimed", named."Lei",
+                       named."Reporter"
                 FROM peer
                 CROSS JOIN LATERAL (
                     SELECT array_agg(c.at ORDER BY c.at) AS "At"
@@ -468,9 +511,13 @@ public class ListedCusipTransferService
                 GROUP BY 1
                 HAVING count(DISTINCT o."Cik") = 1 AND bool_and(o."Cik" IS NOT NULL)
             ), witness AS MATERIALIZED (
-                SELECT said."IssuerNumber", min(o."Cik") AS "Cik"
-                FROM said
+                SELECT n."Id", min(o."Cik") AS "Cik"
+                FROM numbered AS n
+                JOIN said
+                  ON said."IssuerNumber" = n."IssuerNumber"
+                 AND (said."Claimed" OR said."Cusip" = upper(n."Cusip"))
                 LEFT JOIN lei_owner AS o ON o."Lei" = said."Lei"
+                WHERE NOT n."Held"
                 GROUP BY 1
                 HAVING count(DISTINCT o."Cik") = 1 AND bool_and(o."Cik" IS NOT NULL)
                    AND count(DISTINCT said."Reporter") >= 2
@@ -485,7 +532,7 @@ public class ListedCusipTransferService
                 WHERE (n."Held"
                        OR EXISTS (
                               SELECT 1 FROM witness AS w
-                              WHERE w."IssuerNumber" = n."IssuerNumber" AND w."Cik" = n."ToCik"))
+                              WHERE w."Id" = n."Id" AND w."Cik" = n."ToCik"))
                   AND (NOT EXISTS (SELECT 1 FROM said WHERE said."Cusip" = upper(n."Cusip"))
                        OR EXISTS (
                               SELECT 1 FROM stated
@@ -621,7 +668,7 @@ public class ListedCusipTransferService
             foreach (var veto in _vetoes)
                 vetoed.UnionWith(await veto.Contradicted(pairs, cancellationToken));
         }
-        catch (Exception exception) when (exception is not OperationCanceledException)
+        catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
         {
             _logger.LogWarning(
                 exception,
@@ -721,7 +768,15 @@ public class ListedCusipTransferService
                 continue;
             }
             if (moved == null)
+            {
+                // The proof read again under the locks no longer admits the fund; the next pass
+                // reads it afresh. A warning, so the worker's file log keeps it.
+                _logger.LogWarning(
+                    "Listed-CUSIP transfer: {ListedTicker} was not moved, the stored facts changed since the pass read them",
+                    listedTicker
+                );
                 continue;
+            }
             if (moved.Value.Occupied > 0)
             {
                 occupied += moved.Value.Occupied;
@@ -1018,20 +1073,22 @@ public class ListedCusipTransferService
             return null;
         // The claim carries the dates the fails archive pairs the symbol with the CUSIP, the
         // same span the proof read, so a later recycled symbol is still told apart by them.
-        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+        var claimed = await dbContext.Database.ExecuteSqlInterpolatedAsync(
             $"""
             INSERT INTO "EquityListingCusipEvidence"
                 ("Id", "EquityIssuerId", "ListedTicker", "Cusip", "FirstSettledOn",
                  "LastSettledOn", "CreationTime")
             SELECT {Guid.NewGuid()}, {move.ToIssuerId}, {move.ListedTicker}, {cusip},
                    span."FirstSettledOn", span."LastSettledOn", {DateTime.UtcNow}
-            FROM (SELECT 1) AS one
-            LEFT JOIN "FailToDeliverCusipSpan" AS span
-              ON span."Cusip" = {cusip}
-             AND span."Symbol" = regexp_replace(upper({move.ListedTicker}), '[^A-Z0-9]', '', 'g')
+            FROM "FailToDeliverCusipSpan" AS span
+            WHERE span."Cusip" = {cusip}
+              AND span."Symbol" = regexp_replace(upper({move.ListedTicker}), '[^A-Z0-9]', '', 'g')
             """,
             cancellationToken
         );
+        // A span gone since the re-read leaves nothing to date the claim by; nothing commits.
+        if (claimed != 1)
+            return null;
         // Every filing type, only the unlabelled rows of this CUSIP: the retired issuer's other
         // CUSIPs stay where they are. Ids, manager legs and filed facts travel unchanged, and a
         // position still waiting for a price restarts its retry ladder on the listing's series.
@@ -1112,6 +1169,9 @@ public class ListedCusipTransferService
             dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
         // A retired security's positions carry no label where they sit: there a labelled one is
         // the stray, and on the listing issuer, as for a claim, anything but the symbol's label.
+        // Read before the locks without a race: an import files a retired security's CUSIP on the
+        // listing issuer under a label only through a claim for it, which the re-read under the
+        // locks refuses, and a merge that could bring such a row is counted under them.
         var claimsByIssuer = candidates
             .SelectMany(claim =>
                 new[]
