@@ -344,7 +344,9 @@ public class ShortVolumeImportServicePipelineTests : ParadeDbMcpTestBase
         rows[days[1]]
             .Should()
             .Be(("TESTV", 150m), "a current-symbol record wins and is never summed with it");
-        rows.Where(row => row.Key > days[1])
+        // Only the window's trading days: the seeded "latest" row sits three days back, which is a
+        // weekend day on a Tuesday or Wednesday, and the import never reads a non-trading day.
+        rows.Where(row => row.Key > days[1] && days.Contains(row.Key))
             .Should()
             .NotBeEmpty()
             .And.OnlyContain(
