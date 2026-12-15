@@ -502,6 +502,7 @@ public class CorporateActionPriceReconciliationManager
                 dividend.ExDate,
                 dividend.AmountPerShare,
                 dividend.Source,
+                dividend.SupersededPriceExDate,
             })
             .ToListAsync(cancellationToken);
         return rows.GroupBy(row => new PriceReconciliationKey(
@@ -522,7 +523,8 @@ public class CorporateActionPriceReconciliationManager
                                 row.AmountPerShare,
                                 row.Source,
                                 row.EquityListingId.Value,
-                                row.Currency
+                                row.Currency,
+                                row.SupersededPriceExDate
                             ))
                             .ToList()
             );
@@ -588,7 +590,8 @@ public class CorporateActionPriceReconciliationManager
                     && dividend.AmountPerShare == selected.AmountPerShare
                     && dividend.Source == selected.Source
                     && dividend.EquityListingId == selected.EquityListingId
-                    && dividend.Currency == selected.Currency;
+                    && dividend.Currency == selected.Currency
+                    && dividend.SupersededPriceExDate == selected.SupersededPriceExDate;
             })
             .ToList();
     }
@@ -616,25 +619,75 @@ public class CorporateActionPriceReconciliationManager
         var expectedDates = expectedByDate.Keys.ToList();
         var candidateIds = await _dividendRepository
             .GetByListing(selectedSeries.EquityListingId)
-            .Where(dividend => expectedDates.Contains(dividend.ExDate))
+            .Where(dividend =>
+                expectedDates.Contains(dividend.ExDate)
+                || (
+                    dividend.SupersededPriceExDate.HasValue
+                    && expectedDates.Contains(dividend.SupersededPriceExDate.Value)
+                )
+            )
             .Select(dividend => dividend.Id)
             .ToListAsync(cancellationToken);
-        var locked = await _dividendRepository.GetForUpdate(candidateIds, cancellationToken);
+        // Applied rows stay among the candidates so a date one of them owns is never claimed again.
+        var locked = (await _dividendRepository.GetForUpdate(candidateIds, cancellationToken))
+            .Where(dividend => dividend.EquityListingId == selectedSeries.EquityListingId)
+            .ToList();
 
-        return locked
+        var matched = locked
+            .Where(IsPricePending)
             .Where(dividend =>
-                dividend.PriceAdjustmentAppliedTime == null
-                || dividend.PriceAdjustmentAppliedAmountPerShare != dividend.AmountPerShare
-            )
-            .Where(dividend =>
-                dividend.EquityListingId == selectedSeries.EquityListingId
-                && dividend.ConvertedFromCurrency == null
+                dividend.ConvertedFromCurrency == null
                 && expectedByDate.TryGetValue(dividend.ExDate, out var expected)
                 && dividend.AmountPerShare == expected.AmountPerShare
                 && dividend.Currency == expected.Currency
             )
             .ToList();
+        matched.AddRange(
+            MatchRecordedAliases(selectedSeries, locked, expectedByDate, settledBefore)
+        );
+        return matched;
     }
+
+    // The provider's history serves some payments a few days off the declared ex-date. Retiring
+    // that copy recorded its date on the surviving row, and only that explicit alias is matched
+    // here, never a nearby date: a response payment on it stamps the survivor when nothing else
+    // can own that payment.
+    private static IEnumerable<CashDividend> MatchRecordedAliases(
+        PendingPriceReconciliationSeries selectedSeries,
+        IReadOnlyCollection<CashDividend> locked,
+        IReadOnlyDictionary<DateOnly, CapturedDividend> expectedByDate,
+        DateOnly settledBefore
+    )
+    {
+        var ownedDates = locked.Select(dividend => dividend.ExDate).ToHashSet();
+        return locked
+            .Where(dividend =>
+                dividend.SupersededPriceExDate is { } alias && expectedByDate.ContainsKey(alias)
+            )
+            .GroupBy(dividend => dividend.SupersededPriceExDate.Value)
+            .Where(claims => claims.Count() == 1 && !ownedDates.Contains(claims.Key))
+            .Select(claims => (Dividend: claims.Single(), Expected: expectedByDate[claims.Key]))
+            .Where(claim =>
+                IsPricePending(claim.Dividend)
+                && claim.Dividend.EquityIssuerId == selectedSeries.EquityIssuerId
+                && claim.Dividend.ExDate < settledBefore
+                && !expectedByDate.ContainsKey(claim.Dividend.ExDate)
+                && claim.Dividend.ConvertedFromCurrency == null
+                && claim.Dividend.Currency == claim.Expected.Currency
+                && claim.Expected.Source == CashDividendSource.ChartFeed
+                && claim.Expected.RecordDate == null
+                && claim.Expected.PaymentDate == null
+                && DividendEvents.IsSameAmount(
+                    claim.Expected.AmountPerShare,
+                    claim.Dividend.AmountPerShare
+                )
+            )
+            .Select(claim => claim.Dividend);
+    }
+
+    private static bool IsPricePending(CashDividend dividend) =>
+        dividend.PriceAdjustmentAppliedTime == null
+        || dividend.PriceAdjustmentAppliedAmountPerShare != dividend.AmountPerShare;
 
     // A selected dividend the provider's replacement left out although it served bars past the
     // same-event window after its ex-date: refetching the same provider only repeats that answer.

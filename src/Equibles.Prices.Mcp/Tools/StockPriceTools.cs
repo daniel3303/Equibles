@@ -89,9 +89,8 @@ public class StockPriceTools
             + "low, last close, summed volume, dated by their last session; a week or month the "
             + "date range cuts is marked partial. A US listing is quoted in "
             + "USD; a listing on another exchange (MIC:TICKER) is quoted in its own trading "
-            + "currency, which the output names. An Adj "
-            + "Close column shows the provider's split- and cash-dividend-adjusted close when it "
-            + "differs from Close. Captured corporate-action changes trigger a full-history "
+            + "currency, which the output names. Adj Close (shown when it differs from Close) is "
+            + "the closing price adjusted for splits and cash dividends. Captured corporate-action changes trigger a full-history "
             + "refresh of the exact listed series, but the stored rows do not certify which split "
             + "basis the provider returned. Do not treat reconciliation status alone as proof that "
             + "a window is a consistent total-return series. Zero-volume carry-forward candles are "
@@ -183,7 +182,7 @@ public class StockPriceTools
                     .Take(maxResults)
                     .ToListAsync();
 
-                // The provider-adjusted series is replaced in full after captured splits and cash
+                // The adjusted series is replaced in full after captured splits and cash
                 // dividends. A differing column is useful evidence, but the provider response does
                 // not certify one universal split basis across every raw window.
                 var hasAdjustment = records.Any(p => p.AdjustedClose != p.Close);
@@ -214,7 +213,7 @@ public class StockPriceTools
                 result.AppendLine();
                 result.AppendLine(
                     hasAdjustment
-                        ? "_Adj Close is the provider-adjusted close. Captured splits and cash dividends trigger a full-history refresh, but stored rows do not certify which split basis the provider returned. Do not infer a consistent total-return window from reconciliation status alone._"
+                        ? "_Adj Close is the closing price adjusted for splits and cash dividends. Captured splits and cash dividends trigger a full-history refresh, but stored rows do not certify which split basis the provider returned. Do not infer a consistent total-return window from reconciliation status alone._"
                         : "_Adj Close equals Close on every row shown. Captured splits and cash dividends trigger a full-history refresh, but equality does not prove that a split-spanning window uses one basis._"
                 );
 
