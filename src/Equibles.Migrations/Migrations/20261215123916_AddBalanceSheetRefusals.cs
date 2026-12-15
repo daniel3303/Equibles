@@ -18,6 +18,7 @@ namespace Equibles.Migrations.Migrations
                     Id = table.Column<Guid>(type: "uuid", nullable: false),
                     EquityIssuerId = table.Column<Guid>(type: "uuid", nullable: false),
                     EvaluatorVersion = table.Column<int>(type: "integer", nullable: false),
+                    Suspected = table.Column<int>(type: "integer", nullable: false),
                     JudgedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false)
                 },
                 constraints: table =>
@@ -83,7 +84,7 @@ namespace Equibles.Migrations.Migrations
             migrationBuilder.CreateIndex(
                 name: "IX_FinancialFactRefusal_EquityIssuerId_FinancialConceptId_Unit~",
                 table: "FinancialFactRefusal",
-                columns: new[] { "EquityIssuerId", "FinancialConceptId", "Unit", "PeriodStart", "PeriodEnd", "AccessionNumber", "DimensionsKey" },
+                columns: new[] { "EquityIssuerId", "FinancialConceptId", "Unit", "PeriodStart", "PeriodEnd", "AccessionNumber", "DimensionsKey", "Rule" },
                 unique: true);
 
             migrationBuilder.CreateIndex(

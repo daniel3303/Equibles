@@ -1,3 +1,4 @@
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 
 namespace Equibles.Sec.FinancialFacts.Data.Statements;
@@ -9,12 +10,13 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// order, so the facts that survive do not depend on which filing or lane arrived first.
 /// </summary>
 /// <remarks>
-/// Totals are judged first, each only on a same-date contradiction: another filing stating the date a scale factor
-/// apart, once the filing is identified as the off side, or its own line standing far above it while its own sheet and
-/// its neighbouring ones show the total is the figure off scale (Hill-Rom's FY2021 10-K tagged total assets of
-/// 4,999.1 beside cash of 271,800,000 and a previous sheet of 4,572,700,000). Lines are then judged by their own
-/// filing's trusted totals, and last against other filings and their previous sheet, where a thousand- or
-/// million-fold jump is refused only with a second contradiction that names the figure.
+/// Totals are judged first, each only on a contradiction of its own at the same date: another filing stating the
+/// date a scale factor apart, once the filing is identified as the off side and its own sheet bears that out, or its
+/// own line standing far above it in a sheet that shows the total is the figure off scale (Hill-Rom's FY2021 10-K
+/// tagged total assets of 4,999.1 beside cash of 271,800,000 and a previous sheet of 4,572,700,000). Lines are then
+/// judged by their own filing's totals, once another filing vouches for those totals' scale, and last against their
+/// previous sheet, where a thousand- or million-fold jump is refused only with a second contradiction that names the
+/// figure. A figure's rounding and a ratio never prove anything.
 /// </remarks>
 public static class BalanceSheetEvaluator
 {
@@ -37,16 +39,14 @@ public static class BalanceSheetEvaluator
     // balance also moves between two sheets, and filings restate.
     private const decimal Band = 2m;
 
-    // How far two same-date figures may sit from an exact scale factor, beyond rounding, and still be one balance.
+    // How far two figures may sit apart, or from an exact scale factor, and still be one balance.
     private const decimal ExactScaleTolerance = 0.01m;
 
     // A sheet more than about a year from another is too far to compare with it.
     private const int NeighbourReachDays = 400;
 
-    // A statement column shows its rounding only when enough other lines state it.
-    private const int MinimumGridFigures = 4;
-    private const int SmallestGridExponent = 3;
-    private const int LargestGridExponent = 9;
+    // A line other filings repeat counts against its own filing's total only when this many state it alike.
+    private const int MinimumLineWitnesses = 2;
 
     private static readonly decimal[] ScaleFactors = [1_000m, 1_000_000m];
 
@@ -106,22 +106,36 @@ public static class BalanceSheetEvaluator
         .. TotalAssets,
     ];
 
-    private static readonly (FactTaxonomy, string) CashIncludingRestricted = (
-        FactTaxonomy.UsGaap,
-        "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"
-    );
+    // The part of total equity that is not the parent's. Never judged: it only reconciles the two equities.
+    private static readonly HashSet<(FactTaxonomy, string)> MinorityInterest =
+    [
+        (FactTaxonomy.UsGaap, "MinorityInterest"),
+        (FactTaxonomy.IfrsFull, "NoncontrollingInterests"),
+    ];
+
+    private static readonly HashSet<(FactTaxonomy, string)> ParentEquity =
+    [
+        (FactTaxonomy.UsGaap, "StockholdersEquity"),
+        (FactTaxonomy.IfrsFull, "EquityAttributableToOwnersOfParent"),
+    ];
 
     // Concepts that state one balance, so a filing's two of them agree. A total and a part of it never do: total
-    // borrowings and their current portion, or long-term debt with and without its current portion.
+    // borrowings and their current portion, or long-term debt with and without its current portion. The two equities
+    // are one balance only once the minority interest between them is stated (Equivalents).
     private static readonly IReadOnlyList<HashSet<(FactTaxonomy, string)>> EquivalentBalances =
     [
         [
             (FactTaxonomy.UsGaap, "CashAndCashEquivalentsAtCarryingValue"),
-            CashIncludingRestricted,
+            (FactTaxonomy.UsGaap, "CashCashEquivalentsRestrictedCashAndRestrictedCashEquivalents"),
             (FactTaxonomy.IfrsFull, "CashAndCashEquivalents"),
         ],
         TotalAssets,
-        Equity,
+    ];
+
+    private static readonly IReadOnlyCollection<(FactTaxonomy, string)> Read =
+    [
+        .. Judged,
+        .. MinorityInterest,
     ];
 
     /// <summary>The figures refused and the suspicions left served.</summary>
@@ -130,12 +144,13 @@ public static class BalanceSheetEvaluator
         var judgement = new Judgement(
             figures
                 .Where(figure => figure != null && CurrencyUnits.IsCurrency(figure.Unit))
-                .GroupBy(figure =>
+                // The verdicts and their evidence follow this order, never the caller's.
+                .Select(figure => (Figure: figure, Order: Order(figure)))
+                .OrderBy(entry => entry.Order, StringComparer.Ordinal)
+                .Select(entry => entry.Figure)
+                .DistinctBy(figure =>
                     (figure.Taxonomy, figure.Tag, figure.Unit, figure.Date, figure.Accession)
                 )
-                .Select(same => same.OrderBy(Order, StringComparer.Ordinal).First())
-                // The verdicts and their evidence follow this order, never the caller's.
-                .OrderBy(Order, StringComparer.Ordinal)
                 .ToList()
         );
         judgement.Run();
@@ -160,8 +175,8 @@ public static class BalanceSheetEvaluator
     public static bool Judges(FactTaxonomy taxonomy, string tag) =>
         Judged.Contains((taxonomy, tag));
 
-    /// <summary>Every concept the evaluator judges or reads a statement column's rounding from.</summary>
-    public static IReadOnlyCollection<(FactTaxonomy Taxonomy, string Tag)> ConceptsRead => Judged;
+    /// <summary>Every concept the evaluator judges or only reads to reconcile the ones it judges.</summary>
+    public static IReadOnlyCollection<(FactTaxonomy Taxonomy, string Tag)> ConceptsRead => Read;
 
     private static HashSet<(FactTaxonomy, string)> Concepts(IEnumerable<string> aliases) =>
         aliases
@@ -222,179 +237,228 @@ public static class BalanceSheetEvaluator
     private static bool Within(decimal ratio, decimal target) =>
         ratio >= target / Band && ratio <= target * Band;
 
-    // Two filings stating one date's balance a scale factor apart show the factor exactly, up to the smaller
-    // figure's rounding: a merger's restated history or a different balance only lands near one.
-    private static bool ExactlyScaled(decimal value, decimal other, Relation relation)
+    // One balance stated at two scales shows the factor exactly: a merger's restated history or a different balance
+    // only lands near one, and a figure of a few units (3 beside 2,700) is too coarse to show any.
+    private static bool ExactlyScaled(decimal value, decimal other, Relation relation) =>
+        relation.Kind == Kind.Scaled
+        && (
+            relation.High
+                ? WithinRounding(Math.Abs(other) * relation.Factor, Math.Abs(value))
+                : WithinRounding(Math.Abs(value) * relation.Factor, Math.Abs(other))
+        );
+
+    private static bool ExactlyScaled(decimal value, decimal other) =>
+        ExactlyScaled(value, other, Relate(value, other));
+
+    private static bool WithinRounding(decimal value, decimal other) =>
+        Math.Abs(value - other) <= Math.Abs(other) * ExactScaleTolerance;
+
+    private static (FactTaxonomy, string) Key(BalanceSheetFigure figure) =>
+        (figure.Taxonomy, figure.Tag);
+
+    private static HashSet<BalanceSheetFigure> Figures(
+        IEnumerable<BalanceSheetFigure> figures = null
+    ) => new(figures ?? [], ReferenceEqualityComparer.Instance);
+
+    // One concept's figures at one date, grouped by value: hundreds of filings restating a date state few values.
+    private sealed class Statements
     {
-        var (small, large) = relation.High
-            ? (Math.Abs(other), Math.Abs(value))
-            : (Math.Abs(value), Math.Abs(other));
-        var gap = Math.Abs(small * relation.Factor - large);
-        return gap <= Math.Max(relation.Factor, large * ExactScaleTolerance);
+        public Statements(DateOnly date, List<BalanceSheetFigure> figures, List<Statements> series)
+        {
+            Date = date;
+            Figures = figures;
+            Series = series;
+            ByAuthority =
+            [
+                .. figures
+                    .Where(figure => figure.Value != 0)
+                    .OrderBy(figure => FinancialFactSourcePriority.Rank(figure.Form))
+                    .ThenByDescending(figure => figure.Filed)
+                    .ThenByDescending(figure => figure.Accession, StringComparer.Ordinal),
+            ];
+            Values =
+            [
+                .. figures
+                    .Where(figure => figure.Value != 0)
+                    .GroupBy(figure => figure.Value)
+                    .Select(value => value.ToList()),
+            ];
+            for (var left = 0; left < Values.Count; left++)
+            {
+                for (var right = left + 1; right < Values.Count; right++)
+                {
+                    if (Relate(Values[left][0].Value, Values[right][0].Value).Kind == Kind.Scaled)
+                        Scaled.Add((Values[left], Values[right]));
+                }
+            }
+        }
+
+        public DateOnly Date { get; }
+        public List<BalanceSheetFigure> Figures { get; }
+        public List<Statements> Series { get; }
+        public int Index { get; set; }
+        public List<BalanceSheetFigure> ByAuthority { get; }
+        public List<List<BalanceSheetFigure>> Values { get; }
+
+        // The pairs of values a scale factor apart, which few dates have.
+        public List<(
+            List<BalanceSheetFigure> Left,
+            List<BalanceSheetFigure> Right
+        )> Scaled { get; } = [];
     }
 
     private sealed record Dispute(
         BalanceSheetFigure Figure,
         Relation Scale,
         List<BalanceSheetFigure> Against,
-        List<BalanceSheetFigure> Agreeing
+        bool Seconded
     );
 
-    private sealed class Judgement(List<BalanceSheetFigure> figures)
+    private sealed class Judgement
     {
-        public Dictionary<BalanceSheetFigure, BalanceSheetVerdict> Refused { get; } = [];
-        public List<BalanceSheetVerdict> Suspected { get; } = [];
-
-        private readonly Dictionary<
-            (FactTaxonomy, string, string),
-            SortedDictionary<DateOnly, List<BalanceSheetFigure>>
-        > _series = figures
-            .GroupBy(figure => (figure.Taxonomy, figure.Tag, figure.Unit))
-            .ToDictionary(
-                series => series.Key,
-                series => new SortedDictionary<DateOnly, List<BalanceSheetFigure>>(
-                    series
-                        .GroupBy(figure => figure.Date)
-                        .ToDictionary(
-                            date => date.Key,
-                            date => date.OrderBy(Order, StringComparer.Ordinal).ToList()
-                        )
-                )
-            );
-
-        private readonly Dictionary<(string, DateOnly, string), List<BalanceSheetFigure>> _columns =
-            figures
-                .GroupBy(figure => (figure.Accession, figure.Date, figure.Unit))
-                .ToDictionary(
-                    column => column.Key,
-                    column => column.OrderBy(Order, StringComparer.Ordinal).ToList()
-                );
-
-        private readonly Dictionary<
-            (List<BalanceSheetFigure>, HashSet<BalanceSheetFigure>, IReadOnlySet<string>),
-            (bool, BalanceSheetFigure)
-        > _references = [];
+        private readonly List<BalanceSheetFigure> _figures;
+        private readonly List<Statements> _statements = [];
+        private readonly Dictionary<BalanceSheetFigure, Statements> _statementsOf = new(
+            ReferenceEqualityComparer.Instance
+        );
+        private readonly Dictionary<(string, DateOnly, string), List<BalanceSheetFigure>> _columns;
+        private readonly Dictionary<string, (DocumentType Form, DateOnly LastDate)> _reports;
 
         // The filings identified as off by a scale factor, with that factor.
         private readonly Dictionary<string, (Relation Scale, List<Dispute> Disputes)> _misscaled =
         [];
 
+        private readonly Dictionary<(string, string), bool> _vouched = [];
+        private readonly HashSet<string> _contradicted;
+
+        private readonly Dictionary<
+            (Statements, HashSet<BalanceSheetFigure>, IReadOnlySet<string>),
+            (bool, BalanceSheetFigure)
+        > _references = [];
+
+        // Figures arrive in their stable order, which every grouping below keeps.
+        public Judgement(List<BalanceSheetFigure> figures)
+        {
+            _figures = figures;
+            foreach (var concept in figures.GroupBy(figure => (Key(figure), figure.Unit)))
+            {
+                var series = new List<Statements>();
+                foreach (var date in concept.GroupBy(figure => figure.Date))
+                {
+                    var statements = new Statements(date.Key, date.ToList(), series)
+                    {
+                        Index = series.Count,
+                    };
+                    series.Add(statements);
+                    foreach (var figure in statements.Figures)
+                        _statementsOf[figure] = statements;
+                }
+                _statements.AddRange(series);
+            }
+            _columns = figures
+                .GroupBy(figure => (figure.Accession, figure.Date, figure.Unit))
+                .ToDictionary(column => column.Key, column => column.ToList());
+            _reports = figures
+                .GroupBy(figure => figure.Accession)
+                .ToDictionary(
+                    filing => filing.Key,
+                    filing => (filing.First().Form, filing.Max(figure => figure.Date))
+                );
+            _contradicted = _statements
+                .Where(statements => Totals.Contains(Key(statements.Figures[0])))
+                .SelectMany(statements => statements.Scaled)
+                .SelectMany(pair =>
+                    pair.Left.Where(left => pair.Right.Any(right => Apart(left, right)))
+                        .Concat(
+                            pair.Right.Where(right => pair.Left.Any(left => Apart(left, right)))
+                        )
+                )
+                .Select(figure => figure.Accession)
+                .ToHashSet();
+
+            static bool Apart(BalanceSheetFigure left, BalanceSheetFigure right) =>
+                left.Accession != right.Accession;
+        }
+
+        public Dictionary<BalanceSheetFigure, BalanceSheetVerdict> Refused { get; } =
+            new(ReferenceEqualityComparer.Instance);
+        public List<BalanceSheetVerdict> Suspected { get; } = [];
+
         public void Run()
         {
-            // Totals first: other filings, then each filing's own sheet, whose trusted totals then judge its lines.
-            var totalDisputes = Disputes(figure => Totals.Contains(Key(figure)));
-            var untrusted = Settle(totalDisputes, BalanceSheetRule.TotalAgainstOtherFilings);
-            var refusedBefore = new HashSet<BalanceSheetFigure>(Refused.Keys);
+            // Totals first: other filings, then each filing's own sheet, whose totals then judge its lines.
+            var untrusted = Settle(
+                Disputes(figure => Totals.Contains(Key(figure))),
+                BalanceSheetRule.TotalAgainstOtherFilings
+            );
+            var refusedBefore = Figures(Refused.Keys);
             foreach (var column in _columns.Keys.OrderBy(key => key))
             {
-                if (!untrusted.Contains(column.Item1) && !_misscaled.ContainsKey(column.Item1))
-                    JudgeOwnSheet(column, refusedBefore);
+                if (!_misscaled.ContainsKey(column.Item1))
+                    JudgeOwnSheet(column, untrusted.Contains(column.Item1), refusedBefore);
             }
 
             // Lines last: other filings, then their previous sheet.
-            var lineDisputes = Disputes(figure =>
-                !Totals.Contains(Key(figure)) && !Refused.ContainsKey(figure)
+            Settle(
+                Disputes(figure => !Totals.Contains(Key(figure))),
+                BalanceSheetRule.LineAgainstOtherFilings
             );
-            Settle(lineDisputes, BalanceSheetRule.LineAgainstOtherFilings);
-            var settled = new HashSet<BalanceSheetFigure>(Refused.Keys);
-            foreach (var figure in figures.OrderBy(Order, StringComparer.Ordinal))
+            var settled = Figures(Refused.Keys);
+            foreach (var figure in _figures)
             {
                 if (Judged.Contains(Key(figure)) && !settled.Contains(figure) && figure.Value != 0)
                     JudgeJump(figure, settled);
             }
         }
 
-        private static (FactTaxonomy, string) Key(BalanceSheetFigure figure) =>
-            (figure.Taxonomy, figure.Tag);
-
-        // Each filing whose figure for a date another filing states a scale factor apart.
+        // Each filing's figure for a date that another filing states exactly a scale factor apart.
         private List<Dispute> Disputes(Func<BalanceSheetFigure, bool> judged)
         {
             var disputes = new List<Dispute>();
-            foreach (var date in _series.Values.SelectMany(series => series.Values))
+            foreach (var statements in _statements)
             {
-                var stated = date.Where(figure =>
-                        judged(figure)
-                        && Judged.Contains(Key(figure))
-                        && figure.Value != 0
-                        && !Refused.ContainsKey(figure)
+                var concept = statements.Figures[0];
+                if (
+                    statements.Scaled.Count == 0
+                    || !judged(concept)
+                    || !Judged.Contains(Key(concept))
+                )
+                    continue;
+                var standing = statements
+                    .Values.Select(value =>
+                        value.Where(figure => !Refused.ContainsKey(figure)).ToList()
                     )
+                    .Where(value => value.Count > 0)
                     .ToList();
-                // Sorted by size, so each figure looks only at the figures a scale factor or the same size away: a
-                // filer whose hundreds of filings restate one date is read in n log n, not every pair.
-                var bySize = stated
-                    .Select((figure, index) => (Size: Math.Abs(figure.Value), Index: index))
-                    .OrderBy(entry => entry.Size)
-                    .ToArray();
-                for (var index = 0; index < stated.Count; index++)
+                foreach (var value in standing)
                 {
-                    var figure = stated[index];
-                    var size = Math.Abs(figure.Value);
-                    var scaled = ScaleFactors
-                        .SelectMany(factor =>
-                            Near(bySize, size * factor / Band, size * factor * Band)
-                                .Concat(Near(bySize, size / factor / Band, size / factor * Band))
-                        )
-                        .Distinct()
-                        .Order()
-                        .Select(other => stated[other])
-                        .Where(other => other.Accession != figure.Accession)
+                    var scaled = standing
                         .Select(other =>
-                            (Other: other, Relation: Relate(figure.Value, other.Value))
+                            (Other: other, Relation: Relate(value[0].Value, other[0].Value))
                         )
                         .Where(pair =>
-                            pair.Relation.Kind == Kind.Scaled
-                            && ExactlyScaled(figure.Value, pair.Other.Value, pair.Relation)
+                            ExactlyScaled(value[0].Value, pair.Other[0].Value, pair.Relation)
                         )
                         .ToList();
                     if (scaled.Count == 0)
                         continue;
-                    var scale = scaled[0].Relation;
-                    disputes.Add(
-                        new Dispute(
-                            figure,
-                            scaled.All(pair => pair.Relation.IsScaled(scale))
-                                ? scale
-                                : new Relation(Kind.Unknown),
-                            [.. scaled.Select(pair => pair.Other)],
-                            [
-                                .. Near(bySize, size / Band, size * Band)
-                                    .Order()
-                                    .Select(other => stated[other])
-                                    .Where(other =>
-                                        other.Accession != figure.Accession
-                                        && Relate(figure.Value, other.Value).Kind == Kind.Same
-                                    ),
-                            ]
-                        )
+                    var scale = scaled.All(pair => pair.Relation.IsScaled(scaled[0].Relation))
+                        ? scaled[0].Relation
+                        : new Relation(Kind.Unknown);
+                    // A filing states a concept once per date, so any second figure of this size is another filing's.
+                    var seconded =
+                        standing
+                            .Where(other =>
+                                Relate(value[0].Value, other[0].Value).Kind == Kind.Same
+                            )
+                            .Sum(other => other.Count) > 1;
+                    var against = scaled.SelectMany(pair => pair.Other).ToList();
+                    disputes.AddRange(
+                        value.Select(figure => new Dispute(figure, scale, against, seconded))
                     );
                 }
             }
             return disputes;
-        }
-
-        // The positions in stated order of the figures whose size lies within [low, high].
-        private static IEnumerable<int> Near(
-            (decimal Size, int Index)[] bySize,
-            decimal low,
-            decimal high
-        )
-        {
-            // A hair wider than the bands, so a figure on an edge is left to Relate, which has the last word.
-            low *= 0.999m;
-            high *= 1.001m;
-            var lo = 0;
-            var hi = bySize.Length;
-            while (lo < hi)
-            {
-                var mid = (lo + hi) / 2;
-                if (bySize[mid].Size < low)
-                    lo = mid + 1;
-                else
-                    hi = mid;
-            }
-            for (var at = lo; at < bySize.Length && bySize[at].Size <= high; at++)
-                yield return bySize[at].Index;
         }
 
         // Refuses the disputed figures of each filing the disputes identify as the off side, and returns the filings
@@ -404,7 +468,7 @@ public static class BalanceSheetEvaluator
             var byFiling = disputes
                 .GroupBy(dispute => dispute.Figure.Accession)
                 .ToDictionary(filing => filing.Key, filing => filing.ToList());
-            var refused = new HashSet<BalanceSheetFigure>(Refused.Keys);
+            var refused = Figures(Refused.Keys);
             var identified = byFiling
                 .Where(filing => IsOffSide(filing.Key, filing.Value, byFiling, refused))
                 .ToDictionary(filing => filing.Key, filing => filing.Value);
@@ -420,13 +484,16 @@ public static class BalanceSheetEvaluator
             foreach (var accession in contested)
                 identified.Remove(accession);
 
-            foreach (var (accession, filingDisputes) in identified.OrderBy(filing => filing.Key))
+            foreach (
+                var (accession, filingDisputes) in identified.OrderBy(
+                    filing => filing.Key,
+                    StringComparer.Ordinal
+                )
+            )
             {
-                var scale = filingDisputes[0].Scale;
-                if (_misscaled.TryGetValue(accession, out var known))
-                    _misscaled[accession] = (known.Scale, [.. known.Disputes, .. filingDisputes]);
-                else
-                    _misscaled[accession] = (scale, filingDisputes);
+                _misscaled[accession] = _misscaled.TryGetValue(accession, out var known)
+                    ? (known.Scale, [.. known.Disputes, .. filingDisputes])
+                    : (filingDisputes[0].Scale, filingDisputes);
                 foreach (var dispute in filingDisputes)
                     Refuse(dispute.Figure, rule, dispute.Against);
             }
@@ -437,31 +504,33 @@ public static class BalanceSheetEvaluator
                 if (identified.ContainsKey(accession))
                     continue;
                 // A dispute with a filing identified as the off side is settled for this one too.
-                var open = filingDisputes
-                    .Where(dispute =>
+                foreach (
+                    var dispute in filingDisputes.Where(dispute =>
                         !dispute.Against.Any(other => identified.ContainsKey(other.Accession))
                     )
-                    .ToList();
-                if (open.Count == 0)
-                    continue;
-                unsettled.Add(accession);
-                foreach (var dispute in open)
+                )
+                {
+                    unsettled.Add(accession);
                     Suspect(
                         dispute.Figure,
                         BalanceSheetRule.UnresolvedDisagreement,
                         dispute.Against
                     );
+                }
             }
             return unsettled;
         }
 
-        // A filing is the off side when its disputes agree on one factor, no filing agrees with it, and filings on the
-        // other scale were filed both before and after it: an outlier in its own history. Filings that changed scale
-        // at some point and kept it are a change of regime, which no count of filings on either side settles: older
-        // filings tagged in thousands outnumber the correct one that follows them as often as the reverse. A filing
-        // whose neighbouring sheets show it right while the other side's show that side off is never the off side,
-        // and one its totals already showed off by this factor needs nothing more for its lines. Nor is one whose
-        // counterparties a third filing puts off by the same factor at another date: the anchors then disagree.
+        // A filing is the off side when its disputes agree on one factor, no filing agrees with it, filings on the
+        // other scale were filed both before and after it, and its own sheet bears the factor out. Filings that
+        // changed scale at some point and kept it are a change of regime, which no count of filings on either side
+        // settles: older filings tagged in thousands outnumber the correct one that follows them as often as the
+        // reverse. One bracketed by others on every line alike may still be the only one right, so without a
+        // contradiction inside it the disagreement stays a suspicion (Universe Pharmaceuticals' FY2025 20-F states
+        // every balance a thousand-fold high). A filing whose neighbouring sheets show it right while the other
+        // side's show that side off is never the off side, nor is one whose counterparties a third filing puts off by
+        // the same factor at another date: the anchors then disagree. Only past those checks does a filing its totals
+        // already showed off by this factor need nothing more for its lines.
         private bool IsOffSide(
             string accession,
             List<Dispute> disputes,
@@ -473,28 +542,42 @@ public static class BalanceSheetEvaluator
             if (
                 scale.Kind != Kind.Scaled
                 || disputes.Any(dispute => !dispute.Scale.IsScaled(scale))
+                // Another filing stating the same figure makes it group against group, which no count settles.
+                || disputes.Any(dispute => dispute.Seconded)
+                || AnchorsContested(accession, disputes, byFiling, scale)
+                || NeighboursFavour(disputes, refused)
             )
                 return false;
-            var known =
+            if (
                 _misscaled.TryGetValue(accession, out var misscaled)
-                && misscaled.Scale.IsScaled(scale);
-            var verdicts = NeighbourVerdicts(disputes, refused);
-            var contradicted = verdicts.Any(verdict =>
-                verdict.Own.Kind == Kind.Same
-                && verdict.Others.Any(other => other.Kind == Kind.Scaled)
-            );
-            if (contradicted)
-                return false;
-            if (known)
+                && misscaled.Scale.IsScaled(scale)
+            )
                 return true;
-            // Another filing stating the same figure makes it group against group, which no count settles.
-            if (disputes.Any(dispute => dispute.Agreeing.Count > 0))
-                return false;
             var filed = disputes[0].Figure.Filed;
-            var others = disputes.SelectMany(dispute => dispute.Against).ToList();
-            // Recorded case: Kaanapali Land's only filing in dollars, bracketed by filings in unscaled thousands that a
-            // later 10-K in dollars contradicts.
-            var anchorsContested = others
+            var others = disputes
+                .SelectMany(dispute => dispute.Against)
+                .DistinctBy(other => other.Accession)
+                .ToList();
+            return others.Any(other => other.Filed < filed)
+                && others.Any(other => other.Filed > filed)
+                // The factor must hold at two dates or against two filings that are not one report and its amendment.
+                && (
+                    disputes.Select(dispute => dispute.Figure.Date).Distinct().Skip(1).Any()
+                    || others.Any(other => Independent(other, others[0]))
+                )
+                && disputes.Any(dispute => BornOutInside(dispute, disputes));
+        }
+
+        // Recorded case: Kaanapali Land's only filing in dollars, bracketed by filings in unscaled thousands that a
+        // later 10-K in dollars contradicts.
+        private bool AnchorsContested(
+            string accession,
+            List<Dispute> disputes,
+            Dictionary<string, List<Dispute>> byFiling,
+            Relation scale
+        ) =>
+            disputes
+                .SelectMany(dispute => dispute.Against)
                 .Select(other => other.Accession)
                 .Distinct()
                 .Any(counterparty =>
@@ -507,39 +590,163 @@ public static class BalanceSheetEvaluator
                         )
                     )
                 );
-            if (anchorsContested)
-                return false;
-            return others.Any(other => other.Filed < filed)
-                && others.Any(other => other.Filed > filed);
-        }
 
-        // Each disputed figure and its counterparties against their neighbouring sheets, read from filings outside
-        // the dispute: a filing off scale throughout would otherwise vouch for itself.
-        private List<(Relation Own, List<Relation> Others)> NeighbourVerdicts(
+        // Whether a disputed figure fits its neighbouring sheets while a counterparty's does not, read from filings
+        // outside the dispute: a filing off scale throughout would otherwise vouch for itself.
+        private bool NeighboursFavour(
             List<Dispute> disputes,
             HashSet<BalanceSheetFigure> refused
         ) =>
-            disputes
-                .Select(dispute =>
-                {
-                    var parties = dispute
-                        .Against.Select(other => other.Accession)
-                        .Append(dispute.Figure.Accession)
-                        .ToHashSet();
-                    return (
-                        Own: Neighbours(dispute.Figure, refused, parties).Relation,
-                        Others: dispute
-                            .Against.Select(other => Neighbours(other, refused, parties).Relation)
-                            .ToList()
-                    );
-                })
-                .ToList();
+            disputes.Any(dispute =>
+            {
+                var parties = dispute
+                    .Against.Select(other => other.Accession)
+                    .Append(dispute.Figure.Accession)
+                    .ToHashSet();
+                return Neighbours(dispute.Figure, refused, parties).Relation.Kind == Kind.Same
+                    && dispute
+                        .Against.DistinctBy(other => other.Value)
+                        .Any(other =>
+                            Neighbours(other, refused, parties).Relation.Kind == Kind.Scaled
+                        );
+            });
 
-        // A filing's lines against its own totals at one date. A line far above them is refused, unless the
-        // neighbouring sheets show the totals are the figures off scale while the line is not: then the totals are
-        // refused, and the line, no longer judged by them, stays.
+        // Whether the filing's own sheet contradicts the disputed figure and bears out what the other filings state:
+        // the rest of its identity or an equivalent balance gives their figure and not its own, or a line other
+        // filings repeat unchanged cannot stand beside the disputed total.
+        private bool BornOutInside(Dispute dispute, List<Dispute> disputes)
+        {
+            var figure = dispute.Figure;
+            var disputed = Figures(disputes.Select(other => other.Figure));
+            var column = _columns[(figure.Accession, figure.Date, figure.Unit)]
+                .Where(other => !disputed.Contains(other) && !Refused.ContainsKey(other))
+                .ToList();
+            var stated = dispute.Against.Select(other => other.Value).Distinct().ToList();
+            if (
+                Implied(figure, column)
+                    .Concat(Equivalents(figure, column))
+                    .Any(other =>
+                        !WithinRounding(figure.Value, other.Value)
+                        && stated.Any(value => WithinRounding(other.Value, value))
+                    )
+            )
+                return true;
+
+            var (lines, limit) =
+                TotalAssets.Contains(Key(figure)) ? (AssetLines, AssetLineLimit)
+                : TotalLiabilities.Contains(Key(figure)) ? (LiabilityLines, LiabilityLineLimit)
+                : (null, 0m);
+            return lines != null
+                && figure.Value > 0
+                && column.Any(line =>
+                    lines.Contains(Key(line))
+                    && line.Value > limit * figure.Value
+                    && Witnessed(line)
+                );
+        }
+
+        // Whether enough independent filings state the line alike for its date, and none a scale factor apart.
+        private bool Witnessed(BalanceSheetFigure line)
+        {
+            var others = _statementsOf[line]
+                .Figures.Where(other => Independent(other, line) && !Refused.ContainsKey(other))
+                .ToList();
+            return others.All(other => Relate(line.Value, other.Value).Kind == Kind.Same)
+                && others.Count(other => WithinRounding(other.Value, line.Value))
+                    >= MinimumLineWitnesses;
+        }
+
+        // An amendment of a report repeats that report's tagging: the two are one witness.
+        private bool Independent(BalanceSheetFigure left, BalanceSheetFigure right)
+        {
+            if (left.Accession == right.Accession)
+                return false;
+            var (leftForm, leftDate) = _reports[left.Accession];
+            var (rightForm, rightDate) = _reports[right.Accession];
+            return leftDate != rightDate
+                || BaseForm(leftForm) != BaseForm(rightForm)
+                || (!IsAmendment(leftForm) && !IsAmendment(rightForm));
+        }
+
+        private static bool IsAmendment(DocumentType form) =>
+            form?.DisplayName.EndsWith("/A", StringComparison.Ordinal) == true;
+
+        private static string BaseForm(DocumentType form) =>
+            IsAmendment(form) ? form.DisplayName[..^2] : form?.DisplayName;
+
+        // What the rest of the sheet's identity, assets less liabilities less equity, gives for a total.
+        private static IEnumerable<(BalanceSheetFigure Source, decimal Value)> Implied(
+            BalanceSheetFigure total,
+            List<BalanceSheetFigure> column
+        )
+        {
+            var key = Key(total);
+            var assets = column.Where(figure => TotalAssets.Contains(Key(figure)));
+            var liabilities = column.Where(figure => TotalLiabilities.Contains(Key(figure)));
+            if (TotalAssets.Contains(key))
+                return liabilities.SelectMany(stated =>
+                    WholeEquity(column).Select(equity => (stated, stated.Value + equity))
+                );
+            if (TotalLiabilities.Contains(key))
+                return assets.SelectMany(stated =>
+                    WholeEquity(column).Select(equity => (stated, stated.Value - equity))
+                );
+            if (!Equity.Contains(key))
+                return [];
+            var minority = ParentEquity.Contains(key)
+                ? column.Find(figure => MinorityInterest.Contains(Key(figure)))?.Value ?? 0
+                : 0;
+            return assets.SelectMany(stated =>
+                liabilities.Select(owed => (stated, stated.Value - owed.Value - minority))
+            );
+        }
+
+        // The equity the identity needs: the figure including minority interest, else the parent's with it.
+        private static IEnumerable<decimal> WholeEquity(List<BalanceSheetFigure> column)
+        {
+            var equities = column.Where(figure => Equity.Contains(Key(figure))).ToList();
+            var whole = equities.Where(figure => !ParentEquity.Contains(Key(figure))).ToList();
+            if (whole.Count > 0)
+                return whole.Select(figure => figure.Value);
+            var minority =
+                column.Find(figure => MinorityInterest.Contains(Key(figure)))?.Value ?? 0;
+            return equities.Select(figure => figure.Value + minority);
+        }
+
+        // The column's other statements of the same balance, as the values this figure should have. The parent's
+        // equity and total equity are one balance only where the minority interest between them is stated.
+        private static IEnumerable<(BalanceSheetFigure Source, decimal Value)> Equivalents(
+            BalanceSheetFigure figure,
+            List<BalanceSheetFigure> column
+        )
+        {
+            var key = Key(figure);
+            var same = EquivalentBalances
+                .Where(group => group.Contains(key))
+                .SelectMany(group => column.Where(other => group.Contains(Key(other))))
+                .Where(other => other != figure)
+                .Select(other => (other, other.Value));
+            if (
+                !Equity.Contains(key)
+                || column.Find(other => MinorityInterest.Contains(Key(other))) is not { } minority
+            )
+                return same;
+            var parent = ParentEquity.Contains(key);
+            return column
+                .Where(other =>
+                    Equity.Contains(Key(other)) && ParentEquity.Contains(Key(other)) != parent
+                )
+                .Select(other =>
+                    (other, parent ? other.Value - minority.Value : other.Value + minority.Value)
+                );
+        }
+
+        // A filing's lines against its own totals at one date. A line far above them is refused once the totals are
+        // shown to be on scale; totals the sheet shows off scale go instead, and the line, no longer judged by them,
+        // stays. Anything less is a suspicion.
         private void JudgeOwnSheet(
-            (string, DateOnly, string) key,
+            (string Accession, DateOnly Date, string Unit) key,
+            bool untrusted,
             HashSet<BalanceSheetFigure> refused
         )
         {
@@ -547,10 +754,12 @@ public static class BalanceSheetEvaluator
             var assetTotals = column
                 .Where(figure => TotalAssets.Contains(Key(figure)) && figure.Value > 0)
                 .ToList();
-            var liabilityTotals = column
+            var liabilities = column
                 .Where(figure => TotalLiabilities.Contains(Key(figure)) && figure.Value > 0)
-                .ToList();
-            var equities = column.Where(figure => Equity.Contains(Key(figure))).ToList();
+                .MaxBy(figure => figure.Value);
+            var equity = column
+                .Where(figure => Equity.Contains(Key(figure)))
+                .MinBy(figure => figure.Value);
             if (
                 assetTotals.Any(left =>
                     assetTotals.Any(right => Relate(left.Value, right.Value).Kind == Kind.Scaled)
@@ -558,19 +767,13 @@ public static class BalanceSheetEvaluator
             )
             {
                 // Total assets and total liabilities and equity a scale factor apart: one of them is off.
-                SettleOwnTotals(assetTotals, column, refused);
+                if (!untrusted)
+                    SettleOwnTotals(assetTotals, refused);
                 return;
             }
 
             var assets = assetTotals.MaxBy(figure => figure.Value);
-            var liabilities = liabilityTotals.MaxBy(figure => figure.Value);
-            var equity = equities.MinBy(figure => figure.Value);
-            var over =
-                new List<(
-                    BalanceSheetFigure Line,
-                    BalanceSheetFigure Total,
-                    List<BalanceSheetFigure> Totals
-                )>();
+            var over = new List<(BalanceSheetFigure Line, List<BalanceSheetFigure> Totals)>();
             foreach (var line in column.Where(figure => figure.Value > 0))
             {
                 if (
@@ -578,15 +781,14 @@ public static class BalanceSheetEvaluator
                     && assets != null
                     && line.Value > AssetLineLimit * assets.Value
                 )
-                    over.Add((line, assets, [assets]));
+                    over.Add((line, [assets]));
                 else if (
                     LiabilityLines.Contains(Key(line))
-                    && LiabilityAboveTotals(line, assets, liabilities, equity) is { } total
+                    && IsAboveTotals(line, assets, liabilities, equity)
                 )
                     over.Add(
                         (
                             line,
-                            total,
                             [
                                 .. new[] { assets, liabilities, equity }.Where(figure =>
                                     figure != null
@@ -598,91 +800,155 @@ public static class BalanceSheetEvaluator
             if (over.Count == 0)
                 return;
 
-            // The totals are off when their neighbouring sheets put them a scale factor low and the line's do not. Only
-            // an asset line shows it: a blank-check company's sponsor loan also stands above its totals before its
-            // listing, and those grow a thousandfold the next quarter.
-            var offTotals = over.Where(item =>
-                    AssetLines.Contains(Key(item.Line))
-                    && Neighbours(item.Total, refused).Relation
-                        is { Kind: Kind.Scaled, High: false }
-                    && Neighbours(item.Line, refused).Relation.Kind != Kind.Scaled
-                )
-                .ToList();
             var balanced = Balances(column);
-            if (
-                offTotals.Count > 0
-                && TotalIsProvenOff(offTotals[0].Total, column, balanced, refused)
-            )
-            {
-                var scale = Neighbours(offTotals[0].Total, refused).Relation;
-                foreach (var total in column.Where(figure => Totals.Contains(Key(figure))))
-                {
-                    var neighbours = Neighbours(total, refused);
-                    if (neighbours.Relation.IsScaled(scale))
-                        Refuse(
-                            total,
-                            BalanceSheetRule.TotalBelowOwnLine,
-                            [offTotals[0].Line, .. neighbours.References]
-                        );
-                }
+            if (!untrusted && RefuseTotalsBelow(over, column, balanced, refused))
                 return;
-            }
-            foreach (var (line, total, totals) in over)
+            var standing =
+                !untrusted
+                && balanced
+                && IsVouched(key.Accession, key.Unit)
+                && column
+                    .Where(figure => Totals.Contains(Key(figure)) && figure.Value != 0)
+                    .All(total => !IsContradicted(total) && !NeighboursScale(total, refused));
+            foreach (var (line, totals) in over)
             {
-                // A total its neighbouring sheets put off scale names neither itself nor the line. One no second
-                // total balances may be a part of the sheet (Cambell's 10-K tags its non-current 2,625 as assets
-                // beside cash of 37,978), and one another filing contradicts may be a slip (Gold Rock's 10-K states
-                // 52,121 where another filing states 152,121).
-                if (
-                    !balanced
-                    || totals.Any(ContradictedElsewhere)
-                    || Neighbours(total, refused).Relation.Kind == Kind.Scaled
-                )
-                    Suspect(line, BalanceSheetRule.UnresolvedIdentity, totals);
-                else
+                if (standing)
                     Refuse(line, BalanceSheetRule.LineAboveOwnTotal, totals);
+                else
+                    Suspect(line, BalanceSheetRule.UnresolvedIdentity, totals);
             }
         }
 
-        // Neighbouring dates alone never refuse a total: a company also writes its assets off, and a shell lists.
-        // The total must also break its statement's rounding, stand in a sheet that tags one balance at both scales
-        // (Hill-Rom's cash of 271.8 and 271,800,000), or break a sheet that states no balancing total while both
-        // neighbouring sheets put it off.
-        private bool TotalIsProvenOff(
-            BalanceSheetFigure total,
+        // Refuses each total a line stands far above when the line fits its neighbouring sheets, the total's put it a
+        // scale factor low, and the sheet itself mixes the two scales (Hill-Rom's cash of 271.8 and 271,800,000) or
+        // states no balancing total while both neighbouring sheets put the total off. Neighbours alone never refuse a
+        // total: a company also writes its assets off, and a shell lists. Nor does one total's factor refuse another:
+        // each needs a line of its own above it, and equity, which no line bounds, the identity with the two totals
+        // refused. Only an asset line opens the question, since a blank-check company's sponsor loan also stands
+        // above its totals before its listing.
+        private bool RefuseTotalsBelow(
+            List<(BalanceSheetFigure Line, List<BalanceSheetFigure> Totals)> over,
             List<BalanceSheetFigure> column,
             bool balanced,
             HashSet<BalanceSheetFigure> refused
         )
         {
-            var (scale, references) = Neighbours(total, refused);
-            var bothSides =
-                references.Count == 2
-                && references.All(other => Relate(total.Value, other.Value).IsScaled(scale));
-            return OffGrid(total, column.Where(other => !Totals.Contains(Key(other))).ToList())
-                    != null
-                || EquivalentBalances.Any(group =>
+            var off =
+                new Dictionary<BalanceSheetFigure, (Relation Scale, BalanceSheetFigure Line)>();
+            foreach (var total in column.Where(figure => TotalAssets.Contains(Key(figure))))
+                Judge(total, AssetLines, AssetLineLimit);
+            if (off.Count == 0)
+                return false;
+            foreach (var total in column.Where(figure => TotalLiabilities.Contains(Key(figure))))
+                Judge(total, LiabilityLines, LiabilityLineLimit);
+
+            var offAssets = off.Keys.First(total => TotalAssets.Contains(Key(total)));
+            var offLiabilities = off.Keys.FirstOrDefault(total =>
+                TotalLiabilities.Contains(Key(total))
+            );
+            if (offLiabilities != null)
+            {
+                var scale = off[offAssets].Scale;
+                foreach (
+                    var equity in column.Where(figure =>
+                        Equity.Contains(Key(figure))
+                        && off[offLiabilities].Scale.IsScaled(scale)
+                        && WithinRounding(figure.Value, offAssets.Value - offLiabilities.Value)
+                    )
+                )
                 {
-                    var same = column.Where(figure => group.Contains(Key(figure))).ToList();
-                    return same.Any(left =>
-                        same.Any(right =>
-                            Relate(left.Value, right.Value).IsScaled(scale)
-                            && ExactlyScaled(left.Value, right.Value, scale)
-                        )
+                    var (relation, references) = Neighbours(equity, refused);
+                    if (relation.IsScaled(scale))
+                        Refuse(
+                            equity,
+                            BalanceSheetRule.TotalBelowOwnLine,
+                            [offAssets, offLiabilities, .. references]
+                        );
+                }
+            }
+            foreach (var (total, (_, line)) in off)
+                Refuse(
+                    total,
+                    BalanceSheetRule.TotalBelowOwnLine,
+                    [line, .. Neighbours(total, refused).References]
+                );
+            return true;
+
+            void Judge(
+                BalanceSheetFigure total,
+                HashSet<(FactTaxonomy, string)> lines,
+                decimal limit
+            )
+            {
+                if (total.Value <= 0)
+                    return;
+                var (scale, references) = Neighbours(total, refused);
+                if (scale is not { Kind: Kind.Scaled, High: false })
+                    return;
+                var line = over.Select(item => item.Line)
+                    .FirstOrDefault(line =>
+                        lines.Contains(Key(line))
+                        && line.Value > limit * total.Value
+                        && Neighbours(line, refused).Relation.Kind != Kind.Scaled
                     );
-                })
-                || (!balanced && bothSides);
+                if (line == null)
+                    return;
+                var bothSides =
+                    references.Count == 2
+                    && references.All(other => Relate(total.Value, other.Value).IsScaled(scale));
+                if (MixesScales(column, scale) || (!balanced && bothSides))
+                    off[total] = (scale, line);
+            }
+        }
+
+        // Whether the sheet tags one balance at both scales.
+        private static bool MixesScales(List<BalanceSheetFigure> column, Relation scale) =>
+            column.Any(figure =>
+                Equivalents(figure, column)
+                    .Any(other =>
+                        Relate(figure.Value, other.Value).IsScaled(scale)
+                        && ExactlyScaled(figure.Value, other.Value, scale)
+                    )
+            );
+
+        // Whether an independent filing states one of this filing's totals alike, at any date, and no filing states
+        // any of them a scale factor apart: the filing's totals are then on the issuer's scale. A filer whose every
+        // filing is off by one factor vouches for itself all the same; nothing in the facts shows that.
+        private bool IsVouched(string accession, string unit)
+        {
+            if (_contradicted.Contains(accession))
+                return false;
+            if (_vouched.TryGetValue((accession, unit), out var known))
+                return known;
+            return _vouched[(accession, unit)] = _figures.Any(total =>
+                total.Accession == accession
+                && total.Unit == unit
+                && total.Value != 0
+                && Totals.Contains(Key(total))
+                && _statementsOf[total]
+                    .Figures.Any(other =>
+                        Independent(other, total)
+                        && !Refused.ContainsKey(other)
+                        && WithinRounding(other.Value, total.Value)
+                    )
+            );
         }
 
         // Whether another filing states a total of the same date at a different size.
-        private bool ContradictedElsewhere(BalanceSheetFigure total) =>
-            _series[(total.Taxonomy, total.Tag, total.Unit)]
-                [total.Date]
-                .Any(other =>
+        private bool IsContradicted(BalanceSheetFigure total) =>
+            _statementsOf[total]
+                .Figures.Any(other =>
                     other.Accession != total.Accession
                     && !Refused.ContainsKey(other)
                     && Relate(total.Value, other.Value).Kind != Kind.Same
                 );
+
+        private bool NeighboursScale(
+            BalanceSheetFigure total,
+            HashSet<BalanceSheetFigure> refused
+        ) =>
+            Neighbours(total, refused)
+                .References.Any(other => Relate(total.Value, other.Value).Kind == Kind.Scaled);
 
         // Whether two independent statements of the sheet's total agree: total assets, total liabilities and equity,
         // and the sum of total liabilities and equity.
@@ -708,44 +974,32 @@ public static class BalanceSheetEvaluator
                     .Any(total => sums.Any(sum => WithinRounding(sum, total.Value)));
         }
 
-        private static bool WithinRounding(decimal value, decimal other) =>
-            Math.Abs(value - other) <= Math.Abs(other) * ExactScaleTolerance;
-
-        // The total a liability line passes, or null when it stays within its limit.
-        private static BalanceSheetFigure LiabilityAboveTotals(
+        // Whether a liability line passes what the sheet's totals allow.
+        private static bool IsAboveTotals(
             BalanceSheetFigure line,
             BalanceSheetFigure assets,
             BalanceSheetFigure liabilities,
             BalanceSheetFigure equity
         )
         {
-            if (assets != null && equity != null)
-            {
-                var assetsLessEquity = assets.Value - equity.Value;
-                var stated = liabilities?.Value ?? 0;
-                var limit = Math.Max(stated, assetsLessEquity);
-                if (limit <= 0 || line.Value <= LiabilityLineLimit * limit)
-                    return null;
-                // Without stated total liabilities, assets less equity is a difference a wrong equity figure throws
-                // off by any amount: the line must then also stand above what bounds an asset line.
-                if (liabilities == null && line.Value <= AssetLineLimit * assets.Value)
-                    return null;
-                return liabilities != null && stated >= assetsLessEquity ? liabilities : assets;
-            }
-            return
-                assets != null
-                && liabilities != null
-                && line.Value > LiabilityToLiabilitiesWithoutEquity * liabilities.Value
-                && line.Value > LiabilityToAssetsWithoutEquity * assets.Value
-                ? liabilities
-                : null;
+            if (assets == null)
+                return false;
+            if (equity == null)
+                return liabilities != null
+                    && line.Value > LiabilityToLiabilitiesWithoutEquity * liabilities.Value
+                    && line.Value > LiabilityToAssetsWithoutEquity * assets.Value;
+            var limit = Math.Max(liabilities?.Value ?? 0, assets.Value - equity.Value);
+            // Without stated total liabilities, assets less equity is a difference a wrong equity figure throws off by
+            // any amount: the line must then also stand above what bounds an asset line.
+            return limit > 0
+                && line.Value > LiabilityLineLimit * limit
+                && (liabilities != null || line.Value > AssetLineLimit * assets.Value);
         }
 
-        // Total assets against total liabilities and equity a scale factor apart: the one its neighbouring sheets
-        // show off scale goes when the other's show it right.
+        // Total assets against total liabilities and equity exactly a scale factor apart: the one its neighbouring
+        // sheets show off scale goes when the other's show it right. The sheet's other totals are no part of it.
         private void SettleOwnTotals(
             List<BalanceSheetFigure> assetTotals,
-            List<BalanceSheetFigure> column,
             HashSet<BalanceSheetFigure> refused
         )
         {
@@ -756,33 +1010,25 @@ public static class BalanceSheetEvaluator
             var right = assetTotals
                 .Where(figure => verdicts[figure].Relation.Kind == Kind.Same)
                 .ToList();
-            var off = assetTotals
-                .Where(figure => verdicts[figure].Relation.Kind == Kind.Scaled)
-                .ToList();
-            if (right.Count == 0 || off.Count == 0)
+            foreach (var total in assetTotals.Except(right))
             {
-                foreach (var figure in assetTotals)
-                    Suspect(
-                        figure,
-                        BalanceSheetRule.UnresolvedIdentity,
-                        assetTotals.Where(other => other != figure).ToList()
-                    );
-                return;
-            }
-            var scale = verdicts[off[0]].Relation;
-            foreach (var total in column.Where(figure => Totals.Contains(Key(figure))))
-            {
-                var neighbours = verdicts.TryGetValue(total, out var known)
-                    ? known
-                    : Neighbours(total, refused);
-                if (
-                    neighbours.Relation.IsScaled(scale)
-                    && Relate(total.Value, right[0].Value).Kind != Kind.Same
-                )
+                var named = right
+                    .Where(other =>
+                        Relate(total.Value, other.Value).IsScaled(verdicts[total].Relation)
+                        && ExactlyScaled(total.Value, other.Value)
+                    )
+                    .ToList();
+                if (named.Count > 0)
                     Refuse(
                         total,
                         BalanceSheetRule.TotalBelowOwnLine,
-                        [.. right, .. neighbours.References]
+                        [.. named, .. verdicts[total].References]
+                    );
+                else
+                    Suspect(
+                        total,
+                        BalanceSheetRule.UnresolvedIdentity,
+                        assetTotals.Where(other => other != total)
                     );
             }
         }
@@ -801,28 +1047,24 @@ public static class BalanceSheetEvaluator
                 .Where(other => other != figure && !settled.Contains(other))
                 .ToList();
 
-            var equivalent = EquivalentBalances
-                .Where(group => group.Contains(Key(figure)))
-                .SelectMany(group => column.Where(other => group.Contains(Key(other))))
-                .FirstOrDefault(other => Relate(other.Value, previous.Value).Kind == Kind.Same);
-            if (equivalent != null && NamesTheJump(figure, equivalent, column))
+            // An equivalent balance that held steady names the jump only at the exact factor: cash may fall a
+            // thousandfold beside steady restricted cash (AAON's 13,000 beside 12,078,000), and a filer may leave the
+            // previous sheet's figure tagged on the equivalent.
+            var equivalent = Equivalents(figure, column)
+                .Where(other =>
+                    Relate(other.Value, previous.Value).Kind == Kind.Same
+                    && Relate(figure.Value, other.Value).IsScaled(jump)
+                    && ExactlyScaled(figure.Value, other.Value)
+                )
+                .Select(other => other.Source)
+                .FirstOrDefault();
+            if (equivalent != null)
             {
                 Refuse(
                     figure,
                     BalanceSheetRule.JumpAgainstEquivalentBalance,
                     [previous, equivalent]
                 );
-                return;
-            }
-
-            // The previous sheet may be the one off: the balance it implies must fit this sheet's own assets.
-            var sheetTotals = column.Where(other => TotalAssets.Contains(Key(other))).ToList();
-            var fits =
-                sheetTotals.Count == 0
-                || Math.Abs(figure.Value) * jump.Factor <= sheetTotals.Max(other => other.Value);
-            if (!jump.High && fits && OffGrid(figure, column) is { } grid)
-            {
-                Refuse(figure, BalanceSheetRule.JumpOffStatementPrecision, [previous, .. grid]);
                 return;
             }
 
@@ -838,67 +1080,15 @@ public static class BalanceSheetEvaluator
                     BalanceSheetRule.JumpInMisscaledFiling,
                     [
                         previous,
-                        .. misscaled
-                            .Disputes.SelectMany(dispute => dispute.Against.Prepend(dispute.Figure))
-                            .Distinct(),
+                        .. misscaled.Disputes.SelectMany(dispute =>
+                            dispute.Against.Prepend(dispute.Figure)
+                        ),
                     ]
                 );
                 return;
             }
 
             Suspect(figure, BalanceSheetRule.UnprovenJump, [previous]);
-        }
-
-        // An equivalent balance that held steady names the jump only where the two cannot both be true. Cash may fall
-        // a thousandfold beside steady restricted cash (AAON's 13,000 beside 12,078,000), and equity may be raised
-        // for one class of holder: the gap must be the exact factor, an order the two can never take, or a figure off
-        // its statement's rounding.
-        private static bool NamesTheJump(
-            BalanceSheetFigure figure,
-            BalanceSheetFigure equivalent,
-            List<BalanceSheetFigure> column
-        )
-        {
-            var relation = Relate(figure.Value, equivalent.Value);
-            return TotalAssets.Contains(Key(figure))
-                || (
-                    relation.Kind == Kind.Scaled
-                    && ExactlyScaled(figure.Value, equivalent.Value, relation)
-                )
-                || (Key(figure) == CashIncludingRestricted && figure.Value < equivalent.Value)
-                || (
-                    Math.Abs(figure.Value) < Math.Abs(equivalent.Value)
-                    && OffGrid(figure, column) != null
-                );
-        }
-
-        // The column's other statement lines when every one of them is rounded to a power of ten of a thousand or
-        // more and the figure is not: a statement presents all its lines at one rounding.
-        private static List<BalanceSheetFigure> OffGrid(
-            BalanceSheetFigure figure,
-            List<BalanceSheetFigure> column
-        )
-        {
-            var lines = column
-                .Where(other => StatementConcepts.Contains(Key(other)) && other.Value != 0)
-                .ToList();
-            if (lines.Count < MinimumGridFigures)
-                return null;
-            for (var exponent = LargestGridExponent; exponent >= SmallestGridExponent; exponent--)
-            {
-                var step = Pow10(exponent);
-                if (lines.All(other => other.Value % step == 0))
-                    return figure.Value % step != 0 ? lines : null;
-            }
-            return null;
-        }
-
-        private static decimal Pow10(int exponent)
-        {
-            var result = 1m;
-            for (var i = 0; i < exponent; i++)
-                result *= 10m;
-            return result;
         }
 
         // How a figure stands against its nearest earlier and later sheets within reach: a scale factor off when one
@@ -937,15 +1127,18 @@ public static class BalanceSheetEvaluator
             IReadOnlySet<string> excluded = null
         )
         {
-            var series = _series[(figure.Taxonomy, figure.Tag, figure.Unit)];
-            var dates = before
-                ? series.Keys.Where(date => date < figure.Date).Reverse()
-                : series.Keys.Where(date => date > figure.Date);
-            foreach (var date in dates)
+            var statements = _statementsOf[figure];
+            var step = before ? -1 : 1;
+            for (
+                var index = statements.Index + step;
+                index >= 0 && index < statements.Series.Count;
+                index += step
+            )
             {
-                if (Math.Abs(date.DayNumber - figure.Date.DayNumber) > NeighbourReachDays)
+                var date = statements.Series[index];
+                if (Math.Abs(date.Date.DayNumber - figure.Date.DayNumber) > NeighbourReachDays)
                     return null;
-                var (empty, reference) = DateReference(series[date], refused, excluded);
+                var (empty, reference) = DateReference(date, refused, excluded);
                 if (!empty)
                     return reference;
             }
@@ -956,7 +1149,7 @@ public static class BalanceSheetEvaluator
         // then the latest filed, or none when the date's figures disagree by a scale factor among themselves. Empty
         // when nothing is stated there.
         private (bool Empty, BalanceSheetFigure Reference) DateReference(
-            List<BalanceSheetFigure> date,
+            Statements date,
             HashSet<BalanceSheetFigure> refused,
             IReadOnlySet<string> excluded
         )
@@ -964,67 +1157,44 @@ public static class BalanceSheetEvaluator
             var key = (date, refused, excluded);
             if (_references.TryGetValue(key, out var known))
                 return known;
-            var stated = date.Where(other =>
-                    !refused.Contains(other)
-                    && other.Value != 0
-                    && excluded?.Contains(other.Accession) != true
-                )
-                .ToList();
-            var bySize = stated
-                .Select((figure, index) => (Size: Math.Abs(figure.Value), Index: index))
-                .OrderBy(entry => entry.Size)
-                .ToArray();
-            var disagree = stated.Any(left =>
-                ScaleFactors
-                    .SelectMany(factor =>
-                        Near(
-                            bySize,
-                            Math.Abs(left.Value) * factor / Band,
-                            Math.Abs(left.Value) * factor * Band
-                        )
-                    )
-                    .Any(right => Relate(left.Value, stated[right].Value).Kind == Kind.Scaled)
-            );
+            var reference = date.ByAuthority.Find(Stands);
             var result =
-                stated.Count == 0 ? (true, null)
-                : disagree ? (false, null)
-                : (
-                    false,
-                    stated
-                        .OrderBy(other => FinancialFactSourcePriority.Rank(other.Form))
-                        .ThenByDescending(other => other.Filed)
-                        .ThenByDescending(other => other.Accession, StringComparer.Ordinal)
-                        .First()
-                );
+                reference == null ? (true, null)
+                : date.Scaled.Any(pair => pair.Left.Exists(Stands) && pair.Right.Exists(Stands))
+                    ? (false, null)
+                : (false, reference);
             _references[key] = result;
             return result;
+
+            bool Stands(BalanceSheetFigure figure) =>
+                !refused.Contains(figure) && excluded?.Contains(figure.Accession) != true;
         }
 
         private void Refuse(
             BalanceSheetFigure figure,
             BalanceSheetRule rule,
             IEnumerable<BalanceSheetFigure> evidence
-        )
-        {
-            if (!Refused.ContainsKey(figure))
-                Refused[figure] = new BalanceSheetVerdict(
-                    figure,
-                    rule,
-                    [.. evidence.Distinct().Where(other => other != figure)]
-                );
-        }
+        ) => Refused.TryAdd(figure, Verdict(figure, rule, evidence));
 
         private void Suspect(
             BalanceSheetFigure figure,
             BalanceSheetRule rule,
             IEnumerable<BalanceSheetFigure> evidence
+        ) => Suspected.Add(Verdict(figure, rule, evidence));
+
+        private static BalanceSheetVerdict Verdict(
+            BalanceSheetFigure figure,
+            BalanceSheetRule rule,
+            IEnumerable<BalanceSheetFigure> evidence
         ) =>
-            Suspected.Add(
-                new BalanceSheetVerdict(
-                    figure,
-                    rule,
-                    [.. evidence.Distinct().Where(other => other != figure)]
-                )
+            new(
+                figure,
+                rule,
+                [
+                    .. evidence
+                        .Distinct<BalanceSheetFigure>(ReferenceEqualityComparer.Instance)
+                        .Where(other => other != figure),
+                ]
             );
     }
 }

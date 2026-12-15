@@ -48,7 +48,7 @@ public class BalanceSheetEvaluatorTests
     public void Evaluate_InsolventFilerWithDebtFarAboveItsAssets_KeepsTheDebt()
     {
         var judgement = BalanceSheetEvaluator.Evaluate(
-            Sheet(
+            Vouched(
                 "insolvent",
                 YearEnd,
                 debt: 41_422_000m,
@@ -66,7 +66,7 @@ public class BalanceSheetEvaluatorTests
     public void Evaluate_LineJustAboveItsTotalLiabilities_KeepsTheLine()
     {
         var judgement = BalanceSheetEvaluator.Evaluate(
-            Sheet("typo", YearEnd, debt: 5_019_540m, liabilities: 5_019_440m, assets: 297m)
+            Vouched("typo", YearEnd, debt: 5_019_540m, liabilities: 5_019_440m, assets: 297m)
         );
 
         judgement.Refused.Should().BeEmpty();
@@ -78,7 +78,7 @@ public class BalanceSheetEvaluatorTests
     public void Evaluate_LiabilitiesTotalTaggedFarTooSmall_KeepsTheDebt()
     {
         var judgement = BalanceSheetEvaluator.Evaluate(
-            Sheet(
+            Vouched(
                 "small-total",
                 YearEnd,
                 debt: 2_325_500_000m,
@@ -127,10 +127,9 @@ public class BalanceSheetEvaluatorTests
         judgement.Refused.Should().NotContain(verdict => verdict.Figure.Tag == "LongTermDebt");
     }
 
-    // With no other filing to show its totals are the mis-scaled figures, a filing whose totals are both a
-    // thousand-fold low loses a correct line: the date reads no debt rather than a wrong one.
+    // Nothing shows whether the line or the totals of a filing that stands alone are off, so both stay.
     [Fact]
-    public void Evaluate_BothTotalsAThousandFoldLowAndNothingToCompare_RefusesTheLine()
+    public void Evaluate_BothTotalsAThousandFoldLowAndNothingToCompare_OnlySuspectsTheLine()
     {
         var judgement = BalanceSheetEvaluator.Evaluate(
             Sheet(
@@ -142,7 +141,132 @@ public class BalanceSheetEvaluatorTests
             )
         );
 
+        judgement.Refused.Should().BeEmpty();
+        judgement
+            .Suspected.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Match<BalanceSheetVerdict>(verdict =>
+                verdict.Figure.Tag == "LongTermDebt"
+                && verdict.Rule == BalanceSheetRule.UnresolvedIdentity
+            );
+    }
+
+    // KNOWN LIMIT, accepted: a filer that tags its totals a thousand-fold low in every filing vouches for itself, so
+    // its one note line in dollars is refused though it is right. Nothing in the facts tells this filer from one whose
+    // note is off; if this test starts failing because the line survives, the limit is gone.
+    [Fact]
+    public void Evaluate_EveryFilingsTotalsAThousandFoldLowBesideACorrectLine_KnownLimitRefusesTheLine()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            Vouched(
+                "thousands-10k",
+                YearEnd,
+                debt: 25_000_000m,
+                liabilities: 17_936m,
+                assets: 260_825m
+            )
+        );
+
         judgement.Refused.Should().ContainSingle().Which.Figure.Tag.Should().Be("LongTermDebt");
+    }
+
+    [Fact]
+    public void Evaluate_LineFarAboveTotalsAnotherFilingRestates_RefusesTheLine()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            Vouched("off-note", YearEnd, debt: 3_684_000_000m)
+        );
+
+        judgement
+            .Refused.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Match<BalanceSheetVerdict>(verdict =>
+                verdict.Figure.Value == 3_684_000_000m
+                && verdict.Rule == BalanceSheetRule.LineAboveOwnTotal
+            );
+    }
+
+    // An amendment repeats its report's tagging, so it vouches for nothing.
+    [Fact]
+    public void Evaluate_LineFarAboveTotalsOnlyTheReportsAmendmentRestates_OnlySuspectsTheLine()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. Sheet("report", YearEnd, debt: 3_684_000_000m),
+            .. Sheet(
+                    "amendment",
+                    YearEnd,
+                    debt: 0,
+                    form: DocumentType.TenQa,
+                    filed: YearEnd.AddDays(90)
+                )
+                .Skip(1),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+    }
+
+    // The filing's totals for one date are vouched for, but those of another date are a thousand-fold off another
+    // filing's: which of its dates is on scale is open, so its lines stay.
+    [Fact]
+    public void Evaluate_LineAboveTotalsOfAFilingOffScaleAtAnotherDate_OnlySuspectsTheLine()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. Vouched("10k", YearEnd, debt: 3_684_000_000m),
+            Figure("Assets", "10k", YearEnd.AddYears(-1), 24_000m, filed: YearEnd.AddDays(60)),
+            Figure("Assets", "earlier-10k", YearEnd.AddYears(-1), 24_000_000m),
+        ]);
+
+        judgement.Refused.Should().BeEmpty();
+        judgement.Suspected.Should().Contain(verdict => verdict.Figure.Tag == "LongTermDebt");
+    }
+
+    // The neighbouring sheets put the totals a thousand-fold low, so the line may be the figure that is right.
+    [Fact]
+    public void Evaluate_LineAboveTotalsTheirNeighboursPutOffScale_OnlySuspectsTheLine()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. Vouched(
+                "thousands-10k",
+                YearEnd,
+                debt: 25_000_000m,
+                liabilities: 17_936m,
+                assets: 260_825m
+            ),
+            Figure("Assets", "earlier-10q", YearEnd.AddDays(-92), 255_000_000m),
+        ]);
+
+        judgement.Refused.Should().NotContain(verdict => verdict.Figure.Tag == "LongTermDebt");
+    }
+
+    // Total liabilities and equity mistagged a thousand-fold low names itself alone: equity of 500, down from 500,000,
+    // is the identity's own remainder and stays.
+    [Fact]
+    public void Evaluate_CombinedTotalAThousandFoldLow_KeepsTheEquityItsFactorWouldAlsoFit()
+    {
+        var previous = YearEnd.AddMonths(-3);
+
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            Figure("Assets", "previous", previous, 1_000_000m),
+            Figure("LiabilitiesAndStockholdersEquity", "previous", previous, 1_000_000m),
+            Figure("StockholdersEquity", "previous", previous, 500_000m),
+            Figure("Assets", "mistagged", YearEnd, 1_000_000m),
+            Figure("Liabilities", "mistagged", YearEnd, 999_500m),
+            Figure("StockholdersEquity", "mistagged", YearEnd, 500m),
+            Figure("LiabilitiesAndStockholdersEquity", "mistagged", YearEnd, 1_000m),
+        ]);
+
+        judgement
+            .Refused.Should()
+            .ContainSingle()
+            .Which.Figure.Tag.Should()
+            .Be("LiabilitiesAndStockholdersEquity");
+        judgement
+            .Suspected.Should()
+            .Contain(verdict =>
+                verdict.Figure.Value == 500m && verdict.Rule == BalanceSheetRule.UnprovenJump
+            );
     }
 
     // Reliability's 2020 10-K restates 2018 with the operating company it merged into; the shell's own filings state
@@ -193,16 +317,139 @@ public class BalanceSheetEvaluatorTests
             .And.NotBeEmpty();
     }
 
+    // Filings before and after it state another scale, but nothing inside the filing says it is the one off.
     [Fact]
-    public void Evaluate_TwoFilingsOffTheSameOneAtOneDate_RefusesTheOffFiling()
+    public void Evaluate_BracketedFilingNothingInsideContradicts_OnlySuspectsIt()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate(Bracketed());
+
+        judgement.Refused.Should().BeEmpty();
+        judgement
+            .Suspected.Should()
+            .Contain(verdict =>
+                verdict.Figure.Accession == "off"
+                && verdict.Rule == BalanceSheetRule.UnresolvedDisagreement
+            );
+    }
+
+    [Fact]
+    public void Evaluate_BracketedFilingWhoseOwnIdentityGivesTheOthersFigure_RefusesIt()
+    {
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            Bracketed(("Liabilities", 30_000_000m), ("StockholdersEquity", 19_408_000m))
+        );
+
+        judgement
+            .Refused.Should()
+            .ContainSingle()
+            .Which.Should()
+            .Match<BalanceSheetVerdict>(verdict =>
+                verdict.Figure.Accession == "off"
+                && verdict.Rule == BalanceSheetRule.TotalAgainstOtherFilings
+            );
+    }
+
+    // Parent equity completes the identity only with the minority interest beside it.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Evaluate_BracketedFilingWithAMinorityInterest_RefusesItOnlyWhenTheInterestIsStated(
+        bool stated
+    )
+    {
+        (string, decimal)[] sheet =
+        [
+            ("Liabilities", 28_000_000m),
+            ("StockholdersEquity", 19_408_000m),
+        ];
+
+        var judgement = BalanceSheetEvaluator.Evaluate(
+            Bracketed(stated ? [.. sheet, ("MinorityInterest", 2_000_000m)] : sheet)
+        );
+
+        judgement.Refused.Should().HaveCount(stated ? 1 : 0);
+    }
+
+    // Cash of 9,000,000 cannot stand beside assets of 49,408, and two other filings state that cash alike.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Evaluate_BracketedFilingWithALineAboveIt_RefusesItOnlyWhenOtherFilingsRepeatTheLine(
+        bool repeated
+    )
+    {
+        var cash = "CashAndCashEquivalentsAtCarryingValue";
+        var figures = Bracketed((cash, 9_000_000m)).ToList();
+        if (repeated)
+            figures.AddRange([
+                Figure(cash, "annual", YearEnd, 9_000_000m),
+                Figure(cash, "restated", YearEnd, 9_000_000m, filed: YearEnd.AddDays(400)),
+            ]);
+
+        var judgement = BalanceSheetEvaluator.Evaluate(figures);
+
+        judgement.Refused.Should().HaveCount(repeated ? 1 : 0);
+        judgement.Refused.Should().OnlyContain(verdict => verdict.Figure.Value == 49_408m);
+    }
+
+    // A report and its amendment around the filing are one witness at one date.
+    [Fact]
+    public void Evaluate_BracketedOnlyByAReportAndItsAmendment_RefusesNothing()
     {
         var judgement = BalanceSheetEvaluator.Evaluate([
-            Figure("Assets", "off", YearEnd, 49_408m, filed: YearEnd.AddDays(120)),
-            Figure("Assets", "annual", YearEnd, 49_408_000m),
-            Figure("Assets", "restated", YearEnd, 49_408_000m, filed: YearEnd.AddDays(400)),
+            .. Bracketed(("Liabilities", 30_000_000m), ("StockholdersEquity", 19_408_000m))
+                .Where(figure => figure.Accession != "restated"),
+            Figure(
+                "Assets",
+                "annual-amended",
+                YearEnd,
+                49_408_000m,
+                DocumentType.TenQa,
+                YearEnd.AddDays(400)
+            ),
         ]);
 
-        judgement.Refused.Should().ContainSingle().Which.Figure.Accession.Should().Be("off");
+        judgement.Refused.Should().BeEmpty();
+    }
+
+    // Once its totals show the filing off by a factor, its lines off by the same factor go too, against another
+    // filing's figure or the previous sheet's. A third filing stating one of them alike contests the filing's lines,
+    // which its known factor does not settle.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void Evaluate_LinesOfAFilingItsTotalsShowedOff_RefusesThemUnlessAnotherFilingSecondsOne(
+        bool seconded
+    )
+    {
+        var cash = "CashAndCashEquivalentsAtCarryingValue";
+        var filed = YearEnd.AddDays(120);
+        var figures = Bracketed(("Liabilities", 30_000_000m), ("StockholdersEquity", 19_408_000m))
+            .Concat([
+                Figure(cash, "annual", YearEnd, 9_000_000m),
+                Figure(cash, "off", YearEnd, 9_000m, filed: filed),
+                Figure(cash, "off", YearEnd.AddMonths(3), 8_700m, filed: filed),
+            ])
+            .ToList();
+        if (seconded)
+            figures.Add(Figure(cash, "seconding", YearEnd, 9_000m, filed: YearEnd.AddDays(200)));
+
+        var judgement = BalanceSheetEvaluator.Evaluate(figures);
+
+        var total = ("Assets", 49_408m, BalanceSheetRule.TotalAgainstOtherFilings);
+        judgement
+            .Refused.Select(verdict => (verdict.Figure.Tag, verdict.Figure.Value, verdict.Rule))
+            .Should()
+            .BeEquivalentTo(
+                seconded
+                    ? [total]
+                    : new[]
+                    {
+                        total,
+                        (cash, 9_000m, BalanceSheetRule.LineAgainstOtherFilings),
+                        (cash, 8_700m, BalanceSheetRule.JumpInMisscaledFiling),
+                    }
+            );
     }
 
     // NextGen's older filings tagged its intangibles in thousands and the 10-K after them in dollars: a change of
@@ -464,6 +711,9 @@ public class BalanceSheetEvaluatorTests
                         filed: YearEnd.AddDays(90)
                     )
                 )
+                .Append(
+                    Figure("Assets", "next-10q", YearEnd, 264_712_000m, filed: YearEnd.AddDays(150))
+                )
         );
 
         judgement
@@ -532,6 +782,15 @@ public class BalanceSheetEvaluatorTests
                 )
             )
             .Append(Figure("Assets", "off", YearEnd, 100_000m, filed: YearEnd.AddDays(800)))
+            .Append(
+                Figure(
+                    "CashAndCashEquivalentsAtCarryingValue",
+                    "off",
+                    YearEnd,
+                    10_000_000m,
+                    filed: YearEnd.AddDays(800)
+                )
+            )
             .ToList();
 
         var judgement = await Task.Run(() => BalanceSheetEvaluator.Evaluate(figures));
@@ -561,6 +820,32 @@ public class BalanceSheetEvaluatorTests
                 .BeEquivalentTo(expected, options => options.WithStrictOrdering());
         }
     }
+
+    // The sheet, and a later filing restating its totals alone.
+    private static IEnumerable<BalanceSheetFigure> Vouched(
+        string accession,
+        DateOnly date,
+        decimal debt,
+        decimal liabilities = 6_137_000m,
+        decimal assets = 25_940_000m
+    ) =>
+        [
+            .. Sheet(accession, date, debt, liabilities, assets),
+            .. Sheet("later-10q", date, 0, liabilities, assets, filed: date.AddDays(150)).Skip(1),
+        ];
+
+    // Total assets a thousand-fold low in one filing, with its other lines, between two filings that agree on them.
+    private static IEnumerable<BalanceSheetFigure> Bracketed(
+        params (string Tag, decimal Value)[] lines
+    ) =>
+        [
+            Figure("Assets", "annual", YearEnd, 49_408_000m),
+            Figure("Assets", "off", YearEnd, 49_408m, filed: YearEnd.AddDays(120)),
+            Figure("Assets", "restated", YearEnd, 49_408_000m, filed: YearEnd.AddDays(400)),
+            .. lines.Select(line =>
+                Figure(line.Tag, "off", YearEnd, line.Value, filed: YearEnd.AddDays(120))
+            ),
+        ];
 
     private static IEnumerable<BalanceSheetFigure> Sheet(
         string accession,

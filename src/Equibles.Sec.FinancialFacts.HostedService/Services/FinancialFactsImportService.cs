@@ -223,7 +223,7 @@ public class FinancialFactsImportService
         {
             // Nothing to import, but the stored balance sheets (filing-XBRL fills included) are still judged.
             await using (await _refusalGate.Hold(stock.Id, cancellationToken))
-                await _refusalGate.Judge(stock.Id, [], incomingWins: true, cancellationToken);
+                await _refusalGate.JudgeFills(stock.Id, [], cancellationToken);
             await _attempts.Complete(
                 stock.Id,
                 attemptId,
@@ -460,31 +460,28 @@ public class FinancialFactsImportService
             );
         }
 
-        var quality = FinancialFactImportQualityFilter.Apply(built, conceptIds);
-        if (quality.Rejected.Count > 0)
-        {
-            await DeleteRejectedFacts(stock, quality.Rejected, cancellationToken);
-            _logger.LogWarning(
-                "Rejected {Count} lower-quality Company Facts rows for {Ticker} (CIK {Cik})",
-                quality.Rejected.Count,
-                stock.Presentation?.Listing?.Ticker,
-                stock.Cik
-            );
-        }
-
-        var facts = CollapseToNaturalKey(quality.Accepted.ToList());
-
         // Held from the judgement to the last write, so the fill lane never judges this issuer half-written.
+        List<FinancialFact> facts;
         await using (await _refusalGate.Hold(stock.Id, cancellationToken))
         {
-            var verdict = await _refusalGate.Judge(
+            var quality = await _refusalGate.JudgeCompanyFacts(
                 stock.Id,
-                facts,
-                incomingWins: true,
+                built,
+                conceptIds,
                 cancellationToken
             );
-            facts = facts.Where(fact => !verdict.Refuses(fact)).ToList();
+            if (quality.Rejected.Count > 0)
+            {
+                await DeleteRejectedFacts(stock, quality.Rejected, cancellationToken);
+                _logger.LogWarning(
+                    "Rejected {Count} lower-quality Company Facts rows for {Ticker} (CIK {Cik})",
+                    quality.Rejected.Count,
+                    stock.Presentation?.Listing?.Ticker,
+                    stock.Cik
+                );
+            }
 
+            facts = CollapseToNaturalKey(quality.Accepted.ToList());
             await BatchPersister.Persist(
                 facts,
                 _insertBatchSize,
@@ -1046,7 +1043,7 @@ public class FinancialFactsImportService
     // Postgres ON CONFLICT DO UPDATE rejects a batch that targets the
     // same row twice, so collapse to one row per unique-index key,
     // keeping the latest-filed value.
-    private static List<FinancialFact> CollapseToNaturalKey(List<FinancialFact> built) =>
+    internal static List<FinancialFact> CollapseToNaturalKey(List<FinancialFact> built) =>
         built
             .LatestPerGroup(
                 f =>

@@ -39,6 +39,12 @@ Recorded 2026-12-14 UTC from `https://data.sec.gov/api/xbrl/companyfacts/CIK{cik
 | `companyfacts-universe-pharmaceuticals-balance-sheet.json` | Universe Pharmaceuticals, CIK 1809616, 2022-09-30 to 2025-09-30 | `a050e1368b9c5134e13b9d382df5368ec88436693ae07ff8829c0082edce2e28` |
 | `companyfacts-oxford-resource-partners-balance-sheet.json` | Westmoreland Resource Partners (formerly Oxford Resource Partners), CIK 1412347, 2017-12-31 to 2018-12-31: a true thousand-fold move in current long-term debt | `2372b51e4c6d57b8f44d7a4c7ce5fb7ffdda8a07dde51eb10b9ee2d2d8ebb33e` |
 
+Recorded 2026-12-15 UTC from SEC's bulk file of the same record, `https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip`, with the same cut.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `companyfacts-aios-tech-balance-sheet.json` | AIOS Tech, CIK 1603993, 2024-12-31 to 2025-12-31: the annual report that states the 6-K below's opening totals alike | `cc37a796fe0a64475fd6a52460f47f67449f01e95089001dc9f8ae271f210a53` |
+
 Recorded 2026-12-14 UTC from the filing's inline XBRL documents under `https://www.sec.gov/Archives/edgar/data/{cik}/{accession}/`, filings Company Facts does not carry: every consolidated instant of a balance-sheet concept `BalanceSheetEvaluator` reads, nil facts left out, as `{cik, accession, form, filed, facts: [{taxonomy, tag, unit, date, value}]}`.
 
 | File | Source | SHA-256 |

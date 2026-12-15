@@ -19,5 +19,8 @@ public class BalanceSheetJudgementState
 
     public int EvaluatorVersion { get; set; }
 
+    /// <summary>Balances that judgement suspected without proof and left served.</summary>
+    public int Suspected { get; set; }
+
     public DateTime JudgedAt { get; set; }
 }

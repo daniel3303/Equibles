@@ -92,7 +92,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 try
                 {
                     await using (await gate.Hold(issuerId, stoppingToken))
-                        await gate.Judge(issuerId, [], incomingWins: false, stoppingToken);
+                        await gate.JudgeFills(issuerId, [], stoppingToken);
                     judged++;
                 }
                 catch (Exception ex)

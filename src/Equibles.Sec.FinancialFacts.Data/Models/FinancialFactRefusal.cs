@@ -9,8 +9,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 
 /// <summary>
 /// A balance-sheet fact refused at ingestion because its own filings prove it impossible
-/// (<see cref="Statements.BalanceSheetEvaluator"/>). Holds the whole refused row, so the refusal can be
-/// reproduced and, when later evidence lifts it, the fact restored, after the row itself is gone.
+/// (<see cref="Statements.BalanceSheetEvaluator"/>) or most other filings outvote its filing's scale. One row per
+/// reason. Holds the whole refused fact, so the refusal can be reproduced and, when later evidence lifts every
+/// reason, the fact restored, after the fact itself is gone.
 /// </summary>
 [Index(
     nameof(EquityIssuerId),
@@ -20,6 +21,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
     nameof(PeriodEnd),
     nameof(AccessionNumber),
     nameof(DimensionsKey),
+    nameof(Rule),
     IsUnique = true
 )]
 public class FinancialFactRefusal
@@ -77,7 +79,8 @@ public class FinancialFactRefusal
     public string Rule { get; set; }
 
     /// <summary>
-    /// The facts it was judged against, as a JSON array of accession, date, concept, unit, source and value.
+    /// The refused fact and the facts it was judged against, as JSON: accession, date, concept, unit, source and
+    /// value of each, and for a vote the dates it was lost on and the filings on each side.
     /// </summary>
     [Required]
     [Column(TypeName = "jsonb")]

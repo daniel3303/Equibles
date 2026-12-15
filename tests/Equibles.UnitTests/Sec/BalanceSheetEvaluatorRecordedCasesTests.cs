@@ -98,13 +98,15 @@ public class BalanceSheetEvaluatorRecordedCasesTests
             .Be(5_400_000m);
     }
 
-    // A note's "$5.3 million" tagged as the consolidated debt of a filer whose liabilities total 330,678.
+    // A note's "$5.3 million" tagged as the consolidated debt of a filer whose liabilities total 330,678. Its annual
+    // report states the same opening totals, which puts the 6-K's totals on scale.
     [Fact]
     public void Evaluate_FilledDebtAboveTheFilingsOwnTotals_RefusesIt()
     {
-        var judgement = BalanceSheetEvaluator.Evaluate(
-            BalanceSheetFixtures.FilingXbrl("aios-tech-6k-0001213900-26-101658")
-        );
+        var judgement = BalanceSheetEvaluator.Evaluate([
+            .. BalanceSheetFixtures.CompanyFacts("aios-tech-balance-sheet"),
+            .. BalanceSheetFixtures.FilingXbrl("aios-tech-6k-0001213900-26-101658"),
+        ]);
 
         var refusal = Refusal(
             judgement,
@@ -157,44 +159,31 @@ public class BalanceSheetEvaluatorRecordedCasesTests
             .NotContain(verdict => verdict.Figure.Tag == "OperatingLeaseLiability");
     }
 
-    // The same 10-Q tags cash including restricted cash at 4,437,000 for the date it tags cash at 4,198.
+    // The same 10-Q tags cash including restricted cash at 4,437,000, the previous sheet's figure, for the date it tags
+    // cash at 4,198: not the same balance at another scale, so nothing proves the cash off.
     [Fact]
-    public void Evaluate_CashDroppingAThousandFoldBesideAnEquivalentBalance_RefusesTheCash()
+    public void Evaluate_CashDroppingAThousandFoldBesideTheLastSheetsFigure_OnlySuspectsTheCash()
     {
         var judgement = BalanceSheetEvaluator.Evaluate(
             BalanceSheetFixtures.CompanyFacts("artelo-balance-sheet")
         );
 
-        var refusal = Refusal(
-            judgement,
-            "CashAndCashEquivalentsAtCarryingValue",
-            "0001640334-26-001776",
-            new DateOnly(2026, 9, 30)
-        );
-        refusal.Figure.Value.Should().Be(4_198m);
-        refusal.Rule.Should().Be(BalanceSheetRule.JumpAgainstEquivalentBalance);
-        refusal.Evidence.Should().Contain(figure => figure.Value == 4_437_000m);
+        judgement.Refused.Should().BeEmpty();
+        Suspicion(judgement, "CashAndCashEquivalentsAtCarryingValue", 4_198m);
     }
 
     // TRX Gold's 40-F tags the current portion of its borrowings as 416, to the unit, in a statement every other line
-    // of which is rounded to thousands; total borrowings of 416,000 beside it prove nothing by themselves.
+    // of which is rounded to thousands: rounding is no proof.
     [Fact]
-    public void Evaluate_FilledFigureDroppingAThousandFoldOffItsStatementsRounding_RefusesIt()
+    public void Evaluate_FilledFigureDroppingAThousandFoldOffItsStatementsRounding_OnlySuspectsIt()
     {
         var judgement = BalanceSheetEvaluator.Evaluate([
             .. BalanceSheetFixtures.FilingXbrl("trx-gold-6k-0001171843-26-004688"),
             .. BalanceSheetFixtures.FilingXbrl("trx-gold-40f-0001171843-26-007750"),
         ]);
 
-        var refusal = Refusal(
-            judgement,
-            "CurrentPortionOfLongtermBorrowings",
-            "0001171843-26-007750",
-            new DateOnly(2026, 8, 31)
-        );
-        refusal.Figure.Value.Should().Be(416m);
-        refusal.Rule.Should().Be(BalanceSheetRule.JumpOffStatementPrecision);
-        refusal.Evidence.Should().Contain(figure => figure.Value == 408_000m);
+        judgement.Refused.Should().BeEmpty();
+        Suspicion(judgement, "CurrentPortionOfLongtermBorrowings", 416m);
     }
 
     // U-Haul's 10-Q tags long-term debt of 8,000 against 8,146,884,000 the sheet before; the same filing's debt
@@ -216,32 +205,24 @@ public class BalanceSheetEvaluatorRecordedCasesTests
             );
     }
 
-    // Universe Pharmaceuticals' FY2025 20-F states both its sheets a thousand-fold high: its 2024 20-F contradicts the
-    // earlier date and the later 6-K the later one.
+    // Universe Pharmaceuticals' FY2025 20-F states both its sheets a thousand-fold high between its 2024 20-F and a
+    // later 6-K, but every balance in it agrees with the others, so nothing inside names it as the side that is off.
     [Fact]
-    public void Evaluate_AnnualReportAThousandFoldHighAgainstTwoOtherFilings_RefusesItsBalances()
+    public void Evaluate_AnnualReportAThousandFoldHighThroughout_OnlySuspectsIt()
     {
         var judgement = BalanceSheetEvaluator.Evaluate([
             .. BalanceSheetFixtures.CompanyFacts("universe-pharmaceuticals-balance-sheet"),
             .. BalanceSheetFixtures.FilingXbrl("universe-pharmaceuticals-6k-0001213900-26-082789"),
         ]);
 
-        var refusedTags = judgement
-            .Refused.Where(verdict => verdict.Figure.Accession == "0001213900-26-009000")
-            .Select(verdict => (verdict.Figure.Tag, verdict.Figure.Date))
-            .ToList();
-        refusedTags
-            .Should()
-            .Contain([
-                ("Assets", new DateOnly(2024, 9, 30)),
-                ("Assets", new DateOnly(2025, 9, 30)),
-                ("Liabilities", new DateOnly(2025, 9, 30)),
-                ("AccountsReceivableNetCurrent", new DateOnly(2024, 9, 30)),
-                ("InventoryNet", new DateOnly(2025, 9, 30)),
-            ]);
+        judgement.Refused.Should().BeEmpty();
         judgement
-            .Refused.Should()
-            .OnlyContain(verdict => verdict.Figure.Accession == "0001213900-26-009000");
+            .Suspected.Where(verdict => verdict.Figure.Accession == "0001213900-26-009000")
+            .Should()
+            .Contain(verdict =>
+                verdict.Figure.Tag == "Assets"
+                && verdict.Rule == BalanceSheetRule.UnresolvedDisagreement
+            );
     }
 
     // Westmoreland Resource Partners moved its debt into liabilities subject to compromise: the current portion fell
@@ -260,6 +241,15 @@ public class BalanceSheetEvaluatorRecordedCasesTests
                 verdict.Figure.Tag == "LongTermDebtCurrent" && verdict.Figure.Value == 324_000m
             );
     }
+
+    private static void Suspicion(BalanceSheetJudgement judgement, string tag, decimal value) =>
+        judgement
+            .Suspected.Should()
+            .ContainSingle(verdict =>
+                verdict.Figure.Tag == tag
+                && verdict.Figure.Value == value
+                && verdict.Rule == BalanceSheetRule.UnprovenJump
+            );
 
     private static BalanceSheetVerdict Refusal(
         BalanceSheetJudgement judgement,

@@ -25,17 +25,18 @@ using Xunit;
 namespace Equibles.IntegrationTests.Sec;
 
 /// <summary>
-/// The refusal gate over the recorded filings of Sec/Fixtures/README.md: Universe Pharmaceuticals' mis-scaled 20-F,
-/// which Company Facts states and a 6-K fill contradicts, and TRX Gold's 40-F fill. The survivors and the ledger
-/// must not depend on which lane lands first or how often a lane replays.
+/// The refusal gate over complete imports: raw Company Facts and filing-XBRL fills through the evaluator, the quality
+/// filter's vote and storage, for the recorded filings of Sec/Fixtures/README.md and small made-up filers. The
+/// survivors and the ledger must not depend on which lane lands first or how often a lane replays.
 /// </summary>
 [Collection(ParadeDbCollection.Name)]
 public class BalanceSheetRefusalGateTests : IAsyncLifetime
 {
-    private const string MisscaledTwentyF = "0001213900-26-009000";
+    private const string Debt = "LongTermDebt";
+    private const string Outvoted = nameof(BalanceSheetRule.OutvotedByOtherFilings);
+    private const string AboveOwnTotal = nameof(BalanceSheetRule.LineAboveOwnTotal);
 
-    // Filed after the 20-F, it states the 20-F's own year-end at the scale of the 20-F filed before it.
-    private const string SixK = "filing-xbrl-universe-pharmaceuticals-6k-0001213900-26-082789.json";
+    private static readonly DateOnly YearEnd = new(2025, 12, 31);
 
     private readonly ParadeDbFixture _fixture;
     private readonly List<EquiblesFinancialDbContext> _contexts = [];
@@ -51,35 +52,100 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
         return Task.CompletedTask;
     }
 
-    [Fact]
-    public async Task CompanyFactsAndFillLane_EitherOrder_StoreTheSameSurvivorsAndRefusals()
+    // AIOS's 6-K fill tags a note's figure as its debt beside totals its annual report vouches for; Universe's 20-F is a
+    // thousand-fold off filings of both lanes, which the import's vote settles for one series.
+    [Theory]
+    [InlineData(
+        "companyfacts-aios-tech-balance-sheet.json",
+        "filing-xbrl-aios-tech-6k-0001213900-26-101658.json"
+    )]
+    [InlineData(
+        "companyfacts-universe-pharmaceuticals-balance-sheet.json",
+        "filing-xbrl-universe-pharmaceuticals-6k-0001213900-26-082789.json"
+    )]
+    public async Task CompanyFactsAndFillLane_EitherOrder_StoreTheSameSurvivorsAndRefusals(
+        string companyFacts,
+        string fill
+    )
     {
-        var importFirst = await SeedIssuer("UPCI", "0001809616");
-        await Import(importFirst, "companyfacts-universe-pharmaceuticals-balance-sheet.json");
-        await FillLane(importFirst, SixK);
+        var importFirst = await SeedIssuer("FRST", "0001809616");
+        await Import(importFirst, Recorded(companyFacts));
+        await FillLane(importFirst, RecordedFill(fill));
+        await Import(importFirst, Recorded(companyFacts));
 
-        var fillFirst = await SeedIssuer("UPCJ", "0001809617");
-        await FillLane(fillFirst, SixK);
-        await Import(fillFirst, "companyfacts-universe-pharmaceuticals-balance-sheet.json");
+        var fillFirst = await SeedIssuer("SCND", "0001809617");
+        await FillLane(fillFirst, RecordedFill(fill));
+        await Import(fillFirst, Recorded(companyFacts));
 
-        var (importFirstFacts, importFirstRefusals) = await Stored(importFirst);
-        var (fillFirstFacts, fillFirstRefusals) = await Stored(fillFirst);
-        fillFirstFacts.Should().BeEquivalentTo(importFirstFacts);
-        fillFirstRefusals.Should().BeEquivalentTo(importFirstRefusals);
+        var importFirstFacts = await Stored(importFirst);
+        var importFirstRefusals = await Refusals(importFirst);
+        (await Stored(fillFirst)).Should().BeEquivalentTo(importFirstFacts);
+        (await Refusals(fillFirst)).Should().BeEquivalentTo(importFirstRefusals);
         importFirstRefusals.Should().NotBeEmpty();
-        importFirstRefusals.Should().OnlyContain(refusal => refusal.Accession == MisscaledTwentyF);
-        importFirstFacts.Should().NotContain(fact => importFirstRefusals.Contains(fact));
+        importFirstFacts
+            .Should()
+            .NotContain(fact => importFirstRefusals.Any(refusal => refusal.Fact == fact));
+    }
+
+    // Hill-Rom's FY2021 10-K tags its totals in millions as units beside a lease of 73,300,000: the totals go, the
+    // lease, impossible beside them, is right and stays.
+    [Fact]
+    public async Task Import_HillRom_StoresTheLeaseAndRefusesTheTotals()
+    {
+        var issuer = await SeedIssuer("HRC", "0000047518");
+        await Import(issuer, Recorded("companyfacts-hill-rom-balance-sheet.json"));
+
+        var date = new DateOnly(2021, 9, 30);
+        (await Stored(issuer))
+            .Should()
+            .Contain(fact =>
+                fact.Tag == "OperatingLeaseLiability"
+                && fact.Date == date
+                && fact.Value == 73_300_000m
+            )
+            .And.NotContain(fact => fact.Tag == "Assets" && fact.Date == date);
+        (await Refusals(issuer))
+            .Where(refusal => refusal.Rule == nameof(BalanceSheetRule.TotalBelowOwnLine))
+            .Select(refusal => (refusal.Fact.Tag, refusal.Fact.Value))
+            .Should()
+            .BeEquivalentTo([
+                ("Assets", 4_999.1m),
+                ("Liabilities", 3_119.4m),
+                ("StockholdersEquity", 1_879.7m),
+                ("LiabilitiesAndStockholdersEquity", 4_999.1m),
+            ]);
+    }
+
+    // Solitron's 10-Qs repeat its debt a thousand-fold against one 10-K: the right figure survives the vote.
+    [Fact]
+    public async Task Import_Solitron_StoresTheAnnualReportsDebtAndRefusesTheThousandFoldOnes()
+    {
+        var issuer = await SeedIssuer("SODI", "0000091668");
+        await Import(issuer, Recorded("companyfacts-solitron-balance-sheet.json"));
+
+        (await Stored(issuer))
+            .Where(fact => fact.Tag == Debt)
+            .Should()
+            .Contain(
+                new StoredFact(Debt, new DateOnly(2026, 2, 28), "0001437749-26-018779", 3_765_000m)
+            )
+            .And.OnlyContain(fact => fact.Value < 1_000_000_000m);
+        (await Refusals(issuer))
+            .Should()
+            .Contain(refusal =>
+                refusal.Fact.Value == 3_684_000_000m && refusal.Rule == AboveOwnTotal
+            );
     }
 
     [Fact]
     public async Task Import_Replayed_KeepsOneLedgerRowPerRefusalWithItsFirstRefusalTime()
     {
-        var issuer = await SeedIssuer("UPCI", "0001809616");
-        await FillLane(issuer, SixK);
-        await Import(issuer, "companyfacts-universe-pharmaceuticals-balance-sheet.json");
+        var issuer = await SeedIssuer("HRC", "0000047518");
+        await Import(issuer, Recorded("companyfacts-hill-rom-balance-sheet.json"));
         var first = await Ledger(issuer);
 
-        await Import(issuer, "companyfacts-universe-pharmaceuticals-balance-sheet.json");
+        await ForceReplay(issuer);
+        await Import(issuer, Recorded("companyfacts-hill-rom-balance-sheet.json"));
         var second = await Ledger(issuer);
 
         first.Should().NotBeEmpty();
@@ -92,36 +158,43 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Import_RefusedFact_RecordsTheRuleEvidenceAndVersion()
+    public async Task Import_RefusedFacts_RecordTheirRuleEvidenceAndVersion()
     {
-        var issuer = await SeedIssuer("UPCI", "0001809616");
-        await FillLane(issuer, SixK);
-        await Import(issuer, "companyfacts-universe-pharmaceuticals-balance-sheet.json");
+        var issuer = await SeedIssuer("BOTH", "0001000001");
+        await Import(issuer, CompanyFacts(RefusedByBothRules()));
 
-        var assets = (await Ledger(issuer)).Single(row =>
-            row.FinancialConcept.Tag == "Assets" && row.PeriodEnd == new DateOnly(2024, 9, 30)
+        var rows = (await Ledger(issuer)).Where(row => row.PeriodEnd == YearEnd).ToList();
+        rows.Should()
+            .OnlyContain(row =>
+                row.AccessionNumber == "off"
+                && row.Form == DocumentType.TenK
+                && row.Source == FinancialFactSource.CompanyFacts
+                && row.EvaluatorVersion == BalanceSheetEvaluator.Version
+            );
+        using var above = JsonDocument.Parse(
+            rows.Single(row => row.Rule == AboveOwnTotal).Evidence
         );
-        assets.AccessionNumber.Should().Be(MisscaledTwentyF);
-        assets.Form.Should().Be(DocumentType.TwentyF);
-        assets.Source.Should().Be(FinancialFactSource.CompanyFacts);
-        assets.Rule.Should().Be(nameof(BalanceSheetRule.TotalAgainstOtherFilings));
-        assets.EvaluatorVersion.Should().Be(BalanceSheetEvaluator.Version);
-        using var evidence = JsonDocument.Parse(assets.Evidence);
-        evidence
+        above
             .RootElement.GetProperty("refused")
             .GetProperty("value")
             .GetDecimal()
             .Should()
-            .Be(assets.Value);
-        var against = evidence.RootElement.GetProperty("against").EnumerateArray().ToList();
-        against.Should().NotBeEmpty();
-        against
+            .Be(5_000_000_000m);
+        above
+            .RootElement.GetProperty("against")
+            .EnumerateArray()
+            .Select(fact => fact.GetProperty("tag").GetString())
             .Should()
-            .OnlyContain(fact =>
-                fact.GetProperty("accession").GetString() != MisscaledTwentyF
-                && fact.GetProperty("tag").GetString() == "Assets"
-                && fact.GetProperty("date").GetString() == "2024-09-30"
-            );
+            .Contain("Assets");
+        using var vote = JsonDocument.Parse(rows.Single(row => row.Rule == Outvoted).Evidence);
+        var period = vote.RootElement.GetProperty("votes").EnumerateArray().Single();
+        period.GetProperty("statedBy").GetInt32().Should().Be(1);
+        period.GetProperty("outvotedBy").GetInt32().Should().Be(2);
+        vote.RootElement.GetProperty("against")
+            .EnumerateArray()
+            .Select(fact => fact.GetProperty("accession").GetString())
+            .Should()
+            .Equal("right-1", "right-2");
         await using var verify = _fixture.CreateDbContext();
         (
             await verify
@@ -132,20 +205,99 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
             .Be(BalanceSheetEvaluator.Version);
     }
 
-    // TRX Gold's 40-F tags the current portion of its borrowings to the unit in a statement rounded to thousands.
+    // Each reason is a row of its own: when a later filing takes the evaluator's away, the vote's still holds.
     [Fact]
-    public async Task FillLane_FigureOffItsStatementsRounding_RefusesItAndStoresTheRest()
+    public async Task Import_FigureBothRulesRefuseLosesOneReason_StaysRefusedForTheOther()
     {
-        var issuer = await SeedIssuer("TRX", "0001173643");
-        await FillLane(issuer, "filing-xbrl-trx-gold-6k-0001171843-26-004688.json");
-        await FillLane(issuer, "filing-xbrl-trx-gold-40f-0001171843-26-007750.json");
+        var issuer = await SeedIssuer("BOTH", "0001000001");
+        await Import(issuer, CompanyFacts(RefusedByBothRules()));
+        (await RulesOf(issuer, 5_000_000_000m)).Should().BeEquivalentTo(AboveOwnTotal, Outvoted);
 
-        var (facts, refusals) = await Stored(issuer);
-        refusals
+        await Import(issuer, CompanyFacts([.. RefusedByBothRules(), .. Contradiction(YearEnd)]));
+
+        (await RulesOf(issuer, 5_000_000_000m)).Should().BeEquivalentTo(Outvoted);
+        (await Stored(issuer)).Should().NotContain(fact => fact.Value == 5_000_000_000m);
+    }
+
+    // The fill states the totals a thousand-fold larger, so nothing shows any more that the debt is the figure off: it
+    // comes back from the ledger at once, and the replay the fill asks for reaches the same store.
+    [Fact]
+    public async Task FillLane_TakingAwayTheEvidence_RestoresTheRefusedFact()
+    {
+        var issuer = await SeedIssuer("LIFT", "0001000002");
+        var facts = CompanyFacts(Vouched("10k", YearEnd, debt: 5_000_000_000m));
+        await Import(issuer, facts);
+        (await RulesOf(issuer, 5_000_000_000m)).Should().BeEquivalentTo(AboveOwnTotal);
+        (await Stored(issuer)).Should().NotContain(fact => fact.Tag == Debt);
+
+        await FillLane(issuer, Fill("6k", Contradiction(YearEnd)));
+
+        var restored = await Stored(issuer);
+        restored.Should().Contain(new StoredFact(Debt, YearEnd, "10k", 5_000_000_000m));
+        (await Ledger(issuer)).Should().BeEmpty();
+
+        await Import(issuer, facts);
+
+        (await Stored(issuer)).Should().BeEquivalentTo(restored);
+        (await Ledger(issuer)).Should().BeEmpty();
+    }
+
+    // Two 10-Qs outvote the 10-K that states the debt right. A fill then vouches for the totals one of them cannot fit,
+    // the evaluator refuses that one's debt, and the vote counted again is a tie: the 10-K's figure comes back.
+    [Fact]
+    public async Task FillLane_ProvingTheMajorityWrong_RestoresTheOutvotedFigure()
+    {
+        var issuer = await SeedIssuer("VOTE", "0001000003");
+        var facts = CompanyFacts([
+            new(Debt, YearEnd, "10k", 5_000_000m, "10-K", YearEnd.AddDays(60)),
+            new(Debt, YearEnd, "10q-1", 5_000_000_000m, "10-Q", YearEnd.AddDays(130)),
+            new("Assets", YearEnd, "10q-1", 25_000_000m, "10-Q", YearEnd.AddDays(130)),
+            new("StockholdersEquity", YearEnd, "10q-1", 18_000_000m, "10-Q", YearEnd.AddDays(130)),
+            new(
+                "LiabilitiesAndStockholdersEquity",
+                YearEnd,
+                "10q-1",
+                25_000_000m,
+                "10-Q",
+                YearEnd.AddDays(130)
+            ),
+            new(Debt, YearEnd, "10q-2", 5_000_000_000m, "10-Q", YearEnd.AddDays(220)),
+        ]);
+        await Import(issuer, facts);
+        (await RulesOf(issuer, 5_000_000m)).Should().BeEquivalentTo(Outvoted);
+
+        await FillLane(
+            issuer,
+            Fill("6k", [new("Assets", YearEnd, "6k", 25_000_000m, "6-K", YearEnd.AddDays(250))])
+        );
+        await Import(issuer, facts);
+
+        (await Stored(issuer))
+            .Where(fact => fact.Tag == Debt)
+            .Should()
+            .Contain(new StoredFact(Debt, YearEnd, "10k", 5_000_000m))
+            .And.NotContain(fact => fact.Accession == "10q-1");
+        (await Ledger(issuer))
             .Should()
             .ContainSingle()
             .Which.Should()
-            .Be(
+            .Match<FinancialFactRefusal>(row =>
+                row.AccessionNumber == "10q-1" && row.Rule == AboveOwnTotal
+            );
+    }
+
+    // TRX Gold's 40-F tags the current portion of its borrowings to the unit in a statement rounded to thousands:
+    // rounding proves nothing, so the figure is stored and counted as a suspicion.
+    [Fact]
+    public async Task FillLane_FigureOffItsStatementsRounding_StoresItAndCountsTheSuspicion()
+    {
+        var issuer = await SeedIssuer("TRX", "0001173643");
+        await FillLane(issuer, RecordedFill("filing-xbrl-trx-gold-6k-0001171843-26-004688.json"));
+        await FillLane(issuer, RecordedFill("filing-xbrl-trx-gold-40f-0001171843-26-007750.json"));
+
+        (await Stored(issuer))
+            .Should()
+            .Contain(
                 new StoredFact(
                     "CurrentPortionOfLongtermBorrowings",
                     new DateOnly(2026, 8, 31),
@@ -153,28 +305,62 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
                     416m
                 )
             );
-        facts
-            .Should()
-            .Contain(
-                new StoredFact(
-                    "CurrentPortionOfLongtermBorrowings",
-                    new DateOnly(2026, 5, 31),
-                    "0001171843-26-004688",
-                    408_000m
-                )
-            );
-        facts
-            .Should()
-            .Contain(
-                new StoredFact(
-                    "Borrowings",
-                    new DateOnly(2026, 8, 31),
-                    "0001171843-26-007750",
-                    416_000m
-                )
-            );
-        (await Ledger(issuer)).Single().Source.Should().Be(FinancialFactSource.FilingXbrl);
+        (await Ledger(issuer)).Should().BeEmpty();
+        await using var verify = _fixture.CreateDbContext();
+        (
+            await verify
+                .Set<BalanceSheetJudgementState>()
+                .SingleAsync(state => state.EquityIssuerId == issuer.Id)
+        )
+            .Suspected.Should()
+            .BePositive();
     }
+
+    // A filing whose debt stands far above totals another filing states alike, and whose debt at two dates two other
+    // filings outvote.
+    private static List<Stated> RefusedByBothRules() =>
+        [
+            .. Vouched("off", YearEnd, debt: 5_000_000_000m),
+            new(Debt, YearEnd.AddYears(-1), "off", 4_000_000_000m, "10-K", YearEnd.AddDays(60)),
+            new(Debt, YearEnd.AddYears(-1), "right-1", 4_000_000m, "10-Q", YearEnd.AddDays(130)),
+            new(Debt, YearEnd, "right-1", 5_000_000m, "10-Q", YearEnd.AddDays(130)),
+            new(Debt, YearEnd.AddYears(-1), "right-2", 4_000_000m, "10-Q", YearEnd.AddDays(220)),
+            new(Debt, YearEnd, "right-2", 5_000_000m, "10-Q", YearEnd.AddDays(220)),
+        ];
+
+    // A 10-K's sheet, and a later 10-Q stating its totals alike.
+    private static List<Stated> Vouched(string accession, DateOnly date, decimal debt) =>
+        [
+            new(Debt, date, accession, debt, "10-K", date.AddDays(60)),
+            .. new[] { (accession, "10-K", 60), ("totals-10q", "10-Q", 120) }.SelectMany(filing =>
+                new[]
+                {
+                    ("Assets", 25_000_000m),
+                    ("Liabilities", 7_000_000m),
+                    ("LiabilitiesAndStockholdersEquity", 25_000_000m),
+                }.Select(total => new Stated(
+                    total.Item1,
+                    date,
+                    filing.Item1,
+                    total.Item2,
+                    filing.Item2,
+                    date.AddDays(filing.Item3)
+                ))
+            ),
+        ];
+
+    // Total assets a thousand-fold above what the other filings state.
+    private static List<Stated> Contradiction(DateOnly date) =>
+        [new("Assets", date, "6k", 25_000_000_000m, "6-K", date.AddDays(250))];
+
+    private sealed record Stated(
+        string Tag,
+        DateOnly Date,
+        string Accession,
+        decimal Value,
+        string Form,
+        DateOnly Filed
+    );
 
     private sealed record StoredFact(string Tag, DateOnly Date, string Accession, decimal Value);
 
@@ -192,9 +378,73 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
         return issuer;
     }
 
-    private async Task Import(EquityIssuer issuer, string fixture)
+    private static CompanyFactsResponse Recorded(string fixture) =>
+        JsonConvert.DeserializeObject<CompanyFactsResponse>(Read(fixture));
+
+    private static CompanyFactsResponse CompanyFacts(IEnumerable<Stated> facts) =>
+        new()
+        {
+            Facts = new Dictionary<string, Dictionary<string, CompanyFactConcept>>
+            {
+                ["us-gaap"] = facts
+                    .GroupBy(fact => fact.Tag)
+                    .ToDictionary(
+                        concept => concept.Key,
+                        concept => new CompanyFactConcept
+                        {
+                            Units = new Dictionary<string, List<CompanyFactValue>>
+                            {
+                                ["USD"] =
+                                [
+                                    .. concept.Select(fact => new CompanyFactValue
+                                    {
+                                        End = fact.Date,
+                                        Val = fact.Value,
+                                        Accn = fact.Accession,
+                                        Fy = fact.Date.Year,
+                                        Fp = "FY",
+                                        Form = fact.Form,
+                                        Filed = fact.Filed,
+                                    }),
+                                ],
+                            },
+                        }
+                    ),
+            },
+        };
+
+    private static JObject RecordedFill(string fixture) => JObject.Parse(Read(fixture));
+
+    private static JObject Fill(string accession, IReadOnlyList<Stated> facts) =>
+        new()
+        {
+            ["accession"] = accession,
+            ["form"] = facts[0].Form,
+            ["filed"] = facts[0].Filed.ToString("yyyy-MM-dd"),
+            ["facts"] = new JArray(
+                facts.Select(fact => new JObject
+                {
+                    ["taxonomy"] = "us-gaap",
+                    ["tag"] = fact.Tag,
+                    ["unit"] = "USD",
+                    ["date"] = fact.Date.ToString("yyyy-MM-dd"),
+                    ["value"] = fact.Value,
+                })
+            ),
+        };
+
+    // What a raised importer version does to every issuer.
+    private async Task ForceReplay(EquityIssuer issuer)
     {
-        var response = JsonConvert.DeserializeObject<CompanyFactsResponse>(Read(fixture));
+        await using var context = _fixture.CreateDbContext();
+        await context
+            .Set<FinancialFactsSyncStatus>()
+            .Where(row => row.EquityIssuerId == issuer.Id)
+            .ExecuteUpdateAsync(setters => setters.SetProperty(row => row.ImporterVersion, 0));
+    }
+
+    private async Task Import(EquityIssuer issuer, CompanyFactsResponse response)
+    {
         var client = Substitute.For<ISecEdgarClient>();
         client.GetCompanyFacts(Arg.Any<string>()).Returns(response);
         var importer = new FinancialFactsImportService(
@@ -211,9 +461,8 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
 
     // What XbrlFactExtractionService does with a filing's consolidated fills: judge them with the issuer's stored
     // balance sheets while holding the issuer, then store the survivors without replacing a stored fact.
-    private async Task FillLane(EquityIssuer issuer, string fixture)
+    private async Task FillLane(EquityIssuer issuer, JObject filing)
     {
-        var filing = JObject.Parse(Read(fixture));
         var accession = (string)filing["accession"];
         var form = DocumentType.FromDisplayName((string)filing["form"]);
         var filed = DateOnly.Parse((string)filing["filed"]);
@@ -250,12 +499,7 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
         );
         await using (await gate.Hold(issuer.Id, CancellationToken.None))
         {
-            var verdict = await gate.Judge(
-                issuer.Id,
-                fills,
-                incomingWins: false,
-                CancellationToken.None
-            );
+            var verdict = await gate.JudgeFills(issuer.Id, fills, CancellationToken.None);
             await using var write = _fixture.CreateDbContext();
             var stored = await write
                 .Set<FinancialFact>()
@@ -309,12 +553,10 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
         return result;
     }
 
-    private async Task<(List<StoredFact> Facts, List<StoredFact> Refusals)> Stored(
-        EquityIssuer issuer
-    )
+    private async Task<List<StoredFact>> Stored(EquityIssuer issuer)
     {
         await using var verify = _fixture.CreateDbContext();
-        var facts = await verify
+        return await verify
             .Set<FinancialFact>()
             .Where(fact =>
                 fact.EquityIssuerId == issuer.Id
@@ -328,16 +570,25 @@ public class BalanceSheetRefusalGateTests : IAsyncLifetime
                 fact.Value
             ))
             .ToListAsync();
-        var refusals = (await Ledger(issuer))
-            .Select(row => new StoredFact(
-                row.FinancialConcept.Tag,
-                row.PeriodEnd,
-                row.AccessionNumber,
-                row.Value
-            ))
-            .ToList();
-        return (facts, refusals);
     }
+
+    private async Task<List<(StoredFact Fact, string Rule)>> Refusals(EquityIssuer issuer) =>
+        (await Ledger(issuer))
+            .Select(row =>
+                (
+                    new StoredFact(
+                        row.FinancialConcept.Tag,
+                        row.PeriodEnd,
+                        row.AccessionNumber,
+                        row.Value
+                    ),
+                    row.Rule
+                )
+            )
+            .ToList();
+
+    private async Task<List<string>> RulesOf(EquityIssuer issuer, decimal value) =>
+        (await Ledger(issuer)).Where(row => row.Value == value).Select(row => row.Rule).ToList();
 
     private async Task<List<FinancialFactRefusal>> Ledger(EquityIssuer issuer)
     {

@@ -8300,6 +8300,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime>("JudgedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("Suspected")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("EquityIssuerId")
@@ -8636,7 +8639,7 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasIndex("FinancialConceptId");
 
-                    b.HasIndex("EquityIssuerId", "FinancialConceptId", "Unit", "PeriodStart", "PeriodEnd", "AccessionNumber", "DimensionsKey")
+                    b.HasIndex("EquityIssuerId", "FinancialConceptId", "Unit", "PeriodStart", "PeriodEnd", "AccessionNumber", "DimensionsKey", "Rule")
                         .IsUnique();
 
                     b.ToTable("FinancialFactRefusal");

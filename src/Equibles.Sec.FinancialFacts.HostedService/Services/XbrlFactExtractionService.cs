@@ -395,17 +395,16 @@ public class XbrlFactExtractionService
         await PersistDimensionSets(dimensionsByKey, cancellationToken);
         await BatchPersister.Persist(facts, _insertBatchSize, items => FlushFacts(items, false));
         // A fill is judged with the issuer's whole balance sheet before it is stored, and the issuer held until the
-        // fills are written, so Company Facts and this lane reach one verdict whichever lands first.
+        // fills are written, so neither this lane nor the Company Facts import judges the other's half-written facts.
         await using var hold =
             consolidatedFills.Count > 0
                 ? await _refusalGate.Hold(stock.Id, cancellationToken)
                 : null;
         if (consolidatedFills.Count > 0)
         {
-            var verdict = await _refusalGate.Judge(
+            var verdict = await _refusalGate.JudgeFills(
                 stock.Id,
                 consolidatedFills,
-                incomingWins: false,
                 cancellationToken
             );
             consolidatedFills = consolidatedFills.Where(fact => !verdict.Refuses(fact)).ToList();
