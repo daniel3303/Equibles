@@ -1,0 +1,158 @@
+name: Financial Facts Replay
+
+# Replays the Company Facts quality filter at a PR's base and at its head over SEC's bulk Company
+# Facts archive (tests/Equibles.FinancialFactsReplay), and fails when the head newly serves a wrong
+# figure or wrongly refuses a figure on a served latest period that the PR's
+# tests/Equibles.FinancialFactsReplay/acknowledged.json does not name. The job runs on every PR so
+# it can be a required check, and returns at once when nothing the filter reads changed.
+
+on:
+  pull_request:
+    branches: [main]
+  # Weekly on main: refreshes the archive cache that PRs restore (a cache a PR saves is scoped to
+  # that PR).
+  schedule:
+    - cron: "23 6 * * 1"
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base commit to compare the dispatched ref against"
+        required: true
+        default: "origin/main"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: financial-facts-replay-${{ github.head_ref || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  replay:
+    name: Financial facts replay
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Decide whether the filter changed
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          DISPATCH_BASE: ${{ inputs.base }}
+        run: |
+          if [ "$EVENT" = "schedule" ]; then
+            echo "compare=false" >> "$GITHUB_OUTPUT"
+            echo "corpus=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          # A pull_request checkout is the merge commit: its first parent is the base.
+          if [ "$EVENT" = "pull_request" ]; then base=$(git rev-parse HEAD^1); else base=$(git rev-parse "$DISPATCH_BASE"); fi
+          echo "base=$base" >> "$GITHUB_OUTPUT"
+          # The filter, everything it reads (aliases, statement and debt concepts, source ranks,
+          # form names, the fact and Company Facts models), and this replay.
+          paths='^(src/Equibles\.Sec\.FinancialFacts\.HostedService/Services/FinancialFactImportQualityFilter\.cs|src/Equibles\.Sec\.FinancialFacts\.Data/(Statements/|Enums/|FinancialFactSourcePriority\.cs|Models/FinancialFact\.cs)|src/Equibles\.Sec\.Data/Models/DocumentType\.cs|src/Equibles\.Integrations\.Sec/Models/Responses/|tests/Equibles\.FinancialFactsReplay/|\.github/workflows/financial-facts-replay\.yml)'
+          changed=$(git diff --name-only "$base" HEAD | grep -E "$paths" || true)
+          if [ -z "$changed" ] && [ "$EVENT" = "pull_request" ]; then
+            echo "Nothing the quality filter reads changed; no replay needed." >> "$GITHUB_STEP_SUMMARY"
+            echo "compare=false" >> "$GITHUB_OUTPUT"
+            echo "corpus=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf 'Replaying because these changed:\n%s\n' "$changed"
+          echo "compare=true" >> "$GITHUB_OUTPUT"
+          echo "corpus=true" >> "$GITHUB_OUTPUT"
+
+      - name: Week of the archive
+        if: steps.scope.outputs.corpus == 'true'
+        id: week
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the archive
+        if: steps.scope.outputs.corpus == 'true' && github.event_name != 'schedule'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: corpus/companyfacts.zip
+          key: companyfacts-${{ steps.week.outputs.week }}
+          restore-keys: companyfacts-
+
+      # SEC asks automated clients to name a contact in the User-Agent; the importer sends the same
+      # one (SecEdgarClient, Sec:ContactEmail). It is the repository secret SEC_CONTACT_EMAIL, masked in
+      # this public log; a PR from a fork receives no secret and relies on the cached archive.
+      - name: Download the archive from SEC
+        if: steps.scope.outputs.corpus == 'true'
+        id: download
+        env:
+          SEC_CONTACT_EMAIL: ${{ secrets.SEC_CONTACT_EMAIL }}
+        run: |
+          if [ -f corpus/companyfacts.zip ]; then
+            echo "Using the cached archive."
+            exit 0
+          fi
+          if [ -z "$SEC_CONTACT_EMAIL" ]; then
+            echo "::error::No cached archive and no repository secret SEC_CONTACT_EMAIL: SEC requires a contact in the User-Agent of automated requests."
+            exit 1
+          fi
+          mkdir -p corpus
+          curl --fail --silent --show-error --location --retry 3 --retry-delay 30 \
+            --user-agent "Equibles Open Source/1.0 ($SEC_CONTACT_EMAIL)" \
+            --output corpus/companyfacts.zip \
+            https://www.sec.gov/Archives/edgar/daily-index/xbrl/companyfacts.zip
+          ls -l corpus/companyfacts.zip
+          echo "downloaded=true" >> "$GITHUB_OUTPUT"
+
+      - name: Save the archive
+        if: steps.download.outputs.downloaded == 'true' && github.event_name != 'pull_request'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
+        with:
+          path: corpus/companyfacts.zip
+          key: companyfacts-${{ steps.week.outputs.week }}
+
+      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68  # v6.0.0
+        if: steps.scope.outputs.compare == 'true'
+        with:
+          dotnet-version: '10.0.x'
+
+      # The base replays with this PR's replay code built against the base's filter; when that code
+      # no longer compiles there (the PR changed what it reads), the base's own replay is used.
+      - name: Replay the base
+        if: steps.scope.outputs.compare == 'true'
+        env:
+          BASE: ${{ steps.scope.outputs.base }}
+        run: |
+          git worktree add --detach ../base "$BASE"
+          cp -r tests/Equibles.FinancialFactsReplay ../base/tests/Equibles.FinancialFactsReplay.Head
+          if dotnet build ../base/tests/Equibles.FinancialFactsReplay.Head/Equibles.FinancialFactsReplay.csproj -c Release -p:ReplayOnly=true -o ../base-replay; then
+            echo "Base replayed with this PR's replay code."
+          else
+            dotnet build ../base/tests/Equibles.FinancialFactsReplay/Equibles.FinancialFactsReplay.csproj -c Release -p:ReplayOnly=true -o ../base-replay
+            echo "Base replayed with its own replay code."
+          fi
+          dotnet ../base-replay/Equibles.FinancialFactsReplay.dll replay --corpus corpus/companyfacts.zip --out base.tsv
+
+      - name: Compare the head
+        if: steps.scope.outputs.compare == 'true'
+        env:
+          BASE: ${{ steps.scope.outputs.base }}
+        run: |
+          dotnet build tests/Equibles.FinancialFactsReplay/Equibles.FinancialFactsReplay.csproj -c Release -o ../head-replay
+          dotnet ../head-replay/Equibles.FinancialFactsReplay.dll compare \
+            --corpus corpus/companyfacts.zip --base base.tsv --out replay-report \
+            --acknowledged tests/Equibles.FinancialFactsReplay/acknowledged.json \
+            --base-label "$(git rev-parse --short "$BASE")" --head-label "$(git rev-parse --short HEAD)" \
+            > /dev/null && status=0 || status=$?
+          cat replay-report/report.md >> "$GITHUB_STEP_SUMMARY"
+          exit $status
+
+      - name: Upload the report
+        if: always() && steps.scope.outputs.compare == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: financial-facts-replay
+          path: |
+            replay-report
+            base.tsv
+          if-no-files-found: ignore
