@@ -1,5 +1,6 @@
 using System.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage;
 
 namespace Equibles.Data;
@@ -101,6 +102,27 @@ public abstract class BaseRepository<TEntity, TContext>
     public bool HasActiveTransaction()
     {
         return DbContext.Database.CurrentTransaction != null;
+    }
+
+    /// <summary>
+    /// Stops EF from setting a savepoint around each save inside a transaction, which costs round
+    /// trips while the transaction holds its locks. Only for a transaction that is rolled back
+    /// whole when a save fails: nothing is left to return to. Disposing restores the setting.
+    /// </summary>
+    public IDisposable WithoutAutoSavepoints()
+    {
+        // A substituted repository has no context and saves nothing.
+        if (DbContext == null)
+            return null;
+        var database = DbContext.Database;
+        var previous = database.AutoSavepointsEnabled;
+        database.AutoSavepointsEnabled = false;
+        return new AutoSavepointsRestore(database, previous);
+    }
+
+    private sealed class AutoSavepointsRestore(DatabaseFacade database, bool previous) : IDisposable
+    {
+        public void Dispose() => database.AutoSavepointsEnabled = previous;
     }
 }
 
