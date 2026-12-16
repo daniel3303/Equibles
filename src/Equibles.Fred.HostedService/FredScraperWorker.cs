@@ -118,10 +118,12 @@ public class FredScraperWorker : BaseScraperWorker
                 "{Worker} could not read the release calendar; using weekday release windows",
                 WorkerName
             );
-            return FredReleaseCheckService.Weekdays(
-                UsMarketCalendar.EasternDate(UtcNow()),
-                UsMarketCalendar.EasternDate(sweepAt)
-            ).ToList();
+            return FredReleaseCheckService
+                .Weekdays(
+                    UsMarketCalendar.EasternDate(UtcNow()),
+                    UsMarketCalendar.EasternDate(sweepAt)
+                )
+                .ToList();
         }
     }
 

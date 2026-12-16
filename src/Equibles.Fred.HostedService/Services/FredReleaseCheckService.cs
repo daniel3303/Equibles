@@ -69,7 +69,8 @@ public class FredReleaseCheckService
     }
 
     internal static IEnumerable<DateOnly> Weekdays(DateOnly from, DateOnly to) =>
-        Enumerable.Range(from.DayNumber, Math.Max(0, to.DayNumber - from.DayNumber + 1))
+        Enumerable
+            .Range(from.DayNumber, Math.Max(0, to.DayNumber - from.DayNumber + 1))
             .Select(DateOnly.FromDayNumber)
             .Where(IsWeekday);
 
@@ -77,7 +78,8 @@ public class FredReleaseCheckService
         day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday);
 
     private static IQueryable<FredSeries> WeekdaySeries(FredSeriesRepository repository) =>
-        repository.GetAll()
+        repository
+            .GetAll()
             .Where(s => s.Source == IndicatorSource.Fred && WeekdaySeriesIds.Contains(s.SeriesId));
 
     /// <summary>
