@@ -58,6 +58,17 @@ jobs:
       - name: Build
         run: dotnet build Equibles.sln --no-restore -c Release
 
+      - name: Pull test images through a public mirror
+        # The tests start containers from Docker Hub, which at times refuses the runners' shared login. Docker
+        # asks the mirror first and still falls back to Docker Hub for an image the mirror lacks.
+        run: |
+          config=/etc/docker/daemon.json
+          sudo test -s "$config" || echo '{}' | sudo tee "$config"
+          sudo jq '."registry-mirrors" = ["https://mirror.gcr.io"]' "$config" > "$RUNNER_TEMP/daemon.json"
+          sudo mv "$RUNNER_TEMP/daemon.json" "$config"
+          sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}'
+
       - name: Test
         # Functional tests need Playwright + a ParadeDB container and live in functional.yml.
         # Do not pin LogFileName: with multiple test projects in the sln, a fixed
