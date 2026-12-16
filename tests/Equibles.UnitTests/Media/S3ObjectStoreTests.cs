@@ -275,6 +275,49 @@ public class S3ObjectStoreTests
     }
 
     [Fact(Timeout = 30_000)]
+    public async Task ADownloadTheBucketNeverAnswers_IsAskedOnceMoreWithinTheLimit()
+    {
+        var asked = 0;
+        var answering = 2;
+        _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())
+            .Returns(async call =>
+            {
+                if (Interlocked.Increment(ref asked) < answering)
+                {
+                    await Task.Delay(Timeout.Infinite, call.Arg<CancellationToken>());
+                }
+
+                return new GetObjectResponse
+                {
+                    HttpStatusCode = HttpStatusCode.OK,
+                    ContentLength = 3,
+                    ResponseStream = new MemoryStream([1, 2, 3]),
+                };
+            });
+        var store = new S3ObjectStore(
+            new ObjectStoreOptions
+            {
+                Enabled = true,
+                Bucket = "media",
+                LookupTimeout = TimeSpan.FromSeconds(2),
+            },
+            _s3
+        );
+
+        (await store.Get(Key)).Should().Equal(1, 2, 3);
+        asked.Should().Be(2);
+
+        // A bucket that answers neither request is still given up on at the limit.
+        asked = 0;
+        answering = int.MaxValue;
+        var unanswered = () => store.Get(Key);
+        (await unanswered.Should().ThrowAsync<IOException>()).WithMessage(
+            "*did not answer within*"
+        );
+        asked.Should().Be(2);
+    }
+
+    [Fact(Timeout = 30_000)]
     public async Task ADownloadThatStopsSendingBytes_FailsInsteadOfWaitingForever()
     {
         _s3.GetObjectAsync(Arg.Any<GetObjectRequest>(), Arg.Any<CancellationToken>())

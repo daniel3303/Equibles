@@ -433,7 +433,8 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         {
             // The limit covers the wait for the reply's headers; the body is read after it.
             return await Quick(
-                token => _client.Value.GetObjectAsync(request, token),
+                token =>
+                    AskedTwice(attempt => _client.Value.GetObjectAsync(request, attempt), token),
                 cancellationToken
             );
         }
@@ -469,6 +470,27 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
         {
             throw StoreFailure(ex);
         }
+    }
+
+    // A request can go unanswered while the bucket serves every other one (a page waited the whole
+    // limit for one file on 2026-12-16), so a read is given up after a quarter of the limit and asked
+    // once more with the rest. Only for reads: a write asked twice could be done twice.
+    private async Task<T> AskedTwice<T>(
+        Func<CancellationToken, Task<T>> read,
+        CancellationToken limit
+    )
+    {
+        using (var first = CancellationTokenSource.CreateLinkedTokenSource(limit))
+        {
+            first.CancelAfter(_options.LookupTimeout / 4);
+            try
+            {
+                return await read(first.Token);
+            }
+            catch (OperationCanceledException) when (!limit.IsCancellationRequested) { }
+        }
+
+        return await read(limit);
     }
 
     // A bucket that refuses, fails or cannot be reached is the store being away, which on disk

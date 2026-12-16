@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Ask the object store a second time when a file read gets no answer. `S3ObjectStore` waited the whole `LookupTimeout` on one silent request, which failed a page while every other read was served; a read is now given up after a quarter of the limit and asked once more within the rest. Writes are still sent once.
 - Check tracked ICE BofA investment-grade, BBB, BB, B and CCC spreads, VIX and the NFCI series during weekday FRED release windows even when the calendar has no scheduled date.
 
 - Let a directory pass skip the rows whose import would store nothing new. `EquityDirectoryIdentityImporter.ReadUnchanged` takes every row of a pass and returns those the stored record already holds in full (identifiers, company name and aliases, legal identity, share, line, and the listing the company is presented by), each with its issuer, in a few queries per 250 rows. `ImportListing` takes one transaction and over a dozen queries a row behind one lock every market shares, so a pass that rewrote a market of thousands of unchanged lines could not end inside a time limit once the database was a network away, and a cut pass started over. A row that states anything new, whose stored line was withdrawn, or whose identifiers name another company is left to the import, and one changed line of a company keeps all its lines in it. A skipped row adds no evidence record.
