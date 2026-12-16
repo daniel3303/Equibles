@@ -501,6 +501,13 @@ public static class EquityMarketCatalog
         .. All.SelectMany(market => market.ExtendedSessionCodes).Distinct(StringComparer.Ordinal),
     ];
 
+    // The venue codes of the markets where a company's ordinary share presents it ahead of its preferred share.
+    public static readonly IReadOnlyList<string> OrdinaryPresentedCodes =
+    [
+        .. All.Where(market => market.OrdinarySharePresents)
+            .SelectMany(market => market.MarketIdentifierCodes),
+    ];
+
     // Every venue code's market currency, for the presentation rule: a company quoted outside its market's currency is
     // presented by its share's line in it, on whichever market that is.
     public static readonly IReadOnlyDictionary<string, string> MarketCurrencies =
@@ -616,7 +623,10 @@ public static class EquityMarketCatalog
             DelayedTradeLocationCode: null,
             FirdsAuthority: null,
             NumericTickerWidth: 6
-        );
+        )
+        {
+            OrdinarySharePresents = true,
+        };
 
     // The directory names a main-market or First North line by its exchange; the lit MIC of each is what the
     // adapter states and the segment codes are where FIRDS files the same line.

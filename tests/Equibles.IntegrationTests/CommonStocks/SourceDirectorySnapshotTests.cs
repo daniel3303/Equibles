@@ -3,6 +3,7 @@ using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
+using Equibles.EquityMarkets.Data.Catalog;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Prices.Repositories;
@@ -510,6 +511,143 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .SingleAsync(row => row.EquityIssuerId == issuer.Id);
         presentation.EquityListingId.Should().Be(paris.Id);
         presentation.PreviousEquityListingId.Should().Be(dollars.Id);
+    }
+
+    // The nominating query and the rule must agree: an issuer nominated but never moved would hold a place in every batch.
+    [Fact]
+    public async Task TheRecurringReconcile_MovesAPreferredPresentationToItsOrdinaryLineOnce()
+    {
+        EquityIssuer Company(
+            string name,
+            string country,
+            string mic,
+            string cik = null,
+            int ordinaryLines = 1
+        )
+        {
+            var issuer = new EquityIssuer { Name = name, Cik = cik };
+            EquityListing Line(string ticker, EquitySecurityKind kind)
+            {
+                var security = new EquitySecurity
+                {
+                    Issuer = issuer,
+                    SecurityType = kind,
+                    SharesOutstanding = 1_000,
+                    MarketCapitalization = 5_000,
+                };
+                var listing = new EquityListing
+                {
+                    Security = security,
+                    Ticker = ticker,
+                    MarketIdentifierCode = mic,
+                    MarketCountryCode = country,
+                    TradingCurrency = country == "KR" ? "KRW" : "BRL",
+                    QuoteUnitMultiplier = 1m,
+                    IdentityState = EquityIdentityState.Verified,
+                    IdentitySourceUrl = "https://example.org/directory",
+                    Active = true,
+                    IsDirectoryListed = true,
+                };
+                security.Listings.Add(listing);
+                issuer.Securities.Add(security);
+                return listing;
+            }
+            var preferred = Line(name + "P", EquitySecurityKind.PreferredShare);
+            for (var line = 0; line < ordinaryLines; line++)
+                Line(name + "O" + line, EquitySecurityKind.OrdinaryShare);
+            issuer.Presentation = new EquityIssuerPresentation
+            {
+                Issuer = issuer,
+                Listing = preferred,
+            };
+            return issuer;
+        }
+        var moving = Company("MOVE", "KR", "XKRX");
+        EquityIssuer[] staying =
+        [
+            Company("NONE", "KR", "XKRX", ordinaryLines: 0),
+            Company("TWO", "KR", "XKRX", ordinaryLines: 2),
+            Company("FILER", "KR", "XKRX", cik: "0009990002"),
+            Company("ELSE", "BR", "BVMF"),
+        ];
+        DbContext.Add(moving);
+        DbContext.AddRange(staying.Cast<object>());
+        var yesterday = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-1);
+        DbContext.Add(
+            new EquityDailyStockPrice
+            {
+                EquityListingId = moving.Presentation.Listing.Id,
+                SourceTicker = "MOVEP",
+                Date = yesterday,
+                Open = 5m,
+                High = 5m,
+                Low = 5m,
+                Close = 5m,
+                AdjustedClose = 5m,
+                Volume = 1_000_000,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var reconciler = new EquityPresentationReconciler(factory);
+        var preferredId = moving.Presentation.Listing.Id;
+        var ordinaryId = moving
+            .Securities.Single(row => row.SecurityType == EquitySecurityKind.OrdinaryShare)
+            .Listings.Single()
+            .Id;
+        Task<int> Pass() =>
+            reconciler.Reconcile(
+                EquityMarketCatalog.ExtendedSessionCodes,
+                EquityMarketCatalog.MarketCurrencies,
+                EquityMarketCatalog.OrdinaryPresentedCodes
+            );
+
+        await using (var scope = factory.CreateAsyncScope())
+            (
+                await scope
+                    .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
+                    .GetReplaceablePresentationIssuerIds(
+                        EquityMarketCatalog.ExtendedSessionCodes,
+                        EquityMarketCatalog.MarketCurrencies,
+                        EquityMarketCatalog.OrdinaryPresentedCodes
+                    )
+                    .ToListAsync()
+            )
+                .Should()
+                .Equal(moving.Id);
+        // Only the preferred line trades, so the first pass also asks the busier rule to move the company back.
+        (await Pass())
+            .Should()
+            .Be(1);
+        (await Pass()).Should().Be(0);
+
+        DbContext.ChangeTracker.Clear();
+        var presentations = await DbContext
+            .Set<EquityIssuerPresentation>()
+            .ToDictionaryAsync(row => row.EquityIssuerId);
+        presentations[moving.Id].EquityListingId.Should().Be(ordinaryId);
+        presentations[moving.Id].PreviousEquityListingId.Should().Be(preferredId);
+        foreach (var issuer in staying)
+            presentations[issuer.Id]
+                .EquityListingId.Should()
+                .Be(issuer.Presentation.EquityListingId, issuer.Name);
+        var pairs = await DbContext
+            .Set<EquitySecurity>()
+            .Select(row => new
+            {
+                row.EquityIssuerId,
+                row.SharesOutstanding,
+                row.MarketCapitalization,
+            })
+            .ToListAsync();
+        pairs
+            .Should()
+            .AllSatisfy(row =>
+                (row.SharesOutstanding == 0 && row.MarketCapitalization == 0)
+                    .Should()
+                    .Be(row.EquityIssuerId == moving.Id)
+            );
     }
 
     private static EquityIssuer StrandedIssuer(string cik, out EquityListing live)

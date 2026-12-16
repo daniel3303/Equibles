@@ -30,24 +30,40 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
     /// <summary>
     /// Moves one batch; <paramref name="marketCurrencies"/> maps each catalog venue code to its market's currency.
     /// </summary>
-    public virtual async Task<int> Reconcile(
+    public virtual Task<int> Reconcile(
         IReadOnlyCollection<string> extendedSessionCodes,
         IReadOnlyDictionary<string, string> marketCurrencies,
         CancellationToken token = default
+    ) => Reconcile(extendedSessionCodes, marketCurrencies, null, token);
+
+    /// <summary>
+    /// Moves one batch; <paramref name="ordinaryPresentedCodes"/> are the venue codes of the markets where a company's
+    /// ordinary share presents it ahead of its preferred share.
+    /// </summary>
+    public virtual async Task<int> Reconcile(
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies,
+        IReadOnlyCollection<string> ordinaryPresentedCodes,
+        CancellationToken token = default
     ) =>
-        await ReplaceUnfit(extendedSessionCodes, marketCurrencies, token)
-        + await PreferBusier(extendedSessionCodes, marketCurrencies, token);
+        await ReplaceUnfit(extendedSessionCodes, marketCurrencies, ordinaryPresentedCodes, token)
+        + await PreferBusier(extendedSessionCodes, marketCurrencies, ordinaryPresentedCodes, token);
 
     private async Task<int> ReplaceUnfit(
         IReadOnlyCollection<string> extendedSessionCodes,
         IReadOnlyDictionary<string, string> marketCurrencies,
+        IReadOnlyCollection<string> ordinaryPresentedCodes,
         CancellationToken token
     )
     {
         await using var scope = scopeFactory.CreateAsyncScope();
         var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         var nominated = await issuers
-            .GetReplaceablePresentationIssuerIds(extendedSessionCodes, marketCurrencies)
+            .GetReplaceablePresentationIssuerIds(
+                extendedSessionCodes,
+                marketCurrencies,
+                ordinaryPresentedCodes
+            )
             .Take(BatchSize)
             .ToListAsync(token);
         if (nominated.Count == 0)
@@ -55,7 +71,13 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         return await Write(
             issuers,
             nominated,
-            graphs => EquityPresentationRule.Apply(graphs, extendedSessionCodes, marketCurrencies),
+            graphs =>
+                EquityPresentationRule.Apply(
+                    graphs,
+                    extendedSessionCodes,
+                    marketCurrencies,
+                    ordinaryPresentedCodes
+                ),
             token
         );
     }
@@ -63,6 +85,7 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
     private async Task<int> PreferBusier(
         IReadOnlyCollection<string> extendedSessionCodes,
         IReadOnlyDictionary<string, string> marketCurrencies,
+        IReadOnlyCollection<string> ordinaryPresentedCodes,
         CancellationToken token
     )
     {
@@ -77,7 +100,15 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         var moving = new List<Guid>();
         foreach (var chunk in weighed.Chunk(WeighChunk).TakeWhile(_ => moving.Count < BatchSize))
             moving.AddRange(
-                await Weigh(chunk, activity, extendedSessionCodes, marketCurrencies, today, token)
+                await Weigh(
+                    chunk,
+                    activity,
+                    extendedSessionCodes,
+                    marketCurrencies,
+                    ordinaryPresentedCodes,
+                    today,
+                    token
+                )
             );
         if (moving.Count == 0)
             return 0;
@@ -90,7 +121,8 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
                     activity,
                     extendedSessionCodes,
                     today,
-                    marketCurrencies
+                    marketCurrencies,
+                    ordinaryPresentedCodes
                 ),
             token
         );
@@ -102,6 +134,7 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         Dictionary<Guid, EquityLineActivity> activity,
         IReadOnlyCollection<string> extendedSessionCodes,
         IReadOnlyDictionary<string, string> marketCurrencies,
+        IReadOnlyCollection<string> ordinaryPresentedCodes,
         DateOnly today,
         CancellationToken token
     )
@@ -143,7 +176,8 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
                     activity,
                     extendedSessionCodes,
                     today,
-                    marketCurrencies
+                    marketCurrencies,
+                    ordinaryPresentedCodes
                 ) != null
             )
             .Select(issuer => issuer.Id)
