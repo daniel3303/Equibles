@@ -77,6 +77,15 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .OnDelete(DeleteBehavior.Cascade);
         });
 
+        builder.Entity<FilingTableLossCheck>(b =>
+        {
+            b.Property(e => e.Outcome).HasConversion<string>().HasMaxLength(16);
+            b.HasOne(e => e.Document)
+                .WithMany()
+                .HasForeignKey(e => e.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
         builder.Entity<BackfillState>();
         builder
             .Entity<CompanyFilingSyncState>()

@@ -45,6 +45,7 @@ public static class ServiceCollectionExtensions
         services.AddScoped<AsFiledHtmlBackfillService>();
         services.AddScoped<XbrlDocumentSetRecaptureService>();
         services.AddScoped<DocumentNormalizationBackfillService>();
+        services.AddScoped<FilingTableLossCheckService>();
         services.AddScoped<DocumentImageService>();
         services.AddScoped<FilingItemsBackfillService>();
         services.AddScoped<InsiderTradingPlanReadService>();
@@ -62,6 +63,7 @@ public static class ServiceCollectionExtensions
         services.AddHostedService<AsFiledHtmlBackfillWorker>();
         services.AddHostedService<XbrlDocumentSetRecaptureWorker>();
         services.AddHostedService<DocumentNormalizationBackfillWorker>();
+        services.AddHostedService<FilingTableLossCheckWorker>();
         services.AddHostedService<FilingItemsBackfillWorker>();
         services.AddHostedService<InsiderFilingReprocessWorker>();
         services.AddHostedService<Form144FilerCikBackfillWorker>();

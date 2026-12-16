@@ -1,0 +1,62 @@
+using Equibles.Data;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.Repositories.Extensions;
+
+namespace Equibles.Sec.Repositories;
+
+public class FilingTableLossCheckRepository : BaseRepository<FilingTableLossCheck>
+{
+    public FilingTableLossCheckRepository(EquiblesFinancialDbContext dbContext)
+        : base(dbContext) { }
+
+    public IQueryable<FilingTableLossCheck> GetByDocumentId(Guid documentId) =>
+        GetAll().Where(check => check.DocumentId == documentId);
+
+    public IQueryable<FilingTableLossCheck> GetByDetectorVersion(int detectorVersion) =>
+        GetAll().Where(check => check.DetectorVersion == detectorVersion);
+
+    /// <summary>
+    /// Earnings releases (8-K, Item 2.02) whose text no content builder has rebuilt since it was first stored,
+    /// that keep their as-filed page and whose present text this detector version has not settled.
+    /// </summary>
+    public IQueryable<Document> GetPendingEarningsReleases(DateOnly since, int detectorVersion) =>
+        DbContext
+            .Set<Document>()
+            .Where(d =>
+                d.DocumentType == DocumentType.EightK
+                && d.NormalizedContentVersion < Document.FirstContentBuilderVersion
+                && d.ReportingDate >= since
+                && d.AsFiledHtmlContentId != null
+            )
+            .ReportingItem("2.02")
+            .Where(d =>
+                !DbContext
+                    .Set<FilingTableLossCheck>()
+                    .Any(check =>
+                        check.DocumentId == d.Id
+                        && check.DetectorVersion >= detectorVersion
+                        && check.ContentId == d.ContentId
+                        && (
+                            check.Outcome != FilingTableLossOutcome.NotCompared
+                            || check.Attempts >= FilingTableLossCheck.MaxAttempts
+                        )
+                    )
+            );
+
+    /// <summary>The pending work, never-tried filings first and the newest of them before the rest.</summary>
+    public IQueryable<Document> GetOrderedPendingEarningsReleases(
+        DateOnly since,
+        int detectorVersion
+    ) =>
+        GetPendingEarningsReleases(since, detectorVersion)
+            // A filing that failed goes behind the others, or a few unreadable ones would hold every batch.
+            .OrderBy(d =>
+                DbContext
+                    .Set<FilingTableLossCheck>()
+                    .Any(check =>
+                        check.DocumentId == d.Id && check.DetectorVersion >= detectorVersion
+                    )
+            )
+            .ThenByDescending(d => d.ReportingDate)
+            .ThenBy(d => d.Id);
+}
