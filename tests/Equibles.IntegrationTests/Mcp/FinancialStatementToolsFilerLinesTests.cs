@@ -232,7 +232,7 @@ public class FinancialStatementToolsFilerLinesTests(ParadeDbFixture fixture)
                     PrimaryPeriodEnd = QuarterEnd,
                     Form = DocumentType.TenQ,
                     FiledDate = Filed,
-                    Payload = Asset("reported-income-statement"),
+                    Payload = Asset("reported-income-statement-bitgo"),
                 }
             );
         await DbContext.SaveChangesAsync();
