@@ -487,7 +487,10 @@ public sealed partial class S3ObjectStore : IObjectStore, IDisposable
             {
                 return await read(first.Token);
             }
-            catch (OperationCanceledException) when (!limit.IsCancellationRequested) { }
+            catch (OperationCanceledException) when (!limit.IsCancellationRequested)
+            {
+                // Only the first attempt's share ran out: ask again below.
+            }
         }
 
         return await read(limit);
