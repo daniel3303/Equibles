@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Say that a backtest counts calendar days. `GetInstitutionCloneBacktest` printed "daily points simulated" and the clone backtest and smart money index pages printed "days" for a series that holds one point per calendar day, weekends and holidays included, so the count read as trading days. The figures are unchanged.
 - Ask the object store a second time when a file read gets no answer. `S3ObjectStore` waited the whole `LookupTimeout` on one silent request, which failed a page while every other read was served; a read is now given up after a quarter of the limit and asked once more within the rest. Writes are still sent once.
 - Check tracked ICE BofA investment-grade, BBB, BB, B and CCC spreads, VIX and the NFCI series during weekday FRED release windows even when the calendar has no scheduled date.
 
