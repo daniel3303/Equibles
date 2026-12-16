@@ -10,6 +10,16 @@ namespace Equibles.CommonStocks.BusinessLogic.Directory;
 [Service]
 public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
 {
+    /// <summary>
+    /// The rows of one pass whose import would store nothing new, each with the issuer it is stored under; a pass skips
+    /// them. Pass every row: one changed line of a company keeps all its lines in the import, because they share its name
+    /// and the listing it is presented by.
+    /// </summary>
+    public virtual Task<IReadOnlyDictionary<EquityDirectoryListingInput, Guid>> ReadUnchanged(
+        IReadOnlyCollection<EquityDirectoryListingInput> inputs,
+        CancellationToken cancellationToken = default
+    ) => new EquityDirectoryUnchangedRows(scopeFactory).Read(inputs, cancellationToken);
+
     public virtual async Task<Guid> ImportListing(
         EquityDirectoryListingInput input,
         CancellationToken cancellationToken = default
@@ -86,23 +96,9 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                     "Directory source conflicts with the issuer's legal identity."
                 );
             issuer.LegalEntityIdentifier ??= input.LegalEntityIdentifier;
-            // Only the source that supplied the current name may replace it, and SEC names always govern.
-            if (
-                string.IsNullOrWhiteSpace(issuer.Name)
-                || issuer.Cik == null
-                    && input.ReplacedIssuerNames.Contains(
-                        issuer.Name,
-                        StringComparer.OrdinalIgnoreCase
-                    )
-            )
-                issuer.Name = input.IssuerName;
+            issuer.Name = Name(issuer, input);
         }
-        issuer.NameAliases = issuer
-            .NameAliases.Concat(input.IssuerNameAliases)
-            .Append(input.IssuerName)
-            .Select(name => name.Trim())
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        issuer.NameAliases = NameAliases(issuer, input);
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
         var retired = input.DelistedOn.HasValue;
@@ -275,6 +271,42 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             listing.IdentityState = EquityIdentityState.Verified;
     }
 
+    // Only the source that supplied the current name may replace it, and SEC names always govern.
+    internal static string Name(EquityIssuer issuer, EquityDirectoryListingInput input) =>
+        string.IsNullOrWhiteSpace(issuer.Name)
+        || issuer.Cik == null
+            && input.ReplacedIssuerNames.Contains(issuer.Name, StringComparer.OrdinalIgnoreCase)
+            ? input.IssuerName
+            : issuer.Name;
+
+    internal static List<string> NameAliases(
+        EquityIssuer issuer,
+        EquityDirectoryListingInput input
+    ) =>
+        issuer
+            .NameAliases.Concat(input.IssuerNameAliases)
+            .Append(input.IssuerName)
+            .Select(name => name.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    // The ISINs whose holders are candidates for the row's issuer, beside the issuers its identifiers name.
+    internal static IReadOnlyCollection<string> RelatedIsins(EquityDirectoryListingInput input) =>
+        input.LegalEntityIdentifier != null ? input.RelatedIsins
+        : input.Isin != null ? [input.Isin]
+        : [];
+
+    // ISO 6166 embeds the national CUSIP only in US/CA ISINs; this never classifies the security.
+    internal static List<string> EmbeddedCusips(IEnumerable<string> isins) =>
+        isins
+            .Where(isin =>
+                isin.StartsWith("US", StringComparison.Ordinal)
+                || isin.StartsWith("CA", StringComparison.Ordinal)
+            )
+            .Select(isin => isin.Substring(2, 9))
+            .Distinct()
+            .ToList();
+
     private static async Task<EquityIssuer> ResolveIssuer(
         EquityIssuerRepository repository,
         EquityDirectoryListingInput input,
@@ -302,21 +334,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                     .Select(row => row.Id)
                     .ToListAsync(cancellationToken)
             );
-        var related =
-            input.LegalEntityIdentifier == null
-                ? input.Isin == null
-                    ? new List<string>()
-                    : new List<string> { input.Isin }
-                : input.RelatedIsins;
-        // ISO 6166 embeds the national CUSIP only in US/CA ISINs; this never classifies the security.
-        var cusips = related
-            .Where(isin =>
-                isin.StartsWith("US", StringComparison.Ordinal)
-                || isin.StartsWith("CA", StringComparison.Ordinal)
-            )
-            .Select(isin => isin.Substring(2, 9))
-            .Distinct()
-            .ToList();
+        var related = RelatedIsins(input);
+        var cusips = EmbeddedCusips(related);
         candidates.UnionWith(
             await repository
                 .GetSecurities()

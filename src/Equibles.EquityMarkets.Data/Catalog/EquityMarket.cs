@@ -46,6 +46,10 @@ public sealed record EquityMarket(
     // trade is a second line of it, and stays refused as the same class anywhere else does.
     public IReadOnlyList<string> OtherEquityClasses { get; init; } = [];
 
+    // Set where a company's ordinary share is its main listing, so a company presented by a preferred share moves to it.
+    // Never set where the preferred share can be the main, most traded line, as on B3.
+    public bool OrdinarySharePresents { get; init; }
+
     // The security kinds the delayed-trades file DelayedTradeSource reads never prints, so a line of one has no delayed
     // print; empty where the file prints every kind the market lists.
     public IReadOnlyList<EquitySecurityKind> DelayedTradeUnprintedKinds { get; init; } = [];

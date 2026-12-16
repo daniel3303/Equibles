@@ -98,7 +98,8 @@ public class EquityMarketDirectoryWorker(
         }
     }
 
-    // After each pass, a company left presented by a line that cannot present it moves to one that can, and one whose line
+    // After each pass, a company left presented by a line that cannot present it moves to one that can, one presented by a
+    // preferred share moves to its ordinary share where the market says so, and one whose line
     // trades far less than another line of its market moves to that line; a failure here never marks the market's pass
     // failed, and the next pass retries it.
     private async Task ReconcilePresentations(EquityMarket market, CancellationToken stoppingToken)
@@ -111,11 +112,12 @@ public class EquityMarketDirectoryWorker(
                 .Reconcile(
                     EquityMarketCatalog.ExtendedSessionCodes,
                     EquityMarketCatalog.MarketCurrencies,
+                    EquityMarketCatalog.OrdinaryPresentedCodes,
                     stoppingToken
                 );
             if (moved > 0)
                 logger.LogInformation(
-                    "Moved {Count} company presentations off lines that cannot present them or trade far less than another line after the {Market} pass",
+                    "Moved {Count} company presentations off lines that cannot present them, preferred shares beside their ordinary share or lines that trade far less than another line after the {Market} pass",
                     moved,
                     market.Code
                 );

@@ -181,12 +181,15 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
     /// unverified non-US line of a company with no CIK beside a line that can present it, an extended-session line
     /// beside a regular line of its own share, or a line quoted outside its market's currency beside a line of its own
     /// share quoted in its market's currency in the same country or the share's ISIN country
-    /// (<paramref name="marketCurrencies"/> maps each catalog venue code to its market's currency). It only nominates;
+    /// (<paramref name="marketCurrencies"/> maps each catalog venue code to its market's currency), or a preferred share
+    /// of a company with no CIK beside its only ordinary line on the same country's markets that the ordinary share
+    /// presents (<paramref name="ordinaryPresentedCodes"/> are their venue codes). It only nominates;
     /// the caller re-reads each company under the directory lock before moving anything.
     /// </summary>
     public IQueryable<Guid> GetReplaceablePresentationIssuerIds(
         IReadOnlyCollection<string> extendedSessionCodes,
-        IReadOnlyDictionary<string, string> marketCurrencies = null
+        IReadOnlyDictionary<string, string> marketCurrencies = null,
+        IReadOnlyCollection<string> ordinaryPresentedCodes = null
     )
     {
         var codes = extendedSessionCodes.ToArray();
@@ -230,6 +233,33 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         var baseQuery = broken
             .Select(issuer => issuer.Id)
             .Union(extendedSession.Select(issuer => issuer.Id));
+        if (ordinaryPresentedCodes is { Count: > 0 })
+        {
+            var ordinaryCodes = ordinaryPresentedCodes.ToArray();
+            baseQuery = baseQuery.Union(
+                healthy
+                    .Where(issuer =>
+                        issuer.Cik == null
+                        && !codes.Contains(issuer.Presentation.Listing.MarketIdentifierCode)
+                        && ordinaryCodes.Contains(issuer.Presentation.Listing.MarketIdentifierCode)
+                        && issuer.Presentation.Listing.Security.SecurityType
+                            == EquitySecurityKind.PreferredShare
+                    )
+                    .Where(issuer =>
+                        DbContext
+                            .Set<EquityListing>()
+                            .Where(CanPresent(codes))
+                            .Count(listing =>
+                                listing.Security.EquityIssuerId == issuer.Id
+                                && listing.Security.SecurityType == EquitySecurityKind.OrdinaryShare
+                                && listing.MarketCountryCode
+                                    == issuer.Presentation.Listing.MarketCountryCode
+                                && ordinaryCodes.Contains(listing.MarketIdentifierCode)
+                            ) == 1
+                    )
+                    .Select(issuer => issuer.Id)
+            );
+        }
         if (marketCurrencies is not { Count: > 0 })
             return baseQuery.OrderBy(id => id);
 
