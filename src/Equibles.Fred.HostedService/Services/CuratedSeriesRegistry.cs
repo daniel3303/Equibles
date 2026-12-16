@@ -35,7 +35,7 @@ public static class CuratedSeriesRegistry
         new("T10Y3M", FredSeriesCategory.YieldSpreads),
         // Corporate Bond Spreads
         new("BAMLH0A0HYM2", FredSeriesCategory.CorporateBondSpreads),
-        new("BAMLC0A0CM", FredSeriesCategory.CorporateBondSpreads),
+        new("BAMLC0A0CM", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
         new("AAA", FredSeriesCategory.CorporateBondSpreads),
         new("BAA", FredSeriesCategory.CorporateBondSpreads),
         // Inflation
@@ -70,8 +70,27 @@ public static class CuratedSeriesRegistry
         new("DEXUSEU", FredSeriesCategory.ExchangeRates),
         // Market
         new("SP500", FredSeriesCategory.Market),
-        new("VIXCLS", FredSeriesCategory.Market),
-        new("NFCI", FredSeriesCategory.Market),
+        new("VIXCLS", FredSeriesCategory.Market) { CheckEveryWeekday = true },
+        new("NFCI", FredSeriesCategory.Market)
+        {
+            CheckEveryWeekday = true,
+            RefreshFullHistory = true,
+        },
+        new("NFCIRISK", FredSeriesCategory.Market)
+        {
+            CheckEveryWeekday = true,
+            RefreshFullHistory = true,
+        },
+        new("NFCICREDIT", FredSeriesCategory.Market)
+        {
+            CheckEveryWeekday = true,
+            RefreshFullHistory = true,
+        },
+        new("NFCILEVERAGE", FredSeriesCategory.Market)
+        {
+            CheckEveryWeekday = true,
+            RefreshFullHistory = true,
+        },
         // STLFSI4 supersedes the discontinued STLFSI2 (frozen at 2022-01-07), whose
         // stale value polluted the "current macro conditions" snapshot.
         new("STLFSI4", FredSeriesCategory.Market),
@@ -90,12 +109,12 @@ public static class CuratedSeriesRegistry
         new("DGS7", FredSeriesCategory.InterestRates),
         // The rating buckets under the aggregate high-yield and investment-grade spreads: BB, B
         // and CCC separate a risk-on rally from a genuine credit event, which BAMLH0A0HYM2 alone cannot.
-        new("BAMLC0A4CBBB", FredSeriesCategory.CorporateBondSpreads),
-        new("BAMLH0A3HYC", FredSeriesCategory.CorporateBondSpreads),
+        new("BAMLC0A4CBBB", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
+        new("BAMLH0A3HYC", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
         new("DBAA", FredSeriesCategory.CorporateBondSpreads),
-        new("BAMLH0A1HYBB", FredSeriesCategory.CorporateBondSpreads),
+        new("BAMLH0A1HYBB", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
         new("DAAA", FredSeriesCategory.CorporateBondSpreads),
-        new("BAMLH0A2HYB", FredSeriesCategory.CorporateBondSpreads),
+        new("BAMLH0A2HYB", FredSeriesCategory.CorporateBondSpreads) { CheckEveryWeekday = true },
         new("BAMLC0A1CAAAEY", FredSeriesCategory.CorporateBondSpreads),
         // The unadjusted CPI everyone quotes, the PCE price level, the market-implied and survey
         // expectation measures, and the three component indices (food, shelter, energy) that
@@ -360,6 +379,8 @@ public record CuratedSeries(
     IndicatorSource Source = IndicatorSource.Fred
 )
 {
+    public bool CheckEveryWeekday { get; init; }
+    public bool RefreshFullHistory { get; init; }
     public string SourceKey { get; init; }
     public string Title { get; init; }
     public string Frequency { get; init; }
