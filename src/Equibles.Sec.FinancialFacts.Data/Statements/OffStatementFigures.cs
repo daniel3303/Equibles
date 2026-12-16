@@ -81,10 +81,12 @@ public static partial class OffStatementFigures
         var days = end.DayNumber - start.DayNumber + 1;
         var columns = (statement?.Columns ?? [])
             .Select((column, index) => (Index: index, column.PeriodEnd, Days: DaysOf(column)))
-            .Where(column => column.PeriodEnd == end && column.Days != null)
+            .Where(column => column.PeriodEnd == end)
             .ToList();
         var exact = columns
-            .Where(column => Math.Abs(column.Days.Value - days) <= PeriodLengthSlackDays)
+            .Where(column =>
+                column.Days is { } length && Math.Abs(length - days) <= PeriodLengthSlackDays
+            )
             .ToList();
         if (exact.Count > 0)
             return exact.Count == 1 ? exact[0].Index : null;
