@@ -148,6 +148,8 @@ public class EquityDirectoryUnchangedRowsTests(ParadeDbFixture fixture)
         ("company", row => row.SourceIssuerIdentifier = "issuer-b"),
         ("share", row => row.SourceSecurityIdentifier = "share-b"),
         ("line", row => row.SourceListingIdentifier = "line-b"),
+        ("line, missing", row => row.SourceListingIdentifier = null),
+        ("company, missing", row => row.SourceIssuerIdentifier = null),
         ("proven issuer", row => row.ProvenIssuerId = Guid.NewGuid()),
         ("proven security", row => row.ProvenSecurityId = Guid.NewGuid()),
         ("delisting", row => row.DelistedOn = new DateOnly(2026, 12, 1)),

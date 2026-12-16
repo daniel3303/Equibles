@@ -24,8 +24,10 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
     {
         var unchanged = new Dictionary<EquityDirectoryListingInput, Guid>();
         foreach (var source in inputs.GroupBy(input => input.Source))
-        foreach (var batch in source.Chunk(BatchSize))
-            await ReadBatch(source.Key, batch, unchanged, token);
+        {
+            foreach (var batch in source.Chunk(BatchSize))
+                await ReadBatch(source.Key, batch, unchanged, token);
+        }
         var changedCompanies = inputs
             .Where(input => !unchanged.ContainsKey(input))
             .Select(input => (input.Source, input.SourceIssuerIdentifier))
@@ -70,24 +72,36 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
             .GetByIds(issuerIds.Values.Distinct().ToList())
             .ToDictionaryAsync(issuer => issuer.Id, token);
         var claims = await Claims.Read(issuers, inputs, token);
-        foreach (var input in inputs)
+        foreach (var input in inputs.Where(Holds))
+            unchanged.Add(input, issuerIds[input.SourceIssuerIdentifier]);
+
+        bool Holds(EquityDirectoryListingInput input)
         {
+            // The import validates a row, so one without its identifiers is left for it to refuse.
             if (
-                input.DelistedOn == null
-                && input.SourceSecurityIdentifier != null
-                && input.SourceListingIdentifier != null
-                && issuerIds.TryGetValue(input.SourceIssuerIdentifier, out var issuerId)
-                && securityIds.TryGetValue(input.SourceSecurityIdentifier, out var securityId)
-                && listingIds.TryGetValue(input.SourceListingIdentifier, out var listingId)
-                && stored.TryGetValue(issuerId, out var issuer)
-                && issuer.Securities.SingleOrDefault(row => row.Id == securityId) is { } security
-                && security.Listings.SingleOrDefault(row => row.Id == listingId) is { } listing
+                input
+                is not {
+                    DelistedOn: null,
+                    SourceIssuerIdentifier: not null,
+                    SourceSecurityIdentifier: not null,
+                    SourceListingIdentifier: not null
+                }
+            )
+                return false;
+            var issuer = stored.GetValueOrDefault(
+                issuerIds.GetValueOrDefault(input.SourceIssuerIdentifier)
+            );
+            var securityId = securityIds.GetValueOrDefault(input.SourceSecurityIdentifier);
+            var listingId = listingIds.GetValueOrDefault(input.SourceListingIdentifier);
+            var security = issuer?.Securities.SingleOrDefault(row => row.Id == securityId);
+            var listing = security?.Listings.SingleOrDefault(row => row.Id == listingId);
+            return listing != null
                 && HoldsIssuer(input, issuer)
+                && HoldsPresentation(input, issuer)
                 && HoldsSecurity(input, security)
                 && HoldsListing(input, listing)
-                && claims.Agree(input, issuerId)
-            )
-                unchanged.Add(input, issuerId);
+                && HoldsQuotation(input, listing)
+                && claims.Agree(input, issuer.Id);
         }
     }
 
@@ -101,8 +115,10 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
         && issuer.NameAliases.SequenceEqual(
             EquityDirectoryIdentityImporter.NameAliases(issuer, input),
             StringComparer.Ordinal
-        )
-        && issuer.Presentation != null
+        );
+
+    private static bool HoldsPresentation(EquityDirectoryListingInput input, EquityIssuer issuer) =>
+        issuer.Presentation != null
         && EquityPresentationRule.Replacement(
             issuer,
             input.ExtendedSessionMarketIdentifierCodes,
@@ -120,8 +136,11 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
         && listing.MarketCountryCode == input.MarketCountryCode
         && listing.Ticker == input.Ticker
         && listing.IdentitySourceUrl == input.SourceUrl
-        && (input.ListedOn == null || input.ListedOn == listing.ListedOn)
-        && (input.TradingCurrency == null || input.TradingCurrency == listing.TradingCurrency)
+        && (input.ListedOn == null || input.ListedOn == listing.ListedOn);
+
+    // A line is verified once it states both its currency and its unit.
+    private static bool HoldsQuotation(EquityDirectoryListingInput input, EquityListing listing) =>
+        (input.TradingCurrency == null || input.TradingCurrency == listing.TradingCurrency)
         && (
             input.QuoteUnitMultiplier == null
             || input.QuoteUnitMultiplier == listing.QuoteUnitMultiplier
