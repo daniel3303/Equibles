@@ -118,7 +118,7 @@ public static partial class OffStatementFigures
     )
     {
         var column = statement.Columns[columnIndex];
-        if (column.Scale is not > 0 || string.IsNullOrEmpty(column.Currency))
+        if (column.Scale is not { } scale || scale <= 0 || string.IsNullOrEmpty(column.Currency))
             return [];
 
         var rows = statement
@@ -175,7 +175,7 @@ public static partial class OffStatementFigures
             )
                 continue;
 
-            var amount = Math.Abs(figure.Value) / column.Scale.Value;
+            var amount = Math.Abs(figure.Value) / scale;
             if (uncovered.Any(value => Math.Abs(value - amount) <= 0.5m))
                 continue;
             // What the rows leave unexplained must be rounding, never part of this charge.
@@ -190,7 +190,7 @@ public static partial class OffStatementFigures
             && figures.Any(figure =>
                 figure.Alias == alias
                 && string.Equals(figure.Unit, column.Currency, StringComparison.OrdinalIgnoreCase)
-                && Math.Abs(figure.Value / column.Scale.Value - income.Value) <= 0.5m
+                && Math.Abs(figure.Value / scale - income.Value) <= 0.5m
             )
                 ? income.Residual
                 : null;
