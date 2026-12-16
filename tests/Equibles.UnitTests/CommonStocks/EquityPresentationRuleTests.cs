@@ -586,6 +586,138 @@ public class EquityPresentationRuleTests
         issuer.Presentation.Listing.Should().BeSameAs(presented);
     }
 
+    [Fact]
+    public void Apply_PreferredLineBesideItsOrdinaryLine_MovesOnceAndStays()
+    {
+        var issuer = SharedIssuer(out var preferred, out var ordinary);
+        preferred.Security.SharesOutstanding = ordinary.Security.SharesOutstanding = 204_757_766;
+        preferred.Security.MarketCapitalization = 30_000_000_000_000;
+        ordinary.Security.MarketCapitalization = 50_000_000_000_000;
+
+        PreferOrdinary(issuer).Should().Be(1);
+
+        issuer.Presentation.Listing.Should().BeSameAs(ordinary);
+        issuer.Presentation.PreviousListing.Should().BeSameAs(preferred);
+        foreach (var security in issuer.Securities)
+        {
+            security.SharesOutstanding.Should().Be(0, "a count may be the whole company's");
+            security.MarketCapitalization.Should().Be(0);
+        }
+        PreferOrdinary(issuer).Should().Be(0);
+        issuer.Presentation.Listing.Should().BeSameAs(ordinary);
+        issuer.Presentation.PreviousListing.Should().BeSameAs(preferred);
+    }
+
+    [Fact]
+    public void Busier_OrdinaryLineBesideAFarBusierPreferredLine_KeepsTheCompany()
+    {
+        var issuer = SharedIssuer(out var preferred, out var ordinary);
+        PreferOrdinary(issuer);
+        var activity = Activity(
+            (preferred, Today.AddDays(-1), 1_000_000),
+            (ordinary, Today.AddDays(-1), 10)
+        );
+
+        EquityPresentationRule
+            .ApplyBusier(
+                [issuer],
+                activity,
+                MilanAfterHours,
+                Today,
+                Currencies,
+                EquityMarketCatalog.OrdinaryPresentedCodes
+            )
+            .Should()
+            .Be(0);
+        issuer.Presentation.Listing.Should().BeSameAs(ordinary);
+    }
+
+    [Theory]
+    [InlineData("filer")]
+    [InlineData("US presentation")]
+    [InlineData("no ordinary line")]
+    [InlineData("ordinary line withdrawn")]
+    [InlineData("ordinary line unverified")]
+    [InlineData("ordinary line abroad")]
+    [InlineData("two ordinary classes")]
+    [InlineData("kind not stated")]
+    public void Apply_PreferredLineWithNoProvenOrdinaryLine_Stays(string shape)
+    {
+        var issuer = SharedIssuer(out var preferred, out var ordinary);
+        preferred.Security.MarketCapitalization = 1_000;
+        switch (shape)
+        {
+            case "filer":
+                issuer.Cik = "0001234567";
+                break;
+            case "US presentation":
+                preferred.MarketCountryCode = "US";
+                break;
+            case "no ordinary line":
+                issuer.Securities.Remove(ordinary.Security);
+                break;
+            case "ordinary line withdrawn":
+                ordinary.Active = false;
+                break;
+            case "ordinary line unverified":
+                ordinary.IdentityState = EquityIdentityState.Legacy;
+                break;
+            case "ordinary line abroad":
+                ordinary.MarketCountryCode = "DE";
+                ordinary.MarketIdentifierCode = "XFRA";
+                break;
+            case "two ordinary classes":
+                Line(issuer, "KR7000002000", "KR", "XKOS", "000002").Security.SecurityType =
+                    EquitySecurityKind.OrdinaryShare;
+                break;
+            case "kind not stated":
+                preferred.Security.SecurityType = EquitySecurityKind.Unknown;
+                break;
+        }
+
+        PreferOrdinary(issuer).Should().Be(0);
+
+        issuer.Presentation.Listing.Should().BeSameAs(preferred);
+        preferred.Security.MarketCapitalization.Should().Be(1_000);
+    }
+
+    [Fact]
+    public void Apply_MarketWhereThePreferredShareIsTheMainLine_KeepsIt()
+    {
+        // On B3 the preferred share is often the company's most traded line.
+        var issuer = Issuer();
+        var preferred = Line(issuer, "BRITUBACNPR1", "BR", "BVMF", "ITUB4", currency: "BRL");
+        var ordinary = Line(issuer, "BRITUBACNOR4", "BR", "BVMF", "ITUB3", currency: "BRL");
+        preferred.Security.SecurityType = EquitySecurityKind.PreferredShare;
+        ordinary.Security.SecurityType = EquitySecurityKind.OrdinaryShare;
+        Present(issuer, preferred);
+
+        PreferOrdinary(issuer).Should().Be(0);
+        issuer.Presentation.Listing.Should().BeSameAs(preferred);
+    }
+
+    private static int PreferOrdinary(EquityIssuer issuer) =>
+        EquityPresentationRule.Apply(
+            [issuer],
+            MilanAfterHours,
+            Currencies,
+            EquityMarketCatalog.OrdinaryPresentedCodes
+        );
+
+    private static EquityIssuer SharedIssuer(
+        out EquityListing preferred,
+        out EquityListing ordinary
+    )
+    {
+        var issuer = Issuer();
+        preferred = Line(issuer, "KR7005382007", "KR", "XKRX", "005387", currency: "KRW");
+        ordinary = Line(issuer, "KR7005380001", "KR", "XKRX", "005380", currency: "KRW");
+        preferred.Security.SecurityType = EquitySecurityKind.PreferredShare;
+        ordinary.Security.SecurityType = EquitySecurityKind.OrdinaryShare;
+        Present(issuer, preferred);
+        return issuer;
+    }
+
     private static Dictionary<Guid, EquityLineActivity> Activity(
         params (EquityListing Line, DateOnly LastTradedOn, long Volume)[] lines
     ) =>
