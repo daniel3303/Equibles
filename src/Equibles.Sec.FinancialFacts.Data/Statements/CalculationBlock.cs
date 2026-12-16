@@ -67,7 +67,8 @@ public sealed record CalculationBlock(
         return Math.Abs(parent[0] - sum) <= tolerance ? terms : null;
     }
 
-    private static decimal StepOf(IReadOnlyCollection<decimal> values)
+    /// <summary>The unit figures are rounded to: the largest power of ten, at most a million, that divides them all.</summary>
+    internal static decimal StepOf(IReadOnlyCollection<decimal> values)
     {
         decimal step = 1;
         for (var exponent = LargestStepExponent; exponent >= SmallestStepExponent; exponent--)

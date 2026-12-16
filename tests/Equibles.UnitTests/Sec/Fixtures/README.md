@@ -80,3 +80,10 @@ Recorded 2026-12-16 UTC, `TableLoss/`: the press release of an Item 2.02 8-K (Ex
 | `draftkings` | DraftKings Inc., CIK 1883685, 0001883685-26-000011, filed 2026-02-13 | whole | `de1913003baa5c83f3750b1395ea6eac542d1e662409d64a5e1f06afa1a2949b`, `f4c53c8c0cbe9914ec610dc293b308e0929c69c88b48f80ccd8f44519098141e` |
 | `tapestry` | Tapestry, Inc., CIK 1116132, 0001140361-26-019428, filed 2026-05-07 | whole | `7dc6348900a4a9d97ce986b2ac7ec30eebc35641544acb5fc4f592a9c7fd81ee`, `b4f49c6fd13f7aed7c241dac0745dcf6a064f6d758a939222f87ef0a8181e58e` |
 | `willis-lease` | Willis Lease Finance Corp, CIK 1018164, 0001018164-25-000130, filed 2025-11-04 | whole | `487e0251a19eeba02b60a060b0545272d968701fa9febe05f6f45c1257c7a3e3`, `aaeba2bb1b64ecd9b9ea0daaff30c0cd65efb6e820ee1d3a90a63be5dbcda18f` |
+
+Recorded 2026-12-16 UTC: the income statement of each 10-K as `RFileStatementParser` reads its R file, whose filing also tags note totals the statement states in parts or not at all.
+
+| File | Filing | SHA-256 |
+|---|---|---|
+| `reported-income-statement-broadcom-10k-0001730168-25-000121.json` | Broadcom, CIK 1730168, year ended 2025-11-02 | `aa1d814d27b792bdb29009a80ca3ff418b1075cb5aa3a65aec7cec98d833c0e2` |
+| `reported-income-statement-zoetis-10k-0001555280-26-000011.json` | Zoetis, CIK 1555280, year ended 2025-12-31 | `1f1a1778455594f17f052e5c430872c1d97452d1e2497241e95f5cbe869724b9` |

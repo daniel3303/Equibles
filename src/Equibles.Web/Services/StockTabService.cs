@@ -1001,7 +1001,11 @@ public class StockTabService
             )
             .Select(line =>
             {
-                var row = new FinancialsLineViewModel { Label = line.Label };
+                var row = new FinancialsLineViewModel
+                {
+                    Label = line.Label,
+                    OffStatement = line.IsOffStatement,
+                };
                 var fact = StatementLineFacts.PickFact(line, conceptIdByKey, latestByConcept);
                 if (fact != null)
                 {

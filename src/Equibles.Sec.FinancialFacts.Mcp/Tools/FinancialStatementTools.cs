@@ -730,6 +730,7 @@ public class FinancialStatementTools
         var standInsShown = new List<AnchoredStandIn>();
         var netIncomeNegated = false;
         var netIncomeWithheld = false;
+        var offStatementShown = false;
         DateOnly? earliestFiled = null;
         DateOnly? latestFiled = null;
         foreach (var line in statementLines)
@@ -802,6 +803,14 @@ public class FinancialStatementTools
                 : anchoredStandIn != null ? anchoredStandIn.Basis
                 : StatementQuarterDerivation.IsDerived(fact) ? "Derived quarter"
                 : "Reported";
+            if (line.IsOffStatement)
+            {
+                offStatementShown = true;
+                basis =
+                    basis == "Reported"
+                        ? OffStatementFigures.Basis
+                        : $"{basis}, {OffStatementFigures.Basis.ToLowerInvariant()}";
+            }
             lines.Add(
                 new FinancialStatementCaptureLine(
                     line.Label,
@@ -884,6 +893,11 @@ public class FinancialStatementTools
             );
         foreach (var standIn in standInsShown)
             Note(standIn.Note, standIn.Marker + " marks " + standIn.Describes + ".");
+        if (offStatementShown)
+            Note(
+                OffStatementFigures.Note,
+                "The statement does not list the rows outside it and adds up without them; do not add them."
+            );
         if (netIncomeNegated)
             Note(
                 OwnersProfitSign.NegatedNote,

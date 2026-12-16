@@ -16,13 +16,12 @@ internal sealed class FilingColumnMatch
         Dictionary<FilingTextRow, FilingTextRow> partners
     )
     {
-        foreach (var row in rows)
-        {
-            if (!partners.TryGetValue(row, out var partner) || !SameFigures(row, partner))
-                continue;
-            foreach (var pair in Columns(row, partner).Distinct())
-                _seen[pair] = _seen.GetValueOrDefault(pair) + 1;
-        }
+        var pairs = rows.Where(partners.ContainsKey)
+            .Select(row => (Row: row, Partner: partners[row]))
+            .Where(match => SameFigures(match.Row, match.Partner))
+            .SelectMany(match => Columns(match.Row, match.Partner).Distinct());
+        foreach (var pair in pairs)
+            _seen[pair] = _seen.GetValueOrDefault(pair) + 1;
     }
 
     /// <summary>The figures that stand where other rows have another column's.</summary>
