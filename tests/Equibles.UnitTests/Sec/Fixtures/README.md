@@ -57,3 +57,10 @@ Recorded 2026-12-14 UTC from the filing's inline XBRL documents under `https://w
 | `filing-xbrl-trx-gold-6k-0001171843-26-004688.json` | TRX Gold, CIK 1173643, 6-K filed 2026-07-15 | `c5cadcd4bcb348680c176e4d90c697307a534da3aa7251a9f7f0f22523d711ee` |
 | `filing-xbrl-aios-tech-6k-0001213900-26-101658.json` | AIOS Tech, CIK 1603993, 6-K filed 2026-09-21, the main document and its exhibits together | `db32892f6467fb3a445fc8d64413bee9d14ae6dfbfc9186fd71c33f099878372` |
 | `filing-xbrl-universe-pharmaceuticals-6k-0001213900-26-082789.json` | Universe Pharmaceuticals, CIK 1809616, 6-K filed 2026-07-29 | `252c31eff916688bff113fb455b76039f41fa76cb6d8d44948c07666d07a06c0` |
+
+Recorded 2026-12-16 UTC: the income statement of each 10-K as `RFileStatementParser` reads its R file, whose filing also tags note totals the statement states in parts or not at all.
+
+| File | Filing | SHA-256 |
+|---|---|---|
+| `reported-income-statement-broadcom-10k-0001730168-25-000121.json` | Broadcom, CIK 1730168, year ended 2025-11-02 | `aa1d814d27b792bdb29009a80ca3ff418b1075cb5aa3a65aec7cec98d833c0e2` |
+| `reported-income-statement-zoetis-10k-0001555280-26-000011.json` | Zoetis, CIK 1555280, year ended 2025-12-31 | `1f1a1778455594f17f052e5c430872c1d97452d1e2497241e95f5cbe869724b9` |

@@ -32,6 +32,12 @@ public class FinancialsLineViewModel
     /// <summary>The anchored stand-in the figure is, or null for a stated one.</summary>
     public AnchoredStandIn StandIn { get; set; }
 
+    /// <summary>
+    /// True for a figure the filer gives outside the statement, already counted in its own lines
+    /// (<c>OffStatementFigures</c>).
+    /// </summary>
+    public bool OffStatement { get; set; }
+
     public string Unit { get; set; }
 
     public DateOnly PeriodEnd { get; set; }

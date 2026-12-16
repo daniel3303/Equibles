@@ -13,6 +13,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Stop listing a note total among the income statement's own lines. Broadcom's fiscal 2025 statement showed amortization of $8,062M beside the $6,031M and $2,031M parts its own statement states, and Zoetis's showed $157M of amortization and $49M of restructuring beside its $128M and $51M lines. `OffStatementFigures` moves a cost, interest or other non-operating line after the statement's own lines, marked "Outside the statement" (`StatementLine.IsOffStatement`), only when the filer's as-reported statement for that exact period states neither its concept nor its amount and adds up to operating or pretax income without it; a statement read in part, or one that does not add up, keeps every line. The figure, its label and its alias are unchanged. `GetFinancialStatement` and the stock page's Financials tab read it through `FilerStatementLineFacts.ForStatement`, and `FilerStatementLineFacts.OffStatementPeriods` gives the same verdict to a host that shows many periods at once.
 - Ask the object store a second time when a file read gets no answer. `S3ObjectStore` waited the whole `LookupTimeout` on one silent request, which failed a page while every other read was served; a read is now given up after a quarter of the limit and asked once more within the rest. Writes are still sent once.
 - Check tracked ICE BofA investment-grade, BBB, BB, B and CCC spreads, VIX and the NFCI series during weekday FRED release windows even when the calendar has no scheduled date.
 
