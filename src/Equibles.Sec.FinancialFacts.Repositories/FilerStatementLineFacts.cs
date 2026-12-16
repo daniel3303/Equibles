@@ -311,7 +311,19 @@ public static class FilerStatementLineFacts
         var column = reported.Columns[columnIndex];
         if (!OffStatementFigures.IsPeriodOf(column, span.Start, span.End))
         {
-            var conceptIds = shown.Select(figure => figure.Fact.FinancialConceptId).ToList();
+            // The incomes the statement adds up to are read even when the quarter shows none.
+            var conceptIds = shown
+                .Select(figure => figure.Fact.FinancialConceptId)
+                .Concat(
+                    readLines
+                        .Where(line => !OffStatementFigures.IsCandidate(line.Alias))
+                        .SelectMany(line => line.Concepts)
+                        .Select(concept => (concept.Taxonomy, concept.Tag))
+                        .Where(conceptIdByKey.ContainsKey)
+                        .Select(concept => conceptIdByKey[concept])
+                )
+                .Distinct()
+                .ToList();
             var longer = await knownFacts
                 .GetConsolidatedByIssuerId(issuerId)
                 .Where(fact =>
