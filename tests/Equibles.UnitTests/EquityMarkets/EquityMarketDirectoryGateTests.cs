@@ -424,7 +424,8 @@ public class EquityMarketDirectoryGateTests
             .BeFalse();
     }
 
-    // A Swiss company's line on Xetra: Switzerland is in no FIRDS register, so the share has no catalog home.
+    // A Swiss company's line on Xetra: Switzerland is in no FIRDS register, so no register homes the share, and the
+    // catalog's Swiss market allows the line beside its own.
     private const string SwissIsin = "CH0012005267";
 
     private static FirdsInstrumentRecord SwissLine(

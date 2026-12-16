@@ -47,8 +47,9 @@ public static class EquityMarketDirectoryGate
     // A share line the home rule refuses, which the company itself requested on this market, of a share whose issuing
     // country the register can home and that no other catalog market homes: a Swiss company's line on Xetra, say. A
     // null flag is no request, so a line admitted without the issuer's consent (open-market inclusion) never passes,
-    // and neither does a share the directory states another catalog market's venue as primary market of. The caller
-    // admits it only while the store holds the company on no other market.
+    // and neither does a share the directory states another catalog market's venue as primary market of, unless that
+    // market allows requested lines elsewhere. The caller admits it only while the store holds the company on no other
+    // market that refuses it.
     public static bool IsUnhomedRequestedLine(
         EquityMarket market,
         EquityMarketDirectoryRow row,
@@ -82,7 +83,9 @@ public static class EquityMarketDirectoryGate
         );
         var statedPrimaryElsewhere =
             row.StatedPrimaryMarketIdentifierCode is { } primary
-            && others.Any(other => other.IsHomeVenue(primary));
+            && others.Any(other =>
+                !other.AllowsRequestedLinesElsewhere && other.IsHomeVenue(primary)
+            );
         return !homedByRegister && !statedPrimaryElsewhere;
     }
 

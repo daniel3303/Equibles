@@ -198,6 +198,7 @@ public class EquityMarketCatalogTests
     [InlineData("kosdaq", "XKOS", "KR", "KRW", ".KQ", "Asia/Seoul")]
     [InlineData("konex", "XKON", "KR", "KRW", null, "Asia/Seoul")]
     [InlineData("asx", "XASX", "AU", "AUD", ".AX", "Australia/Sydney")]
+    [InlineData("six", "XSWX", "CH", "CHF", ".SW", "Europe/Zurich")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
         string mic,
@@ -478,6 +479,7 @@ public class EquityMarketCatalogTests
         codes.IndexOf("kosdaq").Should().BeLessThan(codes.IndexOf("konex"));
         codes.IndexOf("konex").Should().BeLessThan(codes.IndexOf("lse"));
         codes.IndexOf("asx").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("six").Should().BeLessThan(codes.IndexOf("lse"));
     }
 
     // ASX normal trading runs 10:00 to 16:00 Sydney time with no midday break, and the closing single price auction
@@ -494,5 +496,35 @@ public class EquityMarketCatalogTests
         market.DelayedTradeSource.Should().BeNull();
         EquityMarketCatalog.ByMarketIdentifierCode("XASX").Should().BeSameAs(market);
         EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Should().Contain("AU");
+    }
+
+    // SIX trades continuously from 09:00 to 17:20 Zurich time and its closing auction ends at 17:30; trading at last to
+    // 17:40 repeats the closing price and moves nothing.
+    [Fact]
+    public void SixSession_MatchesThePublishedTradingHours()
+    {
+        var market = EquityMarketCatalog.TryGet("six");
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.SessionClose.Should().Be(new TimeOnly(17, 20));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(17, 30));
+        market.MiddayBreakStart.Should().BeNull();
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode("XSWX").Should().BeSameAs(market);
+    }
+
+    // The registered markets already hold Swiss companies' requested lines (a Zurich company on Xetra, Oslo or
+    // Amsterdam), so cataloguing Switzerland must leave the countries and venues their admission reads as they were.
+    [Fact]
+    public void Switzerland_ChangesNoAdmissionInputOfARegisteredMarket()
+    {
+        EquityMarketCatalog
+            .IssuingCountriesHomedOutsideFirds.Should()
+            .BeEquivalentTo("US", "CA", "JP", "CN", "HK", "IN", "BR", "KR", "AU");
+        EquityMarketCatalog.CodesAllowingRequestedLinesElsewhere.Should().Equal("XSWX");
+        EquityMarketCatalog
+            .All.Where(market => market.FirdsAuthority != null)
+            .Should()
+            .NotContain(market => market.IsFirdsVenue("XSWX") || market.IsHomeVenue("XSWX"));
     }
 }

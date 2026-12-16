@@ -451,6 +451,31 @@ public static class EquityMarketCatalog
             DelayedTradeLocationCode: null,
             FirdsAuthority: null
         ),
+        // Switzerland has no FIRDS register either; a host-owned directory states the SIX Swiss Exchange's listings with
+        // their ISINs, in francs, dollars or euros. Continuous trading runs 09:00 to 17:20 Zurich time, the closing
+        // auction runs to 17:30, and trading at last follows to 17:40 at the closing price. Typed from SIX's published
+        // trading hours, not read from its prints:
+        // https://www.six-group.com/en/products-services/the-swiss-stock-exchange/trading/trading-provisions/trading-hours.html
+        // SIX lines precede London, so a Zurich line holds the presentation over a London line of its share.
+        new(
+            "six",
+            "SIX Swiss Exchange",
+            "CH",
+            ["XSWX"],
+            "CHF",
+            ".SW",
+            "Europe/Zurich",
+            new(9, 0),
+            new(17, 20),
+            new(17, 30),
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            FirdsAuthority: null
+        )
+        {
+            AllowsRequestedLinesElsewhere = true,
+        },
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
@@ -485,13 +510,23 @@ public static class EquityMarketCatalog
         .ToDictionary(pair => pair.mic, pair => pair.market, StringComparer.Ordinal);
 
     // ISIN issuing countries (ISO 6166 prefix) whose shares may be homed where no FIRDS register reports: US exchanges
-    // and this catalog's markets without a register, whose listings carry neither ISIN nor LEI to compare.
+    // and this catalog's markets without a register, whose listings carry neither ISIN nor LEI to compare. A market
+    // whose listings carry the ISIN is left out (AllowsRequestedLinesElsewhere).
     public static readonly IReadOnlyList<string> IssuingCountriesHomedOutsideFirds =
     [
         "US",
-        .. All.Where(market => market.FirdsAuthority == null)
+        .. All.Where(market =>
+                market.FirdsAuthority == null && !market.AllowsRequestedLinesElsewhere
+            )
             .Select(market => market.CountryCode)
             .Distinct(StringComparer.Ordinal),
+    ];
+
+    // The venue codes of the markets whose own listing of a company never refuses the company's requested line elsewhere.
+    public static readonly IReadOnlyList<string> CodesAllowingRequestedLinesElsewhere =
+    [
+        .. All.Where(market => market.AllowsRequestedLinesElsewhere)
+            .SelectMany(market => market.MarketIdentifierCodes),
     ];
 
     // Every market's extended-session codes: a company's presentation may sit on any market, so the presentation rule
