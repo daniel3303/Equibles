@@ -11,9 +11,8 @@ namespace Equibles.Fred.HostedService.Services;
 
 /// <summary>
 /// Brings a scheduled print in minutes after FRED posts it rather than at the next daily sweep.
-/// FRED offers no push or per-series feed, so each curated series of a High or Medium release is
-/// asked, on its release day, whether it changed since its last import: a conditional read that
-/// costs a bodiless 304 until it has.
+/// Uses conditional reads for scheduled High and Medium releases and a small set of series whose
+/// updates can appear on weekdays without a corresponding date on FRED's calendar.
 /// </summary>
 [Service]
 public class FredReleaseCheckService
@@ -27,6 +26,11 @@ public class FredReleaseCheckService
         .Series.Where(s => s.Source == IndicatorSource.Fred)
         .Select(s => s.SeriesId)
         .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static readonly string[] WeekdaySeriesIds = CuratedSeriesRegistry
+        .Series.Where(s => s.Source == IndicatorSource.Fred && s.CheckEveryWeekday)
+        .Select(s => s.SeriesId)
+        .ToArray();
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<FredReleaseCheckService> _logger;
@@ -54,13 +58,32 @@ public class FredReleaseCheckService
     {
         using var scope = _scopeFactory.CreateScope();
         var dates = scope.ServiceProvider.GetRequiredService<FredReleaseDateRepository>();
-        return await dates
+        var days = await dates
             .GetFredReleaseDays(from, to, MinimumImportance)
             .ToListAsync(cancellationToken);
+        var series = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
+        if (await WeekdaySeries(series).AnyAsync(cancellationToken))
+            return days.Union(Weekdays(from, to)).ToList();
+
+        return days;
     }
 
+    internal static IEnumerable<DateOnly> Weekdays(DateOnly from, DateOnly to) =>
+        Enumerable
+            .Range(from.DayNumber, Math.Max(0, to.DayNumber - from.DayNumber + 1))
+            .Select(DateOnly.FromDayNumber)
+            .Where(IsWeekday);
+
+    private static bool IsWeekday(DateOnly day) =>
+        day.DayOfWeek is not (DayOfWeek.Saturday or DayOfWeek.Sunday);
+
+    private static IQueryable<FredSeries> WeekdaySeries(FredSeriesRepository repository) =>
+        repository
+            .GetAll()
+            .Where(s => s.Source == IndicatorSource.Fred && WeekdaySeriesIds.Contains(s.SeriesId));
+
     /// <summary>
-    /// Checks once each curated series scheduled on <paramref name="releaseDay"/> that is not in
+    /// Checks once each eligible curated series on <paramref name="releaseDay"/> that is not in
     /// <paramref name="refreshed"/>, adds the ones this day's release has reached, and returns
     /// whether any is still waiting. An outage page aborts the pass.
     /// </summary>
@@ -74,9 +97,11 @@ public class FredReleaseCheckService
         using (var scope = _scopeFactory.CreateScope())
         {
             var seriesRepo = scope.ServiceProvider.GetRequiredService<FredSeriesRepository>();
-            scheduled = await seriesRepo
-                .GetReleasingOn(releaseDay, MinimumImportance)
-                .ToListAsync(cancellationToken);
+            var eligible = seriesRepo.GetReleasingOn(releaseDay, MinimumImportance);
+            if (IsWeekday(releaseDay))
+                eligible = eligible.Union(WeekdaySeries(seriesRepo));
+
+            scheduled = await eligible.ToListAsync(cancellationToken);
         }
 
         var waiting = scheduled

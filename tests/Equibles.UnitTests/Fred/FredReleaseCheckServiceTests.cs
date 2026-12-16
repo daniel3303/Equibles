@@ -112,6 +112,72 @@ public class FredReleaseCheckServiceTests
         _context.Add(release);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Check_IceSpreads_ImportsWithOrWithoutACalendarDate(bool scheduled)
+    {
+        var day = new DateOnly(2026, 12, 16);
+        string[] spreads =
+        [
+            "BAMLC0A0CM",
+            "BAMLC0A4CBBB",
+            "BAMLH0A1HYBB",
+            "BAMLH0A2HYB",
+            "BAMLH0A3HYC",
+        ];
+        Release(999, FredReleaseImportance.Low, scheduled ? [day] : [], spreads);
+        var tracked = _context.Set<FredSeries>().Local;
+        foreach (var spread in tracked.Where(s => spreads.Contains(s.SeriesId)))
+        {
+            spread.LastUpdated = Utc(12, 16, 13, 0).UtcDateTime;
+            spread.ObservationEnd = day.AddDays(-2);
+            spread.Frequency = "D";
+            _fredClient
+                .GetSeriesModification(spread.SeriesId, Arg.Any<DateTimeOffset?>())
+                .Returns(new FredSeriesModification(true, Utc(12, 16, 15, 28)));
+        }
+        await _context.SaveChangesAsync();
+
+        var days = await _sut.ReleaseDays(day, day, CancellationToken.None);
+        days.Should().ContainSingle().Which.Should().Be(day);
+
+        var waiting = await _sut.Check(day, new HashSet<string>(), CancellationToken.None);
+
+        waiting.Should().BeTrue();
+        await _importService
+            .Received(5)
+            .ImportRecent(
+                Arg.Is<FredSeries>(s => spreads.Contains(s.SeriesId)),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task Check_ChicagoFedWeeklyRelease_ImportsAllFourAndSkipsThemOnTheNextPass()
+    {
+        var day = new DateOnly(2026, 12, 16);
+        string[] indexes = ["NFCI", "NFCIRISK", "NFCICREDIT", "NFCILEVERAGE"];
+        Release(999, FredReleaseImportance.Low, [], indexes);
+        var tracked = _context.Set<FredSeries>().Local;
+        foreach (var series in tracked.Where(s => indexes.Contains(s.SeriesId)))
+        {
+            series.Frequency = "W";
+            _fredClient
+                .GetSeriesModification(series.SeriesId, Arg.Any<DateTimeOffset?>())
+                .Returns(new FredSeriesModification(true, Utc(12, 16, 14, 0)));
+        }
+        await _context.SaveChangesAsync();
+
+        var refreshed = new HashSet<string>();
+        (await _sut.Check(day, refreshed, CancellationToken.None)).Should().BeFalse();
+        (await _sut.Check(day, refreshed, CancellationToken.None)).Should().BeFalse();
+
+        refreshed.Should().BeEquivalentTo(indexes);
+        foreach (var index in indexes)
+            await _fredClient.Received(1).GetSeriesModification(index, Arg.Any<DateTimeOffset?>());
+    }
+
     [Fact]
     public async Task Check_AsksOnlySeriesOfHighAndMediumReleasesScheduledThatDay()
     {

@@ -60,7 +60,7 @@ public class FredScraperWorker : BaseScraperWorker
 
     // The release checks run here, between sweeps, so they never import a series while the sweep
     // does. The wait ends at the sweep; a release day's window before then is checked every
-    // CheckInterval until each of its series has the day's print, and other days make no request.
+    // CheckInterval while any series waits for a print.
     protected override async Task WaitForNextCycle(
         TimeSpan interval,
         CancellationToken stoppingToken
@@ -75,6 +75,10 @@ public class FredScraperWorker : BaseScraperWorker
         {
             await DelayUntil(checkAt, stoppingToken);
             var releaseDay = UsMarketCalendar.EasternDate(checkAt);
+            earliest = UtcNow();
+            if (earliest >= sweepAt || earliest >= FredReleaseWindow.ClosesAt(releaseDay))
+                continue;
+
             var waiting = await CheckReleaseSeries(releaseDay, stoppingToken);
             earliest = waiting
                 ? UtcNow() + FredReleaseWindow.CheckInterval
@@ -90,8 +94,7 @@ public class FredScraperWorker : BaseScraperWorker
     protected virtual Task Delay(TimeSpan wait, CancellationToken stoppingToken) =>
         Task.Delay(wait, stoppingToken);
 
-    // The days from today to the sweep that schedule a High or Medium release. An unreadable
-    // calendar means no checks until the next sweep, which still runs on time.
+    // Keep weekday checks active if the scheduled calendar cannot be read.
     protected virtual async Task<IReadOnlyList<DateOnly>> ReadReleaseDays(
         DateTimeOffset sweepAt,
         CancellationToken stoppingToken
@@ -112,10 +115,15 @@ public class FredScraperWorker : BaseScraperWorker
         {
             Logger.LogWarning(
                 ex,
-                "{Worker} could not read the release calendar; no release checks before the next cycle",
+                "{Worker} could not read the release calendar; using weekday release windows",
                 WorkerName
             );
-            return [];
+            return FredReleaseCheckService
+                .Weekdays(
+                    UsMarketCalendar.EasternDate(UtcNow()),
+                    UsMarketCalendar.EasternDate(sweepAt)
+                )
+                .ToList();
         }
     }
 

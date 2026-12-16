@@ -7,7 +7,13 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Import the Chicago Fed NFCI risk, credit, and leverage subindices from their first available observations. Refresh the history of the NFCI and its subindices on updates to capture revisions.
+
 ### Fixed
+
+- Check tracked ICE BofA investment-grade, BBB, BB, B and CCC spreads, VIX and the NFCI series during weekday FRED release windows even when the calendar has no scheduled date.
 
 - Let a directory pass skip the rows whose import would store nothing new. `EquityDirectoryIdentityImporter.ReadUnchanged` takes every row of a pass and returns those the stored record already holds in full (identifiers, company name and aliases, legal identity, share, line, and the listing the company is presented by), each with its issuer, in a few queries per 250 rows. `ImportListing` takes one transaction and over a dozen queries a row behind one lock every market shares, so a pass that rewrote a market of thousands of unchanged lines could not end inside a time limit once the database was a network away, and a cut pass started over. A row that states anything new, whose stored line was withdrawn, or whose identifiers name another company is left to the import, and one changed line of a company keeps all its lines in it. A skipped row adds no evidence record.
 - Present a company by its ordinary share where its preferred share holds the main listing on a market that the ordinary share presents (`EquityMarket.OrdinarySharePresents`, set for the Korea Exchange boards only: on other markets that state share kinds, such as B3, the preferred share can be the main line). `EquityPresentationRule.Replacement` moves a company with no CIK from a healthy preferred line to its only eligible ordinary line of the same country, `GetReplaceablePresentationIssuerIds` nominates the companies already settled on one, and `Busier` never hands the company back to a preferred line there. The line it left stays recorded as the previous one, and both securities' stored share count and market cap are cleared with the move, since a source may state the whole company's count on every class.

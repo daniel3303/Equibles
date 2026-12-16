@@ -115,6 +115,62 @@ public class FredImportServiceHistoryBackfillTests : IDisposable
                 Arg.Is<DateOnly?>(end => end != null)
             );
 
+    [Theory]
+    [InlineData(false, null, "1971-01-08")]
+    [InlineData(true, null, "1971-01-08")]
+    [InlineData(true, "1980-01-01", "1980-01-01")]
+    public async Task ImportRecent_NfciSubindex_SeedsAndRevisesFromHistoryFloor(
+        bool hasObservations,
+        string configuredFloor,
+        string expectedFloor
+    )
+    {
+        var series = new FredSeries
+        {
+            SeriesId = "NFCIRISK",
+            Title = "Chicago Fed National Financial Conditions Index: Risk Subindex",
+            ObservationStart = new DateOnly(1971, 1, 8),
+            Frequency = "W",
+        };
+        _dbContext.Add(series);
+        var historicalDate = new DateOnly(1980, 1, 4);
+        var recentDate = new DateOnly(2020, 1, 3);
+        if (hasObservations)
+        {
+            _dbContext.AddRange(
+                new FredObservation
+                {
+                    FredSeriesId = series.Id,
+                    Date = historicalDate,
+                    Value = 1m,
+                },
+                new FredObservation
+                {
+                    FredSeriesId = series.Id,
+                    Date = recentDate,
+                    Value = 1m,
+                }
+            );
+        }
+        await _dbContext.SaveChangesAsync();
+
+        _fredClient
+            .GetObservations(series.SeriesId, DateOnly.Parse(expectedFloor), null)
+            .Returns(
+                new List<FredObservationRecord>
+                {
+                    new() { Date = "1980-01-04", Value = "2" },
+                    new() { Date = "2020-01-03", Value = "3" },
+                }
+            );
+
+        await Sut(configuredFloor is null ? null : DateTime.Parse(configuredFloor))
+            .ImportRecent(series, CancellationToken.None);
+
+        var observations = await _obsRepo.GetBySeries(series).OrderBy(o => o.Date).ToListAsync();
+        observations.Select(o => o.Value).Should().Equal(2m, 3m);
+    }
+
     [Fact]
     public async Task Import_StoredHistoryStartsAfterTheSeries_FillsItBackOnce()
     {

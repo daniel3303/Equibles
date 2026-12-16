@@ -2,6 +2,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Fred.HostedService;
 using Equibles.Fred.HostedService.Configuration;
+using Equibles.Fred.HostedService.Services;
 using Equibles.Integrations.Fred.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -217,6 +218,18 @@ public class FredScraperWorkerTests
     }
 
     [Fact]
+    public async Task WaitForNextCycle_ResumesAfterAWindowCloses_ChecksTheNextDay()
+    {
+        var nextDay = ReleaseDay.AddDays(3);
+        var sut = ScheduledWorker([ReleaseDay, nextDay], passesWaiting: 0);
+        sut.FirstDelayOverrun = TimeSpan.FromHours(12);
+
+        await sut.InvokeWaitForNextCycle(TimeSpan.FromDays(4));
+
+        sut.Passes.Should().Equal(FredReleaseWindow.OpensAt(nextDay));
+    }
+
+    [Fact]
     public async Task WaitForNextCycle_SweepDueBeforeTheWindow_SleepsOnlyToTheSweep()
     {
         var sut = ScheduledWorker([ReleaseDay], passesWaiting: int.MaxValue);
@@ -272,6 +285,7 @@ public class FredScraperWorkerTests
         public DateTimeOffset Now { get; set; }
         public IReadOnlyList<DateOnly> ReleaseDays { get; init; } = [];
         public int PassesWaiting { get; init; }
+        public TimeSpan FirstDelayOverrun { get; set; }
         public List<DateTimeOffset> Passes { get; } = [];
         public List<TimeSpan> Waits { get; } = [];
 
@@ -283,7 +297,8 @@ public class FredScraperWorkerTests
         protected override Task Delay(TimeSpan wait, CancellationToken stoppingToken)
         {
             Waits.Add(wait);
-            Now += wait;
+            Now += wait + FirstDelayOverrun;
+            FirstDelayOverrun = TimeSpan.Zero;
             return Task.CompletedTask;
         }
 

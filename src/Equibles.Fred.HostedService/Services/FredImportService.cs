@@ -26,6 +26,11 @@ public class FredImportService : IImporter
     // annual updates restate up to five years of PCE and GDP.
     public const int RevisionLookbackYears = 5;
 
+    private static readonly HashSet<string> FullHistorySeries = CuratedSeriesRegistry
+        .Series.Where(s => s.Source == IndicatorSource.Fred && s.RefreshFullHistory)
+        .Select(s => s.SeriesId)
+        .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<FredImportService> _logger;
     private readonly IFredClient _fredClient;
@@ -104,7 +109,8 @@ public class FredImportService : IImporter
             return;
 
         await ImportRecent(series, cancellationToken);
-        await BackfillHistory(curated, series, cancellationToken);
+        if (!curated.RefreshFullHistory)
+            await BackfillHistory(curated, series, cancellationToken);
     }
 
     // The incremental import starts a new series at Worker:MinSyncDate, which left no year-ago base for its first
@@ -118,8 +124,7 @@ public class FredImportService : IImporter
     {
         if (series.ObservationStart is not { } seriesStart)
             return;
-        var floor =
-            _historyStart is { } configured && configured > seriesStart ? configured : seriesStart;
+        var floor = HistoryFloor(seriesStart);
 
         DateOnly earliest;
         using (var scope = _scopeFactory.CreateScope())
@@ -173,6 +178,9 @@ public class FredImportService : IImporter
         );
     }
 
+    private DateOnly HistoryFloor(DateOnly seriesStart) =>
+        _historyStart is { } configured && configured > seriesStart ? configured : seriesStart;
+
     private async Task SetObservationStart(Guid seriesId, DateOnly observationStart)
     {
         using var scope = _scopeFactory.CreateScope();
@@ -195,12 +203,18 @@ public class FredImportService : IImporter
                 .FirstOrDefaultAsync(cancellationToken);
 
             startDate = SyncDateResolver.Resolve(latestDate, _workerOptions);
-            // FRED revises history: a monthly PCE release restates the preceding months and the
-            // annual update reaches back years, so a stored series is re-read over a trailing
-            // window and changed values rewritten. Appending from the latest date alone froze the
-            // first vintage of every observation.
-            if (latestDate != default && latestDate != DateOnly.MaxValue)
+            // The Chicago Fed can revise the entire NFCI history with a weekly release.
+            // Use the same history floor on the initial sync and on revisions.
+            if (
+                FullHistorySeries.Contains(series.SeriesId)
+                && series.ObservationStart is { } seriesStart
+            )
             {
+                startDate = HistoryFloor(seriesStart);
+            }
+            else if (latestDate != default && latestDate != DateOnly.MaxValue)
+            {
+                // Appending alone would freeze the first vintage of each observation.
                 var revisionWindowStart = latestDate.AddYears(-RevisionLookbackYears);
                 if (revisionWindowStart < startDate)
                     startDate = revisionWindowStart;
