@@ -12,7 +12,9 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// <para>
 /// A line leaves only on proof from the filer's own statement for the exact period: no row of it
 /// states the concept or the amount, and the rows it does state add up to the income they lead to, so no
-/// cost is missing. A statement that does not foot (read in part, an older layout, gains printed
+/// cost is missing. That income must be the one shown beside the line: the latest statement stored for a
+/// period can belong to other accounts than its latest figures (a shell company before its merger, a later
+/// recast), and then says nothing about them. A statement that does not foot (read in part, an older layout, gains printed
 /// with the costs' sign) proves nothing and keeps every line.
 /// </para>
 /// </summary>
@@ -26,8 +28,8 @@ public static partial class OffStatementFigures
 
     public const string Note =
         "A figure outside the statement is one the filing gives in a note or another statement. "
-        + "The income statement itself does not list it and adds up without it, so it is already "
-        + "counted in the statement's own lines: do not add it to them.";
+        + "The income statement itself does not list it and adds up without it, so do not add it to "
+        + "the statement's own lines. It can include discontinued operations.";
 
     // Costs above operating income. Totals, revenue and cost of revenue are no candidates: a subtotal the
     // filer leaves off its statement repeats no single line, and other figures are derived from them.
@@ -48,13 +50,21 @@ public static partial class OffStatementFigures
         "other-nonoperating-income",
     ];
 
+    private const string OperatingIncomeAlias = "operating-income";
+    private const string PretaxIncomeAlias = "pretax-income";
+
     // A period's length as its column states it ("12 Months Ended") rounds a 52-week year or a
     // 12-week quarter, by less than the distance to the next length a statement presents.
     private const int PeriodLengthSlackDays = 10;
     private const double DaysPerMonth = 365.25 / 12;
 
-    public static bool IsCandidate(StatementLine line) =>
-        OperatingAliases.Contains(line.Alias) || NonOperatingAliases.Contains(line.Alias);
+    /// <summary>Whether a line may be given outside the statement.</summary>
+    public static bool IsCandidate(string alias) =>
+        OperatingAliases.Contains(alias) || NonOperatingAliases.Contains(alias);
+
+    /// <summary>Whether <see cref="Find"/> reads the line's figure: a candidate, or an income that ties the figures to the statement.</summary>
+    public static bool IsRead(StatementLine line) =>
+        IsCandidate(line.Alias) || line.Alias is OperatingIncomeAlias or PretaxIncomeAlias;
 
     /// <summary>
     /// The statement's one column for the period, null when it has none or two. With
@@ -97,13 +107,14 @@ public static partial class OffStatementFigures
 
     /// <summary>
     /// The aliases among <paramref name="figures"/>, all for the column's period, that the statement
-    /// proves are given outside it.
+    /// proves are given outside it. They include the incomes shown for the period (<see cref="IsRead"/>);
+    /// without the one the statement adds up to, nothing is proved.
     /// </summary>
     public static HashSet<string> Find(
         ReportedStatementPayload statement,
         int columnIndex,
         IReadOnlyList<StatementLine> lines,
-        IEnumerable<Figure> figures
+        IReadOnlyCollection<Figure> figures
     )
     {
         var column = statement.Columns[columnIndex];
@@ -125,7 +136,9 @@ public static partial class OffStatementFigures
                 )
             )
             .ToList();
-        var footing = Foot(rows);
+        var (operating, pretax) = Foot(rows);
+        var operatingResidual = ResidualOf(operating, OperatingIncomeAlias);
+        var pretaxResidual = ResidualOf(pretax, PretaxIncomeAlias);
         var stated = rows.Select(row => row.Concept).OfType<(FactTaxonomy, string)>().ToHashSet();
         var covered = lines
             .SelectMany(line => line.Concepts)
@@ -143,9 +156,9 @@ public static partial class OffStatementFigures
         foreach (var figure in figures)
         {
             var isOperating = OperatingAliases.Contains(figure.Alias);
-            if (!isOperating && !NonOperatingAliases.Contains(figure.Alias))
+            if (!IsCandidate(figure.Alias))
                 continue;
-            var residual = isOperating ? footing.Operating ?? footing.Pretax : footing.Pretax;
+            var residual = isOperating ? operatingResidual ?? pretaxResidual : pretaxResidual;
             if (
                 residual == null
                 || figure.Value == 0
@@ -170,6 +183,17 @@ public static partial class OffStatementFigures
                 found.Add(figure.Alias);
         }
         return found;
+
+        // Null unless the income shown for the period is the one the statement adds up to.
+        decimal? ResidualOf(Footing? footing, string alias) =>
+            footing is { } income
+            && figures.Any(figure =>
+                figure.Alias == alias
+                && string.Equals(figure.Unit, column.Currency, StringComparison.OrdinalIgnoreCase)
+                && Math.Abs(figure.Value / column.Scale.Value - income.Value) <= 0.5m
+            )
+                ? income.Residual
+                : null;
     }
 
     /// <summary>
@@ -193,15 +217,17 @@ public static partial class OffStatementFigures
                     }),
             ];
 
-    // What the rows down to operating income, and to pretax income, leave unexplained in presentation
+    private readonly record struct Footing(decimal Value, decimal Residual);
+
+    // The operating and the pretax income the rows add up to, with what they leave unexplained in presentation
     // units; null where they do not add up to it. Each total folds the rows it sums, or the first
     // less the others (gross profit), and the income must use up every row above it.
-    private static (decimal? Operating, decimal? Pretax) Foot(
+    private static (Footing? Operating, Footing? Pretax) Foot(
         List<((FactTaxonomy Taxonomy, string Tag)? Concept, decimal Value, bool IsTotal)> rows
     )
     {
-        var operatingIncome = ConceptsOf("operating-income");
-        var pretaxIncome = ConceptsOf("pretax-income");
+        var operatingIncome = ConceptsOf(OperatingIncomeAlias);
+        var pretaxIncome = ConceptsOf(PretaxIncomeAlias);
         var incomeRow = rows.FindIndex(row =>
             row.Concept is { } income && pretaxIncome.Contains(income)
         );
@@ -211,7 +237,7 @@ public static partial class OffStatementFigures
         ]);
         var open = new List<decimal>();
         decimal residual = 0;
-        decimal? operating = null;
+        Footing? operating = null;
         foreach (var (concept, value, isTotal) in rows)
         {
             var isOperating = concept is { } key && operatingIncome.Contains(key);
@@ -228,9 +254,9 @@ public static partial class OffStatementFigures
             if (isIncome && fold == null)
                 return (operating, null);
             if (isPretax)
-                return (operating, residual);
+                return (operating, new Footing(value, residual));
             if (isOperating)
-                operating = residual;
+                operating = new Footing(value, residual);
         }
         return (operating, null);
     }

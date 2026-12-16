@@ -123,16 +123,16 @@ public static class FilerStatementLineFacts
         var reported = JsonSerializer.Deserialize<ReportedStatementPayload>(payload);
         var merged = FilerStatementLines.Merge(lines, reported);
         var filerLines = merged.Where(FilerStatementLines.IsFilerLine).ToList();
-        var candidateLines =
+        var readLines =
             statementType == FinancialStatementType.IncomeStatement
-                ? lines.Where(OffStatementFigures.IsCandidate).ToList()
+                ? lines.Where(OffStatementFigures.IsRead).ToList()
                 : [];
-        if (filerLines.Count == 0 && candidateLines.Count == 0)
+        if (filerLines.Count == 0 && readLines.Count == 0)
             return null;
 
         var conceptIdByKey = await ConceptIds(
             financialConceptRepository,
-            [.. filerLines, .. candidateLines],
+            [.. filerLines, .. readLines],
             cancellationToken
         );
         var offStatement = await OffStatement(
@@ -141,7 +141,7 @@ public static class FilerStatementLineFacts
             reported,
             span,
             lines,
-            candidateLines,
+            readLines,
             conceptIdByKey,
             statementFacts,
             cancellationToken
@@ -194,8 +194,8 @@ public static class FilerStatementLineFacts
     )
     {
         var found = new Dictionary<string, HashSet<(DateOnly Start, DateOnly End)>>();
-        var candidateLines = lines.Where(OffStatementFigures.IsCandidate).ToList();
-        var candidateIds = candidateLines
+        var readLines = lines.Where(OffStatementFigures.IsRead).ToList();
+        var readIds = readLines
             .SelectMany(line => line.Concepts)
             .Select(concept => conceptIdByKey.GetValueOrDefault((concept.Taxonomy, concept.Tag)))
             .ToHashSet();
@@ -203,7 +203,7 @@ public static class FilerStatementLineFacts
             .Where(fact =>
                 fact.PeriodStart < fact.PeriodEnd
                 && string.IsNullOrEmpty(fact.DimensionsKey)
-                && candidateIds.Contains(fact.FinancialConceptId)
+                && readIds.Contains(fact.FinancialConceptId)
             )
             .GroupBy(fact => (Start: fact.PeriodStart, End: fact.PeriodEnd))
             .ToList();
@@ -252,13 +252,13 @@ public static class FilerStatementLineFacts
                         is not { } column
                 )
                     continue;
-                var figures = Figures(candidateLines, conceptIdByKey, LatestByConcept(period));
+                var figures = Figures(readLines, conceptIdByKey, LatestByConcept(period));
                 foreach (
                     var alias in OffStatementFigures.Find(
                         statement,
                         column,
                         lines,
-                        figures.Select(figure => figure.Figure)
+                        figures.Select(figure => figure.Figure).ToList()
                     )
                 )
                 {
@@ -283,14 +283,14 @@ public static class FilerStatementLineFacts
         ReportedStatementPayload reported,
         (DateOnly Start, DateOnly End) span,
         IReadOnlyList<StatementLine> lines,
-        IReadOnlyList<StatementLine> candidateLines,
+        IReadOnlyList<StatementLine> readLines,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
         IReadOnlyCollection<FinancialFact> statementFacts,
         CancellationToken cancellationToken
     )
     {
         var shown = Figures(
-            candidateLines,
+            readLines,
             conceptIdByKey,
             LatestByConcept(
                 statementFacts.Where(fact =>
@@ -301,7 +301,7 @@ public static class FilerStatementLineFacts
             )
         );
         if (
-            shown.Count == 0
+            !shown.Exists(figure => OffStatementFigures.IsCandidate(figure.Figure.Alias))
             || OffStatementFigures.ColumnFor(reported, span.Start, span.End, orLonger: true)
                 is not { } columnIndex
         )
@@ -321,7 +321,7 @@ public static class FilerStatementLineFacts
                 )
                 .ToListAsync(cancellationToken);
             judged = Figures(
-                candidateLines,
+                readLines,
                 conceptIdByKey,
                 LatestByConcept(
                     longer.Where(fact =>
@@ -335,7 +335,7 @@ public static class FilerStatementLineFacts
             reported,
             columnIndex,
             lines,
-            judged.Select(figure => figure.Figure)
+            judged.Select(figure => figure.Figure).ToList()
         );
         return shown
             .Where(figure => found.Contains(figure.Figure.Alias))
@@ -343,11 +343,11 @@ public static class FilerStatementLineFacts
     }
 
     private static List<(OffStatementFigures.Figure Figure, FinancialFact Fact)> Figures(
-        IReadOnlyList<StatementLine> candidateLines,
+        IReadOnlyList<StatementLine> readLines,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
         IReadOnlyDictionary<Guid, FinancialFact> facts
     ) =>
-        candidateLines
+        readLines
             .Select(line =>
                 (line.Alias, Fact: StatementLineFacts.PickFact(line, conceptIdByKey, facts))
             )

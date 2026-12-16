@@ -14,6 +14,7 @@ public class OffStatementFiguresTests
         "reported-income-statement-broadcom-10k-0001730168-25-000121.json";
     private const string Zoetis = "reported-income-statement-zoetis-10k-0001555280-26-000011.json";
     private const decimal Million = 1_000_000m;
+    private const decimal ZoetisPretax = 3_360;
 
     private static readonly (DateOnly Start, DateOnly End) BroadcomYear = (
         new(2024, 11, 4),
@@ -31,6 +32,8 @@ public class OffStatementFiguresTests
         Usd("amortization-of-intangibles", 8_062),
         Usd("interest-expense", 3_210),
         Usd("other-nonoperating-income", 455),
+        Usd("operating-income", 25_484),
+        Usd("pretax-income", 22_729),
     ];
 
     private static readonly OffStatementFigures.Figure[] ZoetisFigures =
@@ -40,6 +43,7 @@ public class OffStatementFiguresTests
         Usd("amortization-of-intangibles", 157),
         Usd("restructuring", 49),
         Usd("interest-expense", 222),
+        Usd("pretax-income", ZoetisPretax),
     ];
 
     private static readonly IReadOnlyList<StatementLine> Template = FinancialStatementConcepts.For(
@@ -74,6 +78,26 @@ public class OffStatementFiguresTests
         Find(partial, BroadcomYear, BroadcomFigures).Should().BeEmpty();
     }
 
+    // Envoy Medical, second quarter of 2023: the only statements stored for the period are the shell
+    // company's before the merger, while the figures shown are the operating company's, so the shell's
+    // statement adding up says nothing about them.
+    [Theory]
+    [InlineData(-4.48)]
+    [InlineData(null)]
+    public void Find_FiguresOfOtherAccountsThanTheStatement_ProvesNothing(double? shownIncome)
+    {
+        var figures = BroadcomFigures
+            .Where(figure => figure.Alias is not ("operating-income" or "pretax-income"))
+            .ToList();
+        if (shownIncome is { } income)
+        {
+            figures.Add(Usd("operating-income", (decimal)income));
+            figures.Add(Usd("pretax-income", (decimal)income));
+        }
+
+        Find(Statement(Broadcom), BroadcomYear, figures).Should().BeEmpty();
+    }
+
     [Fact]
     public void Find_ALineTheStatementItselfStates_StaysInAStatementThatFoots()
     {
@@ -96,7 +120,11 @@ public class OffStatementFiguresTests
         Find(
                 statement,
                 ZoetisYear,
-                [Usd("amortization-of-intangibles", 128), Usd("restructuring", 51)]
+                [
+                    Usd("amortization-of-intangibles", 128),
+                    Usd("restructuring", 51),
+                    Usd("pretax-income", ZoetisPretax),
+                ]
             )
             .Should()
             .BeEmpty();
@@ -105,7 +133,11 @@ public class OffStatementFiguresTests
     [Fact]
     public void Find_AnAmountTheStatementStatesUnderTheFilersOwnConcept_Stays()
     {
-        Find(Statement(Zoetis), ZoetisYear, [Usd("amortization-of-intangibles", 128)])
+        Find(
+                Statement(Zoetis),
+                ZoetisYear,
+                [Usd("amortization-of-intangibles", 128), Usd("pretax-income", ZoetisPretax)]
+            )
             .Should()
             .BeEmpty();
     }
@@ -116,7 +148,10 @@ public class OffStatementFiguresTests
         Find(
                 Statement(Zoetis),
                 ZoetisYear,
-                [new("amortization-of-intangibles", "EUR", 157 * Million)]
+                [
+                    new("amortization-of-intangibles", "EUR", 157 * Million),
+                    Usd("pretax-income", ZoetisPretax),
+                ]
             )
             .Should()
             .BeEmpty();
@@ -162,7 +197,7 @@ public class OffStatementFiguresTests
     private static HashSet<string> Find(
         ReportedStatementPayload statement,
         (DateOnly Start, DateOnly End) period,
-        IEnumerable<OffStatementFigures.Figure> figures
+        IReadOnlyCollection<OffStatementFigures.Figure> figures
     ) =>
         OffStatementFigures.Find(
             statement,

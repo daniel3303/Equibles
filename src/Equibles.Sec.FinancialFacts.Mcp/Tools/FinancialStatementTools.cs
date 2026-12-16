@@ -896,7 +896,7 @@ public class FinancialStatementTools
         if (offStatementShown)
             Note(
                 OffStatementFigures.Note,
-                "Rows outside the statement are already counted in the lines above; do not add them."
+                "The statement does not list the rows outside it and adds up without them; do not add them."
             );
         if (netIncomeNegated)
             Note(

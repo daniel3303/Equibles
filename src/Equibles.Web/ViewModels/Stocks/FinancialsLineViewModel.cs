@@ -33,7 +33,7 @@ public class FinancialsLineViewModel
     public AnchoredStandIn StandIn { get; set; }
 
     /// <summary>
-    /// True for a figure the filer gives outside the statement, already counted in its own lines
+    /// True for a figure the filer gives outside the statement, which adds up without it
     /// (<c>OffStatementFigures</c>).
     /// </summary>
     public bool OffStatement { get; set; }
