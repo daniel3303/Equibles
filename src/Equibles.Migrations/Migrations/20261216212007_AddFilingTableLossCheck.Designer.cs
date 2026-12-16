@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261216202615_AddFilingTableLossCheck")]
+    [Migration("20261216212007_AddFilingTableLossCheck")]
     partial class AddFilingTableLossCheck
     {
         /// <inheritdoc />
@@ -6899,6 +6899,15 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("LostHeadings")
                         .HasColumnType("integer");
 
+                    b.Property<int>("LostLabels")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LostPeriods")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LostScales")
+                        .HasColumnType("integer");
+
                     b.Property<Guid>("OriginalContentId")
                         .HasColumnType("uuid");
 
@@ -6910,6 +6919,15 @@ namespace Equibles.Migrations.Migrations
                     b.Property<string>("Reason")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
+
+                    b.Property<long?>("SizeLimit")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("StoredOnlyFigures")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("StoredOnlyLines")
+                        .HasColumnType("integer");
 
                     b.Property<int>("StoredOnlyTables")
                         .HasColumnType("integer");

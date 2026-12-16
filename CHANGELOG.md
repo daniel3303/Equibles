@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
-- Record which stored earnings releases (8-K, Item 2.02) lost table figures, rows, columns or headings when an earlier converter wrote their text, by comparing it with the retained as-filed page (`FilingTableLossDetector`). Each filing gets one `FilingTableLossCheck`: clean, damaged with the table, row and figures lost, or ambiguous, with the detector version and the files compared. It changes no text and fetches nothing. Off by default, `FilingTableLossCheck:Enabled` turns it on. Adds the `AddFilingTableLossCheck` migration.
+- Record which stored earnings releases (8-K, Item 2.02) lost table figures, rows, columns, headings, labels or scale notes when an earlier converter wrote their text, by comparing it with the retained as-filed page (`FilingTableLossDetector`). Each filing gets one `FilingTableLossCheck`: clean, damaged with the table, row and figures lost, or ambiguous, with the detector version and the files compared. `StoredOnlyTables`, `StoredOnlyFigures` and `StoredOnlyLines` count what only the stored text holds, so when all three are zero the text can be rebuilt from the page without losing anything. It changes no text and fetches nothing. Off by default, `FilingTableLossCheck:Enabled` turns it on. Adds the `AddFilingTableLossCheck` migration.
 - Import the Chicago Fed NFCI risk, credit, and leverage subindices from their first available observations. Refresh the history of the NFCI and its subindices on updates to capture revisions.
 
 ### Fixed

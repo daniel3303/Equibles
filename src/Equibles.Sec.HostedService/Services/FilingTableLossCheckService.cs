@@ -72,7 +72,8 @@ public class FilingTableLossCheckService
         var documentIds = await _checkRepository
             .GetOrderedPendingEarningsReleases(
                 _options.ReportedSince,
-                FilingTableLossDetector.Version
+                FilingTableLossDetector.Version,
+                _options.MaxOriginalBytes
             )
             .Take(_options.BatchSize)
             .Select(d => d.Id)
@@ -146,7 +147,11 @@ public class FilingTableLossCheckService
             .Include(d => d.AsFiledHtmlContent)
                 .ThenInclude(f => f.FileContent)
             .SingleOrDefaultAsync(d => d.Id == documentId, cancellationToken);
-        if (document?.Content == null || document.AsFiledHtmlContent == null)
+        if (
+            document?.Content == null
+            || document.AsFiledHtmlContent == null
+            || document.AsFiledHtmlContentId is not { } originalContentId
+        )
             return null;
 
         var check = await _checkRepository
@@ -160,30 +165,41 @@ public class FilingTableLossCheckService
         if (
             check.DetectorVersion != FilingTableLossDetector.Version
             || check.ContentId != document.ContentId
+            || check.OriginalContentId != originalContentId
+            || check.SizeLimit != null
         )
             check.Attempts = 0;
 
         check.DetectorVersion = FilingTableLossDetector.Version;
         check.ContentId = document.ContentId;
-        check.OriginalContentId = document.AsFiledHtmlContentId.Value;
+        check.OriginalContentId = originalContentId;
         check.CheckedAt = _timeProvider.GetUtcNow().UtcDateTime;
 
         if (document.AsFiledHtmlUncompressedSize > _options.MaxOriginalBytes)
         {
             NotCompared(check, "The as-filed page is larger than the size limit.");
+            check.SizeLimit = _options.MaxOriginalBytes;
             check.Attempts = FilingTableLossCheck.MaxAttempts;
         }
         else
         {
+            // Saved first: a filing that ends the process would otherwise be the first of every batch for good.
+            check.Attempts++;
+            NotCompared(check, "The comparison did not finish.");
+            await _checkRepository.SaveChanges();
             try
             {
-                Record(check, await Compare(document));
+                var report = await Compare(document);
+                Record(check, report);
+                // What the detector declines it declines again.
+                check.Attempts =
+                    report.Outcome == FilingTableLossOutcome.NotCompared
+                        ? FilingTableLossCheck.MaxAttempts
+                        : 0;
             }
             catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
             {
-                var attempts = check.Attempts + 1;
                 NotCompared(check, $"{ex.GetType().Name}: {ex.Message}");
-                check.Attempts = attempts;
                 _logger.LogWarning(
                     ex,
                     "Filing table loss check could not compare document {DocumentId} (try {Attempt}).",
@@ -217,8 +233,13 @@ public class FilingTableLossCheckService
         check.Tables = report.Tables;
         check.AffectedTables = report.AffectedTables;
         check.LostFigures = report.LostFigures;
+        check.LostPeriods = report.LostPeriods;
         check.LostHeadings = report.LostHeadings;
+        check.LostLabels = report.LostLabels;
+        check.LostScales = report.LostScales;
         check.StoredOnlyTables = report.StoredOnlyTables;
+        check.StoredOnlyFigures = report.StoredOnlyFigures;
+        check.StoredOnlyLines = report.StoredOnlyLines;
         check.FindingCount = report.Findings.Count;
         check.Findings =
             report.Findings.Count == 0
@@ -227,13 +248,17 @@ public class FilingTableLossCheckService
                     report.Findings.Take(MaxStoredFindings),
                     FindingsFormat
                 );
-        check.Reason = null;
-        check.Attempts = 0;
+        check.Reason = report.Reason?.TruncateToFit(MaxReasonLength);
+        check.SizeLimit = null;
     }
 
-    private static void NotCompared(FilingTableLossCheck check, string reason)
-    {
-        Record(check, new FilingTableLossReport { Outcome = FilingTableLossOutcome.NotCompared });
-        check.Reason = reason.TruncateToFit(MaxReasonLength);
-    }
+    private static void NotCompared(FilingTableLossCheck check, string reason) =>
+        Record(
+            check,
+            new FilingTableLossReport
+            {
+                Outcome = FilingTableLossOutcome.NotCompared,
+                Reason = reason,
+            }
+        );
 }

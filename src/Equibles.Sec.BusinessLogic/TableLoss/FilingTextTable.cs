@@ -1,6 +1,6 @@
 namespace Equibles.Sec.BusinessLogic.TableLoss;
 
-/// <summary>One Markdown table with the prose lines just above it.</summary>
+/// <summary>One Markdown table with the prose lines between it and the table before.</summary>
 internal sealed class FilingTextTable
 {
     public string Exhibit { get; init; }
@@ -8,9 +8,17 @@ internal sealed class FilingTextTable
     /// <summary>Position among the tables of the same submission document, from 1.</summary>
     public int Position { get; init; }
 
-    public IReadOnlyList<string> Above { get; init; } = [];
+    public IReadOnlyList<FilingTextRow> Above { get; init; } = [];
 
     public List<FilingTextRow> Rows { get; } = [];
 
-    public int FigureCount => Rows.Sum(row => row.Figures.Count);
+    /// <summary>How many rows stand before the first labelled amount and so name the columns.</summary>
+    public int HeadingRows
+    {
+        get
+        {
+            var rows = Rows.TakeWhile(row => !row.StatesAmount).Count();
+            return rows == Rows.Count ? 0 : rows;
+        }
+    }
 }

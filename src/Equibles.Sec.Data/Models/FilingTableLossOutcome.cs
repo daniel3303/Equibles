@@ -5,19 +5,19 @@ namespace Equibles.Sec.Data.Models;
 /// <summary>What comparing a filing's stored text with its retained original found.</summary>
 public enum FilingTableLossOutcome
 {
-    /// <summary>Every figure and column heading of the original's tables is in the stored text.</summary>
+    /// <summary>The two hold the same tables, and the stored text nothing the original lacks.</summary>
     [Display(Name = "Clean")]
     Clean,
 
-    /// <summary>The stored text lacks figures, rows or headings the original's tables hold.</summary>
+    /// <summary>The stored text lacks figures, headings, labels or scales the original's tables hold.</summary>
     [Display(Name = "Damaged")]
     Damaged,
 
-    /// <summary>The two differ in a way that does not prove a loss.</summary>
+    /// <summary>The two differ in a way that proves no loss, such as content only the stored text holds.</summary>
     [Display(Name = "Ambiguous")]
     Ambiguous,
 
-    /// <summary>One of the two could not be read, so nothing is known.</summary>
+    /// <summary>One of the two could not be read or is too large, so nothing is known.</summary>
     [Display(Name = "Not compared")]
     NotCompared,
 }

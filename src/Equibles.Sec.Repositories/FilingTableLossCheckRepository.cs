@@ -17,9 +17,14 @@ public class FilingTableLossCheckRepository : BaseRepository<FilingTableLossChec
 
     /// <summary>
     /// Earnings releases (8-K, Item 2.02) whose text no content builder has rebuilt since it was first stored,
-    /// that keep their as-filed page and whose present text this detector version has not settled.
+    /// that keep their as-filed page and whose present text and page this detector version has not settled. A page
+    /// refused for its size is pending again once the limit admits it.
     /// </summary>
-    public IQueryable<Document> GetPendingEarningsReleases(DateOnly since, int detectorVersion) =>
+    public IQueryable<Document> GetPendingEarningsReleases(
+        DateOnly since,
+        int detectorVersion,
+        long maxOriginalBytes
+    ) =>
         DbContext
             .Set<Document>()
             .Where(d =>
@@ -36,9 +41,16 @@ public class FilingTableLossCheckRepository : BaseRepository<FilingTableLossChec
                         check.DocumentId == d.Id
                         && check.DetectorVersion >= detectorVersion
                         && check.ContentId == d.ContentId
+                        && check.OriginalContentId == d.AsFiledHtmlContentId
                         && (
                             check.Outcome != FilingTableLossOutcome.NotCompared
-                            || check.Attempts >= FilingTableLossCheck.MaxAttempts
+                            || (
+                                check.Attempts >= FilingTableLossCheck.MaxAttempts
+                                && (
+                                    check.SizeLimit == null
+                                    || d.AsFiledHtmlUncompressedSize > maxOriginalBytes
+                                )
+                            )
                         )
                     )
             );
@@ -46,9 +58,10 @@ public class FilingTableLossCheckRepository : BaseRepository<FilingTableLossChec
     /// <summary>The pending work, never-tried filings first and the newest of them before the rest.</summary>
     public IQueryable<Document> GetOrderedPendingEarningsReleases(
         DateOnly since,
-        int detectorVersion
+        int detectorVersion,
+        long maxOriginalBytes
     ) =>
-        GetPendingEarningsReleases(since, detectorVersion)
+        GetPendingEarningsReleases(since, detectorVersion, maxOriginalBytes)
             // A filing that failed goes behind the others, or a few unreadable ones would hold every batch.
             .OrderBy(d =>
                 DbContext

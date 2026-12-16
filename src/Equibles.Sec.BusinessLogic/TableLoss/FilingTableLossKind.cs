@@ -21,19 +21,27 @@ public enum FilingTableLossKind
     [Display(Name = "Sign changed")]
     SignChanged,
 
-    /// <summary>A row that names the columns lost a period or another heading.</summary>
+    /// <summary>A heading lost a year, a month or how long the period is.</summary>
+    [Display(Name = "Period heading lost")]
+    PeriodLost,
+
+    /// <summary>A heading lost other words, such as "Change" or the name of a business.</summary>
     [Display(Name = "Heading lost")]
     HeadingLost,
+
+    /// <summary>The row is there with its figures, but not with its label or another entry in words.</summary>
+    [Display(Name = "Label lost")]
+    LabelLost,
 
     /// <summary>The words giving the amounts' scale, such as "in thousands", are absent.</summary>
     [Display(Name = "Scale lost")]
     ScaleLost,
 
-    /// <summary>Every figure is in the text, but not in the row or order the original gives.</summary>
+    /// <summary>Every figure or period is in the text, but not in the order or the column the original gives.</summary>
     [Display(Name = "Figures moved")]
     FiguresMoved,
 
-    /// <summary>No stored table can be told to be this one, though its figures appear in the text.</summary>
+    /// <summary>No stored table can be told to be this one, though its figures are in text that has no other source.</summary>
     [Display(Name = "Table unmatched")]
     TableUnmatched,
 }

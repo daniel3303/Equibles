@@ -130,6 +130,53 @@ public class FilingTableLossCheckServiceTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task CheckBatch_OriginalReplaced_IsComparedAgain()
+    {
+        var document = await Seed(Whole);
+        await Run();
+        var page = TextFile(
+            GzipCompressor.Compress(Encoding.UTF8.GetBytes(Original.Replace("1,250", "1,260")))
+        );
+        DbContext.Add(page);
+        await DbContext.SaveChangesAsync();
+        await DbContext
+            .Set<Document>()
+            .Where(d => d.Id == document.Id)
+            .ExecuteUpdateAsync(s => s.SetProperty(d => d.AsFiledHtmlContentId, page.Id));
+
+        (await Run()).Damaged.Should().Be(1);
+
+        await using var verify = Fixture.CreateDbContext();
+        var check = await verify.Set<FilingTableLossCheck>().SingleAsync();
+        check.OriginalContentId.Should().Be(page.Id);
+        check.LostFigures.Should().Be(1);
+        check.StoredOnlyFigures.Should().Be(1);
+    }
+
+    // A filing that ends the process leaves this behind, and is not the first of the next batch.
+    [Fact]
+    public async Task CheckBatch_TryIsRecordedBeforeTheComparison()
+    {
+        await Seed(Whole);
+        FilingTableLossCheck during = null;
+        var files = FileManagerFailingFor(Guid.Empty);
+        files
+            .When(f => f.GetContent(Arg.Any<File>()))
+            .Do(_ =>
+            {
+                using var other = Fixture.CreateDbContext();
+                during ??= other.Set<FilingTableLossCheck>().Single();
+            });
+
+        (await Run(files)).Clean.Should().Be(1);
+
+        during.Outcome.Should().Be(FilingTableLossOutcome.NotCompared);
+        during.Attempts.Should().Be(1);
+        await using var verify = Fixture.CreateDbContext();
+        (await verify.Set<FilingTableLossCheck>().SingleAsync()).Attempts.Should().Be(0);
+    }
+
+    [Fact]
     public async Task CheckBatch_FreshFilingAwaitingChunks_WaitsForIt()
     {
         await Seed(Damaged);
@@ -181,7 +228,7 @@ public class FilingTableLossCheckServiceTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task CheckBatch_OriginalOverTheSizeLimit_IsRecordedOnceAndNeverRead()
+    public async Task CheckBatch_OriginalOverTheSizeLimit_IsNotReadUntilTheLimitAdmitsIt()
     {
         await Seed(Whole, d => d.AsFiledHtmlUncompressedSize = 2_000);
         var files = Substitute.For<IFileManager>();
@@ -190,6 +237,8 @@ public class FilingTableLossCheckServiceTests : ParadeDbMcpTestBase
         (await Run(files, maxOriginalBytes: 1_000)).Checked.Should().Be(0);
 
         await files.DidNotReceive().GetContent(Arg.Any<File>());
+        (await Run(maxOriginalBytes: 2_000)).Clean.Should().Be(1);
+        (await Run(maxOriginalBytes: 2_000)).Checked.Should().Be(0);
     }
 
     private async Task<FilingTableLossCheckResult> Run(

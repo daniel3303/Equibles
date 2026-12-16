@@ -55,11 +55,13 @@ public class FilingTableLossDetectorTests
 
         report.Outcome.Should().Be(FilingTableLossOutcome.Damaged);
         report.LostFigures.Should().Be(0);
-        report.LostHeadings.Should().BePositive();
+        report.LostPeriods.Should().BePositive();
         report
             .Findings.Should()
-            .OnlyContain(f => f.Kind == FilingTableLossKind.HeadingLost)
-            .And.Contain(f => f.Lost.Contains(period));
+            .Contain(f =>
+                f.Kind == FilingTableLossKind.PeriodLost
+                && f.Lost.Any(lost => lost.Contains(period))
+            );
     }
 
     [Theory]
@@ -76,7 +78,7 @@ public class FilingTableLossDetectorTests
         var report = Recorded(name);
 
         report.Findings.Should().BeEmpty();
-        report.StoredOnlyTables.Should().Be(0);
+        Gate(report).Should().Be((0, 0, 0));
         report.Tables.Should().BePositive();
         report.Outcome.Should().Be(FilingTableLossOutcome.Clean);
     }
@@ -119,7 +121,7 @@ public class FilingTableLossDetectorTests
         var finding = SingleFinding(Converted(Statement).Replace("(in thousands)", ""));
 
         finding.Kind.Should().Be(FilingTableLossKind.ScaleLost);
-        finding.Lost.Should().Equal("thousands");
+        finding.Lost.Should().Equal("(in thousands)");
     }
 
     [Fact]
@@ -157,18 +159,338 @@ public class FilingTableLossDetectorTests
             .Be(FilingTableLossKind.FiguresMoved);
     }
 
-    // Rebuilding this text from the original would lose a table, so the original does not prove it whole.
+    // Rebuilding any of these from the original would lose what only the stored text has.
+    [Theory]
+    [InlineData(
+        "\n\n| | Six months 2026 | Six months 2025 |\n| --- | --- | --- |\n| Revenue | 2,411 | 2,033 |\n| Goodwill | 28,111 | 28,222 |\n| Net loss | (634) | (367) |\n",
+        "",
+        "",
+        1,
+        0,
+        1
+    )]
+    [InlineData("", "| Goodwill |", "| Backlog | 6,543 | 6,001 |\n| Goodwill |", 0, 2, 0)]
+    [InlineData("", "| Revenue | 1,250 | 1,100 |", "| Revenue | 1,250 | 1,100 | 2,222 |", 0, 1, 0)]
+    [InlineData("\n\nGuidance was raised to $9,100 million.", "", "", 0, 0, 1)]
+    [InlineData("", "| Goodwill |", "| Goodwill of retail brands |", 0, 0, 1)]
+    public void Compare_ContentTheOriginalLacks_IsCountedAndNeverClean(
+        string added,
+        string from,
+        string to,
+        int tables,
+        int figures,
+        int lines
+    )
+    {
+        var stored = Converted(Statement) + added;
+        if (from != "")
+            stored = stored.Replace(from, to);
+
+        var report = _detector.Compare(stored, Statement);
+
+        report.Outcome.Should().Be(FilingTableLossOutcome.Ambiguous);
+        Gate(report).Should().Be((tables, figures, lines));
+    }
+
+    // The as-filed page keeps the HTML documents of a submission only.
     [Fact]
-    public void Compare_StoredTableAbsentFromTheOriginal_IsAmbiguous()
+    public void Compare_PlainTextExhibitMissingFromTheOriginal_IsCountedAndNeverClean()
+    {
+        const string submission = """
+            <DOCUMENT>
+            <TYPE>8-K
+            <FILENAME>a.htm
+            <TEXT>
+            <html><body><p>Item 2.02</p><table><tr><td></td><td>2026</td><td>2025</td></tr><tr><td>Revenue</td><td>1,250</td><td>1,100</td></tr></table></body></html>
+            </TEXT>
+            </DOCUMENT>
+            <DOCUMENT>
+            <TYPE>EX-99.1
+            <FILENAME>b.htm
+            <TEXT>
+            <html><body><p>The release</p></body></html>
+            </TEXT>
+            </DOCUMENT>
+            <DOCUMENT>
+            <TYPE>EX-99.2
+            <FILENAME>c.txt
+            <TEXT>
+            SUPPLEMENT
+            Backlog      6,543   6,001
+            </TEXT>
+            </DOCUMENT>
+            """;
+        SecDocumentEnvelopeParser
+            .TryBuildAsFiledHtml(submission, "a.htm", out var original)
+            .Should()
+            .BeTrue();
+        var stored = new SecDocumentHtmlToMarkdownConverter().Convert(
+            new SecDocumentHtmlNormalizer().Normalize(submission)
+        );
+        stored.Should().Contain("6,543");
+
+        var report = _detector.Compare(stored, original);
+
+        report.Outcome.Should().Be(FilingTableLossOutcome.Ambiguous);
+        report.StoredOnlyLines.Should().BePositive();
+    }
+
+    // An older converter wrote each document's title above it, and its own note on the currency.
+    [Fact]
+    public void Compare_TitleAndCurrencyNoteOfAnOlderConverter_AreNoContent()
     {
         var report = _detector.Compare(
-            Converted(Statement)
-                + "\n\n| Guidance | Low | High |\n| --- | --- | --- |\n| Capital spending | 75 | 95 |\n",
+            "EX-99.1\n\n" + Converted(Statement) + "\n\n*All values are in US Dollars.*\n",
             Statement
         );
 
-        report.Outcome.Should().Be(FilingTableLossOutcome.Ambiguous);
-        report.StoredOnlyTables.Should().Be(1);
+        report.Outcome.Should().Be(FilingTableLossOutcome.Clean);
+    }
+
+    // The sign of a cell does not depend on the figure in the cell before.
+    [Fact]
+    public void Compare_MinusLostBehindAnotherFigure_IsASignChange()
+    {
+        var original = Table("|2026|2025", "Revenue|1,250|1,100", "Change|15|-12");
+
+        var report = _detector.Compare(Converted(original).Replace("-12", "12"), original);
+
+        report
+            .Findings.Should()
+            .ContainSingle(f => f.Kind == FilingTableLossKind.SignChanged)
+            .Which.Positions.Should()
+            .Equal(2);
+    }
+
+    [Fact]
+    public void Compare_ParenthesesWrittenAsMinus_IsClean()
+    {
+        var original = Table("|2026|2025", "Revenue|1,250|1,100", "Loss|(15)|(12)");
+
+        Outcome(original, "| (15) | (12) |", "| -15 | -12 |")
+            .Should()
+            .Be(FilingTableLossOutcome.Clean);
+    }
+
+    // The digits lost stand in the table once more.
+    [Theory]
+    [InlineData("| Net income | 430 | 512 |\n| Shares", "| Shares")]
+    [InlineData("|  | 1,250 | 1,100 |\n", "")]
+    public void Compare_RowLostWhoseFiguresStandElsewhere_IsDamaged(string from, string to)
+    {
+        var original = Table(
+            "|June 30, 2026|December 31, 2025",
+            "Product|700|600",
+            "Service|550|500",
+            "|1,250|1,100",
+            "Net income|430|512",
+            "Adjustments|12|15",
+            "Net income|430|512",
+            "Shares|90|91",
+            "Total revenue|1,250|1,100"
+        );
+
+        var report = _detector.Compare(Replaced(Converted(original), from, to), original);
+
+        report.LostFigures.Should().Be(2);
+        report.Findings.Should().ContainSingle(f => f.Kind == FilingTableLossKind.RowLost);
+    }
+
+    [Theory]
+    [InlineData("Nine Months Ended June 30, 2026", "Nine Months Ended", true)]
+    [InlineData("Listed on the New York Stock Exchange", "Change", false)]
+    public void Compare_HeadingLostUnderProseWithTheSameWords_IsDamaged(
+        string prose,
+        string heading,
+        bool isPeriod
+    )
+    {
+        var original =
+            $"<p>{prose}</p>" + Table($"|{heading}|Other", "Revenue|1,250|1,100", "Costs|900|800");
+
+        var report = _detector.Compare(
+            Replaced(Converted(original), $"| {heading} |", "|  |"),
+            original
+        );
+
+        report.LostPeriods.Should().Be(isPeriod ? 1 : 0);
+        report.LostHeadings.Should().Be(isPeriod ? 0 : 1);
+    }
+
+    [Theory]
+    [InlineData("(in thousands)")]
+    [InlineData("($ in 000s)")]
+    [InlineData("(in $000's)")]
+    [InlineData("(One thousand of euros)")]
+    public void Compare_ScaleNoteLostBelowATableWithItsOwn_CountsTheScale(string note)
+    {
+        var first = $"<p>{note}</p>" + Table("|2026|2025", "Revenue|1,250|1,100", "Costs|900|800");
+        // Prose with an amount in the same scale says nothing about the table's.
+        var second =
+            "<p>Cash was $5 thousand higher.</p>"
+            + $"<p>{note}</p>"
+            + Table("|2026|2025", "Cash|5,250|5,100", "Debt|7,900|7,800");
+        var stored = Converted(first) + "\n\n" + Replaced(Converted(second), note, "");
+
+        var report = _detector.Compare(stored, first + second);
+
+        report.Outcome.Should().Be(FilingTableLossOutcome.Damaged);
+        report.LostScales.Should().Be(1);
+        report.LostFigures.Should().Be(0);
+    }
+
+    [Fact]
+    public void Compare_AmountWithAScaleWordLostFromTheFirstRow_CountsItsFigures()
+    {
+        var original = Table(
+            "Guidance|Current|Prior",
+            "Revenue|$1.2 billion to $1.3 billion|$1.1 billion to $1.2 billion",
+            "EPS|1.25|1.10"
+        );
+
+        _detector
+            .Compare(Replaced(Converted(original), "$1.2 billion to $1.3 billion", ""), original)
+            .LostFigures.Should()
+            .Be(2);
+    }
+
+    [Fact]
+    public void Compare_AmountLostFromABulletAboveTheFirstRowOfAmounts_CountsItsFigures()
+    {
+        var original = Table(
+            "•|A $2.3 million decrease in prescription revenue",
+            "•|A $2.0 million decrease in contract revenue",
+            "Total|1,250"
+        );
+
+        var report = _detector.Compare(
+            Replaced(Converted(original), "A $2.3 million decrease in prescription revenue", ""),
+            original
+        );
+
+        report.LostFigures.Should().Be(1);
+        report.LostScales.Should().Be(0);
+    }
+
+    [Fact]
+    public void Compare_TableLostWhoseSmallNumbersStandElsewhere_CountsItsFigures()
+    {
+        var first = Table("|2026|2025", "Stores|5|6", "Units|7|8");
+        var second = Table("|2026|2025", "Other|5|6", "More|7|8", "Third|5|7");
+
+        var report = _detector.Compare(Converted(first), first + "<p>Other</p>" + second);
+
+        report.Outcome.Should().Be(FilingTableLossOutcome.Damaged);
+        report.LostFigures.Should().Be(6);
+    }
+
+    [Theory]
+    [InlineData("| Revenue | 1,250", "|  | 1,250", 1)]
+    [InlineData(
+        "| Revenue | 1,250 | 1,100 |\n| Costs |",
+        "| Costs | 1,250 | 1,100 |\n| Revenue |",
+        2
+    )]
+    public void Compare_LabelLostOrSwapped_IsDamaged(string from, string to, int labels)
+    {
+        var original = Table("|2026|2025", "Revenue|1,250|1,100", "Costs|900|800");
+
+        var report = _detector.Compare(Replaced(Converted(original), from, to), original);
+
+        report.Outcome.Should().Be(FilingTableLossOutcome.Damaged);
+        report.LostLabels.Should().Be(labels);
+        report.LostFigures.Should().Be(0);
+    }
+
+    [Fact]
+    public void Compare_FigureLostFromATableWithTheLabelLast_IsDamaged()
+    {
+        var original = Table("1,250|Revenue", "12%|Growth", "430|Net income");
+
+        _detector
+            .Compare(Converted(original).Replace("1,250", "").Replace("12%", ""), original)
+            .LostFigures.Should()
+            .Be(2);
+    }
+
+    [Theory]
+    [InlineData("| Impairment | 250 |  |", "| Impairment |  | 250 |", "Ambiguous")]
+    [InlineData("| 2026 | 2025 |", "| 2025 | 2026 |", "Ambiguous")]
+    [InlineData("1.25", "125", "Damaged")]
+    [InlineData("12%", "12", "Damaged")]
+    [InlineData("|  | GAAP | Adjusted |\n", "", "Damaged")]
+    [InlineData("up 7% on", "up 7 on", "Damaged")]
+    public void Compare_SmallerLosses_AreNotClean(string from, string to, string outcome)
+    {
+        var original = Table(
+            "|2026|2025",
+            "Revenue|1,250|1,100",
+            "Impairment|250|",
+            "EPS|1.25|1.10",
+            "|GAAP|Adjusted",
+            "Costs|900|800",
+            "Margin|12%|12 bps",
+            "Orders were up 7% on the year before"
+        );
+
+        Outcome(original, from, to).ToString().Should().Be(outcome);
+    }
+
+    [Theory]
+    [InlineData("Adjusted EBITDA(1) |", "Adjusted EBITDA |")]
+    [InlineData("Adjusted EBITDA(1) |", "Adjusted EBITDA 1 |")]
+    // The table goes on as a second one, under the same headings.
+    [InlineData(
+        "| Costs &",
+        "\n|  | June 30, 2026 | December 31, 2025 |\n| --- | --- | --- |\n| Costs &"
+    )]
+    [InlineData("| Costs &", "| Costs &amp;")]
+    public void Compare_OtherWaysToWriteTheSameTable_AreClean(string from, string to)
+    {
+        var original = Table(
+            "|June 30, 2026|December 31, 2025",
+            "Revenue|1,250|1,100",
+            "Adjusted EBITDA(1)|300|200",
+            "Costs &amp; other|900|800",
+            "Net income|350|300"
+        );
+
+        Outcome(original, from, to).Should().Be(FilingTableLossOutcome.Clean);
+    }
+
+    [Fact]
+    public void Compare_DateCaptionStoredAboveItsTable_IsClean()
+    {
+        var original = Table("June 30, 2026", "|Actual|Plan", "Revenue|1,250|1,100");
+        var stored = Converted(original);
+        var table = Converted(Table("|Actual|Plan", "Revenue|1,250|1,100"));
+        stored.Should().Contain("June 30, 2026");
+
+        _detector
+            .Compare("June 30, 2026\n\n" + table, original)
+            .Outcome.Should()
+            .Be(FilingTableLossOutcome.Clean);
+    }
+
+    // 4,001 rows with a figure lost in the first and last, so nothing is paired without matching.
+    [Fact]
+    public void Compare_MoreRowsThanCanBeMatched_IsNotComparedAndSaysWhy()
+    {
+        var rows = Enumerable
+            .Range(0, 4_001)
+            .Select(i => $"| Property {i} | {i + 5_000} |")
+            .ToList();
+        var text = new FilingText(string.Join('\n', rows));
+        rows[0] = "| Property 0 |  |";
+        rows[^1] = "| Property 4000 |  |";
+
+        var report = new FilingTextComparison(
+            [text],
+            new FilingText(string.Join('\n', rows))
+        ).Report();
+
+        report.Outcome.Should().Be(FilingTableLossOutcome.NotCompared);
+        report.Reason.Should().Contain("too many rows");
     }
 
     // Labelled by a date, the row stands among the headings, yet what it lost is an amount.
@@ -200,6 +522,21 @@ public class FilingTableLossDetectorTests
         </table>
         </section>
         """;
+
+    private static (int Tables, int Figures, int Lines) Gate(FilingTableLossReport report) =>
+        (report.StoredOnlyTables, report.StoredOnlyFigures, report.StoredOnlyLines);
+
+    private static string Table(params string[] rows) =>
+        $"<table>{string.Concat(rows.Select(row => $"<tr>{string.Concat(row.Split('|').Select(cell => $"<td>{cell}</td>"))}</tr>"))}</table>";
+
+    private FilingTableLossOutcome Outcome(string original, string from, string to) =>
+        _detector.Compare(Replaced(Converted(original), from, to), original).Outcome;
+
+    private static string Replaced(string text, string from, string to)
+    {
+        text.Should().Contain(from);
+        return text.Replace(from, to);
+    }
 
     private FilingTableLossFinding SingleFinding(string stored)
     {
