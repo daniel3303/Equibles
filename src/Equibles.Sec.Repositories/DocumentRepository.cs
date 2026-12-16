@@ -121,24 +121,6 @@ public class DocumentRepository : BaseRepository<Document>
     /// content replacement or chunk reset authoritative: the worker skips that document until the
     /// reset commits instead of waiting and then writing a stale completion marker over it.
     /// </summary>
-    // A chunking transaction is rolled back whole on any failure, so the savepoint EF sets around each save inside
-    // it rescues nothing and costs two round trips a document. Disposing restores the setting.
-    public IDisposable WithoutAutoSavepoints()
-    {
-        var database = DbContext.Database;
-        var previous = database.AutoSavepointsEnabled;
-        database.AutoSavepointsEnabled = false;
-        return new AutoSavepointsRestore(database, previous);
-    }
-
-    private sealed class AutoSavepointsRestore(
-        Microsoft.EntityFrameworkCore.Infrastructure.DatabaseFacade database,
-        bool previous
-    ) : IDisposable
-    {
-        public void Dispose() => database.AutoSavepointsEnabled = previous;
-    }
-
     public async Task<Document> GetPendingForUpdate(
         Guid documentId,
         CancellationToken cancellationToken = default

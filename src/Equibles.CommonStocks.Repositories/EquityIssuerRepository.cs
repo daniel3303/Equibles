@@ -1,5 +1,6 @@
 using System.Data;
 using System.Linq.Expressions;
+using System.Runtime.CompilerServices;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories.Models;
@@ -13,6 +14,12 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
 {
     private const string CusipIdentityWriteLockSql =
         "SELECT pg_advisory_xact_lock(1163282519, 7456)";
+
+    // The form of the directory lock each open transaction took first, for whichever repository
+    // instance asks next. A transaction that only holds the directory may not ask to write it.
+    private static readonly ConditionalWeakTable<IDbContextTransaction, object> LockForms = new();
+    private static readonly object DirectoryWrite = new();
+    private static readonly object DirectoryHold = new();
 
     public EquityIssuerRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
@@ -425,12 +432,74 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         return ownedTransaction;
     }
 
+    /// <summary>
+    /// Takes the directory alone, for a transaction that changes directory identity or may come to.
+    /// Returns the transaction when this call created it; callers commit only that transaction.
+    /// </summary>
     public virtual async Task<IDbContextTransaction> BeginDirectoryIdentityWrite(
         CancellationToken cancellationToken = default
     )
     {
         if (DbContext == null || !DbContext.Database.IsRelational())
             return null;
+        var owned = await JoinDirectoryTransaction(DirectoryWrite, cancellationToken);
+        await DbContext.Database.ExecuteSqlRawAsync(
+            "SELECT pg_advisory_xact_lock(1163282519, 7457)",
+            cancellationToken
+        );
+        return owned;
+    }
+
+    /// <summary>
+    /// Holds the directory still for a writer that only keys its own rows by a listing. Holders run
+    /// beside each other, while <see cref="BeginDirectoryIdentityWrite"/> waits for all of them and
+    /// they wait for it. Holders do not exclude each other, so lock the issuer row before any read
+    /// the write depends on. A transaction that may come to change directory identity takes the
+    /// write lock from its start: two holders asking for it would each wait for the other, so a
+    /// holder that asks is refused.
+    /// </summary>
+    public virtual async Task<IDbContextTransaction> BeginDirectoryIdentityHold(
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (DbContext == null || !DbContext.Database.IsRelational())
+            return null;
+        var owned = await JoinDirectoryTransaction(DirectoryHold, cancellationToken);
+        await DbContext.Database.ExecuteSqlRawAsync(
+            "SELECT pg_advisory_xact_lock_shared(1163282519, 7457)",
+            cancellationToken
+        );
+        return owned;
+    }
+
+    /// <summary>
+    /// Holds the directory still and locks one issuer's row, in one round trip. The row is locked
+    /// by a statement of its own, because <see cref="GetForUpdate"/> locks and joins in one
+    /// statement and a statement that waited still joins the rows it saw before the wait.
+    /// </summary>
+    public virtual async Task<IDbContextTransaction> BeginDirectoryIdentityHold(
+        Guid issuerId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (DbContext == null || !DbContext.Database.IsRelational())
+            return null;
+        var owned = await JoinDirectoryTransaction(DirectoryHold, cancellationToken);
+        await DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT pg_advisory_xact_lock_shared(1163282519, 7457);
+            SELECT 1 FROM "EquityIssuer" WHERE "Id" = {issuerId} FOR NO KEY UPDATE
+            """,
+            cancellationToken
+        );
+        return owned;
+    }
+
+    private async Task<IDbContextTransaction> JoinDirectoryTransaction(
+        object form,
+        CancellationToken cancellationToken
+    )
+    {
         var owned =
             DbContext.Database.CurrentTransaction == null
                 ? await DbContext.Database.BeginTransactionAsync(
@@ -438,10 +507,12 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                     cancellationToken
                 )
                 : null;
-        await DbContext.Database.ExecuteSqlRawAsync(
-            "SELECT pg_advisory_xact_lock(1163282519, 7457)",
-            cancellationToken
-        );
+        var first = LockForms.GetValue(DbContext.Database.CurrentTransaction, _ => form);
+        if (form == DirectoryWrite && first == DirectoryHold)
+            throw new InvalidOperationException(
+                "This transaction only holds the directory, and upgrading that lock can deadlock "
+                    + $"with another holder; start it with {nameof(BeginDirectoryIdentityWrite)}."
+            );
         return owned;
     }
 
