@@ -50,9 +50,11 @@ jobs:
         run: pwsh tests/Equibles.FunctionalTests/bin/Release/net10.0/playwright.ps1 install chromium firefox --with-deps
 
       - name: Pull test images through a public mirror
-        # The tests start containers from Docker Hub, which at times refuses the runners' shared login. Docker
-        # asks the mirror first and still falls back to Docker Hub for an image the mirror lacks.
+        # The runners come signed in to Docker Hub with a shared login that it at times refuses, and the tests send
+        # that login with every pull. Signed out, Docker asks the mirror first and falls back to Docker Hub for an
+        # image the mirror lacks.
         run: |
+          docker logout
           config=/etc/docker/daemon.json
           sudo test -s "$config" || echo '{}' | sudo tee "$config"
           sudo jq '."registry-mirrors" = ["https://mirror.gcr.io"]' "$config" > "$RUNNER_TEMP/daemon.json"
