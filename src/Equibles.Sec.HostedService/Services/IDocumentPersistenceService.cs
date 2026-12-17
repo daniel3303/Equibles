@@ -73,7 +73,9 @@ public interface IDocumentPersistenceService
     /// so soft references to it (e.g. an earnings call's TranscriptDocumentId) stay valid with no
     /// re-link — and dropping its stale chunks (their embeddings cascade) so the chunking worker
     /// re-chunks the new body on its next pass. Used when a document's source data is re-derived,
-    /// e.g. an audio transcript regenerated after its speakers are re-resolved.
+    /// e.g. an audio transcript regenerated after its speakers are re-resolved. Throws
+    /// <see cref="Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException"/>, with nothing changed, when another
+    /// writer has replaced the body since the document was loaded.
     /// </summary>
     Task ReplaceContent(
         Document document,

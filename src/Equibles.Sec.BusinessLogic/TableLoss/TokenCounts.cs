@@ -12,9 +12,11 @@ internal sealed class TokenCounts
     }
 
     public TokenCounts(IEnumerable<FilingTextRow> rows)
-        : this(rows.SelectMany(Tokens)) { }
+        : this(rows.SelectMany(TokensOf)) { }
 
     public bool IsEmpty => _counts.Count == 0;
+
+    public IEnumerable<string> Tokens => _counts.Keys;
 
     public bool Contains(string token) => _counts.ContainsKey(token);
 
@@ -50,9 +52,9 @@ internal sealed class TokenCounts
     }
 
     /// <summary>Takes the words and figures of a row, and gives those that were there.</summary>
-    public List<string> Take(FilingTextRow row) => Tokens(row).Where(Take).ToList();
+    public List<string> Take(FilingTextRow row) => TokensOf(row).Where(Take).ToList();
 
     // Without the sign: a dash in a heading is punctuation.
-    private static IEnumerable<string> Tokens(FilingTextRow row) =>
+    private static IEnumerable<string> TokensOf(FilingTextRow row) =>
         row.Words.Concat(row.Figures.Where(f => !f.IsNil).Select(f => f.Digits));
 }

@@ -80,6 +80,7 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
         builder.Entity<FilingTableLossCheck>(b =>
         {
             b.Property(e => e.Outcome).HasConversion<string>().HasMaxLength(16);
+            b.Property(e => e.Deferral).HasConversion<string>().HasMaxLength(32);
             b.HasOne(e => e.Document)
                 .WithMany()
                 .HasForeignKey(e => e.DocumentId)

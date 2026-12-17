@@ -141,6 +141,58 @@ public class DocumentNormalizationBackfillPostgresTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task Backfill_DocumentRebuiltSinceTheBatchWasRead_IsLeftAlone()
+    {
+        var first = await SeedLegacyDocument("NVDAA");
+        DbContext.Add(
+            new Document
+            {
+                EquityIssuerId = first.EquityIssuerId,
+                DocumentType = DocumentType.TenK,
+                ReportingDate = new DateOnly(2025, 2, 25),
+                ReportingForDate = new DateOnly(2025, 1, 26),
+                AccessionNumber = Accession,
+                Content = new Equibles.Media.Data.Models.File
+                {
+                    Name = "older",
+                    Extension = "txt",
+                    ContentType = "text/plain",
+                    FileContent = new Equibles.Media.Data.Models.FileContent
+                    {
+                        Bytes = "older body"u8.ToArray(),
+                    },
+                },
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var secClient = Substitute.For<ISecEdgarClient>();
+        secClient
+            .GetDocumentContent(Accession, "0001045810", Arg.Any<CancellationToken>())
+            .Returns(async _ =>
+            {
+                // Another pass rebuilds both while the first is fetched.
+                await using var concurrent = Fixture.CreateDbContext();
+                await concurrent
+                    .Set<Document>()
+                    .ExecuteUpdateAsync(setters =>
+                        setters.SetProperty(
+                            d => d.NormalizedContentVersion,
+                            Document.NormalizedContentBuilderVersion
+                        )
+                    );
+                return NvidiaSubmission;
+            });
+
+        var result = await BuildSut(secClient).Backfill(batchSize: 2);
+
+        result.Processed.Should().Be(1);
+        await secClient
+            .Received(1)
+            .GetDocumentContent(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>());
+    }
+
+    [Fact]
     public async Task Backfill_PersistenceFailurePersistsAttemptsAndStopsAtRetryCeiling()
     {
         var document = await SeedLegacyDocument("NVDAP");

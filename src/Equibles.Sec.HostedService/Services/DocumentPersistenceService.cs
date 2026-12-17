@@ -190,6 +190,20 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             cancellationToken
         );
 
+        // The update holds the row until the commit, so the text compared here cannot change any more: content made
+        // from a text that another writer has replaced meanwhile must not undo that writer.
+        var replacedContentId = document.ContentId;
+        await ClearChunkedAt(document, cancellationToken);
+        var storedContentId = await _documentRepository
+            .GetAll()
+            .Where(d => d.Id == document.Id)
+            .Select(d => d.ContentId)
+            .SingleOrDefaultAsync(cancellationToken);
+        if (storedContentId != replacedContentId)
+            throw new DbUpdateConcurrencyException(
+                $"The text of document {document.Id} was replaced since it was loaded."
+            );
+
         // Swap in a new content file and recount lines. The document keeps its id, so every soft
         // reference to it (e.g. an earnings call's TranscriptDocumentId) stays valid with no re-link.
         var oldContent = document.Content;
@@ -197,7 +211,6 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         var file = await SaveTextContent(content, fileName);
         document.Content = file;
         document.LineCount = CountLines(content);
-        await ClearChunkedAt(document, cancellationToken);
 
         // Remove the superseded File row in the same transaction. Filesystem bytes are queued
         // for the reference-checked deletion sweep, so content-addressed blobs shared with the

@@ -26,7 +26,7 @@ public class FilingTableLossCheckService
     private const int MaxReasonLength = 512;
 
     // A filing stored longer ago than this and still not searchable is stuck, not fresh.
-    private static readonly TimeSpan FreshWindow = TimeSpan.FromMinutes(30);
+    internal static readonly TimeSpan FreshWindow = TimeSpan.FromMinutes(30);
 
     private static readonly JsonSerializerSettings FindingsFormat = new()
     {
@@ -121,15 +121,7 @@ public class FilingTableLossCheckService
     private Task<bool> FreshFilingWaits(CancellationToken cancellationToken)
     {
         var since = _timeProvider.GetUtcNow().UtcDateTime - FreshWindow;
-        return _documentRepository
-            .GetAll()
-            .AnyAsync(
-                d =>
-                    d.ChunkedAt == null
-                    && d.CreationTime >= since
-                    && d.ChunkAttempts < Document.MaxChunkAttempts,
-                cancellationToken
-            );
+        return _documentRepository.GetAwaitingChunksStoredSince(since).AnyAsync(cancellationToken);
     }
 
     // Null when the filing is gone, or lost its original, since the batch was read.
@@ -169,6 +161,11 @@ public class FilingTableLossCheckService
             || check.SizeLimit != null
         )
             check.Attempts = 0;
+        // What kept the text in place was said of the comparison this one takes the place of.
+        check.RebuildVersion = 0;
+        check.RebuildAttempts = 0;
+        check.Deferral = null;
+        check.DeferralDetail = null;
 
         check.DetectorVersion = FilingTableLossDetector.Version;
         check.ContentId = document.ContentId;

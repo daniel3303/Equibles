@@ -6878,6 +6878,14 @@ namespace Equibles.Migrations.Migrations
                     b.Property<Guid>("ContentId")
                         .HasColumnType("uuid");
 
+                    b.Property<string>("Deferral")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("DeferralDetail")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
                     b.Property<int>("DetectorVersion")
                         .HasColumnType("integer");
 
@@ -6916,6 +6924,21 @@ namespace Equibles.Migrations.Migrations
                     b.Property<string>("Reason")
                         .HasMaxLength(512)
                         .HasColumnType("character varying(512)");
+
+                    b.Property<int>("RebuildAttempts")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RebuildVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ReplacedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("ReplacedContentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int?>("ReplacedDetectorVersion")
+                        .HasColumnType("integer");
 
                     b.Property<long?>("SizeLimit")
                         .HasColumnType("bigint");

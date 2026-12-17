@@ -100,6 +100,9 @@ builder.Services.Configure<Equibles.Sec.HostedService.Configuration.DocumentNorm
 builder.Services.Configure<Equibles.Sec.HostedService.Configuration.FilingTableLossCheckOptions>(
     builder.Configuration.GetSection("FilingTableLossCheck")
 );
+builder.Services.Configure<Equibles.Sec.HostedService.Configuration.FilingTextReplacementOptions>(
+    builder.Configuration.GetSection("FilingTextReplacement")
+);
 builder.Services.Configure<Equibles.Sec.HostedService.Configuration.FilingItemsBackfillOptions>(
     builder.Configuration.GetSection("FilingItemsBackfill")
 );

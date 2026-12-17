@@ -467,7 +467,7 @@ internal sealed class FilingTextComparison
                 _storedOnlyTables.Add(table);
         }
 
-        var titles = Titles();
+        var titles = Titles(_originals, _stored);
         _storedOnlyLines.AddRange(
             storedLines.Where(line =>
                 !titles.Take(line.RowKey)
@@ -486,16 +486,19 @@ internal sealed class FilingTextComparison
             && _originalText.Value.Contains(row.RowKey, StringComparison.Ordinal)
         );
 
-    // The stored lines standing right before the first line of one of the original's documents.
-    private TokenCounts Titles()
+    /// <summary>
+    /// The stored lines standing right before the first line of one of the original's documents: earlier converters
+    /// wrote each document's title there, which is no part of the page.
+    /// </summary>
+    internal static TokenCounts Titles(IReadOnlyList<FilingText> originals, FilingText stored)
     {
-        var openings = _originals
+        var openings = originals
             .SelectMany(text => text.All.Take(OpeningLines))
             .Select(line => line.RowKey)
             .ToHashSet();
         return new(
-            _stored
-                .All.Zip(_stored.All.Skip(1))
+            stored
+                .All.Zip(stored.All.Skip(1))
                 .Where(pair => openings.Contains(pair.Second.RowKey))
                 .Select(pair => pair.First.RowKey)
         );
