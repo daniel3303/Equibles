@@ -593,23 +593,35 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         // The latest filing wins (FiledDate), then the most recent as-of date within it; the value
         // is a whole share count. FromValue round-trips Form back to the cached DocumentType
         // statics, so reference equality holds after materialization.
-        var match = await _financialFactRepository
+        var facts = _financialFactRepository
             .GetConsolidatedByIssuerId(stock.Id)
             .Where(CurrentShareEvidenceDates.Eligible)
-            .Where(f => conceptIds.Contains(f.FinancialConceptId) && f.Unit == SharesUnit)
-            .OrderByDescending(f => f.FiledDate)
-            .ThenByDescending(f => f.PeriodEnd)
-            .Select(f => new
-            {
-                f.Value,
-                f.PeriodEnd,
-                f.FiledDate,
-                f.Form,
-                f.AccessionNumber,
-            })
-            .FirstOrDefaultAsync(cancellationToken);
+            .Where(f => conceptIds.Contains(f.FinancialConceptId) && f.Unit == SharesUnit);
+        var match = await Latest(
+            facts.OrderByDescending(f => f.FiledDate).ThenByDescending(f => f.PeriodEnd)
+        );
         if (match == null)
             return null;
+        if (match.IsCoverPage && CurrentShareEvidenceDates.MayRepeatAnOlderCoverPage(match.Form))
+            match =
+                await Latest(
+                    NewerReportCounts(facts, stock, match.PeriodEnd, match.ReportingFor)
+                        .OrderByDescending(f => f.PeriodEnd)
+                        .ThenByDescending(f => f.FiledDate)
+                ) ?? match;
+
+        Task<CountRow> Latest(IQueryable<FinancialFact> ordered) =>
+            ordered
+                .Select(f => new CountRow(
+                    f.Value,
+                    f.PeriodEnd,
+                    f.FiledDate,
+                    f.Form,
+                    f.AccessionNumber,
+                    f.FinancialConcept.Taxonomy == FactTaxonomy.Dei,
+                    f.Document == null ? (DateOnly?)null : f.Document.ReportingForDate
+                ))
+                .FirstOrDefaultAsync(cancellationToken);
 
         // A corrupt/typo'd cover-page fact can carry a count that parses but exceeds Int64; the
         // decimal->long cast would throw, crashing the caller. Treat an unrepresentable figure as
@@ -623,6 +635,52 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 match.AccessionNumber
             )
             : null;
+    }
+
+    private sealed record CountRow(
+        decimal Value,
+        DateOnly PeriodEnd,
+        DateOnly FiledDate,
+        DocumentType Form,
+        string AccessionNumber,
+        bool IsCoverPage,
+        DateOnly? ReportingFor
+    );
+
+    // The cover-page counts that replace an amendment's: stated for a later day, by the report of a
+    // later period, since an amendment corrects the report of its own period. Sibannac's 10-Q put its
+    // 60M authorized shares on the cover beside 17.5M outstanding, so such a count replaces nothing.
+    private IQueryable<FinancialFact> NewerReportCounts(
+        IQueryable<FinancialFact> counts,
+        EquityIssuer stock,
+        DateOnly amendedAsOf,
+        DateOnly? amendedPeriod
+    )
+    {
+        var sameFiling = _financialFactRepository
+            .GetConsolidatedByIssuerId(stock.Id)
+            .Where(f => f.FinancialConcept.Taxonomy == FactTaxonomy.UsGaap);
+        return counts
+            .Where(f =>
+                f.FinancialConcept.Taxonomy == FactTaxonomy.Dei && f.PeriodEnd > amendedAsOf
+            )
+            .Where(f =>
+                amendedPeriod == null
+                || f.Document == null
+                || f.Document.ReportingForDate > amendedPeriod
+            )
+            .Where(f =>
+                !sameFiling.Any(other =>
+                    other.AccessionNumber == f.AccessionNumber
+                    && other.FinancialConcept.Tag == "CommonStockSharesAuthorized"
+                    && other.Value == f.Value
+                )
+                || sameFiling.Any(other =>
+                    other.AccessionNumber == f.AccessionNumber
+                    && other.FinancialConcept.Tag == "CommonStockSharesOutstanding"
+                    && other.Value == f.Value
+                )
+            );
     }
 
     // The entity total summed across the latest filing's per-class cover-page facts and that
@@ -699,6 +757,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         IReadOnlyDictionary<string, (string Axis, string Member)> classOf
     )
     {
+        FinancialFact amended = null;
         foreach (
             var filing in facts
                 .GroupBy(f => f.AccessionNumber)
@@ -719,9 +778,19 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 .ToHashSet(StringComparer.Ordinal);
             if (axisFacts.Any(f => !currentMembers.Contains(classOf[f.DimensionsKey].Member)))
                 continue;
-            return latest;
+            if (
+                amended != null
+                && (
+                    latest.PeriodEnd <= amended.PeriodEnd
+                    || latest.Document?.ReportingForDate <= amended.Document?.ReportingForDate
+                )
+            )
+                continue;
+            if (!CurrentShareEvidenceDates.MayRepeatAnOlderCoverPage(latest.Form))
+                return latest;
+            amended = latest;
         }
-        return null;
+        return amended;
     }
 
     // The single (axis, member) pair of each fact's dimension set, by DimensionsKey; callers
