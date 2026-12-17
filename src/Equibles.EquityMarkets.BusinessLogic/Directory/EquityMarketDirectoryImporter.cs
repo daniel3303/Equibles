@@ -420,7 +420,8 @@ public class EquityMarketDirectoryImporter(
 
     // Whether the store holds the company on another market: an active listing outside this market's venues of a security
     // with this ISIN, or of an issuer with the register's LEI. The row's own listing is on this market, so it never
-    // counts and every later pass answers the same; the first market to admit an unheld company keeps it.
+    // counts and every later pass answers the same; the first market to admit an unheld company keeps it. A listing on a
+    // market that allows requested lines elsewhere never counts either.
     internal static Task<bool> IsHeldOnAnotherMarket(
         IServiceProvider services,
         EquityMarket market,
@@ -429,7 +430,11 @@ public class EquityMarketDirectoryImporter(
         CancellationToken cancellationToken
     )
     {
-        var codes = market.MarketIdentifierCodes.ToArray();
+        string[] codes =
+        [
+            .. market.MarketIdentifierCodes,
+            .. EquityMarketCatalog.CodesAllowingRequestedLinesElsewhere,
+        ];
         var byLei = InternationalSecurityIdentifiers.IsValidLei(lei);
         return services
             .GetRequiredService<EquityListingRepository>()
