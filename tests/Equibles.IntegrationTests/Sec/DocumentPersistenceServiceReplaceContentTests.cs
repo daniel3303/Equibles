@@ -189,17 +189,23 @@ public class DocumentPersistenceServiceReplaceContentTests : ParadeDbMcpTestBase
         Guid firstContentId;
         await using (var first = Fixture.CreateDbContext())
         {
-            var document = await first.Set<Document>().SingleAsync();
-            document.Content = new File
+            var file = new File
             {
                 Name = "AAPL-8k",
                 Extension = "txt",
                 ContentType = "text/plain",
                 FileContent = new FileContent { Bytes = "first"u8.ToArray() },
             };
-            document.ChunkedAt = chunkedAt;
+            first.Add(file);
             await first.SaveChangesAsync();
-            firstContentId = document.ContentId;
+            await first
+                .Set<Document>()
+                .ExecuteUpdateAsync(setters =>
+                    setters
+                        .SetProperty(d => d.ContentId, file.Id)
+                        .SetProperty(d => d.ChunkedAt, chunkedAt)
+                );
+            firstContentId = file.Id;
         }
 
         var act = () => BuildSut().ReplaceContent(stale, "second"u8.ToArray());
