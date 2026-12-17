@@ -21,11 +21,19 @@ public enum FilingTextDeferral
     [Display(Name = "Figures lost")]
     FiguresLost,
 
+    /// <summary>The stored text gives figures in another order or column than the page, whatever else it lost.</summary>
+    [Display(Name = "Figures moved")]
+    FiguresMoved,
+
+    /// <summary>A figure stands under another column heading in the new text than in the stored one.</summary>
+    [Display(Name = "Heading changed")]
+    HeadingChanged,
+
     /// <summary>The new text compared with the page is not clean either.</summary>
     [Display(Name = "Not clean")]
     NotClean,
 
-    /// <summary>The stored text was replaced by someone else after it was compared.</summary>
+    /// <summary>The stored text or the retained page was replaced by someone else after it was compared.</summary>
     [Display(Name = "Text changed")]
     TextChanged,
 }

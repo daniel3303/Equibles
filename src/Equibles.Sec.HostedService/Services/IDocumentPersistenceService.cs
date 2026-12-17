@@ -77,10 +77,15 @@ public interface IDocumentPersistenceService
     /// <see cref="Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException"/>, with nothing changed, when another
     /// writer has replaced the body since the document was loaded.
     /// </summary>
+    /// <param name="madeFromAsFiledHtmlId">
+    /// The retained as-filed page the content was made from, when it was: a document that has another page by now is
+    /// refused in the same way.
+    /// </param>
     Task ReplaceContent(
         Document document,
         byte[] content,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Guid? madeFromAsFiledHtmlId = null
     );
 
     /// <summary>

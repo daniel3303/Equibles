@@ -182,7 +182,8 @@ public class DocumentPersistenceService : IDocumentPersistenceService
     public async Task ReplaceContent(
         Document document,
         byte[] content,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Guid? madeFromAsFiledHtmlId = null
     )
     {
         await using var transaction = await _documentRepository.CreateTransaction(
@@ -194,14 +195,18 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         // from a text that another writer has replaced meanwhile must not undo that writer.
         var replacedContentId = document.ContentId;
         await ClearChunkedAt(document, cancellationToken);
-        var storedContentId = await _documentRepository
+        var current = await _documentRepository
             .GetAll()
             .Where(d => d.Id == document.Id)
-            .Select(d => d.ContentId)
+            .Select(d => new { d.ContentId, d.AsFiledHtmlContentId })
             .SingleOrDefaultAsync(cancellationToken);
-        if (storedContentId != replacedContentId)
+        if (current?.ContentId != replacedContentId)
             throw new DbUpdateConcurrencyException(
                 $"The text of document {document.Id} was replaced since it was loaded."
+            );
+        if (madeFromAsFiledHtmlId is { } page && current.AsFiledHtmlContentId != page)
+            throw new DbUpdateConcurrencyException(
+                $"The as-filed page of document {document.Id} was replaced since it was loaded."
             );
 
         // Swap in a new content file and recount lines. The document keeps its id, so every soft

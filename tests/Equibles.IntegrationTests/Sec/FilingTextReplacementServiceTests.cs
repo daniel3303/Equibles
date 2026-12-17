@@ -242,6 +242,39 @@ public class FilingTextReplacementServiceTests : ParadeDbMcpTestBase
         check.ReplacedAt.Should().BeNull();
     }
 
+    // The page is captured again while the text is made from the one before.
+    [Fact]
+    public async Task ReplaceBatch_PageReplacedMeanwhile_KeepsTheStoredText()
+    {
+        var document = await Seed(Damaged);
+        await Check();
+        var other = TextFile(GzipCompressor.Compress("<p>Another page.</p>"u8.ToArray()));
+        var files = Substitute.For<IFileManager>();
+        files
+            .GetContent(Arg.Any<File>())
+            .Returns(call =>
+            {
+                using var concurrent = Fixture.CreateDbContext();
+                if (!concurrent.Set<File>().Any(f => f.Id == other.Id))
+                {
+                    concurrent.Add(other);
+                    concurrent.SaveChanges();
+                    concurrent
+                        .Set<Document>()
+                        .Where(d => d.Id == document.Id)
+                        .ExecuteUpdate(s => s.SetProperty(d => d.AsFiledHtmlContentId, other.Id));
+                }
+                return call.Arg<File>().FileContent.Bytes;
+            });
+
+        var result = await Run(files);
+
+        result.Deferred.Should().Equal(Only(FilingTextDeferral.TextChanged));
+        await AssertUntouched(document);
+        await using var verify = Fixture.CreateDbContext();
+        (await verify.Set<FilingTableLossCheck>().SingleAsync()).ReplacedAt.Should().BeNull();
+    }
+
     // A filing that ends the process leaves this behind, goes behind the others and stops at the ceiling.
     [Fact]
     public async Task ReplaceBatch_InterruptedFiling_IsCountedBeforeItStartsAndStopsAtTheCeiling()

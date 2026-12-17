@@ -5,7 +5,8 @@ namespace Equibles.Sec.BusinessLogic.TableLoss;
 
 /// <summary>
 /// Makes a filing's text anew from its retained as-filed page with today's converter, and lets it through only when
-/// it holds every prose line and figure of the stored text and the detector finds nothing lost in it.
+/// it holds every prose line and figure of the stored text, each figure under the heading it had, and the detector
+/// finds nothing lost in it.
 /// </summary>
 [Service]
 public class FilingTextRebuilder
@@ -39,16 +40,28 @@ public class FilingTextRebuilder
         var original = _detector.Read(originalHtml);
         var stored = new FilingText(storedText);
         var rebuilt = new FilingText(text);
+        // Compared again, because the recorded check keeps only its first findings. A filing with a figure out of
+        // place is no certain damage, so what else it lost does not make the rebuild safe.
+        var moved = FilingTableLossDetector
+            .Compare(stored, original)
+            .Findings.FirstOrDefault(finding => finding.Kind == FilingTableLossKind.FiguresMoved);
+        if (moved != null)
+            return Deferred(FilingTextDeferral.FiguresMoved, Describe(moved));
+
         // A line the new text does hold is the document's own first line, whatever stands after it.
+        var held = rebuilt.All.Select(row => row.RowKey).ToHashSet();
         var titles = FilingTextComparison
             .Titles(original, stored)
-            .Tokens.Except(rebuilt.All.Select(row => row.RowKey))
-            .ToHashSet();
+            .Where(title => !held.Contains(title))
+            .ToList();
 
         if (FilingTextPreservation.LostLine(stored, rebuilt, titles) is { } line)
             return Deferred(FilingTextDeferral.ProseLost, line);
         if (FilingTextPreservation.LostFigures(stored, rebuilt, titles) is { Count: > 0 } figures)
             return Deferred(FilingTextDeferral.FiguresLost, string.Join(" | ", figures));
+
+        if (FilingTextPreservation.MovedFigure(stored, rebuilt) is { } figure)
+            return Deferred(FilingTextDeferral.HeadingChanged, figure);
 
         var report = FilingTableLossDetector.Compare(rebuilt, original);
         return report.Outcome == FilingTableLossOutcome.Clean

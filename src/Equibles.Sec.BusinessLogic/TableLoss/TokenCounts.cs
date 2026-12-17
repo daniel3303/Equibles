@@ -18,6 +18,8 @@ internal sealed class TokenCounts
 
     public IEnumerable<string> Tokens => _counts.Keys;
 
+    public int Count(string token) => _counts.GetValueOrDefault(token);
+
     public bool Contains(string token) => _counts.ContainsKey(token);
 
     public void Subtract(TokenCounts other)

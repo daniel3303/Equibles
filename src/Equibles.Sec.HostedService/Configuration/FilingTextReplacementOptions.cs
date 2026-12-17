@@ -9,8 +9,9 @@ public class FilingTextReplacementOptions
     public bool Enabled { get; set; }
 
     /// <summary>
-    /// Filings per batch. A replaced filing is out of search until it is chunked and embedded again, and the next
-    /// batch waits for that, so this bounds how many are missing at once.
+    /// Filings per batch. A replaced filing is out of search until it is chunked again, and the next batch waits for
+    /// that, so this bounds how many are missing at once. It does not wait for their embeddings, so
+    /// those can queue up over several batches.
     /// </summary>
     public int BatchSize { get; set; } = 5;
 

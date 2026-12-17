@@ -66,7 +66,14 @@ internal sealed class FilingText
             // always written with a space, so a doubled bar is a row boundary.
             foreach (
                 var cells in line.Split("||")
-                    .Select(row => CellBoundary.Split(row).Select(cell => cell.Trim()).ToList())
+                    .Select(
+                        (row, i) =>
+                            // Nothing stands before a row's first bar, which the doubled one took from a later row.
+                            CellBoundary
+                                .Split(i == 0 ? row : $"|{row}")
+                                .Select(cell => cell.Trim())
+                                .ToList()
+                    )
             )
             {
                 var filled = cells.Where(cell => cell.Length > 0).ToList();

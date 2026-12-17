@@ -164,7 +164,8 @@ public class FilingTextReplacementService
             await _persistenceService.ReplaceContent(
                 document,
                 Encoding.UTF8.GetBytes(rebuild.Text),
-                cancellationToken
+                cancellationToken,
+                check.OriginalContentId
             );
         }
         catch (DbUpdateConcurrencyException)

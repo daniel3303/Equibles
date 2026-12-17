@@ -34,6 +34,12 @@ internal sealed class FilingTextComparison
         RegexOptions.Compiled
     );
 
+    // Numbers that are part of a name: "EX-99.1", "ex_991.htm", "Q3'25".
+    private static readonly Regex Name = new(
+        @"\bex(hibit)?[\s.-]*\d{1,3}(\.\d+)*\b|(?<![\p{L}\d])\p{L}[\p{L}\d\\_.'’-]*",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase
+    );
+
     private readonly IReadOnlyList<FilingText> _originals;
     private readonly FilingText _stored;
     private readonly List<(FilingTextTable Table, int Row)> _originalRows = [];
@@ -467,7 +473,7 @@ internal sealed class FilingTextComparison
                 _storedOnlyTables.Add(table);
         }
 
-        var titles = Titles(_originals, _stored);
+        var titles = new TokenCounts(Titles(_originals, _stored));
         _storedOnlyLines.AddRange(
             storedLines.Where(line =>
                 !titles.Take(line.RowKey)
@@ -487,21 +493,70 @@ internal sealed class FilingTextComparison
         );
 
     /// <summary>
-    /// The stored lines standing right before the first line of one of the original's documents: earlier converters
-    /// wrote each document's title there, which is no part of the page.
+    /// The stored line right before the start of each of the original's documents, at most one for a document:
+    /// earlier converters wrote its title there, which is no part of the page. A company's name opens a release and
+    /// many of its tables, so only the place where the document itself starts counts. A line with figures is a
+    /// title only when they are part of a name ("EX-99.1", "q2earnings.htm").
     /// </summary>
-    internal static TokenCounts Titles(IReadOnlyList<FilingText> originals, FilingText stored)
+    internal static List<string> Titles(IReadOnlyList<FilingText> originals, FilingText stored)
     {
-        var openings = originals
-            .SelectMany(text => text.All.Take(OpeningLines))
-            .Select(line => line.RowKey)
-            .ToHashSet();
-        return new(
-            stored
-                .All.Zip(stored.All.Skip(1))
-                .Where(pair => openings.Contains(pair.Second.RowKey))
-                .Select(pair => pair.First.RowKey)
+        var titles = new List<string>();
+        var from = 0;
+        foreach (var opening in originals.Select(text => text.All.Take(OpeningLines).ToList()))
+        {
+            var start = Start(stored.All, opening, from);
+            if (start < 0)
+                continue;
+            if (
+                start > from
+                && stored.All[start - 1] is var line
+                && !Name.Replace(string.Join(' ', line.Cells), "").Any(char.IsDigit)
+            )
+                titles.Add(line.RowKey);
+            from = start + 1;
+        }
+        return titles;
+    }
+
+    // Where both opening lines follow each other, else the first place of either: the older text may lack one.
+    private static int Start(
+        IReadOnlyList<FilingTextRow> lines,
+        List<FilingTextRow> opening,
+        int from
+    )
+    {
+        var places = Enumerable.Range(from, lines.Count - from).ToList();
+        var whole = places.FindIndex(i =>
+            opening.Count == OpeningLines
+            && i + 1 < lines.Count
+            && lines[i].RowKey == opening[0].RowKey
+            && lines[i + 1].RowKey == opening[1].RowKey
         );
+        return whole >= 0
+            ? from + whole
+            : places.FindIndex(i => opening.Exists(line => line.RowKey == lines[i].RowKey)) is >= 0 and var i
+                ? from + i
+                : -1;
+    }
+
+    /// <summary>The rows of the two texts that are the same row, or null when there are too many to match.</summary>
+    internal static List<(
+        (FilingTextTable Table, int Row) Original,
+        (FilingTextTable Table, int Row) Stored
+    )> PairedRows(FilingText original, FilingText stored)
+    {
+        var comparison = new FilingTextComparison([original], stored);
+        if (!comparison.PairRows(original.Tables.ToList()))
+            return null;
+        var places = comparison._storedRows.ToDictionary(
+            Row,
+            place => place,
+            ReferenceEqualityComparer.Instance
+        );
+        return comparison
+            ._originalRows.Where(place => comparison._partners.ContainsKey(Row(place)))
+            .Select(place => (place, places[comparison._partners[Row(place)]]))
+            .ToList();
     }
 
     private void FindLostRows(
@@ -599,6 +654,9 @@ internal sealed class FilingTextComparison
 
     private static string Joined(IEnumerable<FilingTextRow> rows) =>
         string.Concat(rows.Select(row => row.RowKey));
+
+    internal static bool NamesPeriod(string cell) =>
+        new TokenCounts([new FilingTextRow([cell])]).Tokens.Any(PeriodToken.IsMatch);
 
     private static int Occurrences(string text, string line)
     {
