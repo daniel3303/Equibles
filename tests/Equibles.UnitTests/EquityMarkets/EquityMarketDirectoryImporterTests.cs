@@ -1297,6 +1297,25 @@ public class EquityMarketDirectoryImporterTests
         harness.Source.Resolved.Should().BeEmpty();
     }
 
+    // A Swiss listing states its ISIN, so the line on Xetra joins the same security: holding the company in Zurich, by
+    // the share or by its issuer's other share, never refuses a line the company requested.
+    [Theory]
+    [InlineData(AustrianIsin)]
+    [InlineData("AT0000A18XM4")]
+    public async Task ARequestedLineOfACompanyHeldInSwitzerland_IsStillAdmitted(string heldIsin)
+    {
+        var options = NewDbOptions();
+        await SeedAustrianLines(options);
+        await SeedListing(options, heldIsin, "XSWX", "CH");
+        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+
+        var result = await harness.Importer.Import(Xetra, CancellationToken.None);
+
+        result.Requested.Should().Be(1);
+        result.Imported.Should().Be(1);
+        result.Skipped.Should().Be(0);
+    }
+
     [Fact]
     public async Task AnAdmittedRequestedLine_ReadsAsCurrentOnTheNextPass()
     {

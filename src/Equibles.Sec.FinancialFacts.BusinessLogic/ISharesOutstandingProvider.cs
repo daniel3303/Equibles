@@ -13,6 +13,7 @@ public interface ISharesOutstandingProvider
     /// <summary>
     /// The shares on the most-recently-filed consolidated cover-page fact, or null when the issuer
     /// has none on record (e.g. a multi-class filer that reports the count only per share class).
+    /// An amended report that repeats an older cover page yields to the report of a later period.
     /// </summary>
     Task<long?> GetReportedSharesOutstanding(
         EquityIssuer stock,

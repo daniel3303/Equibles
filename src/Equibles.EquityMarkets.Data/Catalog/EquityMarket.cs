@@ -26,6 +26,12 @@ public sealed record EquityMarket(
     bool HomeRequiresIssuerRequest = false
 )
 {
+    // Set on a market no FIRDS register covers whose directory states every share's ISIN, so a line the company requested
+    // on a registered market joins the same security as its home line. The registered markets then admit such a line as
+    // they do while this catalog does not hold the share's home, and both lines stand side by side. Unset, a market
+    // without a register keeps its country's shares off the registered markets (IssuingCountriesHomedOutsideFirds).
+    public bool AllowsRequestedLinesElsewhere { get; init; }
+
     // Venue codes that quote the market's own shares again in another session (Milan's after-hours MTAH);
     // such a line never prices the share, so it loses the presentation to its share's regular line.
     public IReadOnlyList<string> ExtendedSessionCodes { get; init; } = ExtendedSessionCodes ?? [];
