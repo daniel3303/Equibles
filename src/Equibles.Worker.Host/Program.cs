@@ -97,6 +97,9 @@ builder.Services.Configure<Equibles.Sec.HostedService.Configuration.AsFiledHtmlC
 builder.Services.Configure<Equibles.Sec.HostedService.Configuration.DocumentNormalizationBackfillOptions>(
     builder.Configuration.GetSection("DocumentNormalizationBackfill")
 );
+builder.Services.Configure<Equibles.Sec.HostedService.Configuration.FilingTableLossCheckOptions>(
+    builder.Configuration.GetSection("FilingTableLossCheck")
+);
 builder.Services.Configure<Equibles.Sec.HostedService.Configuration.FilingItemsBackfillOptions>(
     builder.Configuration.GetSection("FilingItemsBackfill")
 );

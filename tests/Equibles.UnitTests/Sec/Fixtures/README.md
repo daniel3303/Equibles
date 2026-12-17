@@ -58,6 +58,29 @@ Recorded 2026-12-14 UTC from the filing's inline XBRL documents under `https://w
 | `filing-xbrl-aios-tech-6k-0001213900-26-101658.json` | AIOS Tech, CIK 1603993, 6-K filed 2026-09-21, the main document and its exhibits together | `db32892f6467fb3a445fc8d64413bee9d14ae6dfbfc9186fd71c33f099878372` |
 | `filing-xbrl-universe-pharmaceuticals-6k-0001213900-26-082789.json` | Universe Pharmaceuticals, CIK 1809616, 6-K filed 2026-07-29 | `252c31eff916688bff113fb455b76039f41fa76cb6d8d44948c07666d07a06c0` |
 
+Recorded 2026-12-16 UTC, `TableLoss/`: the press release of an Item 2.02 8-K (Exhibit 99.1), cut to one or two tables. `{name}.html` is the part as filed, from `https://www.sec.gov/Archives/edgar/data/{cik}/{accession without dashes}/`, in the per-document section an as-filed page is retained in; `{name}.md` is the text an earlier converter stored for it, which no current code writes.
+
+| Name | Filing | Stored text | SHA-256 (`.html`, `.md`) |
+|---|---|---|---|
+| `fifth-third` | Fifth Third Bancorp, CIK 35527, 0000035527-25-000102, filed 2025-04-17 | current period lost | `f3c25be6838a1f59683311cafca303b903efaa8c96aa44908278faea4a4ebcb0`, `b36774fc3da1641f008e282302bde7120f5472139559d87ad0ee8fe462958686` |
+| `diamondback` | Diamondback Energy, Inc., CIK 1539838, 0001539838-26-000006, filed 2026-02-23 | every value column lost | `0ffbeb181882f6077301fcb8fc63ddc0baf349dbbfc4d162f4eefa795679fd8d`, `6cdd70d63432714d3c921780663cdbc0270b9dc7f2078b08f17a01a3a0008e52` |
+| `legence` | Legence Corp., CIK 2052568, 0001193125-26-127539, filed 2026-03-27 | amount columns lost | `57e32adaf6bc5fb97e36a877d8cee44c4181338b21d09e891dab6a5b1b68a8df`, `b5d9b7052e8b450073eed456d457c3e006370854dbc5cb0142f2362d49ae6840` |
+| `itt` | ITT Inc., CIK 216228, 0000216228-26-000034, filed 2026-05-06 | current period lost | `5a9c21d361c6af375d34ec4fa0810032d18975fbbf48535c1b2c003ea5d21ed9`, `790035b1cd22ecc2190b05443d4a741896c94e7eaba3318d02aa8ebc5587d7c1` |
+| `organogenesis` | Organogenesis Holdings Inc., CIK 1661181, 0000950170-25-105032, filed 2025-08-07 | change column and a heading lost | `341ea4f99b07a1d2dec35755f71ee8924322229e92d7eef64b986ecea3195632`, `84cb39e65d1290f07ceb6a4f2867393d9f786da26b94c1ad4c11058bb53b4ad1` |
+| `slr-investment` | SLR Investment Corp., CIK 1418076, 0001171843-25-005052, filed 2025-08-05 | one asset class lost | `373469d205916003ab2e0fd658b05e0fd13fec1f636eb110f8ef6ffb2c65aa0a`, `da59f3e38def53739450b067f0feb19b28da4658ff2102c5398875e1285be3be` |
+| `msg-entertainment` | Madison Square Garden Entertainment Corp., CIK 1952073, 0001628280-26-031682, filed 2026-05-07 | change column lost | `3355d027ea8d9a18c2f34968cc491383b98f1c4240af7c172d0aa108e709c666`, `5d132709f64765cf8c043ab16345006e44d94871971244d4a5c88342fef71fe6` |
+| `darden` | Darden Restaurants Inc, CIK 940944, 0000940944-25-000067, filed 2025-12-18 | one segment-profit column lost | `cba89046f24f8ff5412d807d8e9a382e296c90cb79871af3605ba0b9d3838bb7`, `415ebeb731d8c637a8d4c476934cfa6a2f9759fa1cf7edde75a817ce83841088` |
+| `icf` | ICF International, Inc., CIK 1362004, 0000950170-25-100892, filed 2025-07-31 | only a period heading lost | `46f7e88deedf7341238a4414ef27e216dbe57ac4ccb89731d891abca6651f601`, `546dd8495d4b6b59cdffedc8bf1fd966c7b3f14f7db9e8a6c73e4dafd023b773` |
+| `montauk` | Montauk Renewables, Inc., CIK 1826600, 0001193125-26-102342, filed 2026-03-11 | only headings lost | `6518ec392aef3ee39aa61e8424e1d864ccb88ef31903af7058b4eaeed018a5da`, `8a48d270b0bf8ec36c20ac23501c9d9efb6a0e3756acc2914d3344424e57c1db` |
+| `coastal-financial` | Coastal Financial Corp, CIK 1437958, 0001437958-25-000006, filed 2025-01-28 | formatting only | `01c3fd08c0f7329ce050cc81f8495d6905fc19409ae48785bb83a0242f43987b`, `16b535e91dd0bd24b2efe9ca19355cc40eb9a45c4d60bbb1f697b8d73fc078a6` |
+| `park-ohio` | Park Ohio Holdings Corp, CIK 76282, 0000076282-26-000025, filed 2026-08-05 | formatting only | `845e803c220b3c00a5265250e231d58dc2fde244baeb437aa112e4392bae7e5c`, `2148042f5c68d7e68d20b446ac3566e21eb3ff4bef9a64fdbe83816ea2915e17` |
+| `newamsterdam` | NewAmsterdam Pharma Co N.V., CIK 1936258, 0001193125-26-333827, filed 2026-08-05 | formatting only | `405e84e5a35f433d985b7b55d58588f70725e6e8a704c640944dcc0d3eee17f5`, `c6fa0f12506c12cc4e48122f0d38a5c7f41ccc1a98124431e758664bb8a68159` |
+| `janux` | Janux Therapeutics, Inc., CIK 1817713, 0001193125-26-337977, filed 2026-08-06 | formatting only | `dd8b31a2d329b2747e35e6766399149c38857c1684e58e67189caba01329388b`, `077822baf267259146fa74518cedd8ec7b82eb7d9dac202f56a0210a3b3a3095` |
+| `abbott` | Abbott Laboratories, CIK 1800, 0001628280-25-017924, filed 2025-04-16 | whole | `8e9ddc1c5123d33eaa6055c6853a497b7c9060c1ee60eabc77fb5250486887d9`, `75ebf076df26d767ab0a95683b507a8cd908499418b97f01fe4188ef8f0cc57d` |
+| `draftkings` | DraftKings Inc., CIK 1883685, 0001883685-26-000011, filed 2026-02-13 | whole | `de1913003baa5c83f3750b1395ea6eac542d1e662409d64a5e1f06afa1a2949b`, `f4c53c8c0cbe9914ec610dc293b308e0929c69c88b48f80ccd8f44519098141e` |
+| `tapestry` | Tapestry, Inc., CIK 1116132, 0001140361-26-019428, filed 2026-05-07 | whole | `7dc6348900a4a9d97ce986b2ac7ec30eebc35641544acb5fc4f592a9c7fd81ee`, `b4f49c6fd13f7aed7c241dac0745dcf6a064f6d758a939222f87ef0a8181e58e` |
+| `willis-lease` | Willis Lease Finance Corp, CIK 1018164, 0001018164-25-000130, filed 2025-11-04 | whole | `487e0251a19eeba02b60a060b0545272d968701fa9febe05f6f45c1257c7a3e3`, `aaeba2bb1b64ecd9b9ea0daaff30c0cd65efb6e820ee1d3a90a63be5dbcda18f` |
+
 Recorded 2026-12-16 UTC: the income statement of each 10-K as `RFileStatementParser` reads its R file, whose filing also tags note totals the statement states in parts or not at all.
 
 | File | Filing | SHA-256 |
