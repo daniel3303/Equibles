@@ -73,12 +73,19 @@ public interface IDocumentPersistenceService
     /// so soft references to it (e.g. an earnings call's TranscriptDocumentId) stay valid with no
     /// re-link — and dropping its stale chunks (their embeddings cascade) so the chunking worker
     /// re-chunks the new body on its next pass. Used when a document's source data is re-derived,
-    /// e.g. an audio transcript regenerated after its speakers are re-resolved.
+    /// e.g. an audio transcript regenerated after its speakers are re-resolved. Throws
+    /// <see cref="Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException"/>, with nothing changed, when another
+    /// writer has replaced the body since the document was loaded.
     /// </summary>
+    /// <param name="madeFromAsFiledHtmlId">
+    /// The retained as-filed page the content was made from, when it was: a document that has another page by now is
+    /// refused in the same way.
+    /// </param>
     Task ReplaceContent(
         Document document,
         byte[] content,
-        CancellationToken cancellationToken = default
+        CancellationToken cancellationToken = default,
+        Guid? madeFromAsFiledHtmlId = null
     );
 
     /// <summary>

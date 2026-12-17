@@ -84,6 +84,18 @@ public class DocumentRepository : BaseRepository<Document>
     }
 
     /// <summary>
+    /// Documents stored since a time that still wait to be made searchable, apart from those chunking gave up on.
+    /// Background passes over older text give way to them.
+    /// </summary>
+    public IQueryable<Document> GetAwaitingChunksStoredSince(DateTime since) =>
+        GetAll()
+            .Where(d =>
+                d.ChunkedAt == null
+                && d.CreationTime >= since
+                && d.ChunkAttempts < Document.MaxChunkAttempts
+            );
+
+    /// <summary>
     /// Locks one bounded FIFO batch of legacy rows that already have chunks but predate the
     /// completion marker. The pending partial index bounds candidate discovery; the chunk probe
     /// uses the DocumentId index and disappears once compatibility draining finishes.

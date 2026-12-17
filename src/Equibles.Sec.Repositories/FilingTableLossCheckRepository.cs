@@ -72,4 +72,46 @@ public class FilingTableLossCheckRepository : BaseRepository<FilingTableLossChec
             )
             .ThenByDescending(d => d.ReportingDate)
             .ThenBy(d => d.Id);
+
+    /// <summary>
+    /// Damaged filings whose stored text and retained page are still the two compared, whose text no content builder
+    /// has rebuilt, and which these rebuild rules have neither settled nor tried too often.
+    /// </summary>
+    public IQueryable<FilingTableLossCheck> GetPendingReplacements(
+        int detectorVersion,
+        int rebuildVersion
+    ) =>
+        GetByDetectorVersion(detectorVersion)
+            .Where(check =>
+                check.Outcome == FilingTableLossOutcome.Damaged
+                && check.ContentId == check.Document.ContentId
+                && check.OriginalContentId == check.Document.AsFiledHtmlContentId
+                && check.Document.NormalizedContentVersion < Document.FirstContentBuilderVersion
+                && (
+                    check.RebuildVersion < rebuildVersion
+                    || (
+                        check.Deferral == FilingTextDeferral.NotFinished
+                        && check.RebuildAttempts < FilingTableLossCheck.MaxAttempts
+                    )
+                )
+            );
+
+    /// <summary>The pending replacements, never-tried filings first and the newest of them before the rest.</summary>
+    public IQueryable<FilingTableLossCheck> GetOrderedPendingReplacements(
+        int detectorVersion,
+        int rebuildVersion
+    ) =>
+        GetPendingReplacements(detectorVersion, rebuildVersion)
+            .OrderBy(check => check.RebuildVersion >= rebuildVersion)
+            .ThenByDescending(check => check.Document.ReportingDate)
+            .ThenBy(check => check.Id);
+
+    /// <summary>Replaced filings whose new text is not searchable yet, apart from those chunking gave up on.</summary>
+    public IQueryable<FilingTableLossCheck> GetReplacedAwaitingChunks() =>
+        GetAll()
+            .Where(check =>
+                check.ReplacedAt != null
+                && check.Document.ChunkedAt == null
+                && check.Document.ChunkAttempts < Document.MaxChunkAttempts
+            );
 }

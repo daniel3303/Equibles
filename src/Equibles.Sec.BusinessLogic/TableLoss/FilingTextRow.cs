@@ -57,6 +57,7 @@ internal sealed class FilingTextRow
     public FilingTextRow(IReadOnlyList<string> cells)
     {
         Cells = cells.Where(cell => cell.Length > 0).ToList();
+        CellColumns = Enumerable.Range(0, cells.Count).Where(i => cells[i].Length > 0).ToList();
         Label = Cells.FirstOrDefault(cell => cell.Any(char.IsLetter));
 
         var figures = new List<FilingFigure>();
@@ -65,6 +66,11 @@ internal sealed class FilingTextRow
         var notes = new List<string>();
         Read(cells, figures, words, tokens, notes);
         Figures = figures;
+        var firstText = Cells.TakeWhile(cell => !ReferenceEquals(cell, Label)).Count();
+        LabelColumn =
+            Label != null && !figures.Exists(figure => figure.Column < CellColumns[firstText])
+                ? CellColumns[firstText]
+                : 0;
         Words = words;
         Notes = notes;
         Text = tokens.Count == 0 ? string.Empty : $" {string.Join(' ', tokens)} ";
@@ -89,6 +95,12 @@ internal sealed class FilingTextRow
 
     /// <summary>The cells that are not empty.</summary>
     public IReadOnlyList<string> Cells { get; }
+
+    /// <summary>Which column each of <see cref="Cells"/> stands in, empty cells counted.</summary>
+    public IReadOnlyList<int> CellColumns { get; }
+
+    /// <summary>The column of the row's name; the figures to its right are what the headings are about.</summary>
+    public int LabelColumn { get; }
 
     public IReadOnlyList<FilingFigure> Figures { get; }
 
@@ -120,6 +132,9 @@ internal sealed class FilingTextRow
 
     /// <summary>Whether a text gives an amount of money, a percentage or a number in thousands.</summary>
     public static bool GivesAmount(string text) => Amount.IsMatch(text);
+
+    /// <summary>Whether a cell is a year or a date in numbers.</summary>
+    public static bool IsDate(string cell) => Date.IsMatch(cell);
 
     /// <summary>Whether the two have the same letters and digits cell by cell.</summary>
     public bool SameCells(FilingTextRow other) =>

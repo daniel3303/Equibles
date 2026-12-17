@@ -27,15 +27,21 @@ public class FilingTableLossDetector
         _converter = converter;
     }
 
-    public FilingTableLossReport Compare(string storedText, string originalHtml)
-    {
-        var original = FilingOriginalSections
+    public FilingTableLossReport Compare(string storedText, string originalHtml) =>
+        Compare(new FilingText(storedText), Read(originalHtml));
+
+    internal static FilingTableLossReport Compare(
+        FilingText text,
+        IReadOnlyList<FilingText> original
+    ) => new FilingTextComparison(original, text).Report();
+
+    /// <summary>The page as read by today's converter, one text for each document of the submission.</summary>
+    internal IReadOnlyList<FilingText> Read(string originalHtml) =>
+        FilingOriginalSections
             .Split(originalHtml)
             .Select(section => new FilingText(
                 _converter.Convert(_normalizer.NormalizeFragment(section.Html)),
                 section.Exhibit
             ))
             .ToList();
-        return new FilingTextComparison(original, new FilingText(storedText)).Report();
-    }
 }

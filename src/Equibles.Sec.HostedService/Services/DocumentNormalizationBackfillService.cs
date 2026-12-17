@@ -202,6 +202,15 @@ public class DocumentNormalizationBackfillService
         {
             cancellationToken.ThrowIfCancellationRequested();
 
+            // The batch was read before its first fetch. A document another pass has rebuilt since is done, and
+            // rebuilding it once more would only drop its new chunks.
+            if (
+                !await _documentRepository
+                    .GetPendingNormalizedContent()
+                    .AnyAsync(d => d.Id == documentId, cancellationToken)
+            )
+                continue;
+
             var document = await _documentRepository.GetWithContent(documentId, cancellationToken);
             if (document == null)
                 continue;

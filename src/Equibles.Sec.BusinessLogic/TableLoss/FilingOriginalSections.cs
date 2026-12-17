@@ -10,9 +10,40 @@ namespace Equibles.Sec.BusinessLogic.TableLoss;
 internal static class FilingOriginalSections
 {
     private static readonly Regex Opening = new(
-        "<section id=\"asfiled-\\d+\" data-asfiled-type=\"(?<type>[^\"]*)\"[^>]*>",
+        "<section id=\"(?<id>asfiled-\\d+)\" data-asfiled-type=\"(?<type>[^\"]*)\"(?: data-asfiled-file=\"(?<file>[^\"]*)\")?[^>]*>",
         RegexOptions.Compiled
     );
+
+    private static readonly Regex SectionLink = new(
+        "href=\"#(?<id>asfiled-\\d+)\"",
+        RegexOptions.Compiled
+    );
+
+    private static readonly Regex LineBreak = new(
+        @"<br\b[^>]*>",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase
+    );
+
+    /// <summary>
+    /// The page made ready to become a text by itself. A link between its documents names the linked file again, as
+    /// in the submission: the stitched page's own anchors lead nowhere from a text. A line break gets a space, since
+    /// the converter drops the break where it joins cells and "June 30,<br>2026" would read "June 30,2026".
+    /// </summary>
+    public static string ForText(string html)
+    {
+        var files = Opening
+            .Matches(html)
+            .Where(match => match.Groups["file"].Length > 0)
+            .ToDictionary(match => match.Groups["id"].Value, match => match.Groups["file"].Value);
+        var linked = SectionLink.Replace(
+            html,
+            match =>
+                files.TryGetValue(match.Groups["id"].Value, out var file)
+                    ? $"href=\"{file}\""
+                    : match.Value
+        );
+        return LineBreak.Replace(linked, "$0 ");
+    }
 
     public static IEnumerable<(string Exhibit, string Html)> Split(string html)
     {

@@ -5,8 +5,8 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.Sec.Data.Models;
 
 /// <summary>
-/// The latest comparison of one filing's stored text with its retained as-filed page. It is a record only: the
-/// comparison changes no text. It speaks of the text named by <see cref="ContentId"/>, so a check whose
+/// The latest comparison of one filing's stored text with its retained as-filed page, and what became of replacing
+/// a damaged text from that page. The comparison itself changes no text. It speaks of the text named by <see cref="ContentId"/>, so a check whose
 /// <see cref="ContentId"/> is no longer the document's says nothing about the text stored now.
 /// </summary>
 [Index(nameof(DocumentId), IsUnique = true)]
@@ -92,4 +92,32 @@ public class FilingTableLossCheck
     public int Attempts { get; set; }
 
     public DateTime CheckedAt { get; set; }
+
+    /// <summary>The rules that last tried to replace the text this check compared; newer ones try it again.</summary>
+    public int RebuildVersion { get; set; }
+
+    /// <summary>
+    /// Tries by those rules without an outcome, up to <see cref="MaxAttempts"/>. Each is saved before it starts,
+    /// so one that ends the process is counted too.
+    /// </summary>
+    public int RebuildAttempts { get; set; }
+
+    /// <summary>Why the compared text was left in place, or null when that was not tried or it was replaced.</summary>
+    public FilingTextDeferral? Deferral { get; set; }
+
+    [MaxLength(512)]
+    public string DeferralDetail { get; set; }
+
+    /// <summary>
+    /// When the document's damaged text was last replaced from its retained page, or null. Anything read from the
+    /// document before this was read from the damaged text. A later comparison of the document leaves this and the
+    /// two fields below as they are.
+    /// </summary>
+    public DateTime? ReplacedAt { get; set; }
+
+    /// <summary>The damaged text taken out; its file no longer exists.</summary>
+    public Guid? ReplacedContentId { get; set; }
+
+    /// <summary>The detector that had found that text damaged.</summary>
+    public int? ReplacedDetectorVersion { get; set; }
 }
