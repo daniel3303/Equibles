@@ -532,11 +532,12 @@ internal sealed class FilingTextComparison
             && lines[i].RowKey == opening[0].RowKey
             && lines[i + 1].RowKey == opening[1].RowKey
         );
-        return whole >= 0
-            ? from + whole
-            : places.FindIndex(i => opening.Exists(line => line.RowKey == lines[i].RowKey)) is >= 0 and var i
+        return whole >= 0 ? from + whole
+            : places.FindIndex(i => opening.Exists(line => line.RowKey == lines[i].RowKey))
+                is >= 0
+                    and var i
                 ? from + i
-                : -1;
+            : -1;
     }
 
     /// <summary>The rows of the two texts that are the same row, or null when there are too many to match.</summary>

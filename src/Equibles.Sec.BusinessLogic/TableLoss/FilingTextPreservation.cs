@@ -7,11 +7,7 @@ namespace Equibles.Sec.BusinessLogic.TableLoss;
 internal static class FilingTextPreservation
 {
     /// <summary>The first stored line of prose the new text does not hold, or null.</summary>
-    public static string LostLine(
-        FilingText stored,
-        FilingText rebuilt,
-        IEnumerable<string> titles
-    )
+    public static string LostLine(FilingText stored, FilingText rebuilt, IEnumerable<string> titles)
     {
         var storedKeys = new TokenCounts(stored.Prose.Select(line => line.RowKey));
         var rebuiltKeys = new TokenCounts(rebuilt.All.Select(row => row.RowKey));
@@ -82,13 +78,17 @@ internal static class FilingTextPreservation
             var (row, partner) = (now.Table.Rows[now.Row], before.Table.Rows[before.Row]);
             if (!partner.IsData)
                 continue;
-            var left = row.Figures.Where(figure => figure.Column > Of(now.Table).LabelColumn(row)).ToList();
+            var left = row
+                .Figures.Where(figure => figure.Column > Of(now.Table).LabelColumn(row))
+                .ToList();
             var label = Of(before.Table).LabelColumn(partner);
             foreach (var figure in partner.Figures.Where(f => !f.IsNil && f.Column > label))
             {
                 var own = Of(before.Table).Over(before.Row, figure.Column);
                 var places = left.Where(place => place.Digits == figure.Digits)
-                    .Select(place => (Figure: place, Over: Of(now.Table).Over(now.Row, place.Column)))
+                    .Select(place =>
+                        (Figure: place, Over: Of(now.Table).Over(now.Row, place.Column))
+                    )
                     .ToList();
                 if (places.Count == 0)
                     continue;

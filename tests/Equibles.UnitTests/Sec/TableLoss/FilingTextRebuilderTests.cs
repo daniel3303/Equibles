@@ -158,9 +158,7 @@ public class FilingTextRebuilderTests
 
         Converted(page).Should().Contain("|  | Online | 501 | 401 | 301 |  |");
         rebuild.Deferral.Should().Be(FilingTextDeferral.HeadingChanged);
-        rebuild
-            .Detail.Should()
-            .Be("Online: 301 under \"2024\", in the new text under \"Basis\"");
+        rebuild.Detail.Should().Be("Online: 301 under \"2024\", in the new text under \"Basis\"");
         rebuild.Text.Should().BeNull();
     }
 
@@ -209,9 +207,7 @@ public class FilingTextRebuilderTests
             .Replace("<table>", "<p>Darden Restaurants, Inc.</p><table>");
         const string repeated = "Darden Restaurants, Inc.\n\n|";
         var whole = Converted(page);
-        var stored = whole
-            .Replace("| 1,250 |", "|  |")
-            .Replace(repeated, $"{line}\n\n{repeated}");
+        var stored = whole.Replace("| 1,250 |", "|  |").Replace(repeated, $"{line}\n\n{repeated}");
 
         var rebuild = Build().Rebuild(stored, page);
 
