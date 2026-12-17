@@ -79,4 +79,24 @@ public class FinancialsTabViewRenderingTests
         html.Should().Contain("FY2023", "the seeded fiscal period appears in the selector");
         html.Should().Contain("400", "the seeded revenue value is rendered in the statement table");
     }
+
+    [Fact]
+    public async Task GetFinancials_ANoteTotalOverPartsOfTheStatement_RendersLastAndMarked()
+    {
+        await _fixture.ResetAndSeedAsync(BroadcomAnnualReportSeed.Add);
+
+        var response = await _fixture.Client.GetAsync("/Stocks/AVGO/Financials");
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        var html = await response.Content.ReadAsStringAsync();
+        // Amounts print with the host culture's separators, so rows are found by their labels.
+        html.IndexOf("<td>Amortization of Intangibles</td>", StringComparison.Ordinal)
+            .Should()
+            .BeGreaterThan(
+                html.IndexOf("<td>Operating Income</td>", StringComparison.Ordinal),
+                "the note total follows the statement's own lines"
+            );
+        html.Should().Contain("<sup title=\"Outside the statement\">o</sup>");
+        html.Should().Contain("<td>Operating Income</td>");
+    }
 }

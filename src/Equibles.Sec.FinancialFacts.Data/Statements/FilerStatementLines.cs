@@ -195,7 +195,7 @@ public static class FilerStatementLines
     // A concept from the filer's own taxonomy is stored under its lowercased prefix
     // (XbrlFactExtractionService.TryResolveConcept); a prefix naming no stored concept matches no
     // fact, so its line is simply never shown.
-    private static FinancialConceptAliases.ConceptRef ConceptOf(ReportedStatementRow row)
+    internal static FinancialConceptAliases.ConceptRef ConceptOf(ReportedStatementRow row)
     {
         if (string.IsNullOrWhiteSpace(row.Taxonomy) || string.IsNullOrWhiteSpace(row.Concept))
             return null;

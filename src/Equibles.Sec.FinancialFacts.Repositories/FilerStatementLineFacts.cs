@@ -14,7 +14,10 @@ namespace Equibles.Sec.FinancialFacts.Repositories;
 /// </summary>
 public static class FilerStatementLineFacts
 {
-    /// <summary>The statement's lines, filer lines included, and one fact per filer-line concept.</summary>
+    /// <summary>
+    /// The statement's lines, filer lines included and the lines given outside it last
+    /// (<see cref="OffStatementFigures"/>), with one fact per concept of those two kinds.
+    /// </summary>
     public sealed record Statement(
         IReadOnlyList<StatementLine> Lines,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> ConceptIdByKey,
@@ -84,8 +87,9 @@ public static class FilerStatementLineFacts
 
     /// <summary>
     /// Reads the filer's as-reported statement for the exact period <paramref name="statementFacts"/>
-    /// show and loads the consolidated facts of the rows no line covers. Returns null when the
-    /// filer states no such row, so the caller keeps its statement unchanged.
+    /// show, loads the consolidated facts of the rows no line covers, and moves out the lines that
+    /// statement proves are given outside it. Returns null when it has neither, so the caller keeps
+    /// its statement unchanged.
     /// </summary>
     /// <param name="knownFacts">The fact repository, already limited to what was known on a day when the caller reads one.</param>
     /// <param name="knownOn">That day, so a statement filed after it names no line.</param>
@@ -116,18 +120,285 @@ public static class FilerStatementLineFacts
         if (string.IsNullOrEmpty(payload))
             return null;
 
-        var merged = FilerStatementLines.Merge(
-            lines,
-            JsonSerializer.Deserialize<ReportedStatementPayload>(payload)
-        );
+        var reported = JsonSerializer.Deserialize<ReportedStatementPayload>(payload);
+        var merged = FilerStatementLines.Merge(lines, reported);
         var filerLines = merged.Where(FilerStatementLines.IsFilerLine).ToList();
-        if (filerLines.Count == 0)
+        var readLines =
+            statementType == FinancialStatementType.IncomeStatement
+                ? lines.Where(OffStatementFigures.IsRead).ToList()
+                : [];
+        if (filerLines.Count == 0 && readLines.Count == 0)
             return null;
 
-        var pairs = filerLines.Select(line => (line.Taxonomy, line.Tag)).ToHashSet();
-        var (taxonomies, tags) = StatementLineFacts.CollectConceptPairs(filerLines);
+        var conceptIdByKey = await ConceptIds(
+            financialConceptRepository,
+            [.. filerLines, .. readLines],
+            cancellationToken
+        );
+        var offStatement = await OffStatement(
+            knownFacts,
+            issuerId,
+            reported,
+            span,
+            lines,
+            readLines,
+            conceptIdByKey,
+            statementFacts,
+            cancellationToken
+        );
+        var filerFacts = await FilerFacts(
+            knownFacts,
+            issuerId,
+            fiscalPeriod,
+            filerLines,
+            conceptIdByKey,
+            statementFacts,
+            span,
+            cancellationToken
+        );
+        if (filerFacts.Count == 0 && offStatement.Count == 0)
+            return null;
+
+        var shown = OffStatementFigures.MoveOut(
+            filerFacts.Count == 0 ? lines : merged,
+            offStatement.Keys.ToHashSet()
+        );
+        var facts = new Dictionary<Guid, FinancialFact>(filerFacts);
+        foreach (var fact in offStatement.Values)
+            facts.TryAdd(fact.FinancialConceptId, fact);
+        return new Statement(
+            shown,
+            conceptIdByKey
+                .Where(concept => facts.ContainsKey(concept.Value))
+                .ToDictionary(concept => concept.Key, concept => concept.Value),
+            facts
+        );
+    }
+
+    /// <summary>
+    /// The periods whose figure the filer's own statements prove is given outside the statement
+    /// (<see cref="OffStatementFigures"/>), by line alias, for a reader of many periods at once. A
+    /// fourth quarter subtracted from its year is no fact, so it follows its year.
+    /// </summary>
+    /// <param name="facts">The issuer's consolidated facts of <paramref name="lines"/>.</param>
+    public static async Task<
+        IReadOnlyDictionary<string, IReadOnlySet<(DateOnly Start, DateOnly End)>>
+    > OffStatementPeriods(
+        ReportedFinancialStatementRepository reportedStatementRepository,
+        Guid issuerId,
+        FinancialStatementType statementType,
+        IReadOnlyList<StatementLine> lines,
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
+        IReadOnlyCollection<FinancialFact> facts,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var found = new Dictionary<string, HashSet<(DateOnly Start, DateOnly End)>>();
+        var readLines = lines.Where(OffStatementFigures.IsRead).ToList();
+        var readIds = readLines
+            .SelectMany(line => line.Concepts)
+            .Select(concept => conceptIdByKey.GetValueOrDefault((concept.Taxonomy, concept.Tag)))
+            .ToHashSet();
+        var spans = facts
+            .Where(fact =>
+                fact.PeriodStart < fact.PeriodEnd
+                && string.IsNullOrEmpty(fact.DimensionsKey)
+                && readIds.Contains(fact.FinancialConceptId)
+            )
+            .GroupBy(fact => (Start: fact.PeriodStart, End: fact.PeriodEnd))
+            .ToList();
+        if (statementType == FinancialStatementType.IncomeStatement && spans.Count > 0)
+        {
+            var ends = spans.Select(period => period.Key.End).Distinct().ToList();
+            var statements = (
+                await reportedStatementRepository
+                    .GetByIssuerId(issuerId)
+                    .Where(statement =>
+                        statement.Kind == ReportedStatementKind.Income
+                        && !statement.IsParenthetical
+                        && ends.Contains(statement.PrimaryPeriodEnd)
+                    )
+                    .Select(statement => new
+                    {
+                        statement.PrimaryPeriodEnd,
+                        statement.FiledDate,
+                        statement.Position,
+                        statement.Payload,
+                    })
+                    .ToListAsync(cancellationToken)
+            )
+                .GroupBy(statement => statement.PrimaryPeriodEnd)
+                .ToDictionary(
+                    statement => statement.Key,
+                    // The statement GetPrimaryByPeriodEnd reads for the period.
+                    statement =>
+                        statement
+                            .OrderByDescending(filed => filed.FiledDate)
+                            .ThenBy(filed => filed.Position)
+                            .First()
+                            .Payload
+                )
+                .Where(statement => !string.IsNullOrEmpty(statement.Value))
+                .ToDictionary(
+                    statement => statement.Key,
+                    statement =>
+                        JsonSerializer.Deserialize<ReportedStatementPayload>(statement.Value)
+                );
+            foreach (var period in spans)
+            {
+                if (
+                    !statements.TryGetValue(period.Key.End, out var statement)
+                    || OffStatementFigures.ColumnFor(statement, period.Key.Start, period.Key.End)
+                        is not { } column
+                )
+                    continue;
+                var figures = Figures(readLines, conceptIdByKey, LatestByConcept(period));
+                foreach (
+                    var alias in OffStatementFigures.Find(
+                        statement,
+                        column,
+                        lines,
+                        figures.Select(figure => figure.Figure).ToList()
+                    )
+                )
+                {
+                    if (!found.TryGetValue(alias, out var periods))
+                        found[alias] = periods = [];
+                    periods.Add(period.Key);
+                }
+            }
+        }
+        return found.ToDictionary(
+            line => line.Key,
+            line => (IReadOnlySet<(DateOnly Start, DateOnly End)>)line.Value
+        );
+    }
+
+    // The facts of the statement's lines that its filer gives outside it, by line alias. A quarter
+    // the filer presents no column for is judged on the longer period it is cut from, with that
+    // period's own figures.
+    private static async Task<Dictionary<string, FinancialFact>> OffStatement(
+        FinancialFactRepository knownFacts,
+        Guid issuerId,
+        ReportedStatementPayload reported,
+        (DateOnly Start, DateOnly End) span,
+        IReadOnlyList<StatementLine> lines,
+        IReadOnlyList<StatementLine> readLines,
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
+        IReadOnlyCollection<FinancialFact> statementFacts,
+        CancellationToken cancellationToken
+    )
+    {
+        var shown = Figures(
+            readLines,
+            conceptIdByKey,
+            LatestByConcept(
+                statementFacts.Where(fact =>
+                    string.IsNullOrEmpty(fact.DimensionsKey)
+                    && fact.PeriodStart == span.Start
+                    && fact.PeriodEnd == span.End
+                )
+            )
+        );
+        if (
+            !shown.Exists(figure => OffStatementFigures.IsCandidate(figure.Figure.Alias))
+            || OffStatementFigures.ColumnFor(reported, span.Start, span.End, orLonger: true)
+                is not { } columnIndex
+        )
+            return [];
+
+        var judged = shown;
+        var column = reported.Columns[columnIndex];
+        if (!OffStatementFigures.IsPeriodOf(column, span.Start, span.End))
+        {
+            // The incomes the statement adds up to are read even when the quarter shows none.
+            var conceptIds = shown
+                .Select(figure => figure.Fact.FinancialConceptId)
+                .Concat(
+                    readLines
+                        .Where(line => !OffStatementFigures.IsCandidate(line.Alias))
+                        .SelectMany(line => line.Concepts)
+                        .Select(concept => (concept.Taxonomy, concept.Tag))
+                        .Where(conceptIdByKey.ContainsKey)
+                        .Select(concept => conceptIdByKey[concept])
+                )
+                .Distinct()
+                .ToList();
+            var longer = await knownFacts
+                .GetConsolidatedByIssuerId(issuerId)
+                .Where(fact =>
+                    conceptIds.Contains(fact.FinancialConceptId)
+                    && fact.PeriodEnd == span.End
+                    && fact.PeriodStart < span.Start
+                )
+                .ToListAsync(cancellationToken);
+            judged = Figures(
+                readLines,
+                conceptIdByKey,
+                LatestByConcept(
+                    longer.Where(fact =>
+                        OffStatementFigures.IsPeriodOf(column, fact.PeriodStart, fact.PeriodEnd)
+                    )
+                )
+            );
+        }
+
+        var found = OffStatementFigures.Find(
+            reported,
+            columnIndex,
+            lines,
+            judged.Select(figure => figure.Figure).ToList()
+        );
+        return shown
+            .Where(figure => found.Contains(figure.Figure.Alias))
+            .ToDictionary(figure => figure.Figure.Alias, figure => figure.Fact);
+    }
+
+    private static List<(OffStatementFigures.Figure Figure, FinancialFact Fact)> Figures(
+        IReadOnlyList<StatementLine> readLines,
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
+        IReadOnlyDictionary<Guid, FinancialFact> facts
+    ) =>
+        readLines
+            .Select(line =>
+                (line.Alias, Fact: StatementLineFacts.PickFact(line, conceptIdByKey, facts))
+            )
+            .Where(line => line.Fact != null)
+            .Select(line =>
+                (
+                    new OffStatementFigures.Figure(line.Alias, line.Fact.Unit, line.Fact.Value),
+                    line.Fact
+                )
+            )
+            .ToList();
+
+    private static Dictionary<Guid, FinancialFact> LatestByConcept(
+        IEnumerable<FinancialFact> facts
+    ) =>
+        facts
+            .GroupBy(fact => fact.FinancialConceptId)
+            .ToDictionary(
+                concept => concept.Key,
+                concept =>
+                    concept
+                        .OrderBy(fact => FinancialFactSourcePriority.Rank(fact.Form))
+                        .ThenByDescending(fact => fact.FiledDate)
+                        .First()
+            );
+
+    private static async Task<Dictionary<(FactTaxonomy Taxonomy, string Tag), Guid>> ConceptIds(
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyList<StatementLine> lines,
+        CancellationToken cancellationToken
+    )
+    {
+        var pairs = lines
+            .SelectMany(line => line.Concepts)
+            .Select(concept => (concept.Taxonomy, concept.Tag))
+            .ToHashSet();
+        var (taxonomies, tags) = StatementLineFacts.CollectConceptPairs(lines);
         // GetMatching returns the taxonomy x tag cross product; narrow to the exact pairs.
-        var conceptIdByKey = (
+        return (
             await financialConceptRepository
                 .GetMatching(taxonomies, tags)
                 .Select(c => new
@@ -138,10 +409,26 @@ public static class FilerStatementLineFacts
                 })
                 .ToListAsync(cancellationToken)
         ).Where(c => pairs.Contains((c.Taxonomy, c.Tag))).ToDictionary(c => (c.Taxonomy, c.Tag), c => c.Id);
-        if (conceptIdByKey.Count == 0)
-            return null;
+    }
 
-        var conceptIds = conceptIdByKey.Values.ToList();
+    private static async Task<Dictionary<Guid, FinancialFact>> FilerFacts(
+        FinancialFactRepository knownFacts,
+        Guid issuerId,
+        SecFiscalPeriod fiscalPeriod,
+        IReadOnlyList<StatementLine> filerLines,
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
+        IReadOnlyCollection<FinancialFact> statementFacts,
+        (DateOnly Start, DateOnly End) span,
+        CancellationToken cancellationToken
+    )
+    {
+        var conceptIds = filerLines
+            .Select(line => conceptIdByKey.GetValueOrDefault((line.Taxonomy, line.Tag)))
+            .Where(id => id != Guid.Empty)
+            .ToList();
+        if (conceptIds.Count == 0)
+            return [];
+
         // A quarter the filer states only year to date is derived from the cumulative spans of
         // its own fiscal year, so a flow statement loads the year up to its period end.
         var yearFloor = span.End.AddDays(-StatementLineFacts.MaxSupportedDurationDays);
@@ -156,11 +443,10 @@ public static class FilerStatementLineFacts
                     f.PeriodStart >= yearFloor && f.PeriodEnd >= f.PeriodStart
                 )
         ).ToListAsync(cancellationToken);
-        var facts = FilerStatementLines.PickFacts(
+        return FilerStatementLines.PickFacts(
             isPoint ? candidates : StatementQuarterDerivation.AppendDerived(candidates),
             statementFacts,
             fiscalPeriod
         );
-        return facts.Count == 0 ? null : new Statement(merged, conceptIdByKey, facts);
     }
 }

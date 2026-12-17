@@ -109,7 +109,7 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `FinancialStatementTools`:
 
-- `GetFinancialStatement` — full income statement / balance sheet / cash flow for a ticker + fiscal period, anchored to one actual period end. Quarterly currency flows are discrete quarters; a missing quarter is derived only by exact subtraction of compatible cumulative facts and marked in the `Basis` column.
+- `GetFinancialStatement` — full income statement / balance sheet / cash flow for a ticker + fiscal period, anchored to one actual period end. Quarterly currency flows are discrete quarters; a missing quarter is derived only by exact subtraction of compatible cumulative facts and marked in the `Basis` column. A figure the filing gives only outside its income statement (a note total over costs the statement states in parts) is listed last with the basis `Outside the statement`.
 
 `RevenueBreakdownTools`:
 

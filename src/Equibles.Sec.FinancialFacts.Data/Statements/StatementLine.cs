@@ -31,6 +31,12 @@ public class StatementLine
 
     public string Label { get; }
 
+    /// <summary>
+    /// True for a line whose figure the filer gives outside the statement itself
+    /// (<see cref="OffStatementFigures"/>): it is listed after the statement's own lines and never adds to them.
+    /// </summary>
+    public bool IsOffStatement { get; init; }
+
     /// <summary>Ordered tag variants; the first is the preferred concept.</summary>
     public IReadOnlyList<FinancialConceptAliases.ConceptRef> Concepts { get; }
 
