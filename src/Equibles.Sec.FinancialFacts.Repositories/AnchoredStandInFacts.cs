@@ -1227,7 +1227,6 @@ public static class AnchoredStandInFacts
         var debtTags = parts
             .IfrsTags.Concat(parts.RefusingIfrsTags)
             .Concat(totalTags)
-            .Concat(parts.CalculationDebtIfrsTags)
             .Distinct()
             .ToList();
         var readTags = debtTags

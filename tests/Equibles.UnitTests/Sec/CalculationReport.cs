@@ -100,6 +100,20 @@ internal sealed class CalculationReport
             .Any(r => r.Taxonomy == FactTaxonomy.IfrsFull && r.Tag == tag);
     }
 
+    /// <summary>
+    /// Names every concept <paramref name="earlier"/> names with the same ID, as one company's reports share its IFRS and
+    /// own tags; call it before naming any concept.
+    /// </summary>
+    public CalculationReport SharingConcepts(CalculationReport earlier)
+    {
+        foreach (var (name, id) in earlier._ids)
+            _ids[name] = id;
+        foreach (var (id, tag) in earlier._ifrsTags)
+            _ifrsTags[id] = tag;
+        _stating.UnionWith(earlier._stating);
+        return this;
+    }
+
     public CalculationReport Block(string role, string parent, params (string, decimal)[] children)
     {
         _blocks.Add((role, parent, children));

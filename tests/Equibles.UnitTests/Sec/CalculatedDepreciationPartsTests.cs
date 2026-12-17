@@ -786,8 +786,143 @@ public class CalculatedDepreciationPartsTests
             .V("ifrs:EmployeeBenefitsExpense", 495, 510)
             .V("ifrs:ExpenseOfRestructuringActivities", 106, 100);
 
+    // THG's FY2023 report, filed 1 May 2024: adjusted EBITDA on the income statement adds back depreciation and two
+    // amortisation lines, 95.113, 68.829 and 50.543 for 2023 (214.485) and 94.191, 58.581 and 50.394 for 2022 (203.166).
+    private static CalculationReport Thg2023() =>
+        new CalculationReport(
+            new Guid("9b530594-90ad-4c9c-a706-5cf8ae809e29"),
+            "21380066N3SV9O8IDP37-20231231-GB",
+            "2024-05-01",
+            "GBP",
+            Million,
+            years: [2023, 2022]
+        )
+            .Block(
+                "StatementOfComprehensiveIncome",
+                "thgplc:AdjustedEBITDA",
+                ("ifrs:ProfitLossFromOperatingActivities", 1m),
+                ("ifrs:DepreciationExpense", 1m),
+                ("thgplc:Amortisation", 1m),
+                ("thgplc:AmortisationOfAcquiredIntangibles", 1m),
+                ("ifrs:ExpenseFromSharebasedPaymentTransactionsWithEmployees", 1m),
+                ("thgplc:AdjustedItemsCash", 1m),
+                ("thgplc:AdjustedItemsNonCash", 1m),
+                ("thgplc:OtherOperatingExpenseNonCashLossOnDisposalFreeholdAssets", 1m)
+            )
+            .Company("thgplc:Amortisation", "Amortisation", under: ["AmortisationExpense"])
+            .Company(
+                "thgplc:AmortisationOfAcquiredIntangibles",
+                "Amortisation of acquired intangibles",
+                under: ["AmortisationExpense"]
+            )
+            .Company(
+                "thgplc:AdjustedItemsCash",
+                "Adjusted items - cash",
+                under: ["OperatingExpense"]
+            )
+            .Company(
+                "thgplc:AdjustedItemsNonCash",
+                "Adjusted items – non-cash",
+                under: ["OperatingExpense"]
+            )
+            .Company(
+                "thgplc:OtherOperatingExpenseNonCashLossOnDisposalFreeholdAssets",
+                "Other operating expense – non-cash loss on disposal freehold",
+                under: ["OperatingExpense"]
+            )
+            .V("thgplc:AdjustedEBITDA", 114.106m, 64.114m)
+            .V("ifrs:ProfitLossFromOperatingActivities", -185.393m, -495.565m)
+            .V("ifrs:DepreciationExpense", 95.113m, 94.191m)
+            .V("thgplc:Amortisation", 68.829m, 58.581m)
+            .V("thgplc:AmortisationOfAcquiredIntangibles", 50.543m, 50.394m)
+            .V("ifrs:ExpenseFromSharebasedPaymentTransactionsWithEmployees", 16.723m, 10.734m)
+            .V("thgplc:AdjustedItemsCash", 15.824m, 40.09m)
+            .V("thgplc:AdjustedItemsNonCash", 34.803m, 305.689m)
+            .V("thgplc:OtherOperatingExpenseNonCashLossOnDisposalFreeholdAssets", 17.664m, 0m);
+
+    // THG's FY2024 report, filed 7 May 2025, after the demerger: its block re-presents 2023 for the continuing business
+    // with the same lines, 24.059, 21.005 and 48.953 (94.017), as its income statement re-presents 2023's revenue
+    // (1,879.866 against 2,045.378 first reported).
+    private static CalculationReport Thg2024(CalculationReport thg2023) =>
+        new CalculationReport(
+            new Guid("3e08dd89-1fec-4d07-ba15-331f9c4c379c"),
+            "21380066N3SV9O8IDP37-20241231-GB",
+            "2025-05-07",
+            "GBP",
+            Million,
+            thg2023.IssuerId,
+            years: [2024, 2023]
+        )
+            .SharingConcepts(thg2023)
+            .Block(
+                "StatementOfComprehensiveIncome",
+                "thgplc:PostdemergerAdjustedEBITDA",
+                ("ifrs:ProfitLossFromOperatingActivities", 1m),
+                ("ifrs:DepreciationExpense", 1m),
+                ("thgplc:Amortisation", 1m),
+                ("thgplc:AmortisationOfAcquiredIntangibles", 1m),
+                ("ifrs:ExpenseFromSharebasedPaymentTransactionsWithEmployees", 1m),
+                ("thgplc:AdjustedItemsCash", 1m),
+                ("thgplc:AdjustedItemsNonCash", 1m),
+                ("thgplc:AdjustedItemsNonCashImpairment", 1m),
+                ("thgplc:EBITDAOnDiscontinuedCategories", 1m)
+            )
+            .Company("thgplc:Amortisation", "Amortisation", under: ["AmortisationExpense"])
+            .Company(
+                "thgplc:AmortisationOfAcquiredIntangibles",
+                "Amortisation of acquired intangibles",
+                under: ["AmortisationExpense"]
+            )
+            .Company(
+                "thgplc:AdjustedItemsCash",
+                "Adjusted items - cash",
+                under: ["OperatingExpense"]
+            )
+            .Company(
+                "thgplc:AdjustedItemsNonCash",
+                "Adjusted items – non-cash",
+                under: ["OperatingExpense"]
+            )
+            .Company(
+                "thgplc:AdjustedItemsNonCashImpairment",
+                "Adjusted items – non-cash impairment",
+                under: ["OperatingExpense"]
+            )
+            .Company(
+                "thgplc:EBITDAOnDiscontinuedCategories",
+                "EBITDA on discontinued categories",
+                under: ["ProfitLossFromOperatingActivities"]
+            )
+            .V("thgplc:PostdemergerAdjustedEBITDA", 92.086m, 111.258m)
+            .V("ifrs:ProfitLossFromOperatingActivities", -147.895m, -39.232m)
+            .V("ifrs:DepreciationExpense", 24.824m, 24.059m)
+            .V("thgplc:Amortisation", 19.88m, 21.005m)
+            .V("thgplc:AmortisationOfAcquiredIntangibles", 45.506m, 48.953m)
+            .V("ifrs:ExpenseFromSharebasedPaymentTransactionsWithEmployees", 16.579m, 16.723m)
+            .V("thgplc:AdjustedItemsCash", 24.547m, 10.445m)
+            .V("thgplc:AdjustedItemsNonCash", 42.44m, 21.162m)
+            .V("thgplc:AdjustedItemsNonCashImpairment", 57.466m, 0m)
+            .V("thgplc:EBITDAOnDiscontinuedCategories", 8.739m, 8.143m);
+
     private static FinancialFact Year(IEnumerable<FinancialFact> sums, int year) =>
         sums.Should().ContainSingle(f => f.FiscalYear == year).Subject;
+
+    // A later report that re-presents a year with the lines its own report adds decides that year, as the latest filing
+    // decides every restated figure: THG's 2023 charge then sits on the basis of the 2023 revenue it is served beside,
+    // never on the pre-demerger one. The earlier report keeps the year only it states.
+    [Fact]
+    public void Sums_ThgYearRepresentedWithTheSameLines_ReadsTheLatestFiling()
+    {
+        var thg2023 = Thg2023();
+        var thg2024 = Thg2024(thg2023);
+
+        var sums = thg2023.DepreciationSums(thg2024);
+
+        Year(sums, 2023).Value.Should().Be(94.017m * Million);
+        Year(sums, 2023).DocumentId.Should().Be(thg2024.DocumentId);
+        Year(sums, 2022).Value.Should().Be(203.166m * Million);
+        Year(sums, 2024).Value.Should().Be(90.21m * Million);
+    }
 
     [Fact]
     public void Sums_SchneiderPlainAddBackBesideAnImpairmentAddBackBelowTheStatedOne_SumsIncludingImpairment()

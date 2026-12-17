@@ -111,7 +111,7 @@ public static class AnchoredStandIns
             // A balance sheet whose current liabilities add up to its own borrowing lines proves them complete
             // (Elior, 30 September 2025: one line of 478M).
             CalculationParentIfrsTags = ReportedParts.CurrentCalculationParentTags,
-            CalculationDebtIfrsTags = ["BankOverdraftsClassifiedAsCashEquivalents"],
+            CashOverdraftIfrsTags = ["BankOverdraftsClassifiedAsCashEquivalents"],
         },
     };
 
