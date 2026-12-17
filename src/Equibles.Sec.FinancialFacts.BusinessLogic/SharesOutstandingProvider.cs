@@ -593,12 +593,10 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         // The latest filing wins (FiledDate), then the most recent as-of date within it; the value
         // is a whole share count. FromValue round-trips Form back to the cached DocumentType
         // statics, so reference equality holds after materialization.
-        var match = await _financialFactRepository
+        var counts = _financialFactRepository
             .GetConsolidatedByIssuerId(stock.Id)
             .Where(CurrentShareEvidenceDates.Eligible)
             .Where(f => conceptIds.Contains(f.FinancialConceptId) && f.Unit == SharesUnit)
-            .OrderByDescending(f => f.FiledDate)
-            .ThenByDescending(f => f.PeriodEnd)
             .Select(f => new
             {
                 f.Value,
@@ -606,10 +604,19 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 f.FiledDate,
                 f.Form,
                 f.AccessionNumber,
-            })
+            });
+        var match = await counts
+            .OrderByDescending(f => f.FiledDate)
+            .ThenByDescending(f => f.PeriodEnd)
             .FirstOrDefaultAsync(cancellationToken);
         if (match == null)
             return null;
+        // Of one as-of date, the latest filing still wins, so an amendment can correct its own count.
+        if (CurrentShareEvidenceDates.MayRepeatAnOlderCoverPage(match.Form))
+            match = await counts
+                .OrderByDescending(f => f.PeriodEnd)
+                .ThenByDescending(f => f.FiledDate)
+                .FirstAsync(cancellationToken);
 
         // A corrupt/typo'd cover-page fact can carry a count that parses but exceeds Int64; the
         // decimal->long cast would throw, crashing the caller. Treat an unrepresentable figure as
@@ -699,6 +706,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         IReadOnlyDictionary<string, (string Axis, string Member)> classOf
     )
     {
+        FinancialFact amended = null;
         foreach (
             var filing in facts
                 .GroupBy(f => f.AccessionNumber)
@@ -719,9 +727,13 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 .ToHashSet(StringComparer.Ordinal);
             if (axisFacts.Any(f => !currentMembers.Contains(classOf[f.DimensionsKey].Member)))
                 continue;
-            return latest;
+            if (amended != null && latest.PeriodEnd <= amended.PeriodEnd)
+                continue;
+            if (!CurrentShareEvidenceDates.MayRepeatAnOlderCoverPage(latest.Form))
+                return latest;
+            amended = latest;
         }
-        return null;
+        return amended;
     }
 
     // The single (axis, member) pair of each fact's dimension set, by DimensionsKey; callers
