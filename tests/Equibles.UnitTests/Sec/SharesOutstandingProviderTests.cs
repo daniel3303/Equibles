@@ -882,6 +882,102 @@ public class SharesOutstandingProviderTests
         (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(expected);
     }
 
+    // Atacama's 10-Q/A of 2017 corrected the count of its own 10-Q and dated it five days earlier.
+    [Theory]
+    [InlineData("2026-09-30", 226_000_000)]
+    [InlineData("2026-06-30", 141_900_000)]
+    public async Task GetCurrentSharesOutstanding_AnAmendmentOfTheSamePeriod_CorrectsItsReport(
+        string amendedPeriod,
+        long expected
+    )
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ACRL",
+            Name: "Atacama",
+            Cik: "0000000043"
+        );
+        var concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.Dei,
+            Tag = "EntityCommonStockSharesOutstanding",
+        };
+        db.AddRange(stock, concept);
+        var report = Fact(
+            stock,
+            concept,
+            141_900_000m,
+            new DateOnly(2026, 11, 16),
+            new DateOnly(2026, 11, 14)
+        );
+        var amendment = Fact(
+            stock,
+            concept,
+            226_000_000m,
+            new DateOnly(2026, 11, 20),
+            new DateOnly(2026, 11, 9),
+            form: DocumentType.TenQa
+        );
+        report.Document = Filing(stock, report, new DateOnly(2026, 9, 30));
+        amendment.Document = Filing(
+            stock,
+            amendment,
+            DateOnly.Parse(amendedPeriod, CultureInfo.InvariantCulture)
+        );
+        db.AddRange(report, amendment);
+        await db.SaveChangesAsync();
+
+        (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(expected);
+    }
+
+    // Bird Global has no cover-page count, and its 10-Q states the 100 shares of the shell it merged with.
+    [Fact]
+    public async Task GetCurrentSharesOutstanding_OnlyBalanceSheetCounts_KeepsTheLatestFiling()
+    {
+        await using var db = NewDb();
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "BRDS",
+            Name: "Bird Global",
+            Cik: "0001861449"
+        );
+        var concept = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "CommonStockSharesOutstanding",
+        };
+        db.AddRange(stock, concept);
+        db.AddRange(
+            Fact(stock, concept, 100m, new DateOnly(2021, 11, 15), new DateOnly(2021, 9, 30)),
+            Fact(
+                stock,
+                concept,
+                47_713_169m,
+                new DateOnly(2022, 5, 12),
+                new DateOnly(2020, 12, 31),
+                form: DocumentType.TenKa
+            )
+        );
+        await db.SaveChangesAsync();
+
+        (await Provider(db).GetCurrentSharesOutstanding(stock)).Should().Be(47_713_169);
+    }
+
+    private static Document Filing(EquityIssuer stock, FinancialFact fact, DateOnly period) =>
+        new()
+        {
+            EquityIssuerId = stock.Id,
+            DocumentType = fact.Form,
+            ReportingDate = fact.FiledDate,
+            ReportingForDate = period,
+            AccessionNumber = fact.AccessionNumber,
+            Content = new Equibles.Media.Data.Models.File
+            {
+                Name = "filing",
+                Extension = "htm",
+                ContentType = "text/html",
+            },
+        };
+
     private static SharesOutstandingProvider Provider(EquiblesFinancialDbContext db) =>
         new(
             new FinancialFactRepository(db),
