@@ -35,8 +35,16 @@ public sealed record ReportedParts(
     /// </summary>
     public IReadOnlyList<string> CalculationParentIfrsTags { get; init; } = [];
 
-    /// <summary>IFRS lines the calculation route counts as debt beside <see cref="IfrsTags"/>.</summary>
-    public IReadOnlyList<string> CalculationDebtIfrsTags { get; init; } = [];
+    /// <summary>
+    /// The IFRS bank overdrafts a company classifies inside cash and cash equivalents. The calculation route never counts
+    /// such a line as debt on its own, as the company's own borrowings leave it out (Kier, 30 June 2025: short-term
+    /// borrowings of 0 beside 1,221.4M of notional-pool overdrafts; Johnson Matthey, 31 March 2023: 155M of borrowings
+    /// beside 13M of overdrafts). A company debt line anchored over one beside a borrowing keeps it, since that line is
+    /// the company's own debt figure (Elior, 30 September 2025: one line of short-term financial debt over its
+    /// overdrafts and current borrowings, 478M), and a company line anchored under one is an overdraft, not a borrowing
+    /// the parts leave out.
+    /// </summary>
+    public IReadOnlyList<string> CashOverdraftIfrsTags { get; init; } = [];
 
     /// <summary>The IFRS lease liabilities, which a debt line the calculation route sums must leave out.</summary>
     public static IReadOnlyList<string> LeaseLiabilityTags { get; } =
@@ -202,7 +210,8 @@ public sealed record ReportedParts(
     /// leaves empty. The deciding report is chosen as there, and it must store anchors and arcs. Over each block of it
     /// whose parent is one of <see cref="CalculationParentIfrsTags"/>, the debt parts are the IFRS lines of debt and the
     /// company lines anchored to them (Elior, 30 September 2025: one line of 478M beside 53M of leases, all of current
-    /// liabilities). A block that does not tie out is ignored. Otherwise the date has no sum when a part is anchored to
+    /// liabilities), never an overdraft the company classifies inside cash (<see cref="CashOverdraftIfrsTags"/>: Kier's
+    /// 1,402M at 30 June 2026 is no debt). A block that does not tie out is ignored. Otherwise the date has no sum when a part is anchored to
     /// a lease liability, named for leases or over anything wider than debt (BIC, 31 December 2025: current borrowings
     /// and financial debts, over the current lease liabilities), when another line of the block, or a line under a
     /// wider liability (<see cref="WiderLiabilityTags"/>), is named for debt and states a balance (Teleperformance:
@@ -231,7 +240,6 @@ public sealed record ReportedParts(
         var debtTags = IfrsTags
             .Concat(RefusingIfrsTags)
             .Concat(totalTags)
-            .Concat(CalculationDebtIfrsTags)
             .ToHashSet(StringComparer.Ordinal);
         var lineByConcept = lines
             .Where(line => line.ConceptId != default)
@@ -285,6 +293,7 @@ public sealed record ReportedParts(
                         && LineOf(report, f.FinancialConceptId) is { } line
                         && line.Under.Any(WiderLiabilityTags.Contains)
                         && IsDebtName(line.Name)
+                        && !IsCashOverdraft(line)
                     )
                 )
                     return null;
@@ -342,6 +351,7 @@ public sealed record ReportedParts(
                     && lineOf(term.ConceptId) is { } line
                     && term.Value != 0m
                     && IsDebtName(line.Name)
+                    && !IsCashOverdraft(line)
                 )
             )
                 return null;
@@ -356,7 +366,9 @@ public sealed record ReportedParts(
                     var line = lineOf(part.ConceptId);
                     return line.Under.Concat(line.Over).Any(LeaseLiabilityTags.Contains)
                         || NamesLease.IsMatch(ConceptNames.Squeezed(line.Name))
-                        || line.Over.Any(tag => !debtTags.Contains(tag));
+                        || line.Over.Any(tag =>
+                            !debtTags.Contains(tag) && !CashOverdraftIfrsTags.Contains(tag)
+                        );
                 })
                 || parts.Any(part => part.Value < 0m || part.Weight < 0m)
                 || (total == 0m && zeroRefusing)
@@ -386,6 +398,10 @@ public sealed record ReportedParts(
         sum.Value = sums[0].Total;
         return sum;
     }
+
+    // A company line under an overdraft the company classifies inside cash is that overdraft (CashOverdraftIfrsTags).
+    private bool IsCashOverdraft(AnchoredLine line) =>
+        line.Under.Any(CashOverdraftIfrsTags.Contains);
 
     private bool Refuses(AnchoredLine line, IReadOnlyCollection<string> totalTags) =>
         line.Under.Concat(line.Over).Any(tag => IfrsTags.Contains(tag) || totalTags.Contains(tag))

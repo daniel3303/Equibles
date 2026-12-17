@@ -5,13 +5,15 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 namespace Equibles.UnitTests.Sec;
 
 /// <summary>
-/// Short-term debt the calculation arcs of ESEF reports prove, from the recorded current-liabilities blocks of
-/// FY2025. Elior states one line of short-term financial debt, 478M of 2,063M current liabilities beside 53M of
-/// leases (30 September 2025); Emp two lines under the current borrowings, 195.253M and 15.517M of dollars in
-/// thousands (210.77M); BIC's line of current borrowings and financial debts of 163.627M is also over the current
-/// lease liabilities; Teleperformance's debt sits in one line of "other current financial liabilities including
-/// debts" of 1,003M, under no borrowing line. A report under the <see cref="Constructed"/> accession is made up for its
-/// test.
+/// Short-term debt the calculation arcs of ESEF reports prove, from the recorded current-liabilities blocks of FY2025.
+/// Elior states one line of short-term financial debt, 478M of 2,063M current liabilities beside 53M of leases (30
+/// September 2025), its overdrafts among them though it also states them inside cash and cash equivalents (43M); Emp
+/// two lines under the current borrowings, 195.253M and 15.517M of dollars in thousands (210.77M); BIC's line of
+/// current borrowings and financial debts of 163.627M is also over the current lease liabilities; Teleperformance's
+/// debt sits in one line of "other current financial liabilities including debts" of 1,003M, under no borrowing line.
+/// Kier's FY2026 current liabilities hold only bank overdrafts it classifies inside cash and cash equivalents (1,402M
+/// at 30 June 2026), and Johnson Matthey's FY2024 ones a borrowings line beside such overdrafts (110M and 12M at 31
+/// March 2024). A report under the <see cref="Constructed"/> accession is made up for its test.
 /// </summary>
 public class CalculatedShortTermDebtTests
 {
@@ -77,7 +79,8 @@ public class CalculatedShortTermDebtTests
             .V("ifrs:OtherCurrentLiabilities", 54, 47)
             .V("ifrs:TradeAndOtherCurrentPayablesToTradeSuppliers", 639, 636)
             .V("ifrs:LongtermBorrowings", 665, 887)
-            .V("ifrs:NoncurrentLeaseLiabilities", 108, 129);
+            .V("ifrs:NoncurrentLeaseLiabilities", 108, 129)
+            .V("ifrs:BankOverdraftsClassifiedAsCashEquivalents", 43, 10);
 
     private static CalculationReport Emp() =>
         Report(
@@ -203,6 +206,82 @@ public class CalculatedShortTermDebtTests
                 1147
             )
             .V("tep:OtherCurrentNonfinancialLiabilitiesIncludingTradePayablesAndTaxes", 1156, 1262);
+
+    private static CalculationReport Kier() =>
+        new CalculationReport(
+            new Guid("69888406-dc82-43e6-b769-ba018cc79dc2"),
+            "2138002RKCU2OM4Y7O48-20260630-GB",
+            "2026-10-06",
+            "GBP",
+            Million,
+            years: [2026, 2025],
+            balanceDate: (6, 30)
+        )
+            .Block(
+                "StatementOfFinancialPosition",
+                "ifrs:CurrentLiabilities",
+                ("ifrs:CurrentContractLiabilities", 1m),
+                ("ifrs:CurrentProvisions", 1m),
+                ("ifrs:CurrentLeaseLiabilities", 1m),
+                ("ifrs:TradeAndOtherCurrentPayables", 1m),
+                ("ifrs:BankOverdraftsClassifiedAsCashEquivalents", 1m)
+            )
+            .V("ifrs:CurrentContractLiabilities", 292.9m, 168m)
+            .V("ifrs:CurrentProvisions", 81.6m, 53.1m)
+            .V("ifrs:CurrentLeaseLiabilities", 52.7m, 40.8m)
+            .V("ifrs:TradeAndOtherCurrentPayables", 1134.2m, 1105.7m)
+            .V("ifrs:BankOverdraftsClassifiedAsCashEquivalents", 1402m, 1221.4m)
+            .V("ifrs:CurrentLiabilities", 2963.4m, 2589m);
+
+    // Made up when overdrafts names a company line: the overdrafts on a line of Johnson Matthey's own,
+    // anchored under the IFRS one.
+    private static CalculationReport JohnsonMatthey(
+        string overdrafts = "ifrs:BankOverdraftsClassifiedAsCashEquivalents"
+    )
+    {
+        var report = new CalculationReport(
+            new Guid("ebbcd899-5305-42dc-8b92-e55291eedf1f"),
+            "2138001AVBSD1HSC6Z10-20240331-GB",
+            "2024-06-11",
+            "GBP",
+            Million,
+            years: [2024, 2023],
+            balanceDate: (3, 31)
+        )
+            .Block(
+                "StatementOfFinancialPosition",
+                "ifrs:CurrentLiabilities",
+                ("ifrs:OtherCurrentFinancialLiabilities", 1m),
+                ("ifrs:CurrentProvisions", 1m),
+                ("ifrs:CurrentTaxLiabilities", 1m),
+                ("ifrs:LiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale", 1m),
+                ("johnsonmattheyplc:CurrentBorrowingsAndRelatedSwaps", 1m),
+                ("ifrs:CurrentLeaseLiabilities", 1m),
+                (overdrafts, 1m),
+                ("ifrs:TradeAndOtherCurrentPayables", 1m)
+            )
+            .Company(
+                "johnsonmattheyplc:CurrentBorrowingsAndRelatedSwaps",
+                "Current borrowings and related swaps",
+                under: ["ShorttermBorrowings"]
+            )
+            .V("ifrs:OtherCurrentFinancialLiabilities", 11, 27)
+            .V("ifrs:CurrentProvisions", 63, 63)
+            .V("ifrs:CurrentTaxLiabilities", 75, 105)
+            .V("ifrs:LiabilitiesIncludedInDisposalGroupsClassifiedAsHeldForSale", 35, 25)
+            .V("johnsonmattheyplc:CurrentBorrowingsAndRelatedSwaps", 110, 155)
+            .V("ifrs:CurrentLeaseLiabilities", 8, 9)
+            .V(overdrafts, 12, 13)
+            .V("ifrs:TradeAndOtherCurrentPayables", 2209, 2497)
+            .V("ifrs:CurrentLiabilities", 2523, 2894);
+        if (!overdrafts.StartsWith("ifrs:", StringComparison.Ordinal))
+            report.Company(
+                overdrafts,
+                "Bank overdrafts",
+                under: ["BankOverdraftsClassifiedAsCashEquivalents"]
+            );
+        return report;
+    }
 
     [Fact]
     public void CalculatedSums_EliorOneLineOfShortTermFinancialDebt_SumsIt()
@@ -410,5 +489,31 @@ public class CalculatedShortTermDebtTests
             .DebtSums(AnchoredStandIns.LongTermDebt)
             .Should()
             .BeEmpty();
+    }
+
+    // Overdrafts Kier classifies inside cash and cash equivalents are no borrowing: its own short-term borrowings were 0
+    // beside 1,221.4M of them at 30 June 2025, so the block proves no short-term debt.
+    [Fact]
+    public void CalculatedSums_KierOnlyOverdraftsClassifiedAsCash_GivesNone()
+    {
+        Kier().DebtSums(Debt).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("ifrs:BankOverdraftsClassifiedAsCashEquivalents")]
+    [InlineData("johnsonmattheyplc:BankOverdrafts")]
+    public void CalculatedSums_JohnsonMattheyBorrowingsBesideOverdraftsClassifiedAsCash_SumsTheBorrowingsAlone(
+        string overdrafts
+    )
+    {
+        var sums = JohnsonMatthey(overdrafts).DebtSums(Debt);
+
+        sums.Should().HaveCount(2);
+        sums.Single(f => f.PeriodEnd == new DateOnly(2024, 3, 31))
+            .Value.Should()
+            .Be(110m * Million);
+        sums.Single(f => f.PeriodEnd == new DateOnly(2023, 3, 31))
+            .Value.Should()
+            .Be(155m * Million);
     }
 }
