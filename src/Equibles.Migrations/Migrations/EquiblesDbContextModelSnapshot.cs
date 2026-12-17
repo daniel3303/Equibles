@@ -6860,6 +6860,88 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("FailedFilingIngest");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.FilingTableLossCheck", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AffectedTables")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CheckedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid>("ContentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("DetectorVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("FindingCount")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Findings")
+                        .HasColumnType("jsonb");
+
+                    b.Property<int>("LostFigures")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LostHeadings")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LostLabels")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LostPeriods")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("LostScales")
+                        .HasColumnType("integer");
+
+                    b.Property<Guid>("OriginalContentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("Outcome")
+                        .IsRequired()
+                        .HasMaxLength(16)
+                        .HasColumnType("character varying(16)");
+
+                    b.Property<string>("Reason")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)");
+
+                    b.Property<long?>("SizeLimit")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("StoredOnlyFigures")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("StoredOnlyLines")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("StoredOnlyTables")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("Tables")
+                        .HasColumnType("integer");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocumentId")
+                        .IsUnique();
+
+                    b.HasIndex("DetectorVersion", "Outcome");
+
+                    b.ToTable("FilingTableLossCheck");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.FormAdvAdviser", b =>
                 {
                     b.Property<Guid>("Id")
@@ -9933,6 +10015,17 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("Listing");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.FilingTableLossCheck", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithMany()
+                        .HasForeignKey("DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.FormAdvClientTypeAum", b =>
