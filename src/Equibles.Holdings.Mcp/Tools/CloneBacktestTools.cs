@@ -233,7 +233,7 @@ public class CloneBacktestTools
         output.AppendLine();
         output.AppendLine(
             $"Alpha vs benchmark (price return): {FormatPercent(alpha)}. "
-                + $"{result.Points.Count} daily points simulated."
+                + $"{result.Points.Count} calendar days simulated."
         );
         output.AppendLine(
             "Raw closing prices are used, so dividends are excluded. Returns are unavailable when a held security "
