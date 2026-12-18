@@ -245,6 +245,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     )
     {
         var filedSince = XbrlFactExtractionService.TargetedReplayFiledSince;
+        var coverNameFiledSince = XbrlFactExtractionService.CoverNameReplayFiledSince;
         return documents.Where(d =>
             (
                 d.XbrlFactsVersion < XbrlFactExtractionService.TargetedReplayFloor
@@ -259,6 +260,13 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 d.XbrlType == XbrlType.JsonXbrl
                 && d.XbrlFactsVersion < XbrlFactExtractionService.JsonReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+            )
+            || (
+                (d.XbrlType == null || d.XbrlType == XbrlType.InlineIxbrl)
+                && d.XbrlFactsVersion < XbrlFactExtractionService.CoverNameReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && (d.DocumentType == DocumentType.EightK || d.DocumentType == DocumentType.EightKa)
+                && d.ReportingDate >= coverNameFiledSince
             )
             // A co-registrant copy of a combined filing re-reads its cover rows' attribution. Both accessions are
             // stated present so the provider compares them directly: its null-safe comparison cannot reach the

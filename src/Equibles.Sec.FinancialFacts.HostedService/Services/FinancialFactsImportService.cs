@@ -429,7 +429,10 @@ public class FinancialFactsImportService
         )
             return;
 
+        // Never leave a new share count paired with a market cap computed on the old share count;
+        // withhold the inconsistent cap until restatement prices the new count on a valid close.
         tracked.Presentation.Listing.Security.SharesOutstanding = shares.Value;
+        tracked.Presentation.Listing.Security.MarketCapitalization = 0;
         await stockRepository.SaveChanges();
     }
 

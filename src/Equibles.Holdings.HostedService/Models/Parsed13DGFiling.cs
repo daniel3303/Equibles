@@ -43,6 +43,16 @@ public class Parsed13DGFiling
 
     /// <summary>The text reader's version for a pre-XML filing; null for an XML filing.</summary>
     public int? TextParserVersion { get; set; }
+
+    /// <summary>The XML reader's version for a structured XML filing; null for a pre-XML filing.</summary>
+    public int? XmlParserVersion { get; set; }
+
+    /// <summary>Explicit issuer-supplied basic common shares outstanding verified against cover percents.</summary>
+    public long? IssuerSuppliedSharesOutstanding { get; set; }
+
+    /// <summary>As-of date of <see cref="IssuerSuppliedSharesOutstanding"/>.</summary>
+    public DateOnly? IssuerSuppliedSharesOutstandingAsOf { get; set; }
+
     public string IssuerName { get; set; }
     public string SecuritiesClassTitle { get; set; }
 

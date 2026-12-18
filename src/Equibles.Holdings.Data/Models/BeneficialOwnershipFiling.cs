@@ -35,6 +35,26 @@ public class BeneficialOwnershipFiling
     [MaxLength(16)]
     public string IssuerCusip { get; set; }
 
+    /// <summary>Cover-page <c>securitiesClassTitle</c> as filed; null on older rows or pre-XML text filings.</summary>
+    [MaxLength(500)]
+    public string SecuritiesClassTitle { get; set; }
+
+    /// <summary>
+    /// Explicit issuer-supplied basic common shares outstanding extracted from Item 5(a) (13D) or
+    /// Item 4 (13G) and verified against every reporting person's cover percent; null when absent,
+    /// ambiguous, warrant-inclusive, approximated, or unverified.
+    /// </summary>
+    public long? IssuerSuppliedSharesOutstanding { get; set; }
+
+    /// <summary>The as-of date of <see cref="IssuerSuppliedSharesOutstanding"/>.</summary>
+    public DateOnly? IssuerSuppliedSharesOutstandingAsOf { get; set; }
+
+    /// <summary>
+    /// The structured XML reader version that last parsed this filing; null for pre-XML text
+    /// filings or rows stored before versioned XML parsing.
+    /// </summary>
+    public int? XmlParserVersion { get; set; }
+
     /// <summary>The Rule 13d-1 paragraphs a 13G is filed under; none on a 13D.</summary>
     public Schedule13GRules Rules { get; set; }
 

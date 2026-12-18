@@ -183,6 +183,43 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             .BeEmpty();
     }
 
+    // Recent inline Form 8-K / 8-K/A filings replay once for cover-page rename extraction; older
+    // 8-Ks and other forms stay out of the bounded window.
+    [Theory]
+    [InlineData(XbrlFactExtractionService.CoverNameReplayVersion - 1, "EightK", "2026-12-11", true)]
+    [InlineData(
+        XbrlFactExtractionService.CoverNameReplayVersion - 1,
+        "EightKa",
+        "2026-09-01",
+        true
+    )]
+    [InlineData(XbrlFactExtractionService.CoverNameReplayVersion, "EightK", "2026-12-11", false)]
+    [InlineData(
+        XbrlFactExtractionService.CoverNameReplayVersion - 1,
+        "EightK",
+        "2026-08-31",
+        false
+    )]
+    [InlineData(XbrlFactExtractionService.CoverNameReplayVersion - 1, "SixK", "2026-12-11", false)]
+    public void SelectDueDocuments_RecentInline8KBelowCoverNameReplayVersion_IsReplayed(
+        int version,
+        string form,
+        string filed,
+        bool due
+    )
+    {
+        var document = Filing(version, form, filed);
+        document.XbrlType = XbrlType.InlineIxbrl;
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+            )
+            .Should()
+            .HaveCount(due ? 1 : 0);
+    }
+
     private static Document Filing(int version, string form, string filed) =>
         new()
         {

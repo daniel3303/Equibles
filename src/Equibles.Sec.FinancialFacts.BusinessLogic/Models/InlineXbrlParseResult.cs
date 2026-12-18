@@ -14,4 +14,5 @@ public class InlineXbrlParseResult
     /// <summary>The registrants the cover names.</summary>
     public CoverRegistrantSet CoverRegistrants { get; set; } = new();
     public List<ParsedRegistrantCover> RegistrantCovers { get; set; } = [];
+    public List<ParsedCoverNameChange> CoverNameChanges { get; set; } = [];
 }
