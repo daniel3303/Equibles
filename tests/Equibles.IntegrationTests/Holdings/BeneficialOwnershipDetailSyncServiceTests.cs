@@ -352,6 +352,274 @@ public class BeneficialOwnershipDetailSyncServiceTests : ParadeDbMcpTestBase
         (await verify.Set<BeneficialOwnershipReportingPerson>().CountAsync()).Should().Be(0);
     }
 
+    [Fact]
+    public async Task SyncMissing_BoundedXmlReplay_ReReadsRecentXmlForClosing8KIssuerOnceAndSkipsOthers()
+    {
+        const string twoSeasAccession = "0000902664-26-004833";
+        const string unrelatedAccession = "0000895421-26-000999";
+
+        var closingIssuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "AOMC",
+            Name: "American Ocean Minerals Corporation",
+            Cik: "0000798528"
+        );
+        DbContext.AddRange(
+            closingIssuer,
+            new Equibles.Sec.Data.Models.Document
+            {
+                EquityIssuerId = closingIssuer.Id,
+                DocumentType = Equibles.Sec.Data.Models.DocumentType.EightK,
+                ReportingDate = new DateOnly(2026, 12, 11),
+                ReportingForDate = new DateOnly(2026, 12, 9),
+                AccessionNumber = "0001193125-26-493784",
+                Items = "1.01,2.01,3.02,5.03",
+                Content = new Equibles.Media.Data.Models.File
+                {
+                    Name = "primary-doc",
+                    Extension = "txt",
+                    ContentType = "text/plain",
+                    Size = 1,
+                    FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = [0x20] },
+                },
+            },
+            // Stored before XmlParserVersion existed: eligible for bounded replay because issuer filed a closing 8-K.
+            new BeneficialOwnershipFiling
+            {
+                AccessionNumber = twoSeasAccession,
+                FilingType = FilingType.Schedule13D,
+                IsAmendment = true,
+                FilingDate = new DateOnly(2026, 12, 11),
+                DateOfEvent = new DateOnly(2026, 12, 9),
+                FilerCik = "1823138",
+                IssuerCik = "798528",
+                IssuerCusip = "028710101",
+                XmlParserVersion = null,
+            },
+            // Stored before XmlParserVersion existed for an issuer with NO closing 8-K: must NOT be refetched.
+            new BeneficialOwnershipFiling
+            {
+                AccessionNumber = unrelatedAccession,
+                FilingType = FilingType.Schedule13G,
+                IsAmendment = true,
+                FilingDate = new DateOnly(2026, 12, 11),
+                FilerCik = "895421",
+                IssuerCik = "9999999",
+                XmlParserVersion = null,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        Serve(twoSeasAccession, "sc13da-twoseas-aomc.xml");
+
+        await Sut().SyncMissing(10, CancellationToken.None);
+        // Second pass must NOT re-fetch once XmlParserVersion is stamped.
+        await Sut().SyncMissing(10, CancellationToken.None);
+
+        await using var verify = Fixture.CreateDbContext();
+        var replayed = await verify
+            .Set<BeneficialOwnershipFiling>()
+            .SingleAsync(f => f.AccessionNumber == twoSeasAccession);
+        replayed.XmlParserVersion.Should().Be(Filing13DGXmlParser.CurrentVersion);
+        replayed.IssuerSuppliedSharesOutstanding.Should().Be(32_162_338);
+        replayed.IssuerSuppliedSharesOutstandingAsOf.Should().Be(new DateOnly(2026, 12, 9));
+        replayed.SecuritiesClassTitle.Should().Be("Common Stock, par value $0.0001 per share");
+
+        await _edgar
+            .Received(1)
+            .GetDocumentFileBytes(
+                "1823138",
+                twoSeasAccession,
+                "primary_doc.xml",
+                Arg.Any<CancellationToken>()
+            );
+        await _edgar
+            .DidNotReceive()
+            .GetDocumentFileBytes(
+                Arg.Any<string>(),
+                unrelatedAccession,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Theory]
+    [InlineData("404")]
+    [InlineData("empty")]
+    [InlineData("malformed")]
+    public async Task SyncMissing_ReplayFailure_PreservesGoodFilingAndPersonsAndAdvancesQueue(
+        string failureMode
+    )
+    {
+        const string failingAccession = "0000902664-26-004901";
+        const string nextAccession = "0000902664-26-004833";
+
+        var closingIssuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "AOMC",
+            Name: "American Ocean Minerals Corporation",
+            Cik: "0000798528"
+        );
+        DbContext.AddRange(
+            closingIssuer,
+            new Equibles.Sec.Data.Models.Document
+            {
+                EquityIssuerId = closingIssuer.Id,
+                DocumentType = Equibles.Sec.Data.Models.DocumentType.EightK,
+                ReportingDate = new DateOnly(2026, 12, 11),
+                ReportingForDate = new DateOnly(2026, 12, 9),
+                AccessionNumber = "0001193125-26-493784",
+                Items = "2.01,3.02",
+                Content = new Equibles.Media.Data.Models.File
+                {
+                    Name = "primary-doc",
+                    Extension = "txt",
+                    ContentType = "text/plain",
+                    Size = 1,
+                    FileContent = new Equibles.Media.Data.Models.FileContent { Bytes = [0x20] },
+                },
+            },
+            new BeneficialOwnershipFiling
+            {
+                AccessionNumber = failingAccession,
+                FilingType = FilingType.Schedule13D,
+                IsAmendment = true,
+                FilingDate = new DateOnly(2026, 12, 12),
+                DateOfEvent = new DateOnly(2026, 12, 9),
+                FilerCik = "1823138",
+                IssuerCik = "798528",
+                IssuerCusip = "028710101",
+                XmlParserVersion = null,
+                ReportingPersons =
+                [
+                    new BeneficialOwnershipReportingPerson
+                    {
+                        Ordinal = 0,
+                        Cik = "1823138",
+                        Name = "Existing Good Holder LP",
+                        AggregateAmountOwned = 633_711,
+                        PercentOfClass = 2.0m,
+                        IsLead = true,
+                    },
+                ],
+            },
+            new BeneficialOwnershipFiling
+            {
+                AccessionNumber = nextAccession,
+                FilingType = FilingType.Schedule13D,
+                IsAmendment = true,
+                FilingDate = new DateOnly(2026, 12, 11),
+                DateOfEvent = new DateOnly(2026, 12, 9),
+                FilerCik = "1823138",
+                IssuerCik = "798528",
+                IssuerCusip = "028710101",
+                XmlParserVersion = null,
+                ReportingPersons =
+                [
+                    new BeneficialOwnershipReportingPerson
+                    {
+                        Ordinal = 0,
+                        Cik = "1823138",
+                        Name = "Preserved Lead Person",
+                        AggregateAmountOwned = 633_711,
+                        PercentOfClass = 2.0m,
+                        IsLead = true,
+                    },
+                ],
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        if (failureMode == "404")
+            Throw(failingAccession, new HttpRequestException("Not Found", null, HttpStatusCode.NotFound));
+        else if (failureMode == "empty")
+            _edgar
+                .GetDocumentFileBytes(
+                    Arg.Any<string>(),
+                    failingAccession,
+                    Arg.Any<string>(),
+                    Arg.Any<CancellationToken>()
+                )
+                .Returns([]);
+        else
+            _edgar
+                .GetDocumentFileBytes(
+                    Arg.Any<string>(),
+                    failingAccession,
+                    Arg.Any<string>(),
+                    Arg.Any<CancellationToken>()
+                )
+                .Returns("<broken-xml"u8.ToArray());
+
+        Serve(nextAccession, "sc13da-twoseas-aomc.xml");
+
+        await Sut().SyncMissing(10, CancellationToken.None);
+        // Second pass must NOT re-fetch either accession (no queue starvation).
+        await Sut().SyncMissing(10, CancellationToken.None);
+
+        await using var verify = Fixture.CreateDbContext();
+        var failed = await verify
+            .Set<BeneficialOwnershipFiling>()
+            .Include(f => f.ReportingPersons)
+            .SingleAsync(f => f.AccessionNumber == failingAccession);
+        failed.IsUnreadable.Should().BeFalse("replay failure must never wipe an existing good filing");
+        failed.XmlParserVersion.Should().Be(Filing13DGXmlParser.CurrentVersion);
+        failed.ReportingPersons.Should().ContainSingle().Which.Name.Should().Be("Existing Good Holder LP");
+
+        var succeeded = await verify
+            .Set<BeneficialOwnershipFiling>()
+            .Include(f => f.ReportingPersons)
+            .SingleAsync(f => f.AccessionNumber == nextAccession);
+        succeeded.XmlParserVersion.Should().Be(Filing13DGXmlParser.CurrentVersion);
+        succeeded.IssuerSuppliedSharesOutstanding.Should().Be(32_162_338);
+        succeeded
+            .ReportingPersons.Should()
+            .ContainSingle("replay must update only the new fields without touching existing persons")
+            .Which.Name.Should()
+            .Be("Preserved Lead Person");
+
+        await _edgar
+            .Received(1)
+            .GetDocumentFileBytes(
+                Arg.Any<string>(),
+                failingAccession,
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task SyncMissing_SettledNonClosingHistoricalXmlRows_AreRetiredInDbWithoutEdgarFetch()
+    {
+        const string oldUnrelatedAccession = "0000895421-26-000111";
+        DbContext.Add(
+            new BeneficialOwnershipFiling
+            {
+                AccessionNumber = oldUnrelatedAccession,
+                FilingType = FilingType.Schedule13G,
+                IsAmendment = true,
+                FilingDate = new DateOnly(2026, 10, 1),
+                FilerCik = "895421",
+                IssuerCik = "9999999",
+                XmlParserVersion = null,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await Sut().SyncMissing(10, CancellationToken.None);
+
+        await using var verify = Fixture.CreateDbContext();
+        var row = await verify
+            .Set<BeneficialOwnershipFiling>()
+            .SingleAsync(f => f.AccessionNumber == oldUnrelatedAccession);
+        row.XmlParserVersion.Should().Be(Filing13DGXmlParser.CurrentVersion);
+        await _edgar
+            .DidNotReceive()
+            .GetDocumentFileBytes(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
     private async Task WaitForALockWait()
     {
         await using var probe = Fixture.CreateDbContext();

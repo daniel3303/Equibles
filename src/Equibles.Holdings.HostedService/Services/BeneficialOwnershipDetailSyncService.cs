@@ -1,11 +1,13 @@
 using System.Net;
 using System.Text;
 using System.Xml;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
 using Equibles.Integrations.Sec.Contracts;
+using Equibles.Sec.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.HostedService.Services;
@@ -19,18 +21,28 @@ public class BeneficialOwnershipDetailSyncService
 {
     private const string PrimaryDocument = "primary_doc.xml";
 
+    /// <summary>
+    /// Bounded automatic replay window for existing XML 13D/13G rows stored before versioned XML
+    /// parsing, restricted to issuers with a corroborating closing Form 8-K (Item 2.01, 3.02 or 5.01).
+    /// </summary>
+    internal static readonly DateOnly XmlReplayFiledSince = new(2026, 9, 1);
+
+    private const int Closing8KWindowDays = 14;
+
     private readonly EquiblesFinancialDbContext _dbContext;
     private readonly ISecEdgarClient _edgarClient;
     private readonly Filing13DGXmlParser _parser;
     private readonly BeneficialOwnershipDetailWriter _writer;
     private readonly ILogger<BeneficialOwnershipDetailSyncService> _logger;
+    private readonly TimeProvider _clock;
 
     public BeneficialOwnershipDetailSyncService(
         EquiblesFinancialDbContext dbContext,
         ISecEdgarClient edgarClient,
         Filing13DGXmlParser parser,
         BeneficialOwnershipDetailWriter writer,
-        ILogger<BeneficialOwnershipDetailSyncService> logger
+        ILogger<BeneficialOwnershipDetailSyncService> logger,
+        TimeProvider clock = null
     )
     {
         _dbContext = dbContext;
@@ -38,6 +50,7 @@ public class BeneficialOwnershipDetailSyncService
         _parser = parser;
         _writer = writer;
         _logger = logger;
+        _clock = clock ?? TimeProvider.System;
     }
 
     /// <summary>
@@ -66,6 +79,20 @@ public class BeneficialOwnershipDetailSyncService
             ))
             .Take(maxFilings + 1)
             .ToListAsync(cancellationToken);
+
+        if (candidates.Count <= maxFilings)
+        {
+            var replaySlots = maxFilings + 1 - candidates.Count;
+            var replayCandidates = await SelectXmlReplayCandidates(replaySlots, cancellationToken);
+            var existingAccessions = candidates
+                .Select(c => c.AccessionNumber)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var replay in replayCandidates)
+            {
+                if (existingAccessions.Add(replay.AccessionNumber))
+                    candidates.Add(replay);
+            }
+        }
 
         var stored = 0;
         var unreadable = 0;
@@ -163,6 +190,24 @@ public class BeneficialOwnershipDetailSyncService
             candidate.Cik,
             candidate.FilingDate
         );
+        if (candidate.IsReplay)
+        {
+            if (filing == null)
+            {
+                // Preserve the already-stored filing and reporting persons on replay failure while
+                // stamping XmlParserVersion so the accession does not starve the queue.
+                await _writer.MarkXmlReplayAttempted(
+                    candidate.AccessionNumber,
+                    Filing13DGXmlParser.CurrentVersion,
+                    cancellationToken
+                );
+                return false;
+            }
+
+            await _writer.UpdateXmlReplayFields(filing, cancellationToken);
+            return true;
+        }
+
         if (filing == null)
         {
             // A missing or unparseable document never changes; record it so it is not refetched.
@@ -171,13 +216,137 @@ public class BeneficialOwnershipDetailSyncService
                 candidate.FilingType,
                 candidate.FilingDate,
                 candidate.Cik,
-                cancellationToken
+                cancellationToken,
+                xmlParserVersion: Filing13DGXmlParser.CurrentVersion
             );
             return false;
         }
 
         await _writer.Write(filing, cancellationToken);
         return true;
+    }
+
+    // Re-reads recent XML 13D/13G filings stored before XmlParserVersion when their issuer filed a
+    // corroborating closing Form 8-K (Item 2.01, 3.02 or 5.01). Checks un-replayed rows first so
+    // idle cycles skip 8-K scans entirely, bounds the 8-K window to the un-replayed filing date
+    // span, and retires settled non-closing rows in-DB so the queue drains permanently to zero.
+    private async Task<List<DetailCandidate>> SelectXmlReplayCandidates(
+        int limit,
+        CancellationToken cancellationToken
+    )
+    {
+        if (limit <= 0 || _dbContext.Model.FindEntityType(typeof(Document)) == null)
+            return [];
+
+        var unReplayed = _dbContext
+            .Set<BeneficialOwnershipFiling>()
+            .AsNoTracking()
+            .Where(filing =>
+                !filing.IsUnreadable
+                && filing.ParserVersion == null
+                && (
+                    filing.XmlParserVersion == null
+                    || filing.XmlParserVersion < Filing13DGXmlParser.CurrentVersion
+                )
+                && filing.FilingDate >= XmlReplayFiledSince
+                && filing.IssuerCik != null
+                && filing.FilerCik != null
+            );
+
+        var bounds = await unReplayed
+            .GroupBy(_ => 1)
+            .Select(group => new
+            {
+                MinFilingDate = group.Min(filing => filing.FilingDate),
+                MaxFilingDate = group.Max(filing => filing.FilingDate),
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (bounds == null)
+            return [];
+
+        var closingFrom = bounds.MinFilingDate.AddDays(-Closing8KWindowDays);
+        var closingTo = bounds.MaxFilingDate.AddDays(Closing8KWindowDays);
+        var closingIssuers = await _dbContext
+            .Set<Document>()
+            .AsNoTracking()
+            .Where(doc =>
+                (doc.DocumentType == DocumentType.EightK || doc.DocumentType == DocumentType.EightKa)
+                && doc.ReportingDate >= closingFrom
+                && doc.ReportingDate <= closingTo
+                && doc.Items != null
+                && (
+                    doc.Items == "2.01"
+                    || doc.Items.StartsWith("2.01,")
+                    || doc.Items.Contains(",2.01,")
+                    || doc.Items.EndsWith(",2.01")
+                    || doc.Items == "3.02"
+                    || doc.Items.StartsWith("3.02,")
+                    || doc.Items.Contains(",3.02,")
+                    || doc.Items.EndsWith(",3.02")
+                    || doc.Items == "5.01"
+                    || doc.Items.StartsWith("5.01,")
+                    || doc.Items.Contains(",5.01,")
+                    || doc.Items.EndsWith(",5.01")
+                )
+            )
+            .Select(doc => new { doc.Issuer.Cik, doc.Issuer.SecondaryCiks })
+            .ToListAsync(cancellationToken);
+
+        var closingCiks = closingIssuers
+            .SelectMany(issuer => new[] { issuer.Cik }.Concat(issuer.SecondaryCiks ?? []))
+            .Select(CikNormalizer.Canonicalize)
+            .Where(cik => cik != null)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        // Settled historical rows whose 14-day closing-8-K window already closed without a closing
+        // 8-K can never produce a corroborated post-closing count; stamp XmlParserVersion in-DB so
+        // idle cycles do not rescan them forever.
+        var settledBefore = DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime)
+            .AddDays(-Closing8KWindowDays);
+        var settledNonClosing = _dbContext
+            .Set<BeneficialOwnershipFiling>()
+            .Where(filing =>
+                !filing.IsUnreadable
+                && filing.ParserVersion == null
+                && (
+                    filing.XmlParserVersion == null
+                    || filing.XmlParserVersion < Filing13DGXmlParser.CurrentVersion
+                )
+                && filing.FilingDate >= XmlReplayFiledSince
+                && filing.FilingDate < settledBefore
+                && filing.IssuerCik != null
+                && filing.FilerCik != null
+            );
+        if (closingCiks.Count > 0)
+            settledNonClosing = settledNonClosing.Where(filing =>
+                !closingCiks.Contains(filing.IssuerCik)
+            );
+        await settledNonClosing.ExecuteUpdateAsync(
+            setters =>
+                setters.SetProperty(
+                    filing => filing.XmlParserVersion,
+                    Filing13DGXmlParser.CurrentVersion
+                ),
+            cancellationToken
+        );
+
+        if (closingCiks.Count == 0)
+            return [];
+
+        return await unReplayed
+            .Where(filing => closingCiks.Contains(filing.IssuerCik))
+            .OrderByDescending(filing => filing.FilingDate)
+            .ThenByDescending(filing => filing.AccessionNumber)
+            .Select(filing => new DetailCandidate(
+                filing.AccessionNumber,
+                filing.FilingType,
+                filing.FilingDate,
+                filing.FilerCik,
+                true
+            ))
+            .Take(limit)
+            .ToListAsync(cancellationToken);
     }
 
     private Parsed13DGFiling TryParse(

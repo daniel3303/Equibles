@@ -27,6 +27,12 @@ namespace Equibles.Holdings.HostedService.Services;
 public class Filing13DGXmlParser
 {
     /// <summary>
+    /// Current structured XML parser version stamped onto <see cref="BeneficialOwnershipFiling.XmlParserVersion"/>.
+    /// Version 1: stores <c>securitiesClassTitle</c> and extracts verified issuer-supplied post-closing
+    /// basic common shares outstanding from Schedule 13D Item 5(a) / Schedule 13G Item 4.
+    /// </summary>
+    public const int CurrentVersion = 1;
+    /// <summary>
     /// Parses a 13D/13G <c>primary_doc.xml</c>. <paramref name="accessionNumber"/>,
     /// <paramref name="cik"/> and <paramref name="filingDate"/> come from the daily
     /// index; the CIK is a fallback when the XML header omits the filer CIK.
@@ -85,8 +91,39 @@ public class Filing13DGXmlParser
         // Item 3's checked categories. Its otherTypeOfPersonFiling is the free-text "type of
         // institution" line, never a code, even when a filer writes one there.
         filing.FilingPersonTypeCodes = Codes(Descendants(root, "typeOfPersonFiling"));
+        filing.XmlParserVersion = CurrentVersion;
+
+        var denominatorItemText = ExtractDenominatorItemText(root, filing.FilingType);
+        if (
+            Schedule13DGSharesOutstandingParser.TryExtract(
+                denominatorItemText,
+                filing.SecuritiesClassTitle,
+                filing.DateOfEvent,
+                filing.FilingDate,
+                filing.ReportingPersons,
+                out var issuerSuppliedShares,
+                out var issuerSuppliedAsOf
+            )
+        )
+        {
+            filing.IssuerSuppliedSharesOutstanding = issuerSuppliedShares;
+            filing.IssuerSuppliedSharesOutstandingAsOf = issuerSuppliedAsOf;
+        }
 
         return filing;
+    }
+
+    // 13D stores Item 5(a) under items1To7/item5/percentageOfClassSecurities; 13G stores Item 4(b)
+    // under items/item4/classPercent (distinct from coverPageHeaderReportingPersonDetails/classPercent).
+    private static string ExtractDenominatorItemText(XElement root, FilingType filingType)
+    {
+        if (filingType == FilingType.Schedule13D)
+        {
+            var item5 = Descendant(Descendant(root, "items1To7"), "item5");
+            return Value(Descendant(item5, "percentageOfClassSecurities"));
+        }
+        var item4 = Descendant(Descendant(root, "items"), "item4");
+        return Value(Descendant(item4, "classPercent"));
     }
 
     // Matches an end tag whose closing '>' was dropped by the filer software — `</name`
@@ -117,6 +154,7 @@ public class Filing13DGXmlParser
     private static Parsed13DGReportingPerson ParseReportingPerson(XElement person)
     {
         var cik = Value(Child(person, "reportingPersonCIK"));
+        var rawPercent = FirstValue(person, "percentOfClass", "classPercent");
 
         return new Parsed13DGReportingPerson
         {
@@ -138,7 +176,8 @@ public class Filing13DGXmlParser
                     "reportingPersonBeneficiallyOwnedAggregateNumberOfShares"
                 )
             ),
-            PercentOfClass = ParsePercent(FirstValue(person, "percentOfClass", "classPercent")),
+            PercentOfClass = ParsePercent(rawPercent),
+            RawPercentOfClass = rawPercent,
             TypeCodes = Codes(Descendants(person, "typeOfReportingPerson")),
             CitizenshipOrOrganization = Value(Descendant(person, "citizenshipOrOrganization")),
         };

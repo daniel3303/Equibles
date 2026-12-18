@@ -175,5 +175,18 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
                 .OnDelete(DeleteBehavior.Cascade);
             b.Property(e => e.Form).HasConversion(docTypeConversion);
         });
+
+        builder.Entity<IssuerCoverNameChange>(b =>
+        {
+            b.HasOne(row => row.Issuer)
+                .WithMany()
+                .HasForeignKey(row => row.EquityIssuerId)
+                .OnDelete(DeleteBehavior.Restrict);
+            b.HasOne(row => row.Document)
+                .WithMany()
+                .HasForeignKey(row => row.DocumentId)
+                .OnDelete(DeleteBehavior.Cascade);
+            b.Property(e => e.Form).HasConversion(docTypeConversion);
+        });
     }
 }

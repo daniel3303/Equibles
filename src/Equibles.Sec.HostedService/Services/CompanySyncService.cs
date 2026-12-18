@@ -614,6 +614,8 @@ public class CompanySyncService : ICompanySyncService
                 StringComparer.Ordinal
             );
 
+        var coverNameChanges = await LoadCoverNameChanges(dbContext);
+
         return new StockSyncState
         {
             IssuerIdByCik = issuerIdByCik,
@@ -626,11 +628,116 @@ public class CompanySyncService : ICompanySyncService
             PrimaryTickerToStock = primaryTickerToStock,
             SecondaryCikToParent = secondaryCikToParent,
             FiledSecurityTypesByCik = filedSecurityTypesByCik,
+            CoverNameChangesByIssuerId = coverNameChanges,
             CommonStockRepository = commonStockRepository,
             CommonStockManager = commonStockManager,
             DbContext = dbContext,
         };
     }
+
+    // All Form 8-K / 8-K/A cover-page renames per issuer in chronological order so chained renames
+    // (A -> B -> C) resolve while SEC's directory still reports an earlier name in the chain.
+    // A host or test context without the FinancialFacts module returns empty.
+    private static async Task<Dictionary<Guid, List<IssuerCoverNameChange>>> LoadCoverNameChanges(
+        DbContext dbContext
+    )
+    {
+        if (dbContext.Model.FindEntityType(typeof(IssuerCoverNameChange)) == null)
+            return [];
+        var rows = await dbContext
+            .Set<IssuerCoverNameChange>()
+            .AsNoTracking()
+            .ToListAsync();
+        return rows.GroupBy(row => row.EquityIssuerId)
+            .ToDictionary(
+                group => group.Key,
+                group =>
+                    group
+                        .OrderBy(row => row.EventDate)
+                        .ThenBy(row => row.FiledDate)
+                        .ThenBy(row => row.AccessionNumber, StringComparer.Ordinal)
+                        .ToList()
+            );
+    }
+
+    /// <summary>
+    /// Resolves the issuer's effective display name from SEC's ticker directory plus its stored
+    /// Form 8-K cover renames. Walks forward through chained renames (A -> B -> C) starting from
+    /// SEC's current directory name while preventing stale rollbacks and preserving any newer
+    /// unrelated directory name.
+    /// </summary>
+    internal static (string Name, bool FromCoverRename) ResolveEffectiveName(
+        string secName,
+        IReadOnlyList<IssuerCoverNameChange> coverNameChanges
+    )
+    {
+        var normalizedSecName = NormalizeCompanyName(secName);
+        if (coverNameChanges == null || coverNameChanges.Count == 0)
+            return (normalizedSecName, false);
+        var initialKey = CompanyNameCasing.ComparisonKey(secName);
+        if (initialKey.Length == 0)
+            return (normalizedSecName, false);
+
+        var ordered = coverNameChanges
+            .Where(change =>
+                !CompanyNameCasing.IsCoverNamePlaceholderOrAddress(change.FormerName)
+                && !CompanyNameCasing.IsCoverNamePlaceholderOrAddress(change.RegistrantName)
+            )
+            .OrderBy(change => change.EventDate)
+            .ThenBy(change => change.FiledDate)
+            .ThenBy(change => change.AccessionNumber, StringComparer.Ordinal)
+            .ToList();
+        if (ordered.Count == 0)
+            return (normalizedSecName, false);
+
+        var currentKey = initialKey;
+        var currentName = normalizedSecName;
+        var lastIndex = -1;
+        var visited = new HashSet<string>(StringComparer.Ordinal) { initialKey };
+
+        while (true)
+        {
+            var nextIndex = -1;
+            for (var i = ordered.Count - 1; i > lastIndex; i--)
+            {
+                var candidate = ordered[i];
+                var formerKey = CompanyNameCasing.ComparisonKey(candidate.FormerName);
+                var registrantKey = CompanyNameCasing.ComparisonKey(candidate.RegistrantName);
+                if (
+                    formerKey.Length == 0
+                    || registrantKey.Length == 0
+                    || formerKey != currentKey
+                    || registrantKey == currentKey
+                )
+                    continue;
+                nextIndex = i;
+                break;
+            }
+            if (nextIndex < 0)
+                break;
+
+            var chosen = ordered[nextIndex];
+            var nextKey = CompanyNameCasing.ComparisonKey(chosen.RegistrantName);
+            lastIndex = nextIndex;
+            currentKey = nextKey;
+            currentName = NormalizeCompanyName(chosen.RegistrantName);
+            if (!visited.Add(nextKey))
+                break;
+        }
+
+        if (currentKey == initialKey)
+            return (normalizedSecName, false);
+        return (currentName, true);
+    }
+
+    internal static (string Name, bool FromCoverRename) ResolveEffectiveName(
+        string secName,
+        IssuerCoverNameChange latestCoverNameChange
+    ) =>
+        ResolveEffectiveName(
+            secName,
+            latestCoverNameChange == null ? null : [latestCoverNameChange]
+        );
 
     // Canonical CIK -> normalized filed symbol -> the issuer's own 12(b) classification.
     private static async Task<
@@ -712,7 +819,10 @@ public class CompanySyncService : ICompanySyncService
         EquityIssuer existingStock = state.ExistingStocks.First(stock =>
             CikNormalizer.Canonicalize(stock.Cik) == canonicalCik
         );
-        var normalizedName = NormalizeCompanyName(secCompany.Name);
+        var (normalizedName, fromCoverRename) = ResolveEffectiveName(
+            secCompany.Name,
+            state.CoverNameChangesByIssuerId.GetValueOrDefault(existingStock.Id)
+        );
         var presenting = existingStock.Presentation?.Listing;
         if (
             presenting is { MarketCountryCode: "US", Active: true, DelistedOn: null }
@@ -865,10 +975,12 @@ public class CompanySyncService : ICompanySyncService
             UsEquityDirectory.SelectPrimary(existingStock, primaryTicker);
             existingStock.Presentation.Listing.Active = true;
             existingStock.Presentation.Listing.DelistedOn = null;
-            // Preserve the former company name as an alias so searches under the old name keep finding it.
+            // Preserve the former company name as an alias only for EDGAR-driven renames; cover-page
+            // renames carry dated former-name history through IssuerFormerName without polluting NameAliases.
             // Assign a new list so EquityDirectorySnapshot.Restore() sees the original reference on rollback.
             if (
-                !string.IsNullOrWhiteSpace(oldName)
+                !fromCoverRename
+                && !string.IsNullOrWhiteSpace(oldName)
                 && !string.Equals(oldName, normalizedName, StringComparison.OrdinalIgnoreCase)
                 && (
                     existingStock.NameAliases == null
@@ -2010,6 +2122,8 @@ public class CompanySyncService : ICompanySyncService
             string,
             IReadOnlyDictionary<string, ListedSecurityType>
         > FiledSecurityTypesByCik { get; init; } = [];
+        public Dictionary<Guid, List<IssuerCoverNameChange>> CoverNameChangesByIssuerId { get; init; } =
+            [];
         public EquityIssuerRepository CommonStockRepository { get; init; }
         public EquityIdentityManager CommonStockManager { get; init; }
         public DbContext DbContext { get; init; }

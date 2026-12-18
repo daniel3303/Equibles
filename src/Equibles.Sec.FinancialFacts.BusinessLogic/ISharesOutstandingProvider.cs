@@ -55,6 +55,27 @@ public interface ISharesOutstandingProvider
     );
 
     /// <summary>
+    /// The resolved current share count together with its effective as-of date, filing date, and
+    /// source kind (periodic cover page, corroborated post-closing Schedule 13D/13G issuer-supplied
+    /// basic common share count, or balance-sheet fallback). When a post-closing 13D/13G count
+    /// supersedes an earlier periodic count, <see cref="CurrentSharesOutstanding.SupersededPeriodicShares"/>
+    /// carries the split-adjusted periodic count it replaced.
+    /// </summary>
+    Task<CurrentSharesOutstanding> GetCurrentSharesEvidence(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Batch-prefilters issuers that hold candidate post-closing Schedule 13D/13G share counts and
+    /// resolves only those candidates, avoiding per-stock queries on ordinary pages and sweeps.
+    /// </summary>
+    Task<Dictionary<Guid, CurrentSharesOutstanding>> GetPostClosingShareCounts(
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// The count behind <see cref="GetCurrentSharesOutstanding"/> as its filing states it, and
     /// only when the same filing's balance sheet states a count in the same unit; null otherwise.
     /// Two differences from the current count, both for a caller that reads it as the shares

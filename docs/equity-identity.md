@@ -100,6 +100,12 @@
 - Unrelated writes preserve newer native share counts, capitalization, checkpoints, lifecycle and presentation choices.
 - Full profile copying remains limited to initial insertion and the historical backfill.
 
+## Renames and post-closing shares
+
+- A Form 8-K cover can update a display name when the registrant CIK matches and the former name matches the directory entry. A chain of filings can bridge several renames. The name alone never moves a listing.
+- A domestic issuer with a single common share class can report a new share count between periodic filings. The count must be explicitly attributed to the issuer after closing in a Schedule 13D or 13G, agree with reported ownership percentages and have a corresponding issuer Form 8-K. A newer periodic count takes precedence.
+- A change in the stored share count clears the previous market cap until it can be priced again.
+
 ## Obsolete directory claims
 
 - SEC ticker reassignment withdraws every obsolete U.S. directory claim under the locked issuer.

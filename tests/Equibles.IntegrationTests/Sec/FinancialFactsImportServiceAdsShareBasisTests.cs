@@ -229,16 +229,48 @@ public class FinancialFactsImportServiceAdsShareBasisTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Import_SameUnitDivergence_RefreshesSharesFromCoverPage()
+    public async Task Import_SameUnitDivergence_RefreshesSharesAndWithholdsInconsistentCap()
     {
         // An ordinary refresh: stored pair on the listed basis (implied ~$3/share) and a
         // cover-page count 5% away — a buyback landing on EDGAR before the price feed catches up. Same
-        // unit, so the guard stays out and the authoritative count is written.
+        // unit, so the guard stays out, the authoritative count is written, and the inconsistent old
+        // cap is withheld until restatement prices the new count on a valid close.
         EquityIssuer stock = await Seed(14_000_000_000, 42_000_000_000d, "AAPL");
 
         await BuildService(DomesticProviderReturning(14_687_356_000L))
             .Import(stock, CancellationToken.None);
 
-        (await StoredShares(stock.Id)).Should().Be(14_687_356_000L);
+        await using var verify = _fixture.CreateDbContext();
+        var tracked = await verify.Set<EquityIssuer>().FirstAsync(s => s.Id == stock.Id);
+        tracked.Presentation.Listing.Security.SharesOutstanding.Should().Be(14_687_356_000L);
+        tracked.Presentation.Listing.Security.MarketCapitalization.Should().Be(0d);
+    }
+
+    [Fact]
+    public async Task Import_PostClosingCountOver300xStoredPlausibleBase_DoesNotBypassUnitMismatchGuard()
+    {
+        EquityIssuer stock = await Seed(2_347_568, 23_475_680d, "AOMC");
+        var provider = Substitute.For<ISharesOutstandingProvider>();
+        provider
+            .GetCurrentSharesOutstanding(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(1_000_000_000L);
+        provider
+            .GetCurrentSharesEvidence(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(
+                new CurrentSharesOutstanding(
+                    1_000_000_000L,
+                    new DateOnly(2026, 12, 9),
+                    new DateOnly(2026, 12, 11),
+                    SharesOutstandingSourceKind.PostClosingBeneficialOwnership,
+                    SupersededPeriodicShares: 2_347_568
+                )
+            );
+        provider
+            .IsForeignPrivateIssuer(Arg.Any<EquityIssuer>(), Arg.Any<CancellationToken>())
+            .Returns(false);
+
+        await BuildService(provider).Import(stock, CancellationToken.None);
+
+        (await StoredShares(stock.Id)).Should().Be(2_347_568);
     }
 }

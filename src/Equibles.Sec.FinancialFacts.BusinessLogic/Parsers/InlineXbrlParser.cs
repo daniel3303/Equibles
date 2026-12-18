@@ -56,6 +56,10 @@ public partial class InlineXbrlParser
     private const string EntityFileNumberName = "EntityFileNumber";
     private const string EntityShellCompanyName = "EntityShellCompany";
     private const string EntityCentralIndexKeyName = "EntityCentralIndexKey";
+    private const string EntityRegistrantName = "EntityRegistrantName";
+    private const string EntityFormerName = "EntityInformationFormerLegalOrRegisteredName";
+    private const string HiddenLocalName = "ix:hidden";
+    private const string HiddenDisplayCssProperty = "-sec-ix-hidden";
 
     // The SEC transformation registry's ixt-sec:boolballotbox: an empty box is false, a checked or
     // crossed box is true.
@@ -133,6 +137,7 @@ public partial class InlineXbrlParser
             CoverRegistrants = registrants.ToSet(),
             FiscalYearEnds = ExtractFiscalYearEnds(document, contexts, namespaces),
             RegistrantCovers = ExtractRegistrantCovers(document, contexts, namespaces),
+            CoverNameChanges = ExtractCoverNameChanges(document, contexts, namespaces),
         };
     }
 
@@ -202,6 +207,213 @@ public partial class InlineXbrlParser
                     : null
             ))
             .ToList();
+    }
+
+    /// <summary>
+    /// Registrant name changes stated on the cover page per unqualified CIK context: displayed
+    /// <c>dei:EntityRegistrantName</c> (following CSS <c>-sec-ix-hidden</c> links when the tagged
+    /// fact sits in <c>ix:hidden</c>) paired with <c>dei:EntityInformationFormerLegalOrRegisteredName</c>.
+    /// Emitted only when both names are unambiguous and differ by normalized comparison key.
+    /// </summary>
+    private static List<ParsedCoverNameChange> ExtractCoverNameChanges(
+        IDocument document,
+        Dictionary<string, ParsedContext> contexts,
+        Dictionary<string, string> namespaces
+    )
+    {
+        var nameElements = new List<(IElement Element, string LocalName, ParsedContext Context)>();
+        var needsHiddenDisplayMap = false;
+        foreach (var element in FindByLocalName(document, NonNumericLocalName))
+        {
+            var nil = element.GetAttribute("xsi:nil") ?? element.GetAttribute("nil");
+            if (nil == "1" || string.Equals(nil, "true", StringComparison.OrdinalIgnoreCase))
+                continue;
+            var parts = (element.GetAttribute("name") ?? "").Split(':');
+            if (
+                parts.Length != 2
+                || parts[1] is not (EntityRegistrantName or EntityFormerName)
+                || !IsSecDeiNamespace(namespaces.GetValueOrDefault(parts[0]))
+            )
+                continue;
+            var contextRef =
+                element.GetAttribute("contextRef") ?? element.GetAttribute("contextref");
+            if (
+                contextRef == null
+                || !contexts.TryGetValue(contextRef, out var context)
+                || string.IsNullOrWhiteSpace(context.ConsolidatedCik)
+            )
+                continue;
+            if (IsInsideHidden(element))
+                needsHiddenDisplayMap = true;
+            nameElements.Add((element, parts[1], context));
+        }
+
+        if (nameElements.Count == 0)
+            return [];
+
+        var hiddenDisplayById = needsHiddenDisplayMap
+            ? BuildHiddenDisplayMap(document)
+            : new Dictionary<string, List<string>>(StringComparer.Ordinal);
+
+        var registrantsByCik = new Dictionary<string, CoverNameAccumulator>(StringComparer.Ordinal);
+        var formersByCik = new Dictionary<string, CoverNameAccumulator>(StringComparer.Ordinal);
+        var eventDatesByCik = new Dictionary<string, HashSet<DateOnly>>(StringComparer.Ordinal);
+
+        foreach (var (element, localName, context) in nameElements)
+        {
+            var cik = context.ConsolidatedCik;
+            var resolved = ResolveDisplayedCoverName(element, hiddenDisplayById, out var ambiguous);
+            var target = localName == EntityRegistrantName ? registrantsByCik : formersByCik;
+            if (!target.TryGetValue(cik, out var accumulator))
+                target[cik] = accumulator = new CoverNameAccumulator();
+            if (ambiguous)
+            {
+                accumulator.Ambiguous = true;
+                continue;
+            }
+            if (
+                string.IsNullOrWhiteSpace(resolved)
+                || CompanyNameCasing.IsCoverNamePlaceholderOrAddress(resolved)
+            )
+                continue;
+
+            var key = CompanyNameCasing.ComparisonKey(resolved);
+            if (key.Length == 0)
+                continue;
+            accumulator.Add(key, resolved);
+
+            if (!eventDatesByCik.TryGetValue(cik, out var dates))
+                eventDatesByCik[cik] = dates = [];
+            dates.Add(context.End);
+        }
+
+        var results = new List<ParsedCoverNameChange>();
+        foreach (var (cik, former) in formersByCik)
+        {
+            if (
+                !former.TrySingle(out var formerKey, out var formerName)
+                || !registrantsByCik.TryGetValue(cik, out var registrant)
+                || !registrant.TrySingle(out var registrantKey, out var registrantName)
+                || registrantKey == formerKey
+            )
+                continue;
+            DateOnly? eventDate =
+                eventDatesByCik.TryGetValue(cik, out var dates) && dates.Count == 1
+                    ? dates.Single()
+                    : null;
+            results.Add(new ParsedCoverNameChange(cik, registrantName, formerName, eventDate));
+        }
+        return results;
+    }
+
+    private static string ResolveDisplayedCoverName(
+        IElement element,
+        Dictionary<string, List<string>> hiddenDisplayById,
+        out bool ambiguous
+    )
+    {
+        ambiguous = false;
+        if (IsInsideHidden(element))
+        {
+            var id = element.GetAttribute("id")?.Trim();
+            if (
+                !string.IsNullOrEmpty(id)
+                && hiddenDisplayById.TryGetValue(id, out var linkedTexts)
+                && linkedTexts.Count > 0
+            )
+            {
+                var distinctByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+                foreach (var linked in linkedTexts)
+                {
+                    var key = CompanyNameCasing.ComparisonKey(linked);
+                    if (key.Length > 0 && !distinctByKey.ContainsKey(key))
+                        distinctByKey[key] = linked;
+                }
+                if (distinctByKey.Count > 1)
+                {
+                    ambiguous = true;
+                    return null;
+                }
+                if (distinctByKey.Count == 1)
+                    return distinctByKey.Values.Single();
+            }
+        }
+        return CollapseWhitespace(element.TextContent);
+    }
+
+    private static Dictionary<string, List<string>> BuildHiddenDisplayMap(IDocument document)
+    {
+        var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var element in document.QuerySelectorAll("[style]"))
+        {
+            if (IsInsideHidden(element))
+                continue;
+            var hiddenId = ExtractHiddenReferenceId(element.GetAttribute("style"));
+            if (string.IsNullOrEmpty(hiddenId))
+                continue;
+            var text = CollapseWhitespace(element.TextContent);
+            if (string.IsNullOrEmpty(text))
+                continue;
+            if (!map.TryGetValue(hiddenId, out var texts))
+                map[hiddenId] = texts = [];
+            texts.Add(text);
+        }
+        return map;
+    }
+
+    private static string ExtractHiddenReferenceId(string style)
+    {
+        if (string.IsNullOrWhiteSpace(style))
+            return null;
+        foreach (var declaration in style.Split(';'))
+        {
+            var colon = declaration.IndexOf(':');
+            if (colon <= 0)
+                continue;
+            var property = declaration[..colon].Trim();
+            if (!property.Equals(HiddenDisplayCssProperty, StringComparison.OrdinalIgnoreCase))
+                continue;
+            var value = declaration[(colon + 1)..].Trim().Trim('"', '\'');
+            if (!string.IsNullOrWhiteSpace(value))
+                return value;
+        }
+        return null;
+    }
+
+    private static bool IsInsideHidden(IElement element)
+    {
+        for (var current = element?.ParentElement; current != null; current = current.ParentElement)
+        {
+            if (string.Equals(current.LocalName, HiddenLocalName, StringComparison.OrdinalIgnoreCase))
+                return true;
+        }
+        return false;
+    }
+
+    private sealed class CoverNameAccumulator
+    {
+        private readonly Dictionary<string, string> _byKey = new(StringComparer.Ordinal);
+        public bool Ambiguous { get; set; }
+
+        public void Add(string key, string display)
+        {
+            if (!_byKey.ContainsKey(key))
+                _byKey[key] = display;
+        }
+
+        public bool TrySingle(out string key, out string display)
+        {
+            if (!Ambiguous && _byKey.Count == 1)
+            {
+                var single = _byKey.Single();
+                key = single.Key;
+                display = single.Value;
+                return true;
+            }
+            key = null;
+            display = null;
+            return false;
+        }
     }
 
     private static bool IsLegalEntityAxis(string axis, Dictionary<string, string> namespaces)

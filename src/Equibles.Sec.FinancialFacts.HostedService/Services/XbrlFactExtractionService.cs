@@ -94,7 +94,16 @@ public class XbrlFactExtractionService
     // the registrant SEC's ticker directory lists it under, else (a periodic report's member-less row) to the
     // filer CIK; version 12 gave member rows to every co-registrant and an 8-K's rows to its first registrant.
     // The replay is every document whose accession another issuer also stores.
-    public const int CurrentVersion = 15;
+    // Version 16: record Form 8-K / 8-K/A cover-page registrant name changes (IssuerCoverNameChange), including
+    // CSS -sec-ix-hidden display links paired with dei:EntityInformationFormerLegalOrRegisteredName. The replay
+    // is recent inline Form 8-K / 8-K/A filings filed on or after CoverNameReplayFiledSince.
+    public const int CurrentVersion = 16;
+
+    /// <summary>The version recent Form 8-K / 8-K/A inline envelopes were last re-read at for cover renames.</summary>
+    public const int CoverNameReplayVersion = 16;
+
+    /// <summary>Filing date from which captured inline Form 8-K / 8-K/A filings join the cover-rename replay.</summary>
+    internal static readonly DateOnly CoverNameReplayFiledSince = new(2026, 9, 1);
 
     /// <summary>The version co-registrant copies of a combined filing were last re-read at.</summary>
     public const int CoRegistrantReplayVersion = 15;
@@ -311,6 +320,7 @@ public class XbrlFactExtractionService
                     cancellationToken
                 );
                 await PersistRegistrantCover(document, result.RegistrantCovers, cancellationToken);
+                await PersistCoverNameChange(document, result.CoverNameChanges, cancellationToken);
             }
         }
         else
@@ -1421,6 +1431,86 @@ public class XbrlFactExtractionService
                 FiledDate = document.ReportingDate,
                 FileNumber = fileNumber,
                 IsShellCompany = isShellCompany,
+            },
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// Records a Form 8-K / 8-K/A cover-page registrant rename for a CIK that files for this
+    /// issuer: unambiguous displayed registrant name paired with a different tagged former name.
+    /// Re-extraction of an 8-K that no longer qualifies removes any stale row for that document.
+    /// </summary>
+    internal async Task PersistCoverNameChange(
+        Document document,
+        List<ParsedCoverNameChange> changes,
+        CancellationToken cancellationToken
+    )
+    {
+        if (document.DocumentType != DocumentType.EightK && document.DocumentType != DocumentType.EightKa)
+            return;
+
+        var own = (changes ?? [])
+            .Where(change => FilesForIssuer(change.Cik, document.Issuer))
+            .ToList();
+        var registrantByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        var formerByKey = new Dictionary<string, string>(StringComparer.Ordinal);
+        var eventDates = new HashSet<DateOnly>();
+        foreach (var change in own)
+        {
+            var registrantKey = CompanyNameCasing.ComparisonKey(change.RegistrantName);
+            var formerKey = CompanyNameCasing.ComparisonKey(change.FormerName);
+            if (registrantKey.Length == 0 || formerKey.Length == 0)
+                continue;
+            registrantByKey.TryAdd(registrantKey, change.RegistrantName);
+            formerByKey.TryAdd(formerKey, change.FormerName);
+            if (change.EventDate is { } date)
+                eventDates.Add(date);
+        }
+
+        if (
+            registrantByKey.Count != 1
+            || formerByKey.Count != 1
+            || registrantByKey.Keys.Single() == formerByKey.Keys.Single()
+        )
+        {
+            // Only remove a stale row on re-reads; fresh documents without a rename avoid opening a scope.
+            if (document.XbrlFactsVersion > 0)
+            {
+                using var cleanupScope = _scopeFactory.CreateScope();
+                var cleanupRepo =
+                    cleanupScope.ServiceProvider.GetService<IssuerCoverNameChangeRepository>();
+                if (cleanupRepo != null)
+                    await cleanupRepo.DeleteByDocumentId(document.Id, cancellationToken);
+            }
+            return;
+        }
+
+        var eventDate =
+            eventDates.Count == 1 && eventDates.Single() <= document.ReportingDate
+                ? eventDates.Single()
+            : document.StatedReportingForDate is { } reported && reported <= document.ReportingDate
+                ? reported
+            : document.ReportingDate;
+
+        using var scope = _scopeFactory.CreateScope();
+        var repository =
+            scope.ServiceProvider.GetRequiredService<IssuerCoverNameChangeRepository>();
+        await repository.Upsert(
+            new IssuerCoverNameChange
+            {
+                EquityIssuerId = document.EquityIssuerId,
+                DocumentId = document.Id,
+                AccessionNumber = document.AccessionNumber,
+                Form = document.DocumentType,
+                FiledDate = document.ReportingDate,
+                EventDate = eventDate,
+                RegistrantName = registrantByKey
+                    .Values.Single()
+                    .TruncateToFit(IssuerCoverNameChange.NameMaxLength),
+                FormerName = formerByKey
+                    .Values.Single()
+                    .TruncateToFit(IssuerCoverNameChange.NameMaxLength),
             },
             cancellationToken
         );
