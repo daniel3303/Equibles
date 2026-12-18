@@ -264,7 +264,7 @@ public class StockPriceTools
         ReadOnly = true
     )]
     [Description(
-        "Get each ticker's newest traded, settled daily close (USD for US listings; a MIC:TICKER listing on another exchange in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Rows can have different dates while a session settles; use the Date column. Change is omitted when the immediately prior trading session is absent; for a MIC:TICKER row it compares with the previous traded close, omitted when that close is more than 12 days older or a stored session in between shows no trades. Split-limited or partial 52-week ranges are marked in the response. This is settled history, not an intraday quote."
+        "Get each ticker's newest traded, settled daily close (USD for US listings; a MIC:TICKER listing on another exchange in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Rows can have different dates while a session settles; use the Date column. Change is omitted when the immediately prior trading session is absent; for a MIC:TICKER row it compares with the previous traded close, omitted when that close is more than 12 days older or a stored session in between shows no trades. Split-limited or partial 52-week ranges are marked in the response. 52W High Date and 52W Low Date give the latest session closing at each extreme. This is settled history, not an intraday quote."
     )]
     public Task<string> GetLatestClosingPrices(
         [Description(
@@ -334,8 +334,8 @@ public class StockPriceTools
 
                 var result = StartTable(
                     "Latest prices:",
-                    "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High | Above Low |",
-                    "|--------|------|-------|--------|----------|--------|----------|---------|----------|-----------|"
+                    "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High | Above Low | 52W High Date | 52W Low Date |",
+                    "|--------|------|-------|--------|----------|--------|----------|---------|----------|-----------|---------------|--------------|"
                 );
 
                 // Set when at least one ticker's change columns were withheld because its
@@ -562,6 +562,16 @@ public class StockPriceTools
                             High = g.Max(p => p.Close),
                             Low = g.Min(p => p.Close),
                             Oldest = g.Min(p => p.Date),
+                            // The latest session attaining each extreme, compared on the stored
+                            // close, so a tie two decimals cannot tell apart is not a tie.
+                            HighDate = g.OrderByDescending(p => p.Close)
+                                .ThenByDescending(p => p.Date)
+                                .Select(p => p.Date)
+                                .First(),
+                            LowDate = g.OrderBy(p => p.Close)
+                                .ThenByDescending(p => p.Date)
+                                .Select(p => p.Date)
+                                .First(),
                         })
                         .FirstOrDefaultAsync();
 
@@ -574,7 +584,9 @@ public class StockPriceTools
                                 range.Low,
                                 range.Oldest,
                                 cutoff,
-                                rangeWindow.IsSplitLimited
+                                rangeWindow.IsSplitLimited,
+                                range.HighDate,
+                                range.LowDate
                             );
                     shortWindow |=
                         range != null
@@ -584,7 +596,7 @@ public class StockPriceTools
 
                     rowDates.Add(price.Date);
                     result.AppendLine(
-                        $"| {rowSymbol} | {price.Date:yyyy-MM-dd} | {McpFormat.Price(price.Close)} | {changeCell} | {changePctCell} | {McpFormat.WholeNumber(price.Volume)} | {cells.High} | {cells.Low} | {cells.OffHigh} | {cells.AboveLow} |"
+                        $"| {rowSymbol} | {price.Date:yyyy-MM-dd} | {McpFormat.Price(price.Close)} | {changeCell} | {changePctCell} | {McpFormat.WholeNumber(price.Volume)} | {cells.High} | {cells.Low} | {cells.OffHigh} | {cells.AboveLow} | {cells.HighDate} | {cells.LowDate} |"
                     );
                 }
 
@@ -1988,17 +2000,19 @@ public class StockPriceTools
         && previous.Date < latest.Date
         && previous.Date >= UsMarketCalendar.PreviousTradingDay(latest.Date);
 
-    // The four rendered 52-week cells for one row, plus whether the range earned the
+    // The six rendered 52-week cells for one row, plus whether the range earned the
     // short-history star so the caller can emit the explaining footnote exactly once.
     private sealed record FiftyTwoWeekCells(
         string High,
         string Low,
         string OffHigh,
         string AboveLow,
-        bool Starred
+        bool Starred,
+        string HighDate,
+        string LowDate
     )
     {
-        public static readonly FiftyTwoWeekCells Empty = new("—", "—", "—", "—", false);
+        public static readonly FiftyTwoWeekCells Empty = new("—", "—", "—", "—", false, "—", "—");
     }
 
     // Renders the trailing 52-week range cells from the window aggregate. The window is
@@ -2011,7 +2025,9 @@ public class StockPriceTools
         decimal low,
         DateOnly oldest,
         DateOnly cutoff,
-        bool splitLimited = false
+        bool splitLimited,
+        DateOnly highDate,
+        DateOnly lowDate
     )
     {
         var starred = splitLimited || oldest > cutoff.AddDays(BaselineSlackDays);
@@ -2027,7 +2043,9 @@ public class StockPriceTools
             low > 0 && close > 0
                 ? McpFormat.Invariant((close / low - 1m) * 100m, "+0.00;-0.00;0.00") + "%"
                 : "—",
-            starred
+            starred,
+            highDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            lowDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
         );
     }
 
@@ -2065,7 +2083,7 @@ public class StockPriceTools
     private const int MaxLatestPriceTickers = 25;
 
     private static string PlaceholderRow(string ticker, string status) =>
-        $"| {ticker} | — | {status} | — | — | — | — | — | — | — |";
+        $"| {ticker} | — | {status} | — | — | — | — | — | — | — | — | — |";
 
     // Leading "Date | Close" cells of every technical-indicator row.
     private static string DateAndCloseCells(EquityDailyStockPrice record) =>
