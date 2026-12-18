@@ -168,6 +168,145 @@ public class FinancialFactsToolsDerivedQuartersTests : ParadeDbMcpTestBase
         }
     }
 
+    // Cal-Maine's fiscal 2026 (June 2025 to May 2026): Revenues states the year and, in the next
+    // year's first 10-Q, the first quarter; the contract tag states all four periods, so the fourth
+    // quarter is the year less the three quarters shown, whichever tag each row carries.
+    private async Task SeedCalMaine()
+    {
+        var revenues = Concept("Revenues");
+        var contract = Concept("RevenueFromContractWithCustomerExcludingAssessedTax");
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "CALM",
+            Name: "Cal-Maine Foods",
+            Cik: "0000016160"
+        );
+        DbContext.Set<EquityIssuer>().Add(issuer);
+        const string yearStart = "2025-06-01";
+        Add(
+            issuer,
+            contract,
+            "2025-08-30",
+            922.602m,
+            SecFiscalPeriod.Q1,
+            DocumentType.TenQ,
+            2026,
+            "2025-10-01",
+            yearStart
+        );
+        Add(
+            issuer,
+            contract,
+            "2025-08-30",
+            922.602m,
+            SecFiscalPeriod.Q1,
+            DocumentType.TenQ,
+            2027,
+            "2026-09-30",
+            yearStart
+        );
+        Add(
+            issuer,
+            contract,
+            "2025-11-29",
+            1_692.1m,
+            SecFiscalPeriod.Q2,
+            DocumentType.TenQ,
+            2026,
+            "2026-01-07",
+            yearStart
+        );
+        Add(
+            issuer,
+            contract,
+            "2025-11-29",
+            769.498m,
+            SecFiscalPeriod.Q2,
+            DocumentType.TenQ,
+            2026,
+            "2026-01-07",
+            "2025-08-31"
+        );
+        Add(
+            issuer,
+            contract,
+            "2026-02-28",
+            2_359.051m,
+            SecFiscalPeriod.Q3,
+            DocumentType.TenQ,
+            2026,
+            "2026-04-01",
+            yearStart
+        );
+        Add(
+            issuer,
+            contract,
+            "2026-02-28",
+            666.951m,
+            SecFiscalPeriod.Q3,
+            DocumentType.TenQ,
+            2026,
+            "2026-04-01",
+            "2025-11-30"
+        );
+        Add(
+            issuer,
+            contract,
+            "2026-05-30",
+            2_911.632m,
+            SecFiscalPeriod.FullYear,
+            DocumentType.TenK,
+            2026,
+            "2026-07-22",
+            yearStart
+        );
+        Add(
+            issuer,
+            revenues,
+            "2025-08-30",
+            922.602m,
+            SecFiscalPeriod.Q1,
+            DocumentType.TenQ,
+            2026,
+            "2026-09-30",
+            yearStart
+        );
+        Add(
+            issuer,
+            revenues,
+            "2026-05-30",
+            2_911.632m,
+            SecFiscalPeriod.FullYear,
+            DocumentType.TenK,
+            2026,
+            "2026-07-22",
+            yearStart
+        );
+        await DbContext.SaveChangesAsync();
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_MixedTags_OneConceptSupportsAllShownPeriods()
+    {
+        await SeedCalMaine();
+
+        var result = await Sut()
+            .GetFinancialFact(
+                "CALM",
+                "revenue",
+                fiscalPeriod: "Q4",
+                fromDate: "2026-05-30",
+                toDate: "2026-05-30"
+            );
+        var original = await Sut().GetFinancialFact("CALM", "revenue", asOriginallyReported: true);
+
+        result
+            .Should()
+            .Contain("| 2026-03-01 | 2026-05-30 | 2026 | Q4 | $552,581,000 (derived) | USD |");
+        original.Should().NotContain("(derived)");
+        original.Should().NotContain("| Q4 |");
+    }
+
     private FinancialConcept Concept(string tag)
     {
         var concept = new FinancialConcept

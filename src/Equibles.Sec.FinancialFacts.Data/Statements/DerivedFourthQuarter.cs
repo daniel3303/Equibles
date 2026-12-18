@@ -15,7 +15,8 @@ public static class DerivedFourthQuarter
 {
     /// <summary>
     /// The picked rows plus each fourth quarter they imply; <paramref name="stated"/> is every fact
-    /// the rows were picked from.
+    /// the rows were picked from, every version and fiscal stamp included. Without it the picked rows
+    /// alone must prove the remainder.
     /// </summary>
     public static List<FinancialFact> Append(
         IReadOnlyCollection<FinancialFact> picked,
@@ -41,11 +42,16 @@ public static class DerivedFourthQuarter
             if (
                 rows.Count != 3
                 || rows[2].PeriodEnd >= year.PeriodEnd
-                || rows.Select(f => f.FinancialConceptId).Distinct().Count() != 1
-                || !StatesTheYear(rows[0].FinancialConceptId, year, stated)
                 || !rows.All(f => StatementQuarterDerivation.OneBasis(f, year))
                 || !Chains(year, rows)
             )
+                continue;
+            var witness = FourthQuarterProof.Witness(
+                year,
+                rows,
+                (stated ?? []).Concat(rows).Append(year)
+            );
+            if (witness == null)
                 continue;
 
             var start = rows[2].PeriodEnd.AddDays(1);
@@ -73,26 +79,14 @@ public static class DerivedFourthQuarter
                     FiscalPeriod = SecFiscalPeriod.Q4,
                     FiledDate = rows.Append(year).Max(f => f.FiledDate),
                     DimensionsKey = year.DimensionsKey,
+                    // The basis of the figures that prove it, so a statement-table year stays apart
+                    // from tagged figures downstream.
+                    Source = witness.Source,
                 }
             );
         }
         return result;
     }
-
-    private static bool StatesTheYear(
-        Guid concept,
-        FinancialFact year,
-        IReadOnlyCollection<FinancialFact> stated
-    ) =>
-        concept == year.FinancialConceptId
-        || stated?.Any(f =>
-            f.FinancialConceptId == concept
-            && f.PeriodType == FactPeriodType.Duration
-            && f.Unit == year.Unit
-            && f.PeriodStart == year.PeriodStart
-            && f.PeriodEnd == year.PeriodEnd
-            && f.Value == year.Value
-        ) == true;
 
     private static bool IsYear(FinancialFact fact) =>
         fact.FiscalPeriod == SecFiscalPeriod.FullYear

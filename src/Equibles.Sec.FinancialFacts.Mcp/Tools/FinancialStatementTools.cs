@@ -77,19 +77,19 @@ public class FinancialStatementTools
 
     [McpServerTool(Name = "GetFinancialStatement", Title = "Financial Statements", ReadOnly = true)]
     [Description(
-        "Get a company's income statement, balance sheet, or cash-flow statement for a "
-            + "given fiscal year and period, sourced from SEC Company Facts (structured XBRL), or from the issuer's regulatory filings for a listing outside the US. "
-            + "Returns the standard line items (e.g. revenue, net income, total assets, "
-            + "operating cash flow), plus the lines the company states itself that they lack, "
-            + "with the latest-restated value for one exact statement "
-            + "period end. Quarterly flow rows are always discrete quarters: when the filer "
-            + "reports only cumulative year-to-date values in a currency, the quarter is derived by "
-            + "exact subtraction from the preceding cumulative period and marked Derived. "
+        "Get a company's income statement, balance sheet or cash-flow statement for one fiscal "
+            + "year and period, from SEC Company Facts (structured XBRL) or, for a listing outside "
+            + "the US, the issuer's regulatory filings. Returns the standard line items plus the "
+            + "lines the company states itself that they lack, latest-restated, for one exact "
+            + "period end. "
+            + "Quarterly income and cash-flow lines cover one discrete quarter. Q2 and Q3 can be "
+            + "derived from consecutive year-to-date figures. When you request Q4, a missing "
+            + "additive line can be derived from the fiscal year less its first three quarters. "
+            + "These lines are marked 'Derived quarter'. Lines without sufficient compatible figures "
+            + "are omitted. A Q4 balance sheet shows reported year-end balances. "
             + "Adds a newer earnings release's figures as preliminary, or names that 8-K. "
-            + "Company-specific dimensional facts (e.g. product-segment revenue) are not "
-            + "included — use GetRevenueBreakdown for segment/geographic revenue, and "
-            + "GetFinancialFact or CompareFinancialFact for one line item across periods "
-            + "or across companies."
+            + "Segment and geographic revenue are not included: use GetRevenueBreakdown, and "
+            + "GetFinancialFact or CompareFinancialFact for one line item across periods or companies."
     )]
     public Task<string> GetFinancialStatement(
         [Description(
@@ -108,10 +108,10 @@ public class FinancialStatementTools
         )]
             int? year = null,
         [Description(
-            "Fiscal period: 'FY' (annual) or 'Q1'..'Q4'. Defaults to the latest period with "
-                + "line items to show. Most filers report no discrete Q4 income/cash-flow facts in XBRL "
-                + "(the fourth quarter is embedded in the full-year figure) — use 'FY' for "
-                + "annual figures."
+            "Fiscal period, 'FY' for annual figures or 'Q1' through 'Q4'. Defaults to the latest "
+                + "period with line items to show. Request 'Q4' explicitly to include fourth-quarter "
+                + "figures derived from the annual statement. EPS and weighted-average shares require "
+                + "a reported quarter."
         )]
             string period = null,
         [Description(
@@ -272,7 +272,8 @@ public class FinancialStatementTools
                         conceptIds,
                         candidate.FiscalYear,
                         candidate.FiscalPeriod,
-                        operatingCostsClaimant
+                        operatingCostsClaimant,
+                        requestedPeriod == SecFiscalPeriod.Q4
                     );
                     if (table != null)
                     {
@@ -339,9 +340,13 @@ public class FinancialStatementTools
         HashSet<Guid> conceptIds,
         int selectedYear,
         SecFiscalPeriod selectedPeriod,
-        string operatingCostsClaimant
+        string operatingCostsClaimant,
+        bool explicitFourthQuarter = false
     )
     {
+        // Only a caller who asks for Q4 gets a fourth quarter worked out from the year; the default
+        // period never lands on one.
+        var deriveFourthQuarter = explicitFourthQuarter && selectedPeriod == SecFiscalPeriod.Q4;
         // A balance sheet is dated where its period's own flows end and loaded at
         // that date from whichever bucket holds it: the bucket's own latest instant
         // is a subsequent-event stray for GE (2020-01-01 over 2019-12-31) and the
@@ -357,6 +362,20 @@ public class FinancialStatementTools
                     selectedPeriod
                 )
                 : null;
+        // A fourth quarter with no flows of its own ends where its fiscal year does: the sheet is the
+        // one stated at the year's measured end, never balances subtracted.
+        if (
+            balanceSheetDate == null
+            && deriveFourthQuarter
+            && statementType == FinancialStatementType.BalanceSheet
+        )
+            balanceSheetDate = await BalanceSheetDateResolver.Resolve(
+                knownFacts,
+                _financialConceptRepository,
+                stock,
+                selectedYear,
+                SecFiscalPeriod.FullYear
+            );
 
         var allEvidence = balanceSheetDate is { } statedAt
             ? await knownFacts
@@ -476,6 +495,22 @@ public class FinancialStatementTools
             facts = StatementQuarterDerivation
                 .AppendDerived(facts, rejectNegativeConceptIds)
                 .ToList();
+            if (deriveFourthQuarter)
+                facts = StatementFourthQuarter.Append(
+                    facts,
+                    allEvidence,
+                    await NeighbouringVintages(
+                        knownFacts,
+                        stock,
+                        selectedYear,
+                        conceptIds,
+                        withheld
+                    ),
+                    statementLines,
+                    conceptIdByKey,
+                    rejectNegativeConceptIds,
+                    selectedYear
+                );
         }
         // A derived operating-income quarter is only as precise as the spans it subtracts.
         var derivedOperatingIncomeRounding = StatementLineFacts.DerivedOperatingIncomeRounding(
@@ -488,7 +523,14 @@ public class FinancialStatementTools
         if (facts.Count == 0)
             return (
                 null,
-                EmptyPeriodMessage(stock, statementType, selectedYear, selectedPeriod, allEvidence),
+                EmptyPeriodMessage(
+                    stock,
+                    statementType,
+                    selectedYear,
+                    selectedPeriod,
+                    allEvidence,
+                    deriveFourthQuarter
+                ),
                 null
             );
 
@@ -557,7 +599,8 @@ public class FinancialStatementTools
                             statementType,
                             selectedYear,
                             selectedPeriod,
-                            allEvidence
+                            allEvidence,
+                            deriveFourthQuarter
                         )
                         : $"No cash flow figures are held for {EquityListingSymbol.Display(stock)} "
                             + $"for FY{FiscalYearLabel.For(selectedYear, stock)} {selectedPeriod.NameForHumans()}: its facts for "
@@ -639,7 +682,8 @@ public class FinancialStatementTools
                     statementType,
                     selectedYear,
                     selectedPeriod,
-                    allEvidence
+                    allEvidence,
+                    deriveFourthQuarter
                 )
                 : null,
             capture
@@ -653,11 +697,17 @@ public class FinancialStatementTools
         FinancialStatementType statementType,
         int fiscalYear,
         SecFiscalPeriod fiscalPeriod,
-        IEnumerable<FinancialFact> evidence
+        IEnumerable<FinancialFact> evidence,
+        bool derivesFourthQuarter = false
     )
     {
         var statementName = statementType.NameForHumans().ToLowerInvariant();
         var label = $"FY{FiscalYearLabel.For(fiscalYear, stock)} {fiscalPeriod.NameForHumans()}";
+        if (derivesFourthQuarter && statementType != FinancialStatementType.BalanceSheet)
+            return $"No discrete {statementName} lines are available for {EquityListingSymbol.Display(stock)} "
+                + $"{label}. The filings on record do not provide a reported fourth quarter or enough "
+                + "compatible figures to derive one. Use period 'FY' for annual figures or "
+                + "GetFinancialFact to inspect an individual line.";
         var yearToDateOnly =
             fiscalPeriod != SecFiscalPeriod.FullYear
             && statementType != FinancialStatementType.BalanceSheet
@@ -675,6 +725,35 @@ public class FinancialStatementTools
     }
 
     private const string NetIncomeAlias = "net-income";
+
+    private const string DerivedQuarterNote =
+        "Derived quarter figures use consecutive year-to-date amounts for Q2 and Q3, or the fiscal "
+        + "year less Q1 through Q3 for Q4. The filing date is the latest input date. Some lines may "
+        + "be unavailable.";
+
+    // The same concepts' flows under the fiscal stamps either side of the year: the prior year as
+    // first filed, which shows whether the annual report recast it, and later filings restating the
+    // year's quarters (FilingVintage).
+    private static async Task<List<FinancialFact>> NeighbouringVintages(
+        StatementFactRepository knownFacts,
+        EquityIssuer stock,
+        int fiscalYear,
+        HashSet<Guid> conceptIds,
+        HashSet<Guid> withheld
+    )
+    {
+        var facts = await knownFacts
+            .GetConsolidatedByIssuerId(stock.Id)
+            .Where(f =>
+                (f.FiscalYear == fiscalYear - 1 || f.FiscalYear == fiscalYear + 1)
+                && conceptIds.Contains(f.FinancialConceptId)
+                && f.PeriodType == FactPeriodType.Duration
+                && f.PeriodEnd >= f.PeriodStart
+                && f.PeriodEnd <= f.PeriodStart.AddDays(StatementLineFacts.MaxSupportedDurationDays)
+            )
+            .ToListAsync();
+        return facts.Where(f => !withheld.Contains(f.Id)).ToList();
+    }
 
     private static string SkippedPeriodNote(
         EquityIssuer stock,
@@ -916,10 +995,8 @@ public class FinancialStatementTools
             && statementType != FinancialStatementType.BalanceSheet
         )
             Note(
-                "All flow rows span one discrete quarter. A Derived quarter is exact "
-                    + "subtraction of consecutive cumulative facts with the same concept, "
-                    + "currency and fiscal-year start; an unprovable YTD-only line is omitted.",
-                "Each row is one quarter; Derived quarter rows are computed from year-to-date totals."
+                "All flow rows span one discrete quarter. " + DerivedQuarterNote,
+                DerivedQuarterNote
             );
 
         // Each line independently takes its latest restatement, so one
@@ -1066,6 +1143,21 @@ public class FinancialStatementTools
             )
             .Select(p => (p.FiscalYear, p.FiscalPeriod))
             .ToList();
+        // A fourth quarter usually sits inside the fiscal year's figures, so an explicit Q4 request
+        // also tries each year that holds a full year but no Q4 stamp of its own.
+        if (requestedPeriod == SecFiscalPeriod.Q4)
+            candidates = candidates
+                .Concat(
+                    ordered
+                        .Where(p =>
+                            p.FiscalPeriod == SecFiscalPeriod.FullYear
+                            && (year == null || p.FiscalYear == year)
+                        )
+                        .Select(p => (p.FiscalYear, FiscalPeriod: SecFiscalPeriod.Q4))
+                )
+                .Distinct()
+                .OrderByDescending(p => p.FiscalYear)
+                .ToList();
 
         if (candidates.Count == 0)
         {
@@ -1073,23 +1165,11 @@ public class FinancialStatementTools
             var wanted =
                 $"{(year is { } stored ? FiscalYearLabel.For(stored, stock).ToString() : "the latest year")} "
                 + $"{(requestedPeriod?.NameForHumans() ?? "period")}";
-            var message =
+            return (
+                null,
                 $"{EquityListingSymbol.Display(stock)} has no {statementName} data for {wanted}. Latest available: "
-                + $"FY{FiscalYearLabel.For(latest.FiscalYear, stock)} {latest.FiscalPeriod.NameForHumans()}.";
-            // The Q4-under-FY trap: SEC Company Facts embeds the fourth
-            // quarter's flow facts in the full-year duration, so a Q4
-            // income/cash-flow request usually has nothing to find — that is
-            // an XBRL filing convention, not a gap in the company's reporting.
-            if (
-                requestedPeriod == SecFiscalPeriod.Q4
-                && statementType != FinancialStatementType.BalanceSheet
-            )
-                message +=
-                    " Most filers report no discrete fourth-quarter flow facts in XBRL — "
-                    + "the fourth quarter is embedded in the full-year figure. Use period "
-                    + "'FY' for annual figures, or GetFinancialFact for a single concept "
-                    + "(it surfaces reported discrete Q4 rows where they exist).";
-            return (null, message);
+                    + $"FY{FiscalYearLabel.For(latest.FiscalYear, stock)} {latest.FiscalPeriod.NameForHumans()}."
+            );
         }
 
         return (candidates, null);
