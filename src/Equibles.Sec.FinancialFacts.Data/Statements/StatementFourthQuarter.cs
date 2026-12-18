@@ -19,7 +19,7 @@ public static class StatementFourthQuarter
     /// </summary>
     /// <param name="facts">The year's consolidated facts as the statement reads them, its worked-out second and third quarters included.</param>
     /// <param name="annualEvidence">Every fact loaded for the year, dimensional ones included, for the annual ambiguity check.</param>
-    /// <param name="vintages">Versions of the same concepts under the neighbouring fiscal stamps, so a recast prior year and later restatements of the quarters can be seen.</param>
+    /// <param name="vintages">Versions of the same concepts under the prior fiscal stamp, so a recast prior year can be seen; later versions of the year and its quarters carry the year's own stamp and sit in <paramref name="facts"/>.</param>
     /// <param name="lines">The statement's lines.</param>
     /// <param name="conceptIdByKey">The concept id of each tag the lines name.</param>
     /// <param name="rejectNegativeConceptIds">Concepts whose worked-out quarter is dropped below zero.</param>

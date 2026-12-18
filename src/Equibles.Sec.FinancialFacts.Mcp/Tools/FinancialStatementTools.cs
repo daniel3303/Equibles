@@ -499,13 +499,7 @@ public class FinancialStatementTools
                 facts = StatementFourthQuarter.Append(
                     facts,
                     allEvidence,
-                    await NeighbouringVintages(
-                        knownFacts,
-                        stock,
-                        selectedYear,
-                        conceptIds,
-                        withheld
-                    ),
+                    await PriorYearVintages(knownFacts, stock, selectedYear, conceptIds),
                     statementLines,
                     conceptIdByKey,
                     rejectNegativeConceptIds,
@@ -731,29 +725,27 @@ public class FinancialStatementTools
         + "year less Q1 through Q3 for Q4. The filing date is the latest input date. Some lines may "
         + "be unavailable.";
 
-    // The same concepts' flows under the fiscal stamps either side of the year: the prior year as
-    // first filed, which shows whether the annual report recast it, and later filings restating the
-    // year's quarters (FilingVintage).
-    private static async Task<List<FinancialFact>> NeighbouringVintages(
+    // The same concepts' flows under the prior fiscal stamp: the prior year as first filed, which
+    // shows whether the annual report recast it (FilingVintage). A fact's fiscal stamp comes from the
+    // period it measures, not the filing, so every later version of the year and of its quarters
+    // (a next year's comparative) already sits in the year's own bucket. The consolidated accessor
+    // applies the withheld-fact gates itself.
+    private static Task<List<FinancialFact>> PriorYearVintages(
         StatementFactRepository knownFacts,
         EquityIssuer stock,
         int fiscalYear,
-        HashSet<Guid> conceptIds,
-        HashSet<Guid> withheld
-    )
-    {
-        var facts = await knownFacts
+        HashSet<Guid> conceptIds
+    ) =>
+        knownFacts
             .GetConsolidatedByIssuerId(stock.Id)
             .Where(f =>
-                (f.FiscalYear == fiscalYear - 1 || f.FiscalYear == fiscalYear + 1)
+                f.FiscalYear == fiscalYear - 1
                 && conceptIds.Contains(f.FinancialConceptId)
                 && f.PeriodType == FactPeriodType.Duration
                 && f.PeriodEnd >= f.PeriodStart
                 && f.PeriodEnd <= f.PeriodStart.AddDays(StatementLineFacts.MaxSupportedDurationDays)
             )
             .ToListAsync();
-        return facts.Where(f => !withheld.Contains(f.Id)).ToList();
-    }
 
     private static string SkippedPeriodNote(
         EquityIssuer stock,

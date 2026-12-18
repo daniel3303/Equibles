@@ -24,8 +24,9 @@ public static class FourthQuarterProof
     /// <remarks>
     /// Each period's version is chosen before values are compared: the periodic report first, then
     /// the latest filing, with the quarters as filed when the year was (<see cref="FilingVintage"/>).
-    /// A superseded version that happens to match never proves a row, and under a year that recasts
-    /// the one before it the quarters must stand in a later filing too.
+    /// The year is the version the series shows where the concept states it. A superseded quarter
+    /// version that happens to match never proves a row, and under a year that recasts the one before
+    /// it, or restates its own earlier figure, the quarters must stand in a later filing too.
     /// </remarks>
     public static FinancialFact Witness(
         FinancialFact year,
@@ -74,10 +75,12 @@ public static class FourthQuarterProof
         List<FiledFactVersion> versions
     )
     {
-        var yearVersions = versions.Where(v => SamePeriod(v, year.PeriodStart, year.PeriodEnd));
-        if (!yearVersions.Any())
+        var yearVersions = versions
+            .Where(v => SamePeriod(v, year.PeriodStart, year.PeriodEnd))
+            .ToList();
+        if (yearVersions.Count == 0)
             return null;
-        var witnessYear = FilingVintage.Best(yearVersions);
+        var witnessYear = ShownYear(year, yearVersions);
         if (witnessYear.Value != year.Value)
             return null;
 
@@ -119,8 +122,14 @@ public static class FourthQuarterProof
             .ToList();
         if (picked.Any(p => p.Version.Value != p.Expected))
             return null;
+        // A year restated by a later annual report sits beside quarters as filed by that report,
+        // which for quarters it never re-presents are the originals: they share its basis only
+        // where a filing after it states them alike, as under a year that recasts the one before.
         if (
-            FilingVintage.RecastsPriorYear(versions, witnessYear)
+            (
+                FilingVintage.RecastsPriorYear(versions, witnessYear)
+                || FilingVintage.RestatesItself(versions, witnessYear)
+            )
             && !FilingVintage.StandsAfter(
                 picked.Select(p => p.Version),
                 versions,
@@ -129,6 +138,21 @@ public static class FourthQuarterProof
         )
             return null;
         return witnessYear.Fact;
+    }
+
+    // The version the series shows when this concept states it: the shown row itself, else one
+    // filed with it, else the latest at the shown figure; the shown year's basis is the one
+    // decomposed. Without one at the shown figure the concept's own version decides, and fails.
+    private static FiledFactVersion ShownYear(FinancialFact year, List<FiledFactVersion> versions)
+    {
+        var shown = versions.Where(v => v.Value == year.Value).ToList();
+        var sameFiling = shown.Where(v => v.FiledDate == year.FiledDate).ToList();
+        return shown.FirstOrDefault(v => ReferenceEquals(v.Fact, year))
+            ?? FilingVintage.Best(
+                sameFiling.Count > 0 ? sameFiling
+                : shown.Count > 0 ? shown
+                : versions
+            );
     }
 
     private static bool SamePeriod(IFiledPeriod version, DateOnly start, DateOnly end) =>

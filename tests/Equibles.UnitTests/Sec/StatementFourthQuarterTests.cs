@@ -359,15 +359,15 @@ public class StatementFourthQuarterTests
                         "2026-07-22"
                     )
                 );
-                vintages.Add(
+                // The next year's comparative keeps the quarter's own fiscal stamp.
+                facts.Add(
                     Fact(
                         ContractRevenue,
                         "2025-06-01",
                         "2025-08-30",
                         900_000_000m,
                         SecFiscalPeriod.Q1,
-                        "2026-09-30",
-                        fiscalYear: Year + 1
+                        "2026-09-30"
                     )
                 );
                 break;
@@ -380,6 +380,92 @@ public class StatementFourthQuarterTests
             revenue.Should().ContainSingle().Which.Value.Should().Be(552_581_000m);
         else
             revenue.Should().BeEmpty();
+    }
+
+    // The year's own 10-K states it at 1,000; its quarters (200, 250, 250) stand unchanged in their
+    // 10-Qs and as comparatives in the next year's 10-Qs, all under the year's own fiscal stamp; the
+    // next 10-K, presenting two years, first presents a discontinued business and states the year at
+    // 900. The quarters never re-presented are on the old basis, so no fourth quarter is worked out;
+    // restated within rounding, the year is the same figure and the quarter derives.
+    [Theory]
+    [InlineData(900, new double[0])]
+    [InlineData(1_001, new[] { 301d })]
+    public void ExplicitQ4_LaterAnnualReportRestatesTheYear_DerivesOnlyFromQuartersThatStandAfterIt(
+        double laterYear,
+        double[] expected
+    )
+    {
+        List<FinancialFact> facts =
+        [
+            Fact(
+                ContractRevenue,
+                "2025-06-01",
+                "2025-08-30",
+                200m,
+                SecFiscalPeriod.Q1,
+                "2025-10-01"
+            ),
+            Fact(
+                ContractRevenue,
+                "2025-08-31",
+                "2025-11-29",
+                250m,
+                SecFiscalPeriod.Q2,
+                "2026-01-07"
+            ),
+            Fact(
+                ContractRevenue,
+                "2025-11-30",
+                "2026-02-28",
+                250m,
+                SecFiscalPeriod.Q3,
+                "2026-04-01"
+            ),
+            Fact(
+                ContractRevenue,
+                "2025-06-01",
+                "2026-05-30",
+                1_000m,
+                SecFiscalPeriod.FullYear,
+                "2026-07-22"
+            ),
+            Fact(
+                ContractRevenue,
+                "2025-06-01",
+                "2025-08-30",
+                200m,
+                SecFiscalPeriod.Q1,
+                "2026-09-30"
+            ),
+            Fact(
+                ContractRevenue,
+                "2025-08-31",
+                "2025-11-29",
+                250m,
+                SecFiscalPeriod.Q2,
+                "2027-01-06"
+            ),
+            Fact(
+                ContractRevenue,
+                "2025-11-30",
+                "2026-02-28",
+                250m,
+                SecFiscalPeriod.Q3,
+                "2027-03-31"
+            ),
+            Fact(
+                ContractRevenue,
+                "2025-06-01",
+                "2026-05-30",
+                (decimal)laterYear,
+                SecFiscalPeriod.FullYear,
+                "2027-07-21"
+            ),
+        ];
+
+        var revenue = Read(facts).Where(StatementQuarterDerivation.IsDerived);
+
+        revenue.Select(f => (double)f.Value).Should().Equal(expected);
     }
 
     private FinancialFact Fact(

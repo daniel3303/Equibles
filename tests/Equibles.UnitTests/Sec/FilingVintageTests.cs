@@ -136,6 +136,34 @@ public class FilingVintageTests
         FilingVintage.Best(versions).Value.Should().Be(684.088m);
     }
 
+    // Two figures filed the same day under one rank resolve to the larger, whatever their order.
+    [Fact]
+    public void Best_TwoFiguresFiledTheSameDayUnderOneRank_TakesTheSameOneInEitherOrder()
+    {
+        var smaller = Period("2025-01-01", "2025-03-31", 668.428m, "2025-04-23");
+        var larger = Period("2025-01-01", "2025-03-31", 684.088m, "2025-04-23");
+
+        FilingVintage.Best([smaller, larger]).Should().Be(larger);
+        FilingVintage.Best([larger, smaller]).Should().Be(larger);
+    }
+
+    // A later annual report restating the year itself, beyond rounding, restates it; a version filed
+    // after it does not count against it.
+    [Theory]
+    [InlineData(900, true)]
+    [InlineData(1_001, false)]
+    public void RestatesItself_EarlierVersionDiffers_IsRestated(double later, bool restated)
+    {
+        List<Version> versions =
+        [
+            Period("2024-01-01", "2024-12-31", 1_000m, "2025-03-05"),
+            Period("2024-01-01", "2024-12-31", (decimal)later, "2026-03-04"),
+        ];
+
+        FilingVintage.RestatesItself(versions, versions[1]).Should().Be(restated);
+        FilingVintage.RestatesItself(versions, versions[0]).Should().BeFalse();
+    }
+
     [Fact]
     public void AsFiledCumulative_OnlyALaterVersion_ReturnsNull()
     {

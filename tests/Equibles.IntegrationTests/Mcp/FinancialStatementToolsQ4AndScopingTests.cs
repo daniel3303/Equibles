@@ -235,7 +235,8 @@ public class FinancialStatementToolsQ4AndScopingTests : ParadeDbMcpTestBase
         string end,
         decimal value,
         string filed,
-        string unit = "USD"
+        string unit = "USD",
+        int fiscalYear = 2026
     )
     {
         var annual = period == SecFiscalPeriod.FullYear;
@@ -252,7 +253,7 @@ public class FinancialStatementToolsQ4AndScopingTests : ParadeDbMcpTestBase
                     PeriodStart = DateOnly.Parse(start),
                     PeriodEnd = DateOnly.Parse(end),
                     Value = value,
-                    FiscalYear = 2026,
+                    FiscalYear = fiscalYear,
                     FiscalPeriod = period,
                     Form = annual ? DocumentType.TenK : DocumentType.TenQ,
                     FiledDate = DateOnly.Parse(filed),
@@ -434,6 +435,56 @@ public class FinancialStatementToolsQ4AndScopingTests : ParadeDbMcpTestBase
             );
         result.Should().NotContain("USD/shares", "no per-share figure is derived");
         result.Should().Contain("or the fiscal year less Q1 through Q3 for Q4");
+    }
+
+    // Q4 with no year starts at the newest year. Newer years holding only their annual revenue
+    // give no fourth quarter, so the answer falls back to fiscal 2026 and names the skipped period,
+    // but only within the bounded attempts a defaulted request makes (five).
+    [Theory]
+    [InlineData(1, true)]
+    [InlineData(5, false)]
+    public async Task ExplicitQ4_NoYear_FallsBackWithinTheBoundedAttempts(
+        int newerYears,
+        bool reachesFiscal2026
+    )
+    {
+        var stock = await SeedCalMaineIncome();
+        var revenues = DbContext.Set<FinancialConcept>().Local.Single(c => c.Tag == "Revenues");
+        foreach (var fiscalYear in Enumerable.Range(2027, newerYears))
+        {
+            AddCalm(
+                stock,
+                revenues,
+                SecFiscalPeriod.FullYear,
+                $"{fiscalYear - 1}-05-31",
+                $"{fiscalYear}-05-30",
+                3_000_000_000m,
+                $"{fiscalYear}-07-22",
+                fiscalYear: fiscalYear
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetFinancialStatement("CALM", statement: "income", period: "Q4");
+
+        var newest = 2026 + newerYears;
+        if (reachesFiscal2026)
+        {
+            result.Should().Contain("FY2026 Q4");
+            result
+                .Should()
+                .Contain(
+                    "| Revenue | $552,581,000 | USD | Derived quarter | 2026-03-01 | 2026-05-30 |"
+                );
+            result
+                .Should()
+                .Contain($"FY{newest} Q4 is newer but has no income statement line items");
+        }
+        else
+        {
+            result.Should().NotContain("Derived quarter");
+            result.Should().Contain($"FY{newest} Q4");
+        }
     }
 
     [Fact]

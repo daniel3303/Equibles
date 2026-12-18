@@ -307,6 +307,32 @@ public class FinancialFactsToolsDerivedQuartersTests : ParadeDbMcpTestBase
         original.Should().NotContain("| Q4 |");
     }
 
+    // A half-year revenue below the first quarter leaves a negative second quarter: the figures
+    // subtracted do not measure the same thing, so it stays unavailable while the third derives.
+    [Fact]
+    public async Task GetFinancialFact_NegativeSecondQuarterRevenue_IsWithheld()
+    {
+        var revenue = Concept("Revenues");
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "NEGQ",
+            Name: "Negative Quarter Reporter",
+            Cik: "0000999002"
+        );
+        DbContext.Set<EquityIssuer>().Add(issuer);
+        Add(issuer, revenue, "2025-03-31", 30m, SecFiscalPeriod.Q1, DocumentType.TenQ);
+        Add(issuer, revenue, "2025-06-30", 20m, SecFiscalPeriod.Q2, DocumentType.TenQ);
+        Add(issuer, revenue, "2025-09-30", 50m, SecFiscalPeriod.Q3, DocumentType.TenQ);
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetFinancialFact("NEGQ", "revenue");
+
+        result.Should().NotContain("| 2025-04-01 | 2025-06-30 |");
+        result
+            .Should()
+            .Contain("| 2025-07-01 | 2025-09-30 | 2025 | Q3 | $30,000,000 (derived) | USD |");
+    }
+
     private FinancialConcept Concept(string tag)
     {
         var concept = new FinancialConcept

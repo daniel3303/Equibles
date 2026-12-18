@@ -352,6 +352,53 @@ public class DerivedFourthQuarterTests
         added.Select(f => f.Value).Should().Equal(expected);
     }
 
+    // The 2024 10-K (filed 2025-03) states the year at 1,000; its quarters (200, 250, 250) stand
+    // unchanged in their own 10-Qs and as comparatives in the next year's 10-Qs; the 2025 10-K (filed
+    // 2026-03, two years presented, so no restated 2023) first presents a discontinued business and
+    // states 2024 at 900. Against the recast year the quarters as filed are on the old basis: the
+    // true fourth quarter is 300 as filed, or unknown on the recast basis, never 900 - 700.
+    // Restated within rounding the year is the same figure; shown as first filed, it is decomposed
+    // against its quarters as filed whatever a later report says.
+    [Theory]
+    [InlineData(900, true, new double[0])]
+    [InlineData(1_001, true, new[] { 301d })]
+    [InlineData(900, false, new[] { 300d })]
+    public void RecastYear_LaterAnnualReportRestatesTheYearItself_RequiresQuartersThatStandAfterIt(
+        double laterYear,
+        bool showsLaterYear,
+        double[] expected
+    )
+    {
+        List<FinancialFact> stated =
+        [
+            Filed("2024-01-01", "2024-03-31", 200m, SecFiscalPeriod.Q1, "2024-05-08"),
+            Filed("2024-04-01", "2024-06-30", 250m, SecFiscalPeriod.Q2, "2024-08-07"),
+            Filed("2024-07-01", "2024-09-30", 250m, SecFiscalPeriod.Q3, "2024-11-06"),
+            Filed("2024-01-01", "2024-12-31", 1_000m, SecFiscalPeriod.FullYear, "2025-03-05"),
+            Filed("2024-01-01", "2024-03-31", 200m, SecFiscalPeriod.Q1, "2025-05-07"),
+            Filed("2024-04-01", "2024-06-30", 250m, SecFiscalPeriod.Q2, "2025-08-06"),
+            Filed("2024-07-01", "2024-09-30", 250m, SecFiscalPeriod.Q3, "2025-11-05"),
+            Filed(
+                "2024-01-01",
+                "2024-12-31",
+                (decimal)laterYear,
+                SecFiscalPeriod.FullYear,
+                "2026-03-04"
+            ),
+        ];
+        stated.ForEach(f => f.FiscalYear = 2024);
+        var years = stated.Where(f => f.FiscalPeriod == SecFiscalPeriod.FullYear).ToList();
+        List<FinancialFact> shown =
+        [
+            .. stated.Where(f => f.FiscalPeriod != SecFiscalPeriod.FullYear).TakeLast(3),
+            showsLaterYear ? years[1] : years[0],
+        ];
+
+        var added = DerivedFourthQuarter.Append(shown, rejectNegative: true, stated).Except(shown);
+
+        added.Select(f => (double)f.Value).Should().Equal(expected);
+    }
+
     private FinancialFact Filed(
         string start,
         string end,

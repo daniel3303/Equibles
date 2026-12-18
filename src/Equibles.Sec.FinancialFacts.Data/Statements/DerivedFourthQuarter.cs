@@ -6,10 +6,11 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// <summary>
 /// The fourth quarter of a series that shows a fiscal year and its first three quarters but no
 /// fourth: the year less those three rows. It is worked out from the rows the series shows, so the
-/// four quarters always add up to the year beside them. The three quarters carry one concept, which
-/// must state that year at the shown value: an alias's tags can be different measures (a total and a
-/// slice of it), while after a tag switch the year shows under the new tag and its quarters only
-/// under the old one.
+/// four quarters always add up to the year beside them. The rows can carry different tags of one
+/// alias, but one concept must state the shown year and each of the three shown quarters
+/// (<see cref="FourthQuarterProof"/>): an alias's tags can be different measures (a total and a slice
+/// of it), while after a tag switch the year shows under the new tag and its quarters only under the
+/// old one, which states the same year.
 /// </summary>
 public static class DerivedFourthQuarter
 {

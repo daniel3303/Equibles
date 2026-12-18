@@ -15,7 +15,8 @@ public static class FilingVintage
     /// <summary>
     /// One version per period end, the periodic report first, then the latest filing: all as filed by
     /// <paramref name="yearFiled"/> when every period had a version by then, otherwise all latest, so
-    /// the periods subtracted never mix two vintages.
+    /// the periods subtracted never mix two vintages. Part of the public surface for consumers that
+    /// decompose a year outside this repository's tools.
     /// </summary>
     public static (List<T> Periods, bool AsFiled) AsFiledWith<T>(
         IEnumerable<T> versions,
@@ -32,7 +33,11 @@ public static class FilingVintage
             : ([.. periods.Select(Best)], false);
     }
 
-    /// <summary>The cumulative period from <paramref name="start"/> to <paramref name="end"/> as filed by <paramref name="yearFiled"/>, or null.</summary>
+    /// <summary>
+    /// The cumulative period from <paramref name="start"/> to <paramref name="end"/> as filed by
+    /// <paramref name="yearFiled"/>, or null. Part of the public surface for consumers that decompose a
+    /// year outside this repository's tools.
+    /// </summary>
     public static T AsFiledCumulative<T>(
         IEnumerable<T> versions,
         DateOnly start,
@@ -55,7 +60,8 @@ public static class FilingVintage
     /// One version per exact period for a rolling window (year + current year-to-date − prior
     /// year-to-date): a period inside an annual period is taken as filed with that year. Under a year
     /// that recasts the one before it, a period as filed with it stands only as <see cref="StandsAfter"/>
-    /// proves it.
+    /// proves it. Part of the public surface for consumers that decompose a year outside this
+    /// repository's tools.
     /// </summary>
     public static List<T> PerExactPeriod<T>(IEnumerable<T> versions)
         where T : class, IFiledPeriod
@@ -121,6 +127,23 @@ public static class FilingVintage
             });
 
     /// <summary>
+    /// Whether <paramref name="year"/> restates its own period: the version standing before its filing
+    /// states the same exact period at another figure, beyond rounding. A later annual report's
+    /// comparative that first presents a discontinued business moves the year, while the quarters
+    /// it never re-presents keep the business.
+    /// </summary>
+    public static bool RestatesItself(IEnumerable<IFiledPeriod> versions, IFiledPeriod year) =>
+        versions
+            .Where(version =>
+                version.PeriodStart == year.PeriodStart
+                && version.PeriodEnd == year.PeriodEnd
+                && version.FiledDate < year.FiledDate
+            )
+            .ToList()
+            is { Count: > 0 } standing
+        && !Agree(year.Value, Best(standing).Value);
+
+    /// <summary>
     /// Under a year that recasts the one before it, each inner period subtracted stands only where a
     /// filing after the year states it alike; otherwise nothing proves it shares the year's basis.
     /// </summary>
@@ -141,12 +164,16 @@ public static class FilingVintage
             && Agree(Best(later).Value, period.Value)
         );
 
-    /// <summary>The version that states a period: the periodic report first, then the latest filing.</summary>
+    /// <summary>
+    /// The version that states a period: the periodic report first, then the latest filing, then the
+    /// larger figure, so two figures filed the same day under one rank always resolve alike.
+    /// </summary>
     public static T Best<T>(IEnumerable<T> versions)
         where T : IFiledPeriod =>
         versions
             .OrderBy(version => version.SourceRank)
             .ThenByDescending(version => version.FiledDate)
+            .ThenByDescending(version => version.Value)
             .First();
 
     // A figure restated within rounding is the same figure: two tenths of a percent, or half a cent
