@@ -75,18 +75,21 @@ public static class StatementFourthQuarter
             // A reported fourth quarter of a line wins over a worked-out one, whatever the
             // priority of the tags.
             .Where(concepts => !concepts.Any(reportedFourth.Contains));
-        foreach (var conceptId in lineConcepts.SelectMany(c => c).Distinct())
-        {
-            var derived = Derive(
-                conceptId,
-                years[conceptId],
-                own,
-                vintages,
-                rejectNegativeConceptIds?.Contains(conceptId) == true
-            );
-            if (derived != null)
-                result.Add(derived);
-        }
+        result.AddRange(
+            lineConcepts
+                .SelectMany(c => c)
+                .Distinct()
+                .Select(conceptId =>
+                    Derive(
+                        conceptId,
+                        years[conceptId],
+                        own,
+                        vintages,
+                        rejectNegativeConceptIds?.Contains(conceptId) == true
+                    )
+                )
+                .Where(derived => derived != null)
+        );
         return result;
     }
 
