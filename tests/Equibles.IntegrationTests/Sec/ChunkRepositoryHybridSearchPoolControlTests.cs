@@ -76,6 +76,40 @@ public class ChunkRepositoryHybridSearchPoolControlTests : ParadeDbMcpTestBase
         results.Select(c => c.Ticker).Should().Contain(["MSFT", "GOOG"]);
     }
 
+    // A ranked ticker filter must match however the caller cases the symbol, on every
+    // pg_search version: 0.27.1 and later compare a ranked term set with the stored
+    // uppercase ticker, earlier versions with the lowercased index token.
+    [Theory]
+    [InlineData("MSFT")]
+    [InlineData("msft")]
+    public async Task HybridSearch_TickerFilterAndExclusion_MatchInEitherCase(string symbol)
+    {
+        EquityIssuer apple = SeedStock("AAPL", "Apple Inc.", "0000320193");
+        EquityIssuer microsoft = SeedStock("MSFT", "Microsoft Corp.", "0000789019");
+        SeedChunk(
+            SeedDocument(apple, DocumentType.TenK),
+            "Services revenue grew substantially.",
+            "AAPL"
+        );
+        SeedChunk(
+            SeedDocument(microsoft, DocumentType.TenK),
+            "Services revenue rose across the cloud unit.",
+            "MSFT"
+        );
+        await DbContext.SaveChangesAsync();
+        var sut = new ChunkRepository(DbContext);
+
+        var scoped = await sut.HybridSearch("services revenue", maxResults: 10, ticker: symbol);
+        var excluded = await sut.HybridSearch(
+            "services revenue",
+            maxResults: 10,
+            excludeTickers: [symbol]
+        );
+
+        scoped.Select(c => c.Ticker).Should().Equal("MSFT");
+        excluded.Select(c => c.Ticker).Should().Equal("AAPL");
+    }
+
     [Fact]
     public async Task HybridSearch_MultipleDocumentTypes_ReturnsOnlyThoseTypes()
     {
