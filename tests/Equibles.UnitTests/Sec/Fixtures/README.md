@@ -87,3 +87,9 @@ Recorded 2026-12-16 UTC: the income statement of each 10-K as `RFileStatementPar
 |---|---|---|
 | `reported-income-statement-broadcom-10k-0001730168-25-000121.json` | Broadcom, CIK 1730168, year ended 2025-11-02 | `aa1d814d27b792bdb29009a80ca3ff418b1075cb5aa3a65aec7cec98d833c0e2` |
 | `reported-income-statement-zoetis-10k-0001555280-26-000011.json` | Zoetis, CIK 1555280, year ended 2025-12-31 | `1f1a1778455594f17f052e5c430872c1d97452d1e2497241e95f5cbe869724b9` |
+
+Recorded 2026-12-18 UTC from `https://www.sec.gov/Archives/edgar/data/937966/000162828025034992/0001628280-25-034992.txt`: a filing with no inline XBRL whose uuencoded image spells `<IX:`.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `submission-asml-6k-0001628280-25-034992-image-spells-ix.txt` | ASML Holding 6-K, CIK 937966, cut to the primary document's title and to the `presentationinvestorrela013.jpg` block's opening line and the three uuencoded lines around `<IX:` | `4de1b8be9dcd84dc9852fa50ad06dcb649bbe8dd1a319b1699a461dbef3e85dd` |
