@@ -76,9 +76,9 @@ public class ChunkRepositoryHybridSearchPoolControlTests : ParadeDbMcpTestBase
         results.Select(c => c.Ticker).Should().Contain(["MSFT", "GOOG"]);
     }
 
-    // A ranked ticker filter must match however the caller cases the symbol, on every
-    // pg_search version: 0.27.1 and later compare a ranked term set with the stored
-    // uppercase ticker, earlier versions with the lowercased index token.
+    // A ticker filter and a ticker exclusion must match however the caller cases the symbol,
+    // on every pg_search version: from 0.27.1 a term set on the Ticker field matches a
+    // different casing depending on the scan, so the repository uses a term query.
     [Theory]
     [InlineData("MSFT")]
     [InlineData("msft")]

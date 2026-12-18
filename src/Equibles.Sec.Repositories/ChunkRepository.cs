@@ -107,19 +107,18 @@ public class ChunkRepository : BaseRepository<Chunk>
         );
     }
 
-    // The Ticker field is raw-tokenized and fast. pg_search up to 0.27.0 matches a term set
-    // on it against the lowercased index token on every scan; from 0.27.1 a ranked (Top K)
-    // scan compares the stored, case-preserved value instead, so a lowercased ticker alone
-    // matches nothing there (paradedb/paradedb#7736). Each ticker therefore goes in as
-    // given, lowercased and uppercased, which matches under either reading.
-    internal static object[] TickerTerms(IEnumerable<string> tickers) =>
-        tickers
-            .SelectMany(ticker =>
-                new[] { ticker.ToLowerInvariant(), ticker.ToUpperInvariant(), ticker }
-            )
-            .Distinct(StringComparer.Ordinal)
-            .Cast<object>()
-            .ToArray();
+    // The Ticker field is raw-tokenized and fast, and its index token is the lowercased symbol.
+    // A term set on it is not dependable: from pg_search 0.27.1 a ranked (Top K) scan
+    // compares the stored, case-preserved value while other scans compare the index token,
+    // and which one runs changes with the plan and the segment (paradedb/paradedb#7736), so
+    // no casing of the set matches everywhere. A term query reads the index token on every
+    // scan. The constant score is the one a term set gave, so ranking and scores stay as
+    // they were.
+    internal static ParadeDbJsonQuery TickerClause(string ticker) =>
+        ParadeDbJsonQuery.ConstScore(TickerTerm(ticker), 1.0f);
+
+    private static ParadeDbJsonQuery TickerTerm(string ticker) =>
+        ParadeDbJsonQuery.Term(nameof(Chunk.Ticker), ticker.ToLowerInvariant());
 
     private async Task<List<Chunk>> SearchIndex(
         ParadeDbJsonQuery textClause,
@@ -143,12 +142,12 @@ public class ChunkRepository : BaseRepository<Chunk>
 
         // DocumentType (single-token enum values) is indexed lowercased; a term set is an
         // exact, untokenized match, so the filter value must be lowercased to line up with
-        // the indexed token. Ticker takes TickerTerms. DocumentId is a UUID and matches
+        // the indexed token. Ticker takes TickerClause. DocumentId is a UUID and matches
         // as-is. A venue symbol filters by its issuer's documents instead, as many as a US
         // filer's when the issuer also presents a US line, because their chunks carry
         // whichever presentation ticker they were cut under.
         if (ticker != null && !DocumentTickerQueryExtensions.IsVenueSymbol(ticker))
-            clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.Ticker), TickerTerms([ticker])));
+            clauses.Add(TickerClause(ticker));
 
         if (documentId.HasValue)
             clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), documentId.Value));
@@ -209,12 +208,7 @@ public class ChunkRepository : BaseRepository<Chunk>
                     b.Must(clauses.ToArray());
                     // Keep exclusions inside the index so ranking refills after a dominant filer.
                     if (excludeTickers is { Count: > 0 })
-                        b.MustNot(
-                            ParadeDbJsonQuery.TermSet(
-                                nameof(Chunk.Ticker),
-                                TickerTerms(excludeTickers)
-                            )
-                        );
+                        b.MustNot(excludeTickers.Select(TickerTerm).ToArray());
                 })
                 .ToJson();
             var query = DbContext
