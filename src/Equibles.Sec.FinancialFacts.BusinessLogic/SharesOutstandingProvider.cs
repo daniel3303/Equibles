@@ -373,8 +373,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             })
             .ToListAsync(cancellationToken);
 
-        var issuersByCik = new Dictionary<string, List<Guid>>(StringComparer.Ordinal);
-        var issuerShellById = new Dictionary<Guid, EquityIssuer>(issuers.Count);
+        var issuersByCik = new Dictionary<string, List<EquityIssuer>>(StringComparer.Ordinal);
         foreach (var row in issuers)
         {
             var ciks = new[] { row.Cik }
@@ -385,20 +384,20 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 .ToList();
             if (ciks.Count == 0)
                 continue;
-            foreach (var cik in ciks)
-            {
-                if (!issuersByCik.TryGetValue(cik, out var list))
-                    issuersByCik[cik] = list = [];
-                list.Add(row.Id);
-            }
             if (!string.IsNullOrWhiteSpace(row.PrimaryTicker))
                 _primaryTickerByStock[row.Id] = row.PrimaryTicker;
-            issuerShellById[row.Id] = new EquityIssuer
+            var shell = new EquityIssuer
             {
                 Id = row.Id,
                 Cik = row.Cik,
                 SecondaryCiks = row.SecondaryCiks ?? [],
             };
+            foreach (var cik in ciks)
+            {
+                if (!issuersByCik.TryGetValue(cik, out var list))
+                    issuersByCik[cik] = list = [];
+                list.Add(shell);
+            }
         }
 
         if (issuersByCik.Count == 0)
@@ -418,23 +417,20 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         if (matchingCiks.Count == 0)
             return [];
 
-        var candidateIds = matchingCiks
+        var candidates = matchingCiks
             .Where(cik => cik != null && issuersByCik.ContainsKey(cik))
             .SelectMany(cik => issuersByCik[cik])
-            .Distinct()
-            .ToList();
+            .DistinctBy(issuer => issuer.Id);
 
         var resolved = new Dictionary<Guid, CurrentSharesOutstanding>();
-        foreach (var candidateId in candidateIds)
+        foreach (var shell in candidates)
         {
-            if (!issuerShellById.TryGetValue(candidateId, out var shell))
-                continue;
             var evidence = await GetCurrentSharesEvidence(shell, cancellationToken);
             if (
                 evidence?.Source == SharesOutstandingSourceKind.PostClosingBeneficialOwnership
                 && evidence.Shares > 0
             )
-                resolved[candidateId] = evidence;
+                resolved[shell.Id] = evidence;
         }
         return resolved;
     }
@@ -712,8 +708,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 filing.FilingDate,
                 filing.IssuerCusip,
                 filing.SecuritiesClassTitle,
-                filing.IssuerSuppliedSharesOutstanding.Value,
-                filing.IssuerSuppliedSharesOutstandingAsOf.Value
+                filing.IssuerSuppliedSharesOutstanding.GetValueOrDefault(),
+                filing.IssuerSuppliedSharesOutstandingAsOf.GetValueOrDefault()
             ))
             .ToListAsync(cancellationToken);
 

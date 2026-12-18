@@ -581,6 +581,25 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task GetCurrentSharesEvidence_IncompleteShareStatements_KeepPeriodicCount()
+    {
+        var stock = SeedIssuer();
+        var closed = Today.AddDays(-9);
+        var filed = Today.AddDays(-7);
+        SeedCoverFact(stock, 2_347_568, closed.AddDays(-40), closed.AddDays(-37));
+        Seed8K(stock, "0001193125-26-493784", filed, closed, "2.01");
+        Seed13DG("0000902664-26-004833", stock.Cik, filed, closed, null);
+        Seed13DG("0000902664-26-004834", stock.Cik, filed, null, 32_162_338);
+        await DbContext.SaveChangesAsync();
+
+        var provider = BuildSut();
+        var evidence = await provider.GetCurrentSharesEvidence(stock);
+        evidence.Source.Should().Be(SharesOutstandingSourceKind.PeriodicCover);
+        evidence.Shares.Should().Be(2_347_568);
+        (await provider.GetPostClosingShareCounts([stock.Id])).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task GetPostClosingShareCounts_BatchPrefiltersAndResolvesOnlyCandidateIssuers()
     {
         var postClosingIssuer = SeedIssuer(cik: "798528", ticker: "AOMC");
@@ -715,8 +734,8 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
         string accession,
         string issuerCik,
         DateOnly filed,
-        DateOnly asOf,
-        long shares,
+        DateOnly? asOf,
+        long? shares,
         string classTitle = "Common Stock, par value $0.0001 per share",
         string cusip = "028710101"
     ) =>

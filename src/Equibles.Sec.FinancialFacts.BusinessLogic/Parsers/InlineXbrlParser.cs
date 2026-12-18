@@ -341,25 +341,18 @@ public partial class InlineXbrlParser
         return CollapseWhitespace(element.TextContent);
     }
 
-    private static Dictionary<string, List<string>> BuildHiddenDisplayMap(IDocument document)
-    {
-        var map = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        foreach (var element in document.QuerySelectorAll("[style]"))
-        {
-            if (IsInsideHidden(element))
-                continue;
-            var hiddenId = ExtractHiddenReferenceId(element.GetAttribute("style"));
-            if (string.IsNullOrEmpty(hiddenId))
-                continue;
-            var text = CollapseWhitespace(element.TextContent);
-            if (string.IsNullOrEmpty(text))
-                continue;
-            if (!map.TryGetValue(hiddenId, out var texts))
-                map[hiddenId] = texts = [];
-            texts.Add(text);
-        }
-        return map;
-    }
+    private static Dictionary<string, List<string>> BuildHiddenDisplayMap(IDocument document) =>
+        document
+            .QuerySelectorAll("[style]")
+            .Where(element => !IsInsideHidden(element))
+            .Select(element =>
+                (Id: ExtractHiddenReferenceId(element.GetAttribute("style")), Element: element)
+            )
+            .Where(link => !string.IsNullOrEmpty(link.Id))
+            .Select(link => (link.Id, Text: CollapseWhitespace(link.Element.TextContent)))
+            .Where(link => !string.IsNullOrEmpty(link.Text))
+            .GroupBy(link => link.Id, link => link.Text, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.ToList(), StringComparer.Ordinal);
 
     private static string ExtractHiddenReferenceId(string style)
     {

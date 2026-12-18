@@ -87,11 +87,9 @@ public class BeneficialOwnershipDetailSyncService
             var existingAccessions = candidates
                 .Select(c => c.AccessionNumber)
                 .ToHashSet(StringComparer.Ordinal);
-            foreach (var replay in replayCandidates)
-            {
-                if (existingAccessions.Add(replay.AccessionNumber))
-                    candidates.Add(replay);
-            }
+            candidates.AddRange(
+                replayCandidates.Where(replay => existingAccessions.Add(replay.AccessionNumber))
+            );
         }
 
         var stored = 0;

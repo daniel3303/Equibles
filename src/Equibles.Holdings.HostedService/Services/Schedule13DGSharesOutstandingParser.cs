@@ -141,8 +141,7 @@ internal static class Schedule13DGSharesOutstandingParser
             return false;
 
         var normalized = WhitespacePattern.Replace(itemText, " ").Trim();
-        var allOutstandingMatches = FindOutstandingShareCounts(normalized);
-        var distinctCounts = allOutstandingMatches.Select(match => match.Count).Distinct().ToList();
+        var distinctCounts = FindOutstandingShareCounts(normalized);
         if (distinctCounts.Count != 1)
             return false;
 
@@ -158,9 +157,7 @@ internal static class Schedule13DGSharesOutstandingParser
                 if (!basis.Success)
                     return false;
                 var afterBasis = sentence[basis.Index..];
-                var countsAfterBasis = FindOutstandingShareCounts(afterBasis);
-                return countsAfterBasis.Count > 0
-                    && countsAfterBasis.All(match => match.Count == candidate);
+                return FindOutstandingShareCounts(afterBasis) is [var count] && count == candidate;
             })
             .ToList();
 
@@ -172,14 +169,7 @@ internal static class Schedule13DGSharesOutstandingParser
         var basisClause = sentence[basisIndex..];
 
         // A basis clause naming multiple share integers (e.g. basic + warrant shares) is ambiguous.
-        var shareCountsInClause = AnyShareCountPattern
-            .Matches(basisClause)
-            .Select(match =>
-                TryParseWholeShares(match.Groups["count"].Value, out var value) ? value : 0
-            )
-            .Where(value => value > 0)
-            .Distinct()
-            .ToList();
+        var shareCountsInClause = DistinctShareCounts(AnyShareCountPattern.Matches(basisClause));
         if (shareCountsInClause.Count != 1 || shareCountsInClause[0] != candidate)
             return false;
 
@@ -213,24 +203,21 @@ internal static class Schedule13DGSharesOutstandingParser
         return true;
     }
 
-    private static List<(long Count, int Index)> FindOutstandingShareCounts(string text)
-    {
-        var matches = new List<(long Count, int Index)>();
-        foreach (Match match in OutstandingSharesBeforeNounPattern.Matches(text))
-        {
-            if (TryParseWholeShares(match.Groups["count"].Value, out var count))
-                matches.Add((count, match.Index));
-        }
-        foreach (Match match in OutstandingSharesAfterNounPattern.Matches(text))
-        {
-            if (
-                TryParseWholeShares(match.Groups["count"].Value, out var count)
-                && matches.All(existing => existing.Index != match.Index)
+    private static List<long> FindOutstandingShareCounts(string text) =>
+        DistinctShareCounts(
+            OutstandingSharesBeforeNounPattern
+                .Matches(text)
+                .Concat(OutstandingSharesAfterNounPattern.Matches(text))
+        );
+
+    private static List<long> DistinctShareCounts(IEnumerable<Match> matches) =>
+        matches
+            .Select(match =>
+                TryParseWholeShares(match.Groups["count"].Value, out var value) ? value : 0
             )
-                matches.Add((count, match.Index));
-        }
-        return matches;
-    }
+            .Where(value => value > 0)
+            .Distinct()
+            .ToList();
 
     private static bool TryResolveAsOfDate(
         string sentence,
@@ -247,23 +234,11 @@ internal static class Schedule13DGSharesOutstandingParser
         if (dateOfEvent != DateOnly.MinValue && dateOfEvent > filingDate)
             return false;
 
-        var explicitDates = new HashSet<DateOnly>();
-        foreach (Match match in ExplicitAsOfDatePattern.Matches(sentence))
-        {
-            var rawDate = match.Groups["date"].Value.Trim();
-            // "Sept." is not a standard .NET MMM abbreviation; normalize to "Sep.".
-            rawDate = Regex.Replace(rawDate, @"\bSept\.?\b", "Sep", RegexOptions.IgnoreCase);
-            if (
-                DateOnly.TryParseExact(
-                    rawDate,
-                    ExplicitDateFormats,
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var parsed
-                )
-            )
-                explicitDates.Add(parsed);
-        }
+        var explicitDates = ExplicitAsOfDatePattern
+            .Matches(sentence)
+            .Select(match => ParseExplicitDate(match.Groups["date"].Value))
+            .OfType<DateOnly>()
+            .ToHashSet();
 
         if (explicitDates.Count > 1)
             return false;
@@ -289,6 +264,26 @@ internal static class Schedule13DGSharesOutstandingParser
 
         asOfDate = dateOfEvent;
         return true;
+    }
+
+    private static DateOnly? ParseExplicitDate(string value)
+    {
+        // The invariant abbreviated month is "Sep", while filings also use "Sept".
+        var normalized = Regex.Replace(
+            value.Trim(),
+            @"\bSept\.?\b",
+            "Sep",
+            RegexOptions.IgnoreCase
+        );
+        return DateOnly.TryParseExact(
+            normalized,
+            ExplicitDateFormats,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.None,
+            out var parsed
+        )
+            ? parsed
+            : null;
     }
 
     private static bool MatchesEveryReportingPersonPercent(
