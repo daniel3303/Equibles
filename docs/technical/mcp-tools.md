@@ -104,12 +104,12 @@ One section per module. Each tool name is exactly what the MCP client sees; the 
 
 `FinancialFactsTools`:
 
-- `GetFinancialFact` — time series for one XBRL concept (e.g. `us-gaap:Revenues`) on one ticker, with the exact period start/end and a coverage warning when the alias materially trails the company's other structured facts.
+- `GetFinancialFact` — time series for one XBRL concept (e.g. `us-gaap:Revenues`) on one ticker, with the exact period start/end and a coverage warning when the alias materially trails the company's other structured facts. A missing fourth quarter of an additive flow is the shown year less its three shown quarters, only where one concept states all four as shown, with each period's version chosen by source priority and filing vintage first (`FourthQuarterProof.Witness`, `FilingVintage`); revenue, like the other nonnegative lines, never derives below zero.
 - `CompareFinancialFact` — same concept compared across multiple tickers, by fiscal year or (`basis` `calendar`) lined up by calendar year.
 
 `FinancialStatementTools`:
 
-- `GetFinancialStatement` — full income statement / balance sheet / cash flow for a ticker + fiscal period, anchored to one actual period end. Quarterly currency flows are discrete quarters; a missing quarter is derived only by exact subtraction of compatible cumulative facts and marked in the `Basis` column. A figure the filing gives only outside its income statement (a note total over costs the statement states in parts) is listed last with the basis `Outside the statement`.
+- `GetFinancialStatement` — full income statement / balance sheet / cash flow for a ticker + fiscal period, anchored to one actual period end. Quarterly currency flows are discrete quarters; a missing quarter is derived only by exact subtraction of compatible cumulative facts and marked in the `Basis` column. Only an explicit `period="Q4"` offers a fourth quarter for a year with no Q4 stamp: reported fourth quarters come first (a discrete quarter filed under the year's stamp is promoted), then each additive line without one is its concept's year less its three quarters in one currency and accounting basis (`StatementFourthQuarter`); EPS, share counts and ratios need a reported quarter, and the Q4 balance sheet is the sheet stated at the year's measured end. The default period never lands on a derived fourth quarter. A figure the filing gives only outside its income statement (a note total over costs the statement states in parts) is listed last with the basis `Outside the statement`.
 
 `RevenueBreakdownTools`:
 

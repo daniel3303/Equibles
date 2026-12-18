@@ -12,8 +12,12 @@ public static class StatementQuarterDerivation
     // The shared quarter band: a 16-week quarter (Kroger's first) must chain like any other.
     private const int MinQuarterDays = FiscalPeriodSpanDays.MinQuarter;
     private const int MaxQuarterDays = FiscalPeriodSpanDays.MaxQuarter;
+
+    // Revenue is a sales total: a worked-out quarter below zero means the figures subtracted do not
+    // measure the same thing.
     private static readonly HashSet<string> NonNegativeAliases =
     [
+        "revenue",
         "depreciation-and-amortization",
         "depreciation",
         "share-based-compensation",

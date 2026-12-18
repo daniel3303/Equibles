@@ -258,6 +258,43 @@ public class StatementQuarterDerivationTests
             .Be(0);
     }
 
+    // The income statement's revenue line never shows a worked-out second or third quarter below
+    // zero (the figures subtracted do not measure the same thing); net income may.
+    [Theory]
+    [InlineData("Revenues", 0)]
+    [InlineData("NetIncomeLoss", 1)]
+    public void AppendDerived_IncomeStatementLines_WithholdOnlyANegativeRevenueQuarter(
+        string tag,
+        int derived
+    )
+    {
+        var lines = FinancialStatementConcepts.For(FinancialStatementType.IncomeStatement);
+        var conceptIdByKey = lines
+            .SelectMany(line => line.Concepts)
+            .Select(c => (c.Taxonomy, c.Tag))
+            .Distinct()
+            .ToDictionary(key => key, key => key.Tag == tag ? _conceptId : Guid.NewGuid());
+        var facts = new[]
+        {
+            Fact("2026-01-01", "2026-03-31", 23m, SecFiscalPeriod.Q1, "q1"),
+            Fact("2026-01-01", "2026-06-30", 7m, SecFiscalPeriod.Q2, "h1"),
+            Fact("2026-01-01", "2026-09-30", 40m, SecFiscalPeriod.Q3, "9m"),
+        };
+
+        var nonNegative = StatementQuarterDerivation.GetNonNegativeConceptIds(
+            lines,
+            conceptIdByKey
+        );
+
+        StatementQuarterDerivation
+            .AppendDerived(facts, nonNegative)
+            .Where(StatementQuarterDerivation.IsDerived)
+            .Select(f => f.FiscalPeriod)
+            .Should()
+            .HaveCount(derived + 1)
+            .And.Contain(SecFiscalPeriod.Q3);
+    }
+
     private FinancialFact Fact(
         string start,
         string end,

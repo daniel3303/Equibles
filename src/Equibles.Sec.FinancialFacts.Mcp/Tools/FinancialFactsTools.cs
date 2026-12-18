@@ -135,10 +135,10 @@ public class FinancialFactsTools
         )]
             bool asOriginallyReported = false,
         [Description(
-            "Optional fiscal-period filter: 'FY' (annual only) or 'Q1'..'Q4'. A fourth quarter "
-                + "the filer never reported on its own is the year less its first three quarters, "
-                + "marked (derived), for income and cash-flow lines; other lines have Q4 rows only "
-                + "where the filer reported one."
+            "Optional fiscal-period filter, 'FY' or 'Q1' through 'Q4'. For additive income and "
+                + "cash-flow lines, a missing fourth quarter is shown as (derived) when one compatible "
+                + "set of figures supports the year and all three preceding quarters. Form-filtered "
+                + "and originally reported reads show filed figures only."
         )]
             string fiscalPeriod = null
     )
