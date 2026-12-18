@@ -92,16 +92,25 @@ public class CompanySyncServiceCoverNameResolutionTests
             ),
         };
 
-        var (nameFromA, fromCoverA) = CompanySyncService.ResolveEffectiveName("ALPHA CORP", changes);
+        var (nameFromA, fromCoverA) = CompanySyncService.ResolveEffectiveName(
+            "ALPHA CORP",
+            changes
+        );
         nameFromA.Should().Be("Gamma Resources Corporation");
         fromCoverA.Should().BeTrue();
 
-        var (nameFromB, fromCoverB) = CompanySyncService.ResolveEffectiveName("BETA HOLDINGS INC", changes);
+        var (nameFromB, fromCoverB) = CompanySyncService.ResolveEffectiveName(
+            "BETA HOLDINGS INC",
+            changes
+        );
         nameFromB.Should().Be("Gamma Resources Corporation");
         fromCoverB.Should().BeTrue();
 
         // A newer unrelated directory name D stands untouched.
-        var (nameFromD, fromCoverD) = CompanySyncService.ResolveEffectiveName("DELTA VENTURES CORP", changes);
+        var (nameFromD, fromCoverD) = CompanySyncService.ResolveEffectiveName(
+            "DELTA VENTURES CORP",
+            changes
+        );
         nameFromD.Should().Be("Delta Ventures Corp");
         fromCoverD.Should().BeFalse();
     }

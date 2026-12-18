@@ -32,6 +32,7 @@ public class Filing13DGXmlParser
     /// basic common shares outstanding from Schedule 13D Item 5(a) / Schedule 13G Item 4.
     /// </summary>
     public const int CurrentVersion = 1;
+
     /// <summary>
     /// Parses a 13D/13G <c>primary_doc.xml</c>. <paramref name="accessionNumber"/>,
     /// <paramref name="cik"/> and <paramref name="filingDate"/> come from the daily

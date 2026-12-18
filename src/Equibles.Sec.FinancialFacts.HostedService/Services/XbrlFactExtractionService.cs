@@ -1447,7 +1447,10 @@ public class XbrlFactExtractionService
         CancellationToken cancellationToken
     )
     {
-        if (document.DocumentType != DocumentType.EightK && document.DocumentType != DocumentType.EightKa)
+        if (
+            document.DocumentType != DocumentType.EightK
+            && document.DocumentType != DocumentType.EightKa
+        )
             return;
 
         var own = (changes ?? [])

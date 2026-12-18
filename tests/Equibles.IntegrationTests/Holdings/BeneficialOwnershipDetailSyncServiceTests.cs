@@ -528,7 +528,10 @@ public class BeneficialOwnershipDetailSyncServiceTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
 
         if (failureMode == "404")
-            Throw(failingAccession, new HttpRequestException("Not Found", null, HttpStatusCode.NotFound));
+            Throw(
+                failingAccession,
+                new HttpRequestException("Not Found", null, HttpStatusCode.NotFound)
+            );
         else if (failureMode == "empty")
             _edgar
                 .GetDocumentFileBytes(
@@ -559,9 +562,15 @@ public class BeneficialOwnershipDetailSyncServiceTests : ParadeDbMcpTestBase
             .Set<BeneficialOwnershipFiling>()
             .Include(f => f.ReportingPersons)
             .SingleAsync(f => f.AccessionNumber == failingAccession);
-        failed.IsUnreadable.Should().BeFalse("replay failure must never wipe an existing good filing");
+        failed
+            .IsUnreadable.Should()
+            .BeFalse("replay failure must never wipe an existing good filing");
         failed.XmlParserVersion.Should().Be(Filing13DGXmlParser.CurrentVersion);
-        failed.ReportingPersons.Should().ContainSingle().Which.Name.Should().Be("Existing Good Holder LP");
+        failed
+            .ReportingPersons.Should()
+            .ContainSingle()
+            .Which.Name.Should()
+            .Be("Existing Good Holder LP");
 
         var succeeded = await verify
             .Set<BeneficialOwnershipFiling>()
@@ -571,7 +580,9 @@ public class BeneficialOwnershipDetailSyncServiceTests : ParadeDbMcpTestBase
         succeeded.IssuerSuppliedSharesOutstanding.Should().Be(32_162_338);
         succeeded
             .ReportingPersons.Should()
-            .ContainSingle("replay must update only the new fields without touching existing persons")
+            .ContainSingle(
+                "replay must update only the new fields without touching existing persons"
+            )
             .Which.Name.Should()
             .Be("Preserved Lead Person");
 

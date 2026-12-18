@@ -46,7 +46,13 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
                 Denominator = 25,
             }
         );
-        Seed8K(stock, "0001193125-26-493784", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "1.01,2.01,3.02,5.03");
+        Seed8K(
+            stock,
+            "0001193125-26-493784",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "1.01,2.01,3.02,5.03"
+        );
         Seed13DG(
             "0000902664-26-004833",
             "798528",
@@ -88,8 +94,20 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
     {
         var stock = SeedIssuer();
         SeedCoverFact(stock, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2));
-        Seed8K(stock, "0001193125-26-493784", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01,3.02");
-        Seed13DG("0000902664-26-004833", "798528", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        Seed8K(
+            stock,
+            "0001193125-26-493784",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01,3.02"
+        );
+        Seed13DG(
+            "0000902664-26-004833",
+            "798528",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
         SeedCoverFact(
             stock,
             32_500_000,
@@ -112,8 +130,20 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
         var stock = SeedIssuer();
         SeedCoverFact(stock, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2));
         // Only an earnings/Reg-FD 8-K (no closing item 2.01 / 3.02 / 5.01).
-        Seed8K(stock, "0001193125-26-493784", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.02,7.01,8.01");
-        Seed13DG("0000902664-26-004833", "798528", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        Seed8K(
+            stock,
+            "0001193125-26-493784",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.02,7.01,8.01"
+        );
+        Seed13DG(
+            "0000902664-26-004833",
+            "798528",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
         await DbContext.SaveChangesAsync();
 
         var evidence = await BuildSut().GetCurrentSharesEvidence(stock);
@@ -127,9 +157,27 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
     {
         var stock = SeedIssuer();
         SeedCoverFact(stock, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2));
-        Seed8K(stock, "0001193125-26-493784", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0000902664-26-004833", "798528", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
-        Seed13DG("0000902664-26-004999", "798528", new DateOnly(2026, 12, 12), new DateOnly(2026, 12, 9), 28_000_000);
+        Seed8K(
+            stock,
+            "0001193125-26-493784",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0000902664-26-004833",
+            "798528",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
+        Seed13DG(
+            "0000902664-26-004999",
+            "798528",
+            new DateOnly(2026, 12, 12),
+            new DateOnly(2026, 12, 9),
+            28_000_000
+        );
         await DbContext.SaveChangesAsync();
 
         var evidence = await BuildSut().GetCurrentSharesEvidence(stock);
@@ -143,16 +191,55 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
     {
         // FPI (20-F cover).
         var fpi = SeedIssuer(cik: "1000001", ticker: "FPI");
-        SeedCoverFact(fpi, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), DocumentType.TwentyF, "0001000001-26-000001");
-        Seed8K(fpi, "0001000001-26-000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0001000001-26-000003", "1000001", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        SeedCoverFact(
+            fpi,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            DocumentType.TwentyF,
+            "0001000001-26-000001"
+        );
+        Seed8K(
+            fpi,
+            "0001000001-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0001000001-26-000003",
+            "1000001",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
 
         // ADR presentation.
         var adr = SeedIssuer(cik: "1000002", ticker: "ADRX");
-        adr.Presentation.Listing.Security.RegistrationTitle = "American Depositary Shares, each representing 10 Ordinary Shares";
-        SeedCoverFact(adr, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), DocumentType.TenQ, "0001000002-26-000001");
-        Seed8K(adr, "0001000002-26-000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0001000002-26-000003", "1000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        adr.Presentation.Listing.Security.RegistrationTitle =
+            "American Depositary Shares, each representing 10 Ordinary Shares";
+        SeedCoverFact(
+            adr,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            DocumentType.TenQ,
+            "0001000002-26-000001"
+        );
+        Seed8K(
+            adr,
+            "0001000002-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0001000002-26-000003",
+            "1000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
 
         // Multi-class (per-class cover facts).
         var multi = SeedIssuer(cik: "1000003", ticker: "MULT");
@@ -194,8 +281,20 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
                 DimensionsKey = classBKey,
             }
         );
-        Seed8K(multi, "0001000003-26-000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0001000003-26-000003", "1000003", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        Seed8K(
+            multi,
+            "0001000003-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0001000003-26-000003",
+            "1000003",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
 
         await DbContext.SaveChangesAsync();
 
@@ -210,12 +309,24 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
     {
         var stock = SeedIssuer();
         SeedCoverFact(stock, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2));
-        Seed8K(stock, "0001193125-26-493784", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
+        Seed8K(
+            stock,
+            "0001193125-26-493784",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
         await DbContext.SaveChangesAsync();
 
         var before = await BuildSut().ReadOwnershipInputsVersion(stock, CancellationToken.None);
 
-        Seed13DG("0000902664-26-004833", "798528", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        Seed13DG(
+            "0000902664-26-004833",
+            "798528",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
         await DbContext.SaveChangesAsync();
 
         var after = await BuildSut().ReadOwnershipInputsVersion(stock, CancellationToken.None);
@@ -227,28 +338,88 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
     {
         // Pre-event 13D/A count dated 2026-12-08 before closing 8-K event date 2026-12-09.
         var preEvent = SeedIssuer(cik: "2000001", ticker: "PREV");
-        SeedCoverFact(preEvent, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), accession: "0002000001-26-000001");
-        Seed8K(preEvent, "0002000001-26-000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0002000001-26-000003", "2000001", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 8), 32_162_338);
+        SeedCoverFact(
+            preEvent,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0002000001-26-000001"
+        );
+        Seed8K(
+            preEvent,
+            "0002000001-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0002000001-26-000003",
+            "2000001",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 8),
+            32_162_338
+        );
 
         // Future 13D/A count (dated after Today = 2026-12-18).
         var futureCount = SeedIssuer(cik: "2000002", ticker: "FUTR");
-        SeedCoverFact(futureCount, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), accession: "0002000002-26-000001");
-        Seed8K(futureCount, "0002000002-26-000002", new DateOnly(2026, 12, 18), new DateOnly(2026, 12, 18), "2.01");
-        Seed13DG("0002000002-26-000003", "2000002", new DateOnly(2026, 12, 20), new DateOnly(2026, 12, 19), 32_162_338);
+        SeedCoverFact(
+            futureCount,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0002000002-26-000001"
+        );
+        Seed8K(
+            futureCount,
+            "0002000002-26-000002",
+            new DateOnly(2026, 12, 18),
+            new DateOnly(2026, 12, 18),
+            "2.01"
+        );
+        Seed13DG(
+            "0002000002-26-000003",
+            "2000002",
+            new DateOnly(2026, 12, 20),
+            new DateOnly(2026, 12, 19),
+            32_162_338
+        );
 
         // Future closing 8-K event date (after Today).
         var futureClosing = SeedIssuer(cik: "2000003", ticker: "FCLZ");
-        SeedCoverFact(futureClosing, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), accession: "0002000003-26-000001");
-        Seed8K(futureClosing, "0002000003-26-000002", new DateOnly(2026, 12, 20), new DateOnly(2026, 12, 19), "2.01");
-        Seed13DG("0002000003-26-000003", "2000003", new DateOnly(2026, 12, 18), new DateOnly(2026, 12, 18), 32_162_338);
+        SeedCoverFact(
+            futureClosing,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0002000003-26-000001"
+        );
+        Seed8K(
+            futureClosing,
+            "0002000003-26-000002",
+            new DateOnly(2026, 12, 20),
+            new DateOnly(2026, 12, 19),
+            "2.01"
+        );
+        Seed13DG(
+            "0002000003-26-000003",
+            "2000003",
+            new DateOnly(2026, 12, 18),
+            new DateOnly(2026, 12, 18),
+            32_162_338
+        );
 
         await DbContext.SaveChangesAsync();
 
         var sut = BuildSut();
-        (await sut.GetCurrentSharesEvidence(preEvent)).Source.Should().Be(SharesOutstandingSourceKind.PeriodicCover);
-        (await sut.GetCurrentSharesEvidence(futureCount)).Source.Should().Be(SharesOutstandingSourceKind.PeriodicCover);
-        (await sut.GetCurrentSharesEvidence(futureClosing)).Source.Should().Be(SharesOutstandingSourceKind.PeriodicCover);
+        (await sut.GetCurrentSharesEvidence(preEvent))
+            .Source.Should()
+            .Be(SharesOutstandingSourceKind.PeriodicCover);
+        (await sut.GetCurrentSharesEvidence(futureCount))
+            .Source.Should()
+            .Be(SharesOutstandingSourceKind.PeriodicCover);
+        (await sut.GetCurrentSharesEvidence(futureClosing))
+            .Source.Should()
+            .Be(SharesOutstandingSourceKind.PeriodicCover);
     }
 
     [Theory]
@@ -262,9 +433,28 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
     {
         var stock = SeedIssuer(cik: "2000004", ticker: "CSIP", cusip: cusip);
         stock.Presentation.Listing.Security.SecurityType = kind;
-        SeedCoverFact(stock, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), accession: "0002000004-26-000001");
-        Seed8K(stock, "0002000004-26-000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0002000004-26-000003", "2000004", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338, cusip: "028710101");
+        SeedCoverFact(
+            stock,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0002000004-26-000001"
+        );
+        Seed8K(
+            stock,
+            "0002000004-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0002000004-26-000003",
+            "2000004",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338,
+            cusip: "028710101"
+        );
         await DbContext.SaveChangesAsync();
 
         var evidence = await BuildSut().GetCurrentSharesEvidence(stock);
@@ -278,10 +468,29 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
     {
         // ADR presentation in DB, but caller passes a lightweight EquityIssuer shell with unloaded navigations.
         var adr = SeedIssuer(cik: "2000005", ticker: "UADR");
-        adr.Presentation.Listing.Security.RegistrationTitle = "American Depositary Shares, each representing 10 Ordinary Shares";
-        SeedCoverFact(adr, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), accession: "0002000005-26-000001");
-        Seed8K(adr, "0002000005-26-000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0002000005-26-000003", "2000005", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        adr.Presentation.Listing.Security.RegistrationTitle =
+            "American Depositary Shares, each representing 10 Ordinary Shares";
+        SeedCoverFact(
+            adr,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0002000005-26-000001"
+        );
+        Seed8K(
+            adr,
+            "0002000005-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0002000005-26-000003",
+            "2000005",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
 
         // Two active common securities in DB, but caller passes an unloaded EquityIssuer shell.
         var multiSec = SeedIssuer(cik: "2000006", ticker: "UMUL");
@@ -301,26 +510,66 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
             ],
         };
         multiSec.Securities.Add(secondClass);
-        SeedCoverFact(multiSec, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), accession: "0002000006-26-000001");
-        Seed8K(multiSec, "0002000006-26-000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0002000006-26-000003", "2000006", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        SeedCoverFact(
+            multiSec,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0002000006-26-000001"
+        );
+        Seed8K(
+            multiSec,
+            "0002000006-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0002000006-26-000003",
+            "2000006",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
         await DbContext.SaveChangesAsync();
 
         var adrShell = new EquityIssuer { Id = adr.Id, Cik = adr.Cik };
         var multiShell = new EquityIssuer { Id = multiSec.Id, Cik = multiSec.Cik };
 
         var sut = BuildSut();
-        (await sut.GetCurrentSharesEvidence(adrShell)).Source.Should().Be(SharesOutstandingSourceKind.PeriodicCover);
-        (await sut.GetCurrentSharesEvidence(multiShell)).Source.Should().Be(SharesOutstandingSourceKind.PeriodicCover);
+        (await sut.GetCurrentSharesEvidence(adrShell))
+            .Source.Should()
+            .Be(SharesOutstandingSourceKind.PeriodicCover);
+        (await sut.GetCurrentSharesEvidence(multiShell))
+            .Source.Should()
+            .Be(SharesOutstandingSourceKind.PeriodicCover);
     }
 
     [Fact]
     public async Task GetCurrentSharesEvidence_After400DaysWithoutNewerPeriodicCover_DoesNotRevertToOlderPeriodicCount()
     {
         var stock = SeedIssuer(cik: "2000007", ticker: "OLDP");
-        SeedCoverFact(stock, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), accession: "0002000007-26-000001");
-        Seed8K(stock, "0002000007-26-000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0002000007-26-000003", "2000007", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        SeedCoverFact(
+            stock,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0002000007-26-000001"
+        );
+        Seed8K(
+            stock,
+            "0002000007-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0002000007-26-000003",
+            "2000007",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
         await DbContext.SaveChangesAsync();
 
         var farFutureToday = new DateOnly(2028, 6, 1);
@@ -335,15 +584,40 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
     public async Task GetPostClosingShareCounts_BatchPrefiltersAndResolvesOnlyCandidateIssuers()
     {
         var postClosingIssuer = SeedIssuer(cik: "798528", ticker: "AOMC");
-        SeedCoverFact(postClosingIssuer, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), accession: "0000798528-26-000001");
-        Seed8K(postClosingIssuer, "0000798528-26-000002", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), "2.01");
-        Seed13DG("0000798528-26-000003", "798528", new DateOnly(2026, 12, 11), new DateOnly(2026, 12, 9), 32_162_338);
+        SeedCoverFact(
+            postClosingIssuer,
+            2_347_568,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0000798528-26-000001"
+        );
+        Seed8K(
+            postClosingIssuer,
+            "0000798528-26-000002",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01"
+        );
+        Seed13DG(
+            "0000798528-26-000003",
+            "798528",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            32_162_338
+        );
 
         var ordinaryIssuer = SeedIssuer(cik: "2000008", ticker: "ORDR");
-        SeedCoverFact(ordinaryIssuer, 10_000_000, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2), accession: "0002000008-26-000001");
+        SeedCoverFact(
+            ordinaryIssuer,
+            10_000_000,
+            new DateOnly(2026, 10, 29),
+            new DateOnly(2026, 11, 2),
+            accession: "0002000008-26-000001"
+        );
         await DbContext.SaveChangesAsync();
 
-        var results = await BuildSut().GetPostClosingShareCounts([postClosingIssuer.Id, ordinaryIssuer.Id]);
+        var results = await BuildSut()
+            .GetPostClosingShareCounts([postClosingIssuer.Id, ordinaryIssuer.Id]);
 
         results.Should().ContainKey(postClosingIssuer.Id);
         results[postClosingIssuer.Id].Shares.Should().Be(32_162_338);
@@ -367,7 +641,11 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
             new(today.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
     }
 
-    private EquityIssuer SeedIssuer(string cik = "798528", string ticker = "AOMC", string cusip = null)
+    private EquityIssuer SeedIssuer(
+        string cik = "798528",
+        string ticker = "AOMC",
+        string cusip = null
+    )
     {
         var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: ticker,

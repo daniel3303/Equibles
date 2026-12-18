@@ -384,7 +384,13 @@ public partial class InlineXbrlParser
     {
         for (var current = element?.ParentElement; current != null; current = current.ParentElement)
         {
-            if (string.Equals(current.LocalName, HiddenLocalName, StringComparison.OrdinalIgnoreCase))
+            if (
+                string.Equals(
+                    current.LocalName,
+                    HiddenLocalName,
+                    StringComparison.OrdinalIgnoreCase
+                )
+            )
                 return true;
         }
         return false;

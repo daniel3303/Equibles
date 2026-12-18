@@ -50,7 +50,9 @@ public class Filing13DGXmlParserSharesOutstandingTests
     [InlineData("sc13ga-fmr-iperionx-ordinary-shares.xml")]
     [InlineData("sc13ga-vanguard-nvidia.xml")]
     [InlineData("sc13g-allspring-innospec.xml")]
-    public void ParseFiling_ExistingNonPostClosingCassettes_DoNotEmitIssuerSuppliedCount(string file)
+    public void ParseFiling_ExistingNonPostClosingCassettes_DoNotEmitIssuerSuppliedCount(
+        string file
+    )
     {
         var result = _sut.ParseFiling(
             Asset(file),
@@ -251,31 +253,31 @@ public class Filing13DGXmlParserSharesOutstandingTests
         string item5Text
     ) =>
         $"""
-        <?xml version="1.0" encoding="UTF-8"?>
-        <edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13D">
-          <headerData><submissionType>SCHEDULE 13D/A</submissionType></headerData>
-          <formData>
-            <coverPageHeader>
-              <securitiesClassTitle>{classTitle}</securitiesClassTitle>
-              <dateOfEvent>{eventDate}</dateOfEvent>
-              <issuerInfo>
-                <issuerCIK>0000798528</issuerCIK>
-                <issuerCusips><issuerCusipNumber>028710101</issuerCusipNumber></issuerCusips>
-              </issuerInfo>
-            </coverPageHeader>
-            <reportingPersons>
-              <reportingPersonInfo>
-                <reportingPersonName>Example Holder LP</reportingPersonName>
-                <aggregateAmountOwned>{aggregateAmount}.00</aggregateAmountOwned>
-                <percentOfClass>{percentOfClass}</percentOfClass>
-              </reportingPersonInfo>
-            </reportingPersons>
-            <items1To7>
-              <item5>
-                <percentageOfClassSecurities>{item5Text}</percentageOfClassSecurities>
-              </item5>
-            </items1To7>
-          </formData>
-        </edgarSubmission>
-        """;
+            <?xml version="1.0" encoding="UTF-8"?>
+            <edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13D">
+              <headerData><submissionType>SCHEDULE 13D/A</submissionType></headerData>
+              <formData>
+                <coverPageHeader>
+                  <securitiesClassTitle>{classTitle}</securitiesClassTitle>
+                  <dateOfEvent>{eventDate}</dateOfEvent>
+                  <issuerInfo>
+                    <issuerCIK>0000798528</issuerCIK>
+                    <issuerCusips><issuerCusipNumber>028710101</issuerCusipNumber></issuerCusips>
+                  </issuerInfo>
+                </coverPageHeader>
+                <reportingPersons>
+                  <reportingPersonInfo>
+                    <reportingPersonName>Example Holder LP</reportingPersonName>
+                    <aggregateAmountOwned>{aggregateAmount}.00</aggregateAmountOwned>
+                    <percentOfClass>{percentOfClass}</percentOfClass>
+                  </reportingPersonInfo>
+                </reportingPersons>
+                <items1To7>
+                  <item5>
+                    <percentageOfClassSecurities>{item5Text}</percentageOfClassSecurities>
+                  </item5>
+                </items1To7>
+              </formData>
+            </edgarSubmission>
+            """;
 }

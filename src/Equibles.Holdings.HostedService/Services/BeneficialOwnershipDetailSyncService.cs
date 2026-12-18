@@ -270,7 +270,10 @@ public class BeneficialOwnershipDetailSyncService
             .Set<Document>()
             .AsNoTracking()
             .Where(doc =>
-                (doc.DocumentType == DocumentType.EightK || doc.DocumentType == DocumentType.EightKa)
+                (
+                    doc.DocumentType == DocumentType.EightK
+                    || doc.DocumentType == DocumentType.EightKa
+                )
                 && doc.ReportingDate >= closingFrom
                 && doc.ReportingDate <= closingTo
                 && doc.Items != null
@@ -302,7 +305,8 @@ public class BeneficialOwnershipDetailSyncService
         // Settled historical rows whose 14-day closing-8-K window already closed without a closing
         // 8-K can never produce a corroborated post-closing count; stamp XmlParserVersion in-DB so
         // idle cycles do not rescan them forever.
-        var settledBefore = DateOnly.FromDateTime(_clock.GetUtcNow().UtcDateTime)
+        var settledBefore = DateOnly
+            .FromDateTime(_clock.GetUtcNow().UtcDateTime)
             .AddDays(-Closing8KWindowDays);
         var settledNonClosing = _dbContext
             .Set<BeneficialOwnershipFiling>()

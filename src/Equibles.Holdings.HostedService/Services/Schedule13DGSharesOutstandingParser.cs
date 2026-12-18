@@ -174,7 +174,9 @@ internal static class Schedule13DGSharesOutstandingParser
         // A basis clause naming multiple share integers (e.g. basic + warrant shares) is ambiguous.
         var shareCountsInClause = AnyShareCountPattern
             .Matches(basisClause)
-            .Select(match => TryParseWholeShares(match.Groups["count"].Value, out var value) ? value : 0)
+            .Select(match =>
+                TryParseWholeShares(match.Groups["count"].Value, out var value) ? value : 0
+            )
             .Where(value => value > 0)
             .Distinct()
             .ToList();
@@ -192,7 +194,15 @@ internal static class Schedule13DGSharesOutstandingParser
         if (!IssuerAttributionPattern.IsMatch(sentence))
             return false;
 
-        if (!TryResolveAsOfDate(sentence, basisClause, dateOfEvent, filingDate, out var resolvedAsOf))
+        if (
+            !TryResolveAsOfDate(
+                sentence,
+                basisClause,
+                dateOfEvent,
+                filingDate,
+                out var resolvedAsOf
+            )
+        )
             return false;
 
         if (!MatchesEveryReportingPersonPercent(candidate, reportingPersons))

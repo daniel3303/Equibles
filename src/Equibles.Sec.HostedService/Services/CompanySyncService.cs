@@ -644,10 +644,7 @@ public class CompanySyncService : ICompanySyncService
     {
         if (dbContext.Model.FindEntityType(typeof(IssuerCoverNameChange)) == null)
             return [];
-        var rows = await dbContext
-            .Set<IssuerCoverNameChange>()
-            .AsNoTracking()
-            .ToListAsync();
+        var rows = await dbContext.Set<IssuerCoverNameChange>().AsNoTracking().ToListAsync();
         return rows.GroupBy(row => row.EquityIssuerId)
             .ToDictionary(
                 group => group.Key,
@@ -2122,8 +2119,10 @@ public class CompanySyncService : ICompanySyncService
             string,
             IReadOnlyDictionary<string, ListedSecurityType>
         > FiledSecurityTypesByCik { get; init; } = [];
-        public Dictionary<Guid, List<IssuerCoverNameChange>> CoverNameChangesByIssuerId { get; init; } =
-            [];
+        public Dictionary<
+            Guid,
+            List<IssuerCoverNameChange>
+        > CoverNameChangesByIssuerId { get; init; } = [];
         public EquityIssuerRepository CommonStockRepository { get; init; }
         public EquityIdentityManager CommonStockManager { get; init; }
         public DbContext DbContext { get; init; }

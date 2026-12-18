@@ -493,7 +493,10 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     )
     {
         var primaryTicker = stock.Presentation?.Listing?.Ticker;
-        if (primaryTicker == null && _primaryTickerByStock.TryGetValue(stock.Id, out var cachedTicker))
+        if (
+            primaryTicker == null
+            && _primaryTickerByStock.TryGetValue(stock.Id, out var cachedTicker)
+        )
             primaryTicker = cachedTicker;
         else if (primaryTicker == null && _equityIssuerRepository != null)
         {
@@ -583,7 +586,10 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
 
     // Memoize the selected numerical evidence and FPI status for this scoped instance's lifetime.
     private readonly Dictionary<(Guid StockId, DateOnly Day), SharesFact> _currentFactByStock = [];
-    private readonly Dictionary<(Guid StockId, DateOnly Day), CurrentSharesOutstanding> _currentEvidenceByStock = [];
+    private readonly Dictionary<
+        (Guid StockId, DateOnly Day),
+        CurrentSharesOutstanding
+    > _currentEvidenceByStock = [];
     private readonly Dictionary<Guid, bool> _isForeignPrivateIssuerByStock = [];
     private readonly Dictionary<Guid, string> _primaryTickerByStock = [];
 
@@ -639,7 +645,11 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             // No dei cover-page fact on record — fall back to the balance-sheet consolidated count,
             // the best available for an issuer that never reported the authoritative cover-page tag.
             var fallbackConceptIds = await ResolveConceptIds(cancellationToken);
-            var fallback = await GetLatestConsolidated(stock, fallbackConceptIds, cancellationToken);
+            var fallback = await GetLatestConsolidated(
+                stock,
+                fallbackConceptIds,
+                cancellationToken
+            );
             periodicFact =
                 fallback == null
                     ? null
@@ -756,7 +766,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         if (
             presented == null
             // A new listing may still lack a classification. A known non-common unit cannot use this count.
-            || presented.SecurityType is not (EquitySecurityKind.Unknown or EquitySecurityKind.OrdinaryShare)
+            || presented.SecurityType
+                is not (EquitySecurityKind.Unknown or EquitySecurityKind.OrdinaryShare)
             || presented.RegistrationType.IsNonEquity()
             || ListedSecurityClassifier.IsAmericanDepositary(presented.RegistrationTitle)
         )
@@ -837,7 +848,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                         || doc.DocumentType == DocumentType.EightKa
                     )
                     && doc.ReportingDate <= today
-                    && doc.ReportingDate >= earliestCandidateAsOf.AddDays(-ClosingEventDateWindowDays)
+                    && doc.ReportingDate
+                        >= earliestCandidateAsOf.AddDays(-ClosingEventDateWindowDays)
                     && doc.Items != null
                 )
                 .Select(doc => new
@@ -847,17 +859,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                     doc.Items,
                 })
                 .ToListAsync(cancellationToken)
-        )
-            .Where(doc => HasClosingEventItem(doc.Items))
-            .Select(doc => (
-                FiledDate: doc.ReportingDate,
-                EventDate: Document.StatedPeriod(doc.ReportingForDate)
-            ))
-            .Where(doc =>
-                doc.FiledDate <= today
-                && (doc.EventDate == null || (doc.EventDate <= today && doc.EventDate <= doc.FiledDate))
-            )
-            .ToList();
+        ).Where(doc => HasClosingEventItem(doc.Items)).Select(doc => (FiledDate: doc.ReportingDate, EventDate: Document.StatedPeriod(doc.ReportingForDate))).Where(doc => doc.FiledDate <= today && (doc.EventDate == null || (doc.EventDate <= today && doc.EventDate <= doc.FiledDate))).ToList();
 
         if (closingDocs.Count == 0)
             return null;

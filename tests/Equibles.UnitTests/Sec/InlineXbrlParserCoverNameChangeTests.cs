@@ -102,7 +102,9 @@ public class InlineXbrlParserCoverNameChangeTests
     [Theory]
     [InlineData("3M Company")]
     [InlineData("Main Street Capital Corporation")]
-    public void ParseEnvelope_LegitimateCompanyNameWithDigitsOrStreetWord_IsAccepted(string formerName)
+    public void ParseEnvelope_LegitimateCompanyNameWithDigitsOrStreetWord_IsAccepted(
+        string formerName
+    )
     {
         var html =
             DocOpen
