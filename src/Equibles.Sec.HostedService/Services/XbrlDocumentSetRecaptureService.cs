@@ -19,7 +19,11 @@ namespace Equibles.Sec.HostedService.Services;
 /// 6-Ks) kept only the cover. Each periodic filing captured before <see cref="Cutoff"/> whose
 /// facts name no currency is re-read from EDGAR once; a capture that grew is replaced and
 /// re-extracted. A finished re-read stamps the capture-attempt ceiling so it never qualifies
-/// again. Retire it when <see cref="Pending"/> is empty in production.
+/// again. It also re-reads every filing whose inline capture is a binary document
+/// (<see cref="MisreadPending"/>): the parser once took a uuencoded image or PDF that spelled
+/// "&lt;IX:" for inline XBRL, so the filing kept the binary as its capture and was never marked as
+/// carrying none. Retire it when <see cref="Pending"/> and <see cref="MisreadPending"/> are empty
+/// in production.
 /// </summary>
 public partial class XbrlDocumentSetRecaptureService
 {
@@ -27,6 +31,27 @@ public partial class XbrlDocumentSetRecaptureService
     internal static readonly DateTime Cutoff = new(2026, 10, 15, 0, 0, 0, DateTimeKind.Utc);
 
     private const int MaxFileNameLength = 256;
+
+    // The document-set re-read already stamped the shared ceiling on most binary captures, so
+    // their re-read counts its tries in a band above it, which needs no reset of spent attempts
+    // and which a worker still on the earlier release never selects.
+    internal const int MisreadAttemptCeiling = Document.MaxXbrlCaptureAttempts * 2;
+
+    private const string EdgarArchivePrefix = "https://www.sec.gov/Archives/edgar/data/";
+
+    private static readonly DocumentType[] PeriodicTypes =
+    [
+        DocumentType.TenK,
+        DocumentType.TenKa,
+        DocumentType.TenQ,
+        DocumentType.TenQa,
+        DocumentType.TwentyF,
+        DocumentType.TwentyFa,
+        DocumentType.FortyF,
+        DocumentType.FortyFa,
+        DocumentType.SixK,
+        DocumentType.SixKa,
+    ];
 
     [GeneratedRegex(
         @"/Archives/edgar/data/\d+/(\d{10}-\d{2}-\d{6})\.txt$",
@@ -93,6 +118,24 @@ public partial class XbrlDocumentSetRecaptureService
                     .FirstOrDefault() == null
             );
 
+    /// <summary>
+    /// EDGAR filings of any form whose inline capture is not a markup document: the parser took a
+    /// binary for inline XBRL. Also the completion query for that part of this repair.
+    /// </summary>
+    public IQueryable<Document> MisreadPending() =>
+        _documentRepository
+            .GetAll()
+            .Where(d =>
+                d.XbrlStatus == XbrlCaptureStatus.Captured
+                && d.XbrlType == XbrlType.InlineIxbrl
+                && d.XbrlContentId != null
+                && d.XbrlCaptureAttempts < MisreadAttemptCeiling
+                && d.SourceUrl.StartsWith(EdgarArchivePrefix)
+                && !d.XbrlContent.Name.ToLower().EndsWith(".htm")
+                && !d.XbrlContent.Name.ToLower().EndsWith(".html")
+                && !d.XbrlContent.Name.ToLower().EndsWith(".xhtml")
+            );
+
     public async Task<XbrlDocumentSetRecaptureResult> Recapture(
         int batchSize,
         CancellationToken cancellationToken = default
@@ -102,23 +145,39 @@ public partial class XbrlDocumentSetRecaptureService
         if (batchSize <= 0)
             return result;
 
-        // Annual reports first: a cover-only 40-F or 20-F leaves its issuer without statements
-        // until re-read, while the queue is mostly 6-Ks. Each query walks the date index and stops
-        // at the batch instead of sorting the whole cohort.
-        var batchIds = await Pending()
-            .Where(d =>
-                d.DocumentType == DocumentType.TenK
-                || d.DocumentType == DocumentType.TwentyF
-                || d.DocumentType == DocumentType.FortyF
-            )
-            .OrderByDescending(d => d.ReportingDate)
+        // Misread periodic reports first, since they keep a foreign filer's statements unpublished.
+        var batchIds = await MisreadPending()
+            .OrderBy(d => PeriodicTypes.Contains(d.DocumentType) ? 0 : 1)
+            .ThenByDescending(d => d.ReportingDate)
             .Take(batchSize)
             .Select(d => d.Id)
             .ToListAsync(cancellationToken);
+        var misread = batchIds.ToHashSet();
+
+        // Annual reports next: a cover-only 40-F or 20-F leaves its issuer without statements
+        // until re-read, while the queue is mostly 6-Ks. Each query walks the date index and stops
+        // at the batch instead of sorting the whole cohort.
         if (batchIds.Count < batchSize)
         {
             batchIds.AddRange(
                 await Pending()
+                    .Where(d => !misread.Contains(d.Id))
+                    .Where(d =>
+                        d.DocumentType == DocumentType.TenK
+                        || d.DocumentType == DocumentType.TwentyF
+                        || d.DocumentType == DocumentType.FortyF
+                    )
+                    .OrderByDescending(d => d.ReportingDate)
+                    .Take(batchSize - batchIds.Count)
+                    .Select(d => d.Id)
+                    .ToListAsync(cancellationToken)
+            );
+        }
+        if (batchIds.Count < batchSize)
+        {
+            batchIds.AddRange(
+                await Pending()
+                    .Where(d => !misread.Contains(d.Id))
                     .Where(d =>
                         d.DocumentType != DocumentType.TenK
                         && d.DocumentType != DocumentType.TwentyF
@@ -145,12 +204,23 @@ public partial class XbrlDocumentSetRecaptureService
             result.Processed++;
             // A failure counts one attempt; only a finished re-read stamps the ceiling.
             var failedAttempts = document.XbrlCaptureAttempts + 1;
+            var ceiling = misread.Contains(documentId)
+                ? MisreadAttemptCeiling
+                : Document.MaxXbrlCaptureAttempts;
             try
             {
-                if (await Recapture(document, cancellationToken))
-                    result.Grown++;
-                else
-                    result.Unchanged++;
+                switch (await Recapture(document, ceiling, cancellationToken))
+                {
+                    case RecaptureOutcome.Replaced:
+                        result.Grown++;
+                        break;
+                    case RecaptureOutcome.Absent:
+                        result.Absent++;
+                        break;
+                    default:
+                        result.Unchanged++;
+                        break;
+                }
                 await _documentRepository.SaveChanges();
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -166,7 +236,7 @@ public partial class XbrlDocumentSetRecaptureService
                     document.Id,
                     document.AccessionNumber,
                     failedAttempts,
-                    Document.MaxXbrlCaptureAttempts
+                    ceiling
                 );
                 _documentRepository.ClearChangeTracker();
                 await PersistAttempt(documentId, failedAttempts, cancellationToken);
@@ -176,7 +246,18 @@ public partial class XbrlDocumentSetRecaptureService
         return result;
     }
 
-    private async Task<bool> Recapture(Document document, CancellationToken cancellationToken)
+    private enum RecaptureOutcome
+    {
+        Unchanged,
+        Replaced,
+        Absent,
+    }
+
+    private async Task<RecaptureOutcome> Recapture(
+        Document document,
+        int ceiling,
+        CancellationToken cancellationToken
+    )
     {
         var accession = document.AccessionNumber ?? AccessionFromSourceUrl(document.SourceUrl);
         if (accession == null || string.IsNullOrEmpty(document.Issuer?.Cik))
@@ -196,15 +277,33 @@ public partial class XbrlDocumentSetRecaptureService
                 out var body
             )
         )
-            throw new InvalidOperationException(
-                "The submission no longer carries an XBRL envelope."
-            );
+        {
+            // Only a whole submission proves the filing carries no XBRL; anything else is a
+            // failed read and counts one attempt.
+            if (
+                submission == null
+                || !submission.Contains("<DOCUMENT>", StringComparison.OrdinalIgnoreCase)
+            )
+                throw new InvalidOperationException("EDGAR returned no filing submission.");
+
+            var binary = document.XbrlContent;
+            document.XbrlStatus = XbrlCaptureStatus.NotPresent;
+            document.XbrlType = null;
+            document.XbrlContent = null;
+            document.XbrlContentId = null;
+            document.XbrlUncompressedSize = null;
+            document.XbrlFactsVersion = 0;
+            document.XbrlFactsAttempts = 0;
+            document.XbrlCaptureAttempts = ceiling;
+            _fileManager.DeleteFile(binary);
+            return RecaptureOutcome.Absent;
+        }
 
         var raw = Encoding.UTF8.GetBytes(body);
         if (type == document.XbrlType && raw.LongLength == document.XbrlUncompressedSize)
         {
-            document.XbrlCaptureAttempts = Document.MaxXbrlCaptureAttempts;
-            return false;
+            document.XbrlCaptureAttempts = ceiling;
+            return RecaptureOutcome.Unchanged;
         }
 
         var previous = document.XbrlContent;
@@ -218,11 +317,11 @@ public partial class XbrlDocumentSetRecaptureService
         document.XbrlUncompressedSize = raw.LongLength;
         document.XbrlFactsVersion = 0;
         document.XbrlFactsAttempts = 0;
-        document.XbrlCaptureAttempts = Document.MaxXbrlCaptureAttempts;
+        document.XbrlCaptureAttempts = ceiling;
         // Fact extraction keys the replacement's facts by the filing's accession.
         document.AccessionNumber ??= accession;
         _fileManager.DeleteFile(previous);
-        return true;
+        return RecaptureOutcome.Replaced;
     }
 
     private async Task PersistAttempt(

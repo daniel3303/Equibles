@@ -12,7 +12,7 @@ namespace Equibles.Sec.HostedService;
 
 /// <summary>
 /// Drains <see cref="XbrlDocumentSetRecaptureService"/>: re-reads captured filings that kept only
-/// the cover of an inline document set. Self-retiring: once every candidate is rewritten after the
+/// the cover of an inline document set, or a binary document taken for inline XBRL. Self-retiring: once every candidate is rewritten after the
 /// cutoff the selecting query is empty and the cycle idles. Shares the EDGAR budget with the live
 /// scrapers.
 /// </summary>
@@ -70,10 +70,11 @@ public class XbrlDocumentSetRecaptureWorker : BaseScraperWorker
 
         Logger.LogInformation(
             "XBRL document-set recapture cycle complete. Processed: {Processed}, Grown: {Grown}, "
-                + "Unchanged: {Unchanged}, Failed: {Failed}",
+                + "Unchanged: {Unchanged}, Absent: {Absent}, Failed: {Failed}",
             result.Processed,
             result.Grown,
             result.Unchanged,
+            result.Absent,
             result.Failed
         );
     }

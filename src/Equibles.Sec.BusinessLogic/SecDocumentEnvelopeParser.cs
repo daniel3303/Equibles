@@ -103,12 +103,14 @@ public static class SecDocumentEnvelopeParser
             )
                 continue;
 
-            // Every HTML block carrying inline markers belongs to the filing's one inline document
-            // set; a uuencoded image can spell "<ix:" by chance. The cheap pre-check on the raw
-            // block avoids materializing bodies for other exhibits.
+            // Every markup block carrying inline markers belongs to the filing's one inline
+            // document set. A uuencoded image or PDF can spell "<IX:" by chance, and taking it for
+            // inline XBRL stores the binary as the capture and hides that the filing has none. The
+            // cheap pre-check on the raw block avoids materializing bodies for other exhibits.
             if (
                 ContainsInlineXbrl(block)
                 && TryExtractTextBody(block, out var inlineBody)
+                && !IsUuencoded(inlineBody)
                 && ContainsInlineXbrl(inlineBody)
             )
             {
@@ -210,6 +212,19 @@ public static class SecDocumentEnvelopeParser
 
         return content.Contains("xmlns:ix=", StringComparison.OrdinalIgnoreCase)
             || content.Contains("<ix:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // EDGAR carries every binary document (image, PDF, archive, spreadsheet) uuencoded, its text
+    // body opening with a "begin <mode> <name>" line.
+    private static bool IsUuencoded(string body)
+    {
+        if (!body.StartsWith("begin ", StringComparison.Ordinal))
+            return false;
+        var mode = body.AsSpan(6);
+        var digits = 0;
+        while (digits < mode.Length && char.IsAsciiDigit(mode[digits]))
+            digits++;
+        return digits >= 3 && digits < mode.Length && mode[digits] == ' ';
     }
 
     /// <summary>
