@@ -2,6 +2,8 @@ using System.Data;
 using System.Text;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.Extensions;
+using Equibles.Integrations.Sec;
+using Equibles.Integrations.Sec.Models;
 using Equibles.Media.BusinessLogic;
 using Equibles.Messaging.Contracts.Sec;
 using Equibles.Sec.Data.Models;
@@ -72,6 +74,23 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         );
     }
 
+    internal Task<bool> ExistsLive(EquityIssuer company, DocumentType type, FilingData filing) =>
+        _documentRepository.ExistsLive(
+            company.Id,
+            type,
+            filing.FilingDate,
+            filing.ReportDate,
+            filing.AccessionNumber
+        );
+
+    internal Task<bool> HasAccessionUnderAnyIssuer(
+        string accessionNumber,
+        CancellationToken token
+    ) =>
+        SecEdgarClient.CanonicalArchiveAccession(accessionNumber) is { } accession
+            ? _documentRepository.HasAccessionUnderAnyIssuer(accession, token)
+            : Task.FromResult(false);
+
     public async Task Save(
         EquityIssuer company,
         byte[] content,
@@ -90,6 +109,43 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         DateTime? acceptedAt = null,
         byte[] asFiledPdf = null,
         CancellationToken cancellationToken = default
+    ) =>
+        await SaveDocument(
+            company,
+            content,
+            fileName,
+            documentType,
+            reportingDate,
+            reportingForDate,
+            sourceUrl,
+            accessionNumber,
+            items,
+            xbrl,
+            asFiledHtml,
+            reportedStatements,
+            acceptedAt,
+            asFiledPdf,
+            skipAccessionUnderAnyIssuer: false,
+            cancellationToken
+        );
+
+    internal async Task<bool> SaveDocument(
+        EquityIssuer company,
+        byte[] content,
+        string fileName,
+        DocumentType documentType,
+        DateOnly reportingDate,
+        DateOnly reportingForDate,
+        string sourceUrl,
+        string accessionNumber,
+        string items,
+        XbrlCaptureResult xbrl,
+        AsFiledHtmlCaptureResult asFiledHtml,
+        XbrlCaptureStatus reportedStatements,
+        DateTime? acceptedAt,
+        byte[] asFiledPdf,
+        bool skipAccessionUnderAnyIssuer,
+        CancellationToken cancellationToken
     )
     {
         await using var transaction = await _documentRepository.CreateTransaction(
@@ -97,6 +153,87 @@ public class DocumentPersistenceService : IDocumentPersistenceService
             cancellationToken
         );
 
+        if (
+            !documentType.IsEsef()
+            && SecEdgarClient.CanonicalArchiveAccession(accessionNumber) is { } accession
+            && _documentRepository.SupportsSecAccessionLock
+        )
+        {
+            await _documentRepository.LockSecAccession(accession, cancellationToken);
+            if (
+                await _documentRepository.HasArchiveAccession(
+                    company.Id,
+                    accession,
+                    cancellationToken
+                )
+                || (
+                    skipAccessionUnderAnyIssuer
+                    && await _documentRepository.HasAccessionUnderAnyIssuer(
+                        accession,
+                        cancellationToken
+                    )
+                )
+            )
+                return false;
+        }
+
+        var document = await AddDocument(
+            company,
+            content,
+            fileName,
+            documentType,
+            reportingDate,
+            reportingForDate,
+            sourceUrl,
+            accessionNumber,
+            items,
+            xbrl,
+            asFiledHtml,
+            reportedStatements,
+            acceptedAt,
+            asFiledPdf,
+            cancellationToken
+        );
+        await _documentRepository.SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
+
+        // Announce the save after the insert commits — OSS has no transactional outbox, so a
+        // pre-commit publish could fire on a rolled-back insert. A consumer that misses this
+        // event (process crash between commit and publish) is reconciled by the backfill.
+        await _bus.Publish(
+            new DocumentSaved(
+                document.Id,
+                company.Id,
+                company.Presentation?.Listing?.Ticker,
+                documentType.Value,
+                reportingDate,
+                reportingForDate,
+                accessionNumber,
+                items
+            ),
+            cancellationToken
+        );
+        return true;
+    }
+
+    internal async Task<Document> AddDocument(
+        EquityIssuer company,
+        byte[] content,
+        string fileName,
+        DocumentType documentType,
+        DateOnly reportingDate,
+        DateOnly reportingForDate,
+        string sourceUrl,
+        string accessionNumber,
+        string items,
+        XbrlCaptureResult xbrl,
+        AsFiledHtmlCaptureResult asFiledHtml,
+        XbrlCaptureStatus reportedStatements,
+        DateTime? acceptedAt,
+        byte[] asFiledPdf,
+        CancellationToken cancellationToken
+    )
+    {
         var file = await SaveTextContent(content, fileName);
         var lineCount = CountLines(content);
 
@@ -133,25 +270,7 @@ public class DocumentPersistenceService : IDocumentPersistenceService
         }
 
         _documentRepository.Add(document);
-        await _documentRepository.SaveChanges();
-        await transaction.CommitAsync(cancellationToken);
-
-        // Announce the save after the insert commits — OSS has no transactional outbox, so a
-        // pre-commit publish could fire on a rolled-back insert. A consumer that misses this
-        // event (process crash between commit and publish) is reconciled by the backfill.
-        await _bus.Publish(
-            new DocumentSaved(
-                document.Id,
-                company.Id,
-                company.Presentation?.Listing?.Ticker,
-                documentType.Value,
-                reportingDate,
-                reportingForDate,
-                accessionNumber,
-                items
-            ),
-            cancellationToken
-        );
+        return document;
     }
 
     public async Task UpdateXbrl(Document document, XbrlCaptureResult xbrl)

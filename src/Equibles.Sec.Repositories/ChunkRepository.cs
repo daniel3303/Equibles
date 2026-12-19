@@ -31,6 +31,14 @@ public class ChunkRepository : BaseRepository<Chunk>
         _maximumCandidateCount = maximumCandidateCount;
     }
 
+    public IQueryable<Chunk> GetUnembeddedChunks(bool archive) =>
+        GetAll()
+            .Where(c =>
+                !c.Embeddings.Any()
+                && DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == c.DocumentId)
+                    == archive
+            );
+
     // virtual: unit tests stub the search seam by subclassing (no BM25 index in a unit run).
     // commandTimeoutSeconds overrides the default statement budget for this one call — the
     // searcher tightens it on a degrade pass that follows an already timed-out pass.

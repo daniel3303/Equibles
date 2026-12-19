@@ -4,6 +4,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
+using Equibles.Sec.HostedService;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -32,6 +33,59 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
             .Should()
             .BeEquivalentTo([reitCopy.Id, partnershipCopy.Id]);
         due.ToQueryString().Should().NotContain("\"AccessionNumber\" IS NULL");
+    }
+
+    [Fact]
+    public async Task SelectDueDocuments_ArchiveCopies_DoNotDrainOrTriggerCoRegistrantReplay()
+    {
+        const string shared = "0000000001-26-000001";
+        var live = await SeedCapturedFiling("LIVE", "0000000001-26-000002");
+        live.XbrlFactsVersion = 0;
+        await SeedCapturedFiling("SOLO", shared);
+        var archived = await SeedCapturedFiling("ARCHIVE", shared);
+        archived.XbrlFactsVersion = 0;
+        DbContext.Add(
+            new SecArchiveDocument
+            {
+                DocumentId = archived.Id,
+                AccessionNumber = shared,
+                FilingDate = archived.ReportingDate,
+                Form = "8-K",
+                FilerCik = "1",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>()
+        );
+
+        (await due.Select(d => d.Id).ToListAsync()).Should().Equal(live.Id);
+    }
+
+    [Fact]
+    public async Task TradingPlanSelection_OnlySchedulesLiveCapturedAnnualFilings()
+    {
+        var live = await SeedCapturedFiling("LIVE", "0000000001-26-000001");
+        var archived = await SeedCapturedFiling("ARCHIVE", "0000000002-26-000001");
+        live.DocumentType = DocumentType.TenK;
+        archived.DocumentType = DocumentType.TenK;
+        DbContext.Add(
+            new SecArchiveDocument
+            {
+                DocumentId = archived.Id,
+                AccessionNumber = archived.AccessionNumber,
+                FilingDate = archived.ReportingDate,
+                Form = "10-K",
+                FilerCik = "2",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        var due = InsiderTradingPlanWorker.SelectDueDocuments(new DocumentRepository(DbContext));
+
+        (await due.Select(d => d.Id).ToListAsync()).Should().Equal(live.Id);
     }
 
     // An 8-K read at the periodic replay version is due only as a co-registrant copy.

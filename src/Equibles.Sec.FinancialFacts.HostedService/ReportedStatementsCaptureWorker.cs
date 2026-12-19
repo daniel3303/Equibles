@@ -65,9 +65,10 @@ public class ReportedStatementsCaptureWorker : BaseScraperWorker
         // Only XBRL filings have a FilingSummary / R-files; newest first so fresh quarters get
         // their as-reported statements soonest while the historical drain catches up behind them.
         var batch = await documentRepository
-            .GetByXbrlStatus(XbrlCaptureStatus.Captured)
+            .GetLiveDocuments()
             .Where(d =>
-                d.ReportedStatementsStatus == XbrlCaptureStatus.NotChecked
+                d.XbrlStatus == XbrlCaptureStatus.Captured
+                && d.ReportedStatementsStatus == XbrlCaptureStatus.NotChecked
                 && d.ReportedStatementsCaptureAttempts
                     < Document.MaxReportedStatementsCaptureAttempts
             )

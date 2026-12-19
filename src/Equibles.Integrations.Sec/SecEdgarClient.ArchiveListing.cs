@@ -80,6 +80,20 @@ public partial class SecEdgarClient
 
         public string[] GetIssues() => issues.Order(StringComparer.Ordinal).ToArray();
 
+        public void RecheckHeld(SecArchiveResumeState state)
+        {
+            _pending.UnionWith(
+                _candidates
+                    .Where(item =>
+                        item.Value.Eligibility == ArchiveEligibility.Eligible
+                        && state.GetResolution(item.Key)?.Reason
+                            is SecArchiveCheckpoint.ResolutionReason.Stored
+                                or SecArchiveCheckpoint.ResolutionReason.AlreadyHeld
+                    )
+                    .Select(item => item.Key)
+            );
+        }
+
         public void RecheckOversize(int maxDocumentBytes)
         {
             if (_maxDocumentBytes != 0 && maxDocumentBytes > _maxDocumentBytes)

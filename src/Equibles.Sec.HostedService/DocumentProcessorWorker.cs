@@ -26,6 +26,7 @@ public class DocumentProcessorWorker : BaseScraperWorker
     // re-resolved from a fresh scope per batch. Chunking no longer needs a frontier: its partial
     // pending index makes every FIFO lookup bounded by the actual backlog.
     private readonly BackfillCursor _embeddingCursor = new("chunk-embedding");
+    private readonly BackfillCursor _archiveEmbeddingCursor = new("archive-chunk-embedding");
 
     public DocumentProcessorWorker(
         ILogger<DocumentProcessorWorker> logger,
@@ -35,16 +36,27 @@ public class DocumentProcessorWorker : BaseScraperWorker
         : base(logger, scopeFactory, errorReporter) { }
 
     // A text is in search once it is chunked; its embeddings only add the vector arm. Pending
-    // documents are therefore chunked before every embedding batch: generating all embeddings
-    // first kept new filings out of search for as long as the embedding backlog lasted, hours
-    // during a corpus-wide text rebuild. The cycle ends when no embedding is left to generate.
+    // filings are chunked before every embedding batch, so embedding cannot delay text search.
+    // Return to the live queue between archive batches.
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
         while (!stoppingToken.IsCancellationRequested)
         {
             await ChunkPending(stoppingToken);
-            if (stoppingToken.IsCancellationRequested || !await EmbedBatch(stoppingToken))
+            // Text chunking stays nonblocking when other workers fill the gate.
+            if (stoppingToken.IsCancellationRequested || !TryAcquireCycleGate(out var permit))
                 break;
+
+            using (permit)
+            {
+                if (await GenerateEmbeddingBatch(stoppingToken))
+                    continue;
+                if (
+                    stoppingToken.IsCancellationRequested
+                    || !await ProcessArchiveBatch(stoppingToken)
+                )
+                    break;
+            }
         }
     }
 
@@ -57,17 +69,11 @@ public class DocumentProcessorWorker : BaseScraperWorker
         }
     }
 
-    private async Task<bool> EmbedBatch(CancellationToken stoppingToken)
+    protected virtual async Task<bool> ProcessArchiveBatch(CancellationToken stoppingToken)
     {
-        // Keep 15s chunking non-blocking when the shared cycle gate is full: yield this pass so
-        // newly scraped filings still enter text search while busy sweeps finish.
-        if (!TryAcquireCycleGate(out var permit))
-            return false;
-
-        using (permit)
-        {
-            return await GenerateEmbeddingBatch(stoppingToken);
-        }
+        await using var scope = ScopeFactory.CreateAsyncScope();
+        var manager = scope.ServiceProvider.GetRequiredService<DocumentManager>();
+        return await manager.ProcessArchiveBatch(_archiveEmbeddingCursor, stoppingToken);
     }
 
     protected virtual async Task<bool> ChunkDocumentBatch(CancellationToken stoppingToken)

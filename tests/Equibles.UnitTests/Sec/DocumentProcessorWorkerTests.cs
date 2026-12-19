@@ -122,6 +122,7 @@ public class DocumentProcessorWorkerTests
 
             sut.ChunkCalls.Should().Be(2);
             sut.EmbedCalls.Should().Be(0);
+            sut.ArchiveCalls.Should().Be(0);
         }
         finally
         {
@@ -132,12 +133,14 @@ public class DocumentProcessorWorkerTests
 
         sut.ChunkCalls.Should().Be(3);
         sut.EmbedCalls.Should().Be(1);
+        sut.ArchiveCalls.Should().Be(1);
     }
 
     private sealed class TestableDocumentProcessorWorker : DocumentProcessorWorker
     {
         public int ChunkCalls { get; private set; }
         public int EmbedCalls { get; private set; }
+        public int ArchiveCalls { get; private set; }
 
         public TestableDocumentProcessorWorker(
             ILogger<DocumentProcessorWorker> logger,
@@ -157,6 +160,12 @@ public class DocumentProcessorWorkerTests
         protected override Task<bool> ChunkDocumentBatch(CancellationToken stoppingToken)
         {
             ChunkCalls++;
+            return Task.FromResult(false);
+        }
+
+        protected override Task<bool> ProcessArchiveBatch(CancellationToken stoppingToken)
+        {
+            ArchiveCalls++;
             return Task.FromResult(false);
         }
 

@@ -10,48 +10,110 @@ public class DocumentRepository : BaseRepository<Document>
     public DocumentRepository(EquiblesFinancialDbContext dbContext)
         : base(dbContext) { }
 
-    public async Task<bool> Exists(
+    public Task<bool> Exists(
         Guid issuerId,
         DocumentType documentType,
         DateOnly reportingDate,
         DateOnly reportingForDate,
         string accessionNumber = null
+    ) => Exists(GetAll(), issuerId, documentType, reportingDate, reportingForDate, accessionNumber);
+
+    public Task<bool> ExistsLive(
+        Guid issuerId,
+        DocumentType documentType,
+        DateOnly reportingDate,
+        DateOnly reportingForDate,
+        string accessionNumber
+    ) =>
+        Exists(
+            GetLiveDocuments(),
+            issuerId,
+            documentType,
+            reportingDate,
+            reportingForDate,
+            accessionNumber
+        );
+
+    private static Task<bool> Exists(
+        IQueryable<Document> documents,
+        Guid issuerId,
+        DocumentType documentType,
+        DateOnly reportingDate,
+        DateOnly reportingForDate,
+        string accessionNumber
     )
     {
-        // Without an accession the only possible key is (type, filing date,
-        // report date) — the pre-accession behaviour.
+        var issuerDocuments = documents.Where(d => d.EquityIssuerId == issuerId);
         if (string.IsNullOrEmpty(accessionNumber))
         {
-            return await GetAll()
-                .AnyAsync(d =>
-                    d.EquityIssuerId == issuerId
-                    && d.DocumentType == documentType
-                    && d.ReportingDate == reportingDate
-                    && d.ReportingForDate == reportingForDate
-                );
+            return issuerDocuments.AnyAsync(d =>
+                d.DocumentType == documentType
+                && d.ReportingDate == reportingDate
+                && d.ReportingForDate == reportingForDate
+            );
         }
 
-        // Dedup by accession when the filing carries one: two DISTINCT filings
-        // of the same form can share (filing date, report date) — e.g. two 8-Ks
-        // filed the same day for the same period — and the 4-field key silently
-        // dropped the second forever. A row with the same 4-field key but a
-        // different non-empty accession is therefore NOT a duplicate. Legacy
-        // rows ingested before the accession was stamped (null/empty) still
-        // match on the 4-field key so history is never re-ingested.
-        return await GetAll()
-            .AnyAsync(d =>
-                d.EquityIssuerId == issuerId
-                && (
-                    d.AccessionNumber == accessionNumber
-                    || (
-                        d.DocumentType == documentType
-                        && d.ReportingDate == reportingDate
-                        && d.ReportingForDate == reportingForDate
-                        && (d.AccessionNumber == null || d.AccessionNumber == "")
-                    )
-                )
-            );
+        // Distinct filings may share both dates. Only legacy rows fall back to the full key.
+        return issuerDocuments.AnyAsync(d =>
+            d.AccessionNumber == accessionNumber
+            || (
+                string.IsNullOrEmpty(d.AccessionNumber)
+                && d.DocumentType == documentType
+                && d.ReportingDate == reportingDate
+                && d.ReportingForDate == reportingForDate
+            )
+        );
     }
+
+    public IQueryable<Document> GetLiveDocuments() =>
+        GetAll().Where(d => !DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == d.Id));
+
+    public Task<bool> HasArchiveDocuments(CancellationToken token) =>
+        DbContext.Set<SecArchiveDocument>().AnyAsync(token);
+
+    public bool SupportsSecAccessionLock => DbContext.Database.IsNpgsql();
+
+    public Task LockSecAccession(string accession, CancellationToken token)
+    {
+        var key = $"sec-archive:{accession}";
+        return DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))",
+            token
+        );
+    }
+
+    public Task<bool> HasAccessionUnderAnyIssuer(string accession, CancellationToken token)
+    {
+        var compact = accession.Replace("-", "");
+        return GetAll()
+            .AnyAsync(d => d.AccessionNumber == accession || d.AccessionNumber == compact, token);
+    }
+
+    public Task<bool> HasArchiveAccession(
+        Guid issuerId,
+        string accession,
+        CancellationToken token
+    ) =>
+        DbContext
+            .Set<SecArchiveDocument>()
+            .AnyAsync(
+                a => a.AccessionNumber == accession && a.Document.EquityIssuerId == issuerId,
+                token
+            );
+
+    public IQueryable<Guid> GetPendingChunkDocumentIds(bool archive) =>
+        GetAll()
+            .Where(d =>
+                DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == d.Id) == archive
+            )
+            .Where(d =>
+                d.ChunkedAt == null
+                && d.Content != null
+                && d.ChunkAttempts < Document.MaxChunkAttempts
+            )
+            .OrderBy(d => d.CreationTime)
+            .ThenBy(d => d.Id)
+            .Select(d => d.Id);
 
     public IQueryable<Document> GetByIssuerId(Guid issuerId)
     {
@@ -88,7 +150,7 @@ public class DocumentRepository : BaseRepository<Document>
     /// Background passes over older text give way to them.
     /// </summary>
     public IQueryable<Document> GetAwaitingChunksStoredSince(DateTime since) =>
-        GetAll()
+        GetLiveDocuments()
             .Where(d =>
                 d.ChunkedAt == null
                 && d.CreationTime >= since
@@ -111,6 +173,11 @@ public class DocumentRepository : BaseRepository<Document>
                 SELECT d."Id"
                 FROM "Document" AS d
                 WHERE d."ChunkedAt" IS NULL
+                  AND NOT EXISTS (
+                      SELECT 1
+                      FROM "SecArchiveDocument" AS a
+                      WHERE a."DocumentId" = d."Id"
+                  )
                   AND EXISTS (
                       SELECT 1
                       FROM "Chunk" AS c
@@ -179,7 +246,7 @@ public class DocumentRepository : BaseRepository<Document>
     /// </summary>
     public IQueryable<Document> GetPendingAsFiledHtml()
     {
-        return GetAll()
+        return GetLiveDocuments()
             .Where(d =>
                 AsFiledHtmlDocumentTypes.Supported.Contains(d.DocumentType)
                 && d.AsFiledHtmlVersion < Document.AsFiledHtmlBuilderVersion
@@ -200,7 +267,7 @@ public class DocumentRepository : BaseRepository<Document>
     /// </summary>
     public IQueryable<Document> GetPendingNormalizedContent()
     {
-        return GetAll()
+        return GetLiveDocuments()
             .Where(d =>
                 (
                     d.NormalizedContentVersion < Document.FirstContentBuilderVersion

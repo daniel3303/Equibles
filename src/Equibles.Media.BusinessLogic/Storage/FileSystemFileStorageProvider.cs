@@ -1,5 +1,6 @@
 using System.Buffers.Binary;
 using System.IO.Compression;
+using System.Security.Cryptography;
 using Equibles.Core.AutoWiring;
 using Equibles.Media.BusinessLogic.Configuration;
 using Equibles.Media.BusinessLogic.Storage.Objects;
@@ -406,9 +407,64 @@ public class FileSystemFileStorageProvider : IFileStorageProvider, IDisposable
             return new MemoryStream(await GetContent(file), writable: false);
         }
 
+        return await OpenStoredRead(file, CancellationToken.None);
+    }
+
+    internal async Task<bool> HasRetainedContent(File file, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        if (file.Size <= 0 || string.IsNullOrEmpty(file.RelativePath))
+            return false;
+
+        try
+        {
+            if (file.StorageProvider == StorageProvider.FileSystem)
+            {
+                var length = InBucket
+                    ? await Objects.Length(file.RelativePath, token)
+                    : new FileInfo(ResolvePath(file)).Length;
+                return length == file.Size;
+            }
+
+            if (
+                file.StorageProvider != StorageProvider.FileSystemGzip
+                || string.IsNullOrEmpty(file.ContentHash)
+            )
+                return false;
+
+            await using var stored = await OpenStoredRead(file, token);
+            // Gzip's logical length cannot detect a truncated compressed object on its own.
+            // Bound the physical read generously above zlib's worst-case compression overhead.
+            if (
+                file.Size > Array.MaxLength
+                || stored.Length < 18
+                || stored.Length > file.Size + file.Size / 16 + 128
+            )
+                return false;
+
+            var size = new byte[sizeof(uint)];
+            stored.Seek(-size.Length, SeekOrigin.End);
+            await stored.ReadExactlyAsync(size, token);
+            if (BinaryPrimitives.ReadUInt32LittleEndian(size) != file.Size)
+                return false;
+
+            stored.Position = 0;
+            var hash = await SHA256.HashDataAsync(stored, token);
+            return file.ContentHash
+                == ContentAddressedPath.HashPrefix + Convert.ToHexStringLower(hash);
+        }
+        catch (Exception ex)
+            when (ex is FileNotFoundException or DirectoryNotFoundException or EndOfStreamException)
+        {
+            return false;
+        }
+    }
+
+    private async Task<Stream> OpenStoredRead(File file, CancellationToken token)
+    {
         if (InBucket)
         {
-            return await Objects.OpenRead(RequireRelativePath(file));
+            return await Objects.OpenRead(RequireRelativePath(file), token);
         }
 
         return new FileStream(

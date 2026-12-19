@@ -367,11 +367,14 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
     [InlineData("999", 0, null, true)]
     [InlineData("999", 2, null, false)]
     [InlineData("999", 2, null, true)]
+    [InlineData("999", 2, "PRNT", false, true)]
+    [InlineData("999", 2, "PRNT", true, true)]
     public async Task Extract_CoRegistrantNamedByFileNumberOnly_FollowsTheIssuerStatingTheFileNumber(
         string holder,
         int issuersStatingTheFileNumber,
         string owner,
-        bool subsidiaryFirst
+        bool subsidiaryFirst,
+        bool otherCopyArchived = false
     )
     {
         EquityIssuer parent = SeedStock("PRNT", "0000000101");
@@ -381,13 +384,27 @@ public class XbrlFactExtractionServiceCombinedCoverTests : ParadeDbMcpTestBase
         foreach (var stating in new[] { subsidiary, other }.Take(issuersStatingTheFileNumber))
             await SeedFileNumberStatement(stating, "001-99990");
         var (parentCopy, subsidiaryCopy) = await SeedFileNumberOnlyCover(parent, subsidiary);
-        await SeedDocument(
+        var otherCopy = await SeedDocument(
             other,
             parentCopy.AccessionNumber,
             parentCopy.ReportingDate,
             DocumentType.TenQ,
             FileNumberOnlyCover
         );
+        if (otherCopyArchived)
+        {
+            DbContext.Add(
+                new SecArchiveDocument
+                {
+                    DocumentId = otherCopy.Id,
+                    AccessionNumber = otherCopy.AccessionNumber,
+                    FilingDate = otherCopy.ReportingDate,
+                    Form = "10-Q",
+                    FilerCik = "103",
+                }
+            );
+            await DbContext.SaveChangesAsync();
+        }
 
         var sut = BuildSut();
         foreach (

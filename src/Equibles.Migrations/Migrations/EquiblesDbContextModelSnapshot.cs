@@ -8261,6 +8261,43 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("ProcessedNportFiling");
                 });
 
+            modelBuilder.Entity("Equibles.Sec.Data.Models.SecArchiveDocument", b =>
+                {
+                    b.Property<Guid>("DocumentId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("AccessionNumber")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("character varying(20)");
+
+                    b.Property<string>("FilerCik")
+                        .IsRequired()
+                        .HasMaxLength(10)
+                        .HasColumnType("character varying(10)");
+
+                    b.Property<DateOnly>("FilingDate")
+                        .HasColumnType("date");
+
+                    b.Property<string>("Form")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<DateTime?>("SentAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.HasKey("DocumentId");
+
+                    b.HasIndex("AccessionNumber")
+                        .IsUnique();
+
+                    b.HasIndex(new[] { "AccessionNumber" }, "IX_SecArchiveDocument_Pending")
+                        .HasFilter("\"SentAt\" IS NULL");
+
+                    b.ToTable("SecArchiveDocument");
+                });
+
             modelBuilder.Entity("Equibles.Sec.Data.Models.SecFilerProfile", b =>
                 {
                     b.Property<Guid>("Id")
@@ -10237,6 +10274,17 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired();
 
                     b.Navigation("NportFiling");
+                });
+
+            modelBuilder.Entity("Equibles.Sec.Data.Models.SecArchiveDocument", b =>
+                {
+                    b.HasOne("Equibles.Sec.Data.Models.Document", "Document")
+                        .WithOne()
+                        .HasForeignKey("Equibles.Sec.Data.Models.SecArchiveDocument", "DocumentId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Document");
                 });
 
             modelBuilder.Entity("Equibles.Sec.Data.Models.SecFilingArtifact", b =>

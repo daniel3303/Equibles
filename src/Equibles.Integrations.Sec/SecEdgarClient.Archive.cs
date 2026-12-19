@@ -9,15 +9,33 @@ using static Equibles.Integrations.Sec.Models.SecArchiveRunResult;
 
 namespace Equibles.Integrations.Sec;
 
-public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
+public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
 {
     private readonly ConditionalWeakTable<SecArchiveResumeState, ArchiveListingScan> _archiveScans =
         new();
+
+    public Task<SecArchiveRunResult> EnumerateArchive(
+        SecArchiveSelection selection,
+        SecArchiveBudget budget,
+        SecArchiveResumeState state,
+        Func<
+            SecArchiveListingEntry,
+            ReadOnlyMemory<byte>,
+            CancellationToken,
+            ValueTask<bool>
+        > acknowledgeStorage,
+        CancellationToken cancellationToken = default
+    ) => EnumerateArchive(selection, budget, state, null, acknowledgeStorage, cancellationToken);
 
     public async Task<SecArchiveRunResult> EnumerateArchive(
         SecArchiveSelection selection,
         SecArchiveBudget budget,
         SecArchiveResumeState state,
+        Func<
+            IReadOnlyList<SecArchiveListingEntry>,
+            CancellationToken,
+            Task<IReadOnlySet<string>>
+        > findStored,
         Func<
             SecArchiveListingEntry,
             ReadOnlyMemory<byte>,
@@ -68,6 +86,7 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
                     forms,
                     budget,
                     state,
+                    findStored,
                     acknowledgeStorage,
                     token
                 );
@@ -90,6 +109,11 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         SecArchiveBudget budget,
         SecArchiveResumeState state,
         Func<
+            IReadOnlyList<SecArchiveListingEntry>,
+            CancellationToken,
+            Task<IReadOnlySet<string>>
+        > findStored,
+        Func<
             SecArchiveListingEntry,
             ReadOnlyMemory<byte>,
             CancellationToken,
@@ -101,11 +125,88 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         if (budget.IsExhausted)
             return WithArchiveIssues(new(Outcome.BudgetExhausted), state, selection, forms);
 
-        async Task<SecArchiveRunResult> AccountRow(SecArchiveListingEntry row)
+        var selectedCiks = ciks.ToHashSet(StringComparer.Ordinal);
+        if (state.Listing != null)
+        {
+            state.Listing = state
+                .Listing.Where(row =>
+                    row?.Filing != null
+                    && IsNumericSubmissionsCik(row.Cik)
+                    && selectedCiks.Contains(FormatCik(row.Cik))
+                )
+                .Select(row =>
+                    row with
+                    {
+                        Cik = FormatCik(row.Cik),
+                        AlternateCiks = (row.AlternateCiks ?? [])
+                            .Where(IsNumericSubmissionsCik)
+                            .Select(FormatCik)
+                            .Where(cik => selectedCiks.Contains(cik) && cik != FormatCik(row.Cik))
+                            .Distinct(StringComparer.Ordinal)
+                            .ToArray(),
+                    }
+                )
+                .ToArray();
+        }
+
+        async Task<SecArchiveRunResult> AccountRows(
+            IEnumerable<SecArchiveListingEntry> rows,
+            Action<SecArchiveListingEntry> account = null
+        )
+        {
+            foreach (var batch in rows.Chunk(128))
+            {
+                token.ThrowIfCancellationRequested();
+                IReadOnlySet<string> stored = null;
+                if (findStored != null)
+                {
+                    var eligible = batch
+                        .Where(row =>
+                            GetArchiveSkipReason(row, selection, forms) == null
+                            && state
+                                .GetResolution(ArchiveListingKey(row.Filing.AccessionNumber))
+                                ?.Reason != ResolutionReason.Tombstone
+                        )
+                        .ToArray();
+                    if (eligible.Length > 0)
+                        stored = await findStored(eligible, token);
+                }
+
+                foreach (var row in batch)
+                {
+                    var stop = await AccountRow(row, stored);
+                    if (stop != null)
+                        return stop;
+                    account?.Invoke(row);
+                }
+            }
+
+            return null;
+        }
+
+        async Task<SecArchiveRunResult> AccountRow(
+            SecArchiveListingEntry row,
+            IReadOnlySet<string> stored
+        )
         {
             token.ThrowIfCancellationRequested();
             var accession = ArchiveListingKey(row.Filing.AccessionNumber);
-            var resolved = IsResolved(state.GetResolution(accession), row, budget.MaxDocumentBytes);
+            var resolution = state.GetResolution(accession);
+            if (findStored != null && resolution?.Reason != ResolutionReason.Tombstone)
+            {
+                if (stored?.Contains(accession) == true)
+                {
+                    resolution = new(accession, ResolutionReason.AlreadyHeld, row);
+                    state.Resolve(resolution);
+                }
+                else if (IsHeldOrTombstoned(resolution))
+                {
+                    state.ReopenMissingDocument(accession);
+                    resolution = null;
+                }
+            }
+
+            var resolved = IsResolved(resolution, row, budget.MaxDocumentBytes);
             var advances =
                 row.Filing.FilingDate.HasValue
                 && CanonicalArchiveAccession(accession) != null
@@ -154,7 +255,7 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
                         != ArchiveEligibility.OutsideWindow
                 )
             );
-            result = await AccountArchiveRows(ready, AccountRow);
+            result = await AccountRows(ready);
         }
         else
         {
@@ -163,6 +264,10 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
                 scan = await ReadArchiveDirectory(selection, ciks, forms, fresh: false, token);
                 _archiveScans.Add(state, scan);
             }
+            else if (findStored != null)
+            {
+                scan.RecheckHeld(state);
+            }
 
             try
             {
@@ -170,7 +275,7 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
                 var (stop, unavailablePage) = await DrainArchiveScan(
                     scan,
                     budget,
-                    AccountRow,
+                    AccountRows,
                     refreshOnMissingPage: true,
                     token
                 );
@@ -184,7 +289,7 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
                     (stop, _) = await DrainArchiveScan(
                         scan,
                         budget,
-                        AccountRow,
+                        AccountRows,
                         refreshOnMissingPage: false,
                         token
                     );
@@ -266,37 +371,23 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         state.ListingIssues = scan.GetIssues();
     }
 
-    private static async Task<SecArchiveRunResult> AccountArchiveRows(
-        IEnumerable<SecArchiveListingEntry> rows,
-        Func<SecArchiveListingEntry, Task<SecArchiveRunResult>> account
-    )
-    {
-        foreach (var row in rows)
-        {
-            var stop = await account(row);
-            if (stop != null)
-                return stop;
-        }
-        return null;
-    }
-
     private async Task<(SecArchiveRunResult Stop, bool UnavailablePage)> DrainArchiveScan(
         ArchiveListingScan scan,
         SecArchiveBudget budget,
-        Func<SecArchiveListingEntry, Task<SecArchiveRunResult>> account,
+        Func<
+            IEnumerable<SecArchiveListingEntry>,
+            Action<SecArchiveListingEntry>,
+            Task<SecArchiveRunResult>
+        > account,
         bool refreshOnMissingPage,
         CancellationToken token
     )
     {
         while (!budget.IsExhausted)
         {
-            foreach (var row in scan.ReadyRows())
-            {
-                var stop = await account(row);
-                if (stop != null)
-                    return (stop, false);
-                scan.Account(row);
-            }
+            var stop = await account(scan.ReadyRows(), scan.Account);
+            if (stop != null)
+                return (stop, false);
 
             if (budget.IsExhausted || !scan.Pages.TryPeek(out var page))
                 break;
@@ -642,7 +733,7 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
     private static string ArchiveListingKey(string accession) =>
         CanonicalArchiveAccession(accession) ?? "invalid:" + accession;
 
-    internal static string CanonicalArchiveAccession(string accession)
+    public static string CanonicalArchiveAccession(string accession)
     {
         accession = accession?.Trim();
         if (accession is { Length: 18 } && accession.All(char.IsAsciiDigit))

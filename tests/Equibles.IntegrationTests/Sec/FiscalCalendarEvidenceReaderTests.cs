@@ -26,6 +26,7 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
     [InlineData(true, false)]
     [InlineData(false, true)]
     [InlineData(false, false, "uncaptured")]
+    [InlineData(false, false, "archived")]
     [InlineData(false, false, "standalone")]
     [InlineData(false, false, "missing-content")]
     [InlineData(false, false, "unknown-size")]
@@ -129,6 +130,20 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
                 : bytes.Length,
         };
         DbContext.Add(quarter);
+        SecArchiveDocument archive = null;
+        if (unavailable == "archived")
+        {
+            quarter.AccessionNumber = "0001274173-26-000001";
+            archive = new SecArchiveDocument
+            {
+                Document = quarter,
+                AccessionNumber = quarter.AccessionNumber,
+                FilingDate = quarter.ReportingDate,
+                Form = "10-Q",
+                FilerCik = "1274173",
+            };
+            DbContext.Add(archive);
+        }
         for (var index = 0; index < extraGaps; index++)
             DbContext.Add(Annual(new DateOnly(2000, 12, 31).AddYears(index)));
         await DbContext.SaveChangesAsync();
@@ -155,6 +170,8 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
             calendar.Resolve(new(2025, 1, 1), oldEnd).Should().Be((2025, SecFiscalPeriod.FullYear));
             calendar.RefusesCalendar(new(2025, 1, 1), oldEnd).Should().BeFalse();
 
+            if (archive != null)
+                DbContext.Remove(archive);
             quarter.XbrlStatus = XbrlCaptureStatus.Captured;
             quarter.XbrlType = XbrlType.InlineIxbrl;
             if (quarter.XbrlContent == null)
@@ -224,6 +241,59 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
 
         calendar.RequiresHistoricalEvidence.Should().BeFalse();
         calendar.Fingerprint.Should().Be(new HistoricalFiscalCalendar([], [], 12, 31).Fingerprint);
+    }
+
+    [Fact]
+    public async Task Read_ArchivedAnnualSpan_LeavesCalendarFingerprintUnchanged()
+    {
+        var stock = new EquityIssuer
+        {
+            Name = "Calendar filer",
+            Cik = "0000000022",
+            FiscalYearEndMonth = 6,
+            FiscalYearEndDay = 30,
+        };
+        var document = new Document
+        {
+            Issuer = stock,
+            Content = new File
+            {
+                Name = "annual",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
+            DocumentType = DocumentType.TenK,
+            ReportingDate = new(2026, 2, 20),
+            ReportingForDate = new(2025, 12, 31),
+            AccessionNumber = "0000000022-26-000001",
+        };
+        var archive = new SecArchiveDocument
+        {
+            Document = document,
+            AccessionNumber = document.AccessionNumber,
+            FilingDate = document.ReportingDate,
+            Form = "10-K",
+            FilerCik = "22",
+        };
+        DbContext.Add(archive);
+        await DbContext.SaveChangesAsync();
+        var scopes = ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext));
+        var reader = new FiscalCalendarEvidenceReader(
+            scopes,
+            Substitute.For<IFileManager>(),
+            new InlineXbrlParser()
+        );
+        var annual = new[] { (new DateOnly(2025, 1, 1), document.ReportingForDate) };
+
+        var archived = await reader.Read(stock.Id, annual, CancellationToken.None);
+        DbContext.Remove(archive);
+        await DbContext.SaveChangesAsync();
+        var live = await reader.Read(stock.Id, annual, CancellationToken.None);
+
+        archived.RequiresHistoricalEvidence.Should().BeFalse();
+        archived.Fingerprint.Should().Be(new HistoricalFiscalCalendar([], [], 6, 30).Fingerprint);
+        live.RequiresHistoricalEvidence.Should().BeTrue();
+        live.Fingerprint.Should().NotBe(archived.Fingerprint);
     }
 
     [Fact]

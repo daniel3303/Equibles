@@ -78,6 +78,40 @@ public class DepartedFilerYearEndServiceTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task Run_ArchiveOnlyAnnualReports_LeaveDepartedIssuerOutOfReconciliation()
+    {
+        var archived = await SeedIssuer("0000001701", active: false, month: 6, day: 30);
+        var live = await SeedIssuer("0000001702", active: false, month: 6, day: 30);
+        await SeedAnnualReports(archived, LastDecember);
+        await SeedAnnualReports(live, LastDecember);
+        var document = await DbContext
+            .Set<Document>()
+            .SingleAsync(d => d.EquityIssuerId == archived.Id);
+        document.AccessionNumber = "0000001701-26-000001";
+        DbContext.Add(
+            new SecArchiveDocument
+            {
+                Document = document,
+                AccessionNumber = document.AccessionNumber,
+                FilingDate = document.ReportingDate,
+                Form = "10-K",
+                FilerCik = "1701",
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        _edgar
+            .GetCompanyMetadata(Arg.Any<string>())
+            .Returns(call => Index(call.Arg<string>(), LastDecember, LastDecember.AddYears(-1)));
+
+        (await Sut().Run(CancellationToken.None)).Should().BeTrue();
+
+        await _edgar.Received(1).GetCompanyMetadata(live.Cik);
+        await _edgar.DidNotReceive().GetCompanyMetadata(archived.Cik);
+        (await Stored(archived.Id)).FiscalYearEndMonth.Should().Be(6);
+        (await Stored(live.Id)).FiscalYearEndMonth.Should().Be(12);
+    }
+
+    [Fact]
     public async Task DepartedFilerWhoseReportsCloseOnItsRecordedMonth_IsNeverRead()
     {
         // A 52/53-week December year is recorded on its early-January day.

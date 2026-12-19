@@ -48,6 +48,15 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .IsCreatedConcurrently();
         });
 
+        builder.Entity<SecArchiveDocument>(b =>
+        {
+            b.HasOne(e => e.Document)
+                .WithOne()
+                .HasForeignKey<SecArchiveDocument>(e => e.DocumentId);
+            b.HasIndex(e => e.AccessionNumber, "IX_SecArchiveDocument_Pending")
+                .HasFilter("\"SentAt\" IS NULL");
+        });
+
         builder.Entity<Models.Chunks.Chunk>(b =>
         {
             b.Property(e => e.DocumentType).HasConversion(docTypeConversion);

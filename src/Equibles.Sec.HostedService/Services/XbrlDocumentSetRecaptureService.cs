@@ -88,7 +88,7 @@ public partial class XbrlDocumentSetRecaptureService
     /// </summary>
     public IQueryable<Document> Pending() =>
         _documentRepository
-            .GetAll()
+            .GetLiveDocuments()
             .Where(d =>
                 d.XbrlStatus == XbrlCaptureStatus.Captured
                 && d.XbrlType == XbrlType.InlineIxbrl
@@ -124,7 +124,7 @@ public partial class XbrlDocumentSetRecaptureService
     /// </summary>
     public IQueryable<Document> MisreadPending() =>
         _documentRepository
-            .GetAll()
+            .GetLiveDocuments()
             .Where(d =>
                 d.XbrlStatus == XbrlCaptureStatus.Captured
                 && d.XbrlType == XbrlType.InlineIxbrl
