@@ -1209,9 +1209,7 @@ public class SecEdgarClientArchiveTests
                     return Document([42, 43]);
 
                 var response =
-                    remainingBytes == 0
-                        ? Document(throttle)
-                        : Compressed("gzip", throttle);
+                    remainingBytes == 0 ? Document(throttle) : Compressed("gzip", throttle);
                 response.StatusCode = HttpStatusCode.Forbidden;
                 return response;
             },
