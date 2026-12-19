@@ -596,10 +596,10 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         if (!SameArchiveEntry(resolution?.Entry, row))
             return false;
         return resolution.Reason
-            is ResolutionReason.DocumentMissing
-                or ResolutionReason.InvalidAccession
-                or ResolutionReason.ExcludedForm
-                or ResolutionReason.UnknownDateOrForm
+                is ResolutionReason.DocumentMissing
+                    or ResolutionReason.InvalidAccession
+                    or ResolutionReason.ExcludedForm
+                    or ResolutionReason.UnknownDateOrForm
             || resolution.SizeEvidenceBytes > maxBytes;
     }
 

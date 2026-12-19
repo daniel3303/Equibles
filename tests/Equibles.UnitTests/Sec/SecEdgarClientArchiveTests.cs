@@ -854,8 +854,8 @@ public class SecEdgarClientArchiveTests
         string format
     )
     {
-        using var handler = SingleDocument(
-            () => Compressed(format, Enumerable.Repeat((byte)42, 100).ToArray(), truncate: true)
+        using var handler = SingleDocument(() =>
+            Compressed(format, Enumerable.Repeat((byte)42, 100).ToArray(), truncate: true)
         );
         using var http = new HttpClient(handler);
         var budget = new SecArchiveBudget(2, 200, 150);
@@ -917,8 +917,8 @@ public class SecEdgarClientArchiveTests
     [Fact]
     public async Task EnumerateArchive_TruncatedIdentityLength_CannotAcknowledgePartialBody()
     {
-        using var handler = SingleDocument(
-            () => StreamDocument(new TestReadStream([1, 2]), contentLength: 3)
+        using var handler = SingleDocument(() =>
+            StreamDocument(new TestReadStream([1, 2]), contentLength: 3)
         );
         using var http = new HttpClient(handler);
         var budget = new SecArchiveBudget(2, 10, 5);
@@ -1255,8 +1255,8 @@ public class SecEdgarClientArchiveTests
         bool contentLengthKnown
     )
     {
-        using var handler = SingleDocument(
-            () => StreamDocument(new TestReadStream([]), contentLengthKnown ? 0 : null)
+        using var handler = SingleDocument(() =>
+            StreamDocument(new TestReadStream([]), contentLengthKnown ? 0 : null)
         );
         using var http = new HttpClient(handler);
         var state = new SecArchiveResumeState();
