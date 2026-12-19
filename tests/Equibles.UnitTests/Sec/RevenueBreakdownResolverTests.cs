@@ -619,10 +619,12 @@ public class RevenueBreakdownResolverTests
             Assert.Single(RevenueBreakdownResolver.Resolve([fail], []).DirectDiagnostics).Reason
         );
         Assert.Single(
-            RevenueBreakdownResolver.Resolve(
-                [Row("A", decimal.MaxValue - 1, decimals: int.MinValue)],
-                [Parent(decimal.MaxValue)]
-            ).Schemes
+            RevenueBreakdownResolver
+                .Resolve(
+                    [Row("A", decimal.MaxValue - 1, decimals: int.MinValue)],
+                    [Parent(decimal.MaxValue)]
+                )
+                .Schemes
         );
     }
 
