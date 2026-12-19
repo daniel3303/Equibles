@@ -338,7 +338,10 @@ public static partial class RevenueBreakdownResolver
         var context = ContextKey(dimensions.Where(IsQualifier));
         return new(
             input,
-            key with { Context = context },
+            key with
+            {
+                Context = context,
+            },
             target.Member,
             partner.Axis,
             family.Value,
@@ -356,7 +359,10 @@ public static partial class RevenueBreakdownResolver
                 if (!TryGetFiling(leg.Input, filings, out var filing))
                     return null;
 
-                return leg with { Key = leg.Key with { Filing = filing } };
+                return leg with
+                {
+                    Key = leg.Key with { Filing = filing },
+                };
             })
             .OfType<CrossCutLeg>();
 
