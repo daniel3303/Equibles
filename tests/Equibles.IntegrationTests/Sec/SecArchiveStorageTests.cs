@@ -864,10 +864,8 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     {
         await SeedIssuer();
         var body = namesOnlySubject
-            ? Submission().Replace(
-                "<CIK>0001234567",
-                "<CIK>0007654321\n<SUBJECT-COMPANY>\n<CIK>0001234567"
-            )
+            ? Submission()
+                .Replace("<CIK>0001234567", "<CIK>0007654321\n<SUBJECT-COMPANY>\n<CIK>0001234567")
             : Submission("<p> </p>");
         using var handler = new ArchiveHttp([new(First, Body: body)]);
         await using var provider = Services(handler);
