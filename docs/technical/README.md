@@ -13,5 +13,7 @@ Reference for developers working inside the Equibles codebase. Pairs with [`../g
 - [Migrations and database](migrations.md) — `Equibles.Migrations` design-time factory, ParadeDB extensions (`pgvector`, `pg_search`), `MigrateAsync` on host startup.
 - [Development](development.md) — Docker-first workflow, `dotnet csharpier` formatting, pre-commit hooks, single-test commands, CI gates (`ci.yml` / `functional.yml`).
 - [SEC archive storage](sec-archive-storage.md) describes opt-in storage and notification recovery.
+- [Revenue breakdown evidence](revenue-breakdown-evidence.md) describes experimental provenance
+  and legacy projection.
 - [ESEF retrieval recovery](esef-retrieval-recovery.md) — recovering empty report text within the existing conversion limit.
 - [Operations](operations.md) — environment-variable catalog, embedding override, `CHECK_FOR_UPDATES`, auth modes, upgrading.

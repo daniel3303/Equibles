@@ -139,18 +139,7 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
 
         var result = await Sut().GetRevenueBreakdown("OPSEG");
 
-        result.Should().Contain("By segment");
-        result
-            .Should()
-            .Contain(
-                "2025-12-31",
-                "the OperatingSegments-qualified FY2025 facts surface on the segment axis"
-            );
-        result.Should().Contain("Cloud");
-        result.Should().Contain("Hardware");
-        result
-            .Should()
-            .NotContain("Corporate", "the corporate/non-segment cut is not an operating segment");
+        RevenueBreakdownToolBaseline.AssertOutput("us-gaap", result);
     }
 
     // IFRS filers tag revenue on the IFRS 8 axes, with ifrs-full:SegmentConsolidationItemsAxis
@@ -234,13 +223,6 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
 
         var result = await Sut().GetRevenueBreakdown("IFRSN");
 
-        result.Should().Contain("**By segment** (EUR)");
-        result.Should().Contain("| Mobile Networks | 7,800,000,000 |");
-        result.Should().Contain("Cloud And Network Services");
-        result.Should().Contain("**By geography** (EUR)");
-        result.Should().Contain("| United States | 5,871,000,000 |");
-        result.Should().NotContain("Other Segments", "a reconciling item is not a segment");
-        result.Should().NotContain("Eliminated Segment", "an elimination is not a segment");
-        result.Should().NotContain("$", "figures stay in the reporting currency, never converted");
+        RevenueBreakdownToolBaseline.AssertOutput("ifrs", result);
     }
 }
