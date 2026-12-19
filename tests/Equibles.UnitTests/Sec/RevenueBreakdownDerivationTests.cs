@@ -23,6 +23,15 @@ public class RevenueBreakdownDerivationTests
     };
 
     [Fact]
+    public void ResolveWithDerivations_UnqualifiedTargetAxis_RejectsArgument()
+    {
+        Assert.Throws<ArgumentException>(
+            "targetAxis",
+            () => RevenueBreakdownResolver.ResolveWithDerivations("SegmentsAxis", [], [], [])
+        );
+    }
+
+    [Fact]
     public void ResolveWithDerivations_CompleteDirectCovers_SuppressApplicableCrossCuts()
     {
         var direct = new[] { Row("A", 60), Row("B", 40), Row("C", 80), Row("D", 20) };
@@ -101,6 +110,46 @@ public class RevenueBreakdownDerivationTests
             }
         );
         Assert.Equal(new(redundant, SuppressedByDirect), Assert.Single(result.CrossCutDiagnostics));
+    }
+
+    [Fact]
+    public void ResolveWithDerivations_CrossCutOutsideTargetAxis_RetainsDiagnostics()
+    {
+        var direct = Row("A", 60);
+        var cut = new CrossCutRevenueEvidence(
+            Fact("x-y", 40, int.MaxValue, Dim(Product, "X"), Dim(Geography, "Y"))
+        );
+        var parent = Parent();
+
+        var result = Resolve([direct], [cut], [parent]);
+
+        Assert.Empty(result.Schemes);
+        var directDiagnostic = Assert.Single(result.DirectDiagnostics);
+        Assert.Same(direct, directDiagnostic.Evidence);
+        Assert.Equal(NoCompleteCover, directDiagnostic.Reason);
+        var cutDiagnostic = Assert.Single(result.CrossCutDiagnostics);
+        Assert.Same(cut, cutDiagnostic.Evidence);
+        Assert.Equal(OutsideTargetAxis, cutDiagnostic.Reason);
+        var parentDiagnostic = Assert.Single(result.ParentDiagnostics);
+        Assert.Same(parent, parentDiagnostic.Evidence);
+        Assert.Equal(UnusedParent, parentDiagnostic.Reason);
+    }
+
+    [Fact]
+    public void ResolveWithDerivations_CrossCutForReportedMember_CannotReplaceDirectValue()
+    {
+        var direct = Row("A", 60);
+        var cut = Leg("A", "X", 100);
+
+        var result = Resolve([direct], [cut], [Parent()]);
+
+        Assert.Empty(result.Schemes);
+        var directDiagnostic = Assert.Single(result.DirectDiagnostics);
+        Assert.Same(direct, directDiagnostic.Evidence);
+        Assert.Equal(NoCompleteCover, directDiagnostic.Reason);
+        var cutDiagnostic = Assert.Single(result.CrossCutDiagnostics);
+        Assert.Same(cut, cutDiagnostic.Evidence);
+        Assert.Equal(NoCompleteCover, cutDiagnostic.Reason);
     }
 
     [Theory]

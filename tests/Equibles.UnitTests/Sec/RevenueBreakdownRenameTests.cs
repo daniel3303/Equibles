@@ -327,6 +327,46 @@ public class RevenueBreakdownRenameTests
         Assert.Equal(Accepted, Assert.Single(axis.Pairs).Decision);
     }
 
+    [Fact]
+    public void Analyze_MultipleBreakdownAxes_ExcludesCrossCutFromRenameEvidence()
+    {
+        var old = new[] { Row("A", "first", 2024, 100m), Row("A", "first", 2025, 120m) };
+        var current = new[] { Row("B", "second", 2024, 100m), Row("B", "second", 2025, 120m) };
+        var cut = Row("B", "first", 2024, 999m);
+        cut = cut with
+        {
+            Fact = cut.Fact with
+            {
+                Dimensions =
+                [
+                    .. cut.Fact.Dimensions,
+                    new() { Axis = "srt:StatementGeographicalAxis", Member = "example:X" },
+                ],
+            },
+        };
+        DimensionalRevenueEvidence[] rows = [.. old, .. current, cut];
+        var parents = old.Concat(current).Select(Parent).ToArray();
+
+        var axis = Assert.Single(Analyze(rows, parents));
+
+        Assert.Equal(4, axis.Observations.Count);
+        var pair = Assert.Single(axis.Pairs);
+        Assert.Equal(Accepted, pair.Decision);
+        Assert.Empty(pair.CoFilings);
+        Assert.Equal(2, pair.Overlaps.Count);
+        Assert.All(
+            pair.Overlaps,
+            span =>
+            {
+                var year = span.End.Year - 2024;
+                Assert.True(span.HasPositiveMatch);
+                Assert.False(span.HasContradiction);
+                Assert.Same(old[year], Assert.Single(span.First).Source);
+                Assert.Same(current[year], Assert.Single(span.Second).Source);
+            }
+        );
+    }
+
     [Theory]
     [InlineData("issuer")]
     [InlineData("raw axis")]

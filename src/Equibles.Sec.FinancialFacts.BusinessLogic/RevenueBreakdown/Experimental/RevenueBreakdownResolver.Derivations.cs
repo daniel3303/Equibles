@@ -168,11 +168,8 @@ public static partial class RevenueBreakdownResolver
 
             foreach (var candidate in partners)
             {
-                foreach (var leg in candidate.Legs)
-                {
-                    if (!usedCuts.Contains(leg.Input))
-                        leg.Input.Reason ??= candidate.Error ?? uncertainty ?? AmbiguousPartner;
-                }
+                foreach (var leg in candidate.Legs.Where(leg => !usedCuts.Contains(leg.Input)))
+                    leg.Input.Reason ??= candidate.Error ?? uncertainty ?? AmbiguousPartner;
             }
 
             void MarkUnused(RevenueResolutionReason reason)
@@ -267,11 +264,11 @@ public static partial class RevenueBreakdownResolver
 
     private static void MarkDuplicateLegs(IEnumerable<CrossCutLeg> legs)
     {
-        foreach (var pair in legs.GroupBy(leg => (leg.PartnerAxis, leg.Member, leg.PartnerMember)))
+        var duplicates = legs
+            .GroupBy(leg => (leg.PartnerAxis, leg.Member, leg.PartnerMember))
+            .Where(pair => pair.Count() > 1);
+        foreach (var pair in duplicates)
         {
-            if (pair.Count() < 2)
-                continue;
-
             foreach (var leg in pair)
                 leg.Input.Reason ??= DuplicateCrossCutLeg;
         }
@@ -295,70 +292,74 @@ public static partial class RevenueBreakdownResolver
     )
     {
         var targetFamily = GetFamily(targetAxis);
-        foreach (var input in inputs)
+        return inputs
+            .Select(input => PrepareCrossCut(input, targetAxis, targetFamily))
+            .OfType<CrossCutLeg>();
+    }
+
+    private static CrossCutLeg? PrepareCrossCut(
+        Occurrence<CrossCutRevenueEvidence> input,
+        string targetAxis,
+        RevenueAxisFamily? targetFamily
+    )
+    {
+        if (!TryGetKey(input, null, out var key, out var dimensions, crossCut: true))
+            return null;
+
+        var axes = dimensions.Where(d => !IsQualifier(d)).ToArray();
+        var target = axes.SingleOrDefault(d => d.Axis == targetAxis);
+        if (target is null)
         {
-            if (!TryGetKey(input, null, out var key, out var dimensions, crossCut: true))
-                continue;
-
-            var axes = dimensions.Where(d => !IsQualifier(d)).ToArray();
-            var target = axes.SingleOrDefault(d => d.Axis == targetAxis);
-            if (target is null)
-            {
-                input.Reason ??= OutsideTargetAxis;
-                continue;
-            }
-
-            var partner = axes.Length == 2 ? axes.Single(d => d.Axis != targetAxis) : null;
-            var family = partner is null ? null : GetFamily(partner.Axis);
-            if (partner is null || family is null || targetFamily is null || family == targetFamily)
-            {
-                input.Reason ??= UnsupportedCrossCutContext;
-                continue;
-            }
-
-            var raw = input.Fact!.Dimensions!;
-            var a = input.Evidence!.DimensionIndexA;
-            var b = input.Evidence.DimensionIndexB;
-            if (
-                a == b
-                || a < 0
-                || a >= raw.Count
-                || b < 0
-                || b >= raw.Count
-                || IsQualifier(raw[a])
-                || IsQualifier(raw[b])
-            )
-                input.Reason ??= InvalidDimensionSelection;
-
-            var context = ContextKey(dimensions.Where(IsQualifier));
-            yield return new(
-                input,
-                key with
-                {
-                    Context = context,
-                },
-                target.Member,
-                partner.Axis,
-                family.Value,
-                partner.Member
-            );
+            input.Reason ??= OutsideTargetAxis;
+            return null;
         }
+
+        var partner = axes.Length == 2 ? axes.Single(d => d.Axis != targetAxis) : null;
+        var family = partner is null ? null : GetFamily(partner.Axis);
+        if (partner is null || family is null || targetFamily is null || family == targetFamily)
+        {
+            input.Reason ??= UnsupportedCrossCutContext;
+            return null;
+        }
+
+        var raw = input.Fact!.Dimensions!;
+        var a = input.Evidence!.DimensionIndexA;
+        var b = input.Evidence.DimensionIndexB;
+        if (
+            a == b
+            || a < 0
+            || a >= raw.Count
+            || b < 0
+            || b >= raw.Count
+            || IsQualifier(raw[a])
+            || IsQualifier(raw[b])
+        )
+            input.Reason ??= InvalidDimensionSelection;
+
+        var context = ContextKey(dimensions.Where(IsQualifier));
+        return new(
+            input,
+            key with { Context = context },
+            target.Member,
+            partner.Axis,
+            family.Value,
+            partner.Member
+        );
     }
 
     private static IEnumerable<CrossCutLeg> LinkCrossCuts(
         IEnumerable<CrossCutLeg> legs,
         Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?> filings
-    )
-    {
-        foreach (var leg in legs)
-        {
-            if (TryGetFiling(leg.Input, filings, out var filing))
-                yield return leg with
-                {
-                    Key = leg.Key with { Filing = filing },
-                };
-        }
-    }
+    ) =>
+        legs
+            .Select(leg =>
+            {
+                if (!TryGetFiling(leg.Input, filings, out var filing))
+                    return null;
+
+                return leg with { Key = leg.Key with { Filing = filing } };
+            })
+            .OfType<CrossCutLeg>();
 
     private static RevenueAxisFamily? GetFamily(string axis) =>
         Array.FindIndex(RevenueBreakdownCore.AxisFamilies, family => family.Contains(axis)) switch

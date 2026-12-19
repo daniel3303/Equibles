@@ -74,73 +74,72 @@ public static partial class RevenueBreakdownResolver
             .Where(entry => !entry.Key.IsAccession && entry.Value.HasValue)
             .ToDictionary(entry => entry.Value!.Value, entry => entry.Key.Value);
 
-        return ReadRenameSources(direct, filings, documents, support)
+        return direct
+            .Select(input => ReadRenameSource(input, filings, documents, support))
+            .OfType<RenameSource>()
             .GroupBy(source => source.Scope)
             .Select(AnalyzeRenameScope)
             .ToArray();
     }
 
-    private static IEnumerable<RenameSource> ReadRenameSources(
-        IEnumerable<Occurrence<DimensionalRevenueEvidence>> inputs,
+    private static RenameSource? ReadRenameSource(
+        Occurrence<DimensionalRevenueEvidence> input,
         Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?> filings,
         Dictionary<RevenueFilingIdentity.Identifier, string> documents,
         Dictionary<DimensionalRevenueEvidence, IReadOnlyList<RevenueParentEvidence>> support
     )
     {
-        foreach (var input in inputs)
-        {
-            if (
-                input.Fact is not { Measure: RevenueBreakdownMeasure.Revenue } fact
-                || !IsConcept(fact)
-                || !RevenueFilingIdentity.IsToken(fact.Unit)
-                || !TryReadDimensions(
-                    fact.Dimensions,
-                    input.Evidence!.DimensionIndex,
-                    out var dimensions,
-                    out var malformedMember,
-                    crossCut: false
-                )
-                || malformedMember
+        if (
+            input.Fact is not { Measure: RevenueBreakdownMeasure.Revenue } fact
+            || !IsConcept(fact)
+            || !RevenueFilingIdentity.IsToken(fact.Unit)
+            || !TryReadDimensions(
+                fact.Dimensions,
+                input.Evidence!.DimensionIndex,
+                out var dimensions,
+                out var malformedMember,
+                crossCut: false
             )
-                continue;
+            || malformedMember
+        )
+            return null;
 
-            RevenueFilingIdentity.TryRead(fact, out var accession, out var document);
-            if ((accession ?? document) is not { } id || !filings.TryGetValue(id, out var filing))
-                continue;
+        RevenueFilingIdentity.TryRead(fact, out var accession, out var document);
+        if ((accession ?? document) is not { } id || !filings.TryGetValue(id, out var filing))
+            return null;
 
-            // A co-filing is identifiable even when the row lacks a usable start or precision.
-            var axes = dimensions.Where(dimension => !IsQualifier(dimension)).ToArray();
-            if (axes.Length != 1 || IsQualifierAxis(axes[0].Axis))
-                continue;
+        // A co-filing is identifiable even when the row lacks a usable start or precision.
+        var axes = dimensions.Where(dimension => !IsQualifier(dimension)).ToArray();
+        if (axes.Length != 1 || IsQualifierAxis(axes[0].Axis))
+            return null;
 
-            // Rejected links preserve only the IDs reported by the row and supply no proof.
-            var accessionNumber = accession?.Value;
-            var documentId = document?.Value;
-            IReadOnlyList<RevenueParentEvidence> parents = [];
-            if (filing is { } resolved)
-            {
-                accessionNumber = resolved.IsAccession ? resolved.Value : null;
-                documentId = documents.GetValueOrDefault(resolved);
-                parents = support.GetValueOrDefault(input.Evidence) ?? [];
-            }
-
-            var axis = axes[0];
-            var qualifiers = dimensions.Where(IsQualifier).ToArray();
-            yield return new(
-                new(
-                    id.Issuer,
-                    axis.Axis,
-                    ContextKey(qualifiers),
-                    fact.Unit!,
-                    fact.Measure,
-                    fact.Concept!,
-                    fact.ConceptNamespace
-                ),
-                qualifiers,
-                new(input.Evidence, axis.Member, accessionNumber, documentId, parents),
-                filing.HasValue
-            );
+        // Rejected links preserve only the IDs reported by the row and supply no proof.
+        var accessionNumber = accession is { } rawAccession ? rawAccession.Value : null;
+        var documentId = document is { } rawDocument ? rawDocument.Value : null;
+        IReadOnlyList<RevenueParentEvidence> parents = [];
+        if (filing is { } resolved)
+        {
+            accessionNumber = resolved.IsAccession ? resolved.Value : null;
+            documentId = documents.GetValueOrDefault(resolved);
+            parents = support.GetValueOrDefault(input.Evidence) ?? [];
         }
+
+        var axis = axes[0];
+        var qualifiers = dimensions.Where(IsQualifier).ToArray();
+        return new(
+            new(
+                id.Issuer,
+                axis.Axis,
+                ContextKey(qualifiers),
+                fact.Unit!,
+                fact.Measure,
+                fact.Concept!,
+                fact.ConceptNamespace
+            ),
+            qualifiers,
+            new(input.Evidence, axis.Member, accessionNumber, documentId, parents),
+            filing.HasValue
+        );
     }
 
     private static RevenueAxisRenameEvidence AnalyzeRenameScope(
