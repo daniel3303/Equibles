@@ -10,6 +10,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 
@@ -28,7 +29,8 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialStatementTools>()
+            NullLogger<FinancialStatementTools>(),
+            new DocumentRepository(DbContext)
         );
 
     private static EquityIssuer Apple() =>
@@ -418,6 +420,8 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
         DbContext.Set<EquityIssuer>().Add(stock);
         DbContext.Set<FinancialConcept>().AddRange(revenue, netIncome, grossProfit);
 
+        var report = FactDocumentSeed.Filing(stock, DocumentType.TenQ, "Q2 revenue 25 million");
+        var prior = FactDocumentSeed.Filing(stock, DocumentType.TenQ, "Q1 income 3 million");
         FinancialFact Fact(
             FinancialConcept concept,
             DateOnly start,
@@ -440,6 +444,7 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
                 Form = DocumentType.TenQ,
                 FiledDate = new DateOnly(2025, 8, 1),
                 AccessionNumber = accession,
+                Document = fiscalPeriod == SecFiscalPeriod.Q1 ? prior : report,
             };
 
         DbContext
@@ -477,6 +482,7 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
             );
         await DbContext.SaveChangesAsync();
 
+        using var scope = McpResultCapture.Begin();
         var result = await Sut()
             .GetFinancialStatement("AAPL", statement: "income", year: 2025, period: "Q2");
 
@@ -488,6 +494,21 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
             .Contain(
                 "| Net Income | $1,000,000 | USD | Derived quarter | 2025-04-01 | 2025-06-30 |"
             );
+        var lines = scope.Get<FinancialStatementCapture>().Lines;
+        lines.Single(line => line.Label == "Revenue").Fact.DocumentId.Should().Be(report.Id);
+        lines.Single(line => line.Label == "Net Income").Fact.DocumentId.Should().BeNull();
+        result.Should().Contain("| documentId |").And.Contain("SearchDocument");
+        result
+            .Split('\n')
+            .Single(line => line.StartsWith("| Revenue |"))
+            .Should()
+            .EndWith($"| {report.Id} |");
+        result
+            .Split('\n')
+            .Single(line => line.StartsWith("| Net Income |"))
+            .Should()
+            .EndWith("|  |");
+        result.Should().NotContain(prior.Id.ToString());
         result.Should().NotContain("$99,000,000");
         result.Should().Contain("All flow rows span one discrete quarter");
     }

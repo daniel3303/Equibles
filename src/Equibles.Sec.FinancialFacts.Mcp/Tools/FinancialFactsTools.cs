@@ -435,6 +435,10 @@ public class FinancialFactsTools
                     coverageNote,
                     splits,
                     conceptsById,
+                    await FactDocuments.Load(
+                        _documentRepository,
+                        shown.Where(f => !derived.Contains(f))
+                    ),
                     derived
                 );
                 var notes = capture.Notes.ToList();
@@ -846,6 +850,7 @@ public class FinancialFactsTools
                     ),
                     conceptsById,
                     stocks.ToDictionary(stock => stock.Id, EquityListingSymbol.Display),
+                    await FactDocuments.Load(_documentRepository, rows.Select(row => row.Fact)),
                     calendar
                         ? stocks.GroupBy(stock => stock.Id).ToDictionary(g => g.Key, g => g.First())
                         : null
@@ -1031,7 +1036,8 @@ public class FinancialFactsTools
             totalPeriods,
             coverageNote,
             splits,
-            conceptsById
+            conceptsById,
+            FactDocuments.Empty
         ).Table;
 
     // The table and the capture of the rows it printed, with the notes under it.
@@ -1044,6 +1050,7 @@ public class FinancialFactsTools
         string coverageNote,
         IReadOnlyList<StockSplit> splits,
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
+        FactDocuments sources,
         IReadOnlySet<FinancialFact> derived = null
     )
     {
@@ -1052,8 +1059,10 @@ public class FinancialFactsTools
         var basis = asOriginallyReported ? "as originally reported" : "latest restated";
         var result = MarkdownTable.Start(
             $"{concept} for {EquityListingSymbol.Display(stock)} ({FactMarkdown.Cell(stock.Name)}) — {basis}:",
-            "| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |",
+            "| Period Start | Period End | FY | Period | Value | Unit | Form | Filed | Accession |"
+                + sources.Header,
             "|--------------|------------|---:|--------|------:|------|------|-------|-----------|"
+                + sources.Separator
         );
         var splitAdjusted = false;
         var unresolvedBasis = false;
@@ -1072,12 +1081,14 @@ public class FinancialFactsTools
                 unresolvedBasis |= unresolved;
                 splitAdjusted |= restated.Adjusted;
                 var isDerived = derived?.Contains(f) == true;
+                var documentId = sources.IdFor(f);
                 rows.Add(
                     CaptureRow(
                         f,
                         FiscalYearLabel.For(f.FiscalYear, stock),
                         value,
                         unresolved,
+                        documentId,
                         isDerived
                     )
                 );
@@ -1087,9 +1098,12 @@ public class FinancialFactsTools
                     + $"{FactMarkdown.Cell(f.Unit)} | "
                     + $"{FactMarkdown.Cell(f.Form?.DisplayName)} | "
                     + $"{f.FiledDate:yyyy-MM-dd} | "
-                    + $"{FactMarkdown.Cell(f.AccessionNumber)} |";
+                    + $"{FactMarkdown.Cell(f.AccessionNumber)} |"
+                    + sources.Cell(documentId);
             }
         );
+
+        result.Append(sources.Note);
 
         // The answer prints each note in full; its card takes a short line for its reader.
         void Note(string text, string card)
@@ -1151,6 +1165,7 @@ public class FinancialFactsTools
         int fiscalYear,
         decimal value,
         bool asFiled,
+        Guid? documentId,
         bool derived = false
     ) =>
         new(
@@ -1166,7 +1181,8 @@ public class FinancialFactsTools
             fact.FiledDate,
             derived,
             DepreciationTotal.IsImpairmentInclusive(fact),
-            AnchoredStandIns.MarkerFor(fact)
+            AnchoredStandIns.MarkerFor(fact),
+            documentId
         );
 
     internal static string BuildCoverageNote(
@@ -1341,7 +1357,8 @@ public class FinancialFactsTools
             splitsByStock,
             listingIdsByStock,
             conceptsById,
-            new Dictionary<Guid, string>()
+            new Dictionary<Guid, string>(),
+            FactDocuments.Empty
         ).Table;
 
     // The table and the capture of the rows it printed, with the notes under it.
@@ -1355,6 +1372,7 @@ public class FinancialFactsTools
         IReadOnlyDictionary<Guid, Guid> listingIdsByStock,
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById,
         IReadOnlyDictionary<Guid, string> symbolsByStock,
+        FactDocuments sources,
         IReadOnlyDictionary<Guid, EquityIssuer> calendarIssuers = null
     )
     {
@@ -1364,13 +1382,15 @@ public class FinancialFactsTools
         var result = calendar
             ? MarkdownTable.Start(
                 $"{concept} — calendar {fiscalYear} peer comparison (each company's fiscal year holding most of its days in {fiscalYear}):",
-                "| Ticker | Company | Value | Unit | Fiscal Year | Period | Form | Filed |",
+                "| Ticker | Company | Value | Unit | Fiscal Year | Period | Form | Filed |"
+                    + sources.Header,
                 "|--------|---------|------:|------|-------------|--------|------|-------|"
+                    + sources.Separator
             )
             : MarkdownTable.Start(
                 $"{concept} — {fiscalYear} {period.NameForHumans()} peer comparison:",
-                "| Ticker | Company | Value | Unit | Period End | Form | Filed |",
-                "|--------|---------|------:|------|-----------|------|-------|"
+                "| Ticker | Company | Value | Unit | Period End | Form | Filed |" + sources.Header,
+                "|--------|---------|------:|------|-----------|------|-------|" + sources.Separator
             );
         var evenSplit = false;
         var splitAdjusted = false;
@@ -1399,11 +1419,12 @@ public class FinancialFactsTools
                     && CalendarYearAlignment.ShareIn(r.Fact, fiscalYear)
                         < CalendarYearAlignment.EvenSplitShare;
                 evenSplit |= even;
+                var documentId = sources.IdFor(r.Fact);
                 captured.Add(
                     new FinancialFactComparisonRow(
                         r.Ticker,
                         r.Name,
-                        CaptureRow(r.Fact, ownYear, value, unresolved),
+                        CaptureRow(r.Fact, ownYear, value, unresolved, documentId),
                         symbolsByStock.GetValueOrDefault(r.Fact.EquityIssuerId),
                         even
                     )
@@ -1425,9 +1446,12 @@ public class FinancialFactsTools
                     + $"{FactMarkdown.Cell(r.Fact.Unit)} | "
                     + periodCells
                     + $"{FactMarkdown.Cell(r.Fact.Form?.DisplayName)} | "
-                    + $"{r.Fact.FiledDate:yyyy-MM-dd} |";
+                    + $"{r.Fact.FiledDate:yyyy-MM-dd} |"
+                    + sources.Cell(documentId);
             }
         );
+
+        result.Append(sources.Note);
 
         // The answer prints each note in full; its card takes a short line for its reader.
         void Note(string text, string card)
