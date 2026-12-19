@@ -271,7 +271,10 @@ public class RevenueBreakdownOperatingIncomeTests
                     {
                         "unqualified" => [fact.Dimensions[1]],
                         "wrong-taxonomy" =>
-                            [Dimension(UsQualifierAxis, UsQualifierMember), fact.Dimensions[1]],
+                        [
+                            Dimension(UsQualifierAxis, UsQualifierMember),
+                            fact.Dimensions[1],
+                        ],
                         "wrong-qualifier-member" => [elimination, fact.Dimensions[1]],
                         "geography" => [Qualifier(), geography],
                         "product" => [Qualifier(), product],
