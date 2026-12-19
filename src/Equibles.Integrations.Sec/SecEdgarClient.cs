@@ -18,7 +18,7 @@ using Newtonsoft.Json;
 namespace Equibles.Integrations.Sec;
 
 [Service(ServiceLifetime.Scoped, typeof(ISecEdgarClient))]
-public class SecEdgarClient : ISecEdgarClient
+public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClient
 {
     // SEC has undocumented rolling-window rate limits beyond the 10 req/s rule; 5 req/s stays
     // comfortably under the documented ceiling while still leaving headroom before the 403
@@ -51,7 +51,8 @@ public class SecEdgarClient : ISecEdgarClient
     // long-history filer was re-downloaded ~13× per company per cycle through the
     // shared rate-limit budget. The cache is scoped to one company: a main-URL
     // change clears it, so it never grows past a single filer's pages.
-    private readonly Dictionary<string, string> _submissionsCache = new();
+    private readonly Lock _submissionsCacheLock = new();
+    private Dictionary<string, string> _submissionsCache = new();
     private string _submissionsCacheMainUrl;
     private const string BaseUrl = "https://data.sec.gov";
     private const string FilesBaseUrl = "https://www.sec.gov";
@@ -217,12 +218,11 @@ public class SecEdgarClient : ISecEdgarClient
             // /submissions/CIK*.json URL — reuses it instead of re-fetching.
             // This keeps fiscal-year detection in the scraper net-zero extra
             // SEC requests on the common path.
-            if (_submissionsCacheMainUrl != url)
+            lock (_submissionsCacheLock)
             {
-                _submissionsCache.Clear();
-                _submissionsCacheMainUrl = url;
+                SelectSubmissionsCache(url);
+                _submissionsCache[url] = content;
             }
-            _submissionsCache[url] = content;
 
             var recentFilings = MapToFilingData(apiResponse.Filings?.Recent, cik);
 
@@ -347,25 +347,44 @@ public class SecEdgarClient : ISecEdgarClient
         CancellationToken cancellationToken = default
     )
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_submissionsCacheLock)
+            SelectSubmissionsCache(url);
+
+        return await GetCachedSubmissionsArtifact(url, url, logCacheHit, cancellationToken);
+    }
+
+    private void SelectSubmissionsCache(string url)
+    {
         if (_submissionsCacheMainUrl != url)
         {
-            _submissionsCache.Clear();
+            _submissionsCache = new();
             _submissionsCacheMainUrl = url;
         }
-
-        return await GetCachedSubmissionsArtifact(url, logCacheHit, cancellationToken);
     }
 
     // Returns any submissions artifact (main JSON or a paginated archive page)
     // within the current company scope, fetching and caching on first use.
     private async Task<string> GetCachedSubmissionsArtifact(
+        string mainUrl,
         string url,
         bool logCacheHit = false,
         CancellationToken cancellationToken = default
     )
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (_submissionsCache.TryGetValue(url, out var cached))
+        Dictionary<string, string> cache = null;
+        string cached = null;
+        lock (_submissionsCacheLock)
+        {
+            if (_submissionsCacheMainUrl == mainUrl)
+            {
+                cache = _submissionsCache;
+                cache.TryGetValue(url, out cached);
+            }
+        }
+
+        if (cached != null)
         {
             if (logCacheHit)
                 _logger.LogInformation("Using cached content for URL: {Url}", url);
@@ -373,7 +392,13 @@ public class SecEdgarClient : ISecEdgarClient
         }
 
         var content = await FetchStringAsync(url, cancellationToken);
-        _submissionsCache[url] = content;
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_submissionsCacheLock)
+        {
+            // A read finishing after a CIK switch must leave the new filer's cache alone.
+            if (ReferenceEquals(cache, _submissionsCache))
+                cache[url] = content;
+        }
         return content;
     }
 
@@ -424,6 +449,7 @@ public class SecEdgarClient : ISecEdgarClient
             var archiveFilings = await GetArchiveFilings(
                 apiResponse?.Filings,
                 cik,
+                url,
                 fromDate,
                 toDate
             );
@@ -489,6 +515,7 @@ public class SecEdgarClient : ISecEdgarClient
     private async Task<List<FilingData>> GetArchiveFilings(
         FilingsContainer filings,
         string cik,
+        string mainUrl,
         DateOnly? fromDate,
         DateOnly? toDate
     )
@@ -538,7 +565,7 @@ public class SecEdgarClient : ISecEdgarClient
 
             // Cached within the current company scope: the scraper re-enumerates
             // the same archives once per synced document type.
-            var content = await GetCachedSubmissionsArtifact(archiveUrl);
+            var content = await GetCachedSubmissionsArtifact(mainUrl, archiveUrl);
             var archiveFilings = JsonConvert.DeserializeObject<RecentFilings>(content);
             result.AddRange(MapToFilingData(archiveFilings, cik));
         }

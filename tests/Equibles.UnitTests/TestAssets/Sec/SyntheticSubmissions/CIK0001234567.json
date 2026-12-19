@@ -1,0 +1,40 @@
+{
+  "cik": "1234567",
+  "filings": {
+    "recent": {
+      "accessionNumber": [
+        "0002000000-24-000001",
+        "0001234567-24-000002",
+        "0001234567-24-000003"
+      ],
+      "filingDate": ["2024-01-10", "bad-date"],
+      "reportDate": ["2023-12-31", "", null],
+      "form": ["10-K", "8-K"],
+      "primaryDocument": ["recent.htm", "eight.htm"],
+      "items": ["", "2.02,9.01"],
+      "fileNumber": ["001-12345"],
+      "size": [4000000000, null, 123]
+    },
+    "files": [
+      {
+        "name": "CIK0001234567-submissions-001.json",
+        "filingFrom": "2023-01-01",
+        "filingTo": "2024-01-10",
+        "filingCount": 3,
+        "size": 5000000000
+      },
+      {
+        "name": "CIK0001234567-submissions-002.json",
+        "filingFrom": "1/1/2022",
+        "filingTo": "2022-12-31",
+        "filingCount": 2
+      },
+      {
+        "name": "CIK0001234567-submissions-003.json",
+        "filingFrom": "2024-01-01",
+        "filingTo": "2020-12-31",
+        "size": 0
+      }
+    ]
+  }
+}

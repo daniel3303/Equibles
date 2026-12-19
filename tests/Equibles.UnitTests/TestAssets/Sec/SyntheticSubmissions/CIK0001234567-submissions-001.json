@@ -1,0 +1,13 @@
+{
+  "accessionNumber": [
+    "0002000000-24-000001",
+    "0001234567-23-000004",
+    "0001234567-23-000004"
+  ],
+  "filingDate": ["2024-01-10", "2023-11-03"],
+  "reportDate": ["2023-12-31", "2023-09-30"],
+  "form": ["10-K/A", "10-Q", "10-Q/A"],
+  "primaryDocument": ["corrected.htm", "third-quarter.htm"],
+  "primaryDocDescription": ["Corrected filing"],
+  "size": [1000, null, 2000]
+}
