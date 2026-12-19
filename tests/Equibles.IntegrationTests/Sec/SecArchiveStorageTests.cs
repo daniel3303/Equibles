@@ -1220,13 +1220,11 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                 : Fixture.CreateDbContext(options => options.AddInterceptors(interceptor))
         );
         services.AddScoped(_ => new HttpClient(handler, disposeHandler: false));
-        services.AddScoped<ISecEdgarClient>(provider =>
-            new SecEdgarClient(
-                provider.GetRequiredService<HttpClient>(),
-                NullLogger<SecEdgarClient>(),
-                new ConfigurationBuilder().Build()
-            )
-        );
+        services.AddScoped<ISecEdgarClient>(provider => new SecEdgarClient(
+            provider.GetRequiredService<HttpClient>(),
+            NullLogger<SecEdgarClient>(),
+            new ConfigurationBuilder().Build()
+        ));
         services.AddScoped<EquityIssuerRepository>();
         services.AddScoped<DocumentRepository>();
         services.AddScoped<ChunkRepository>();
