@@ -256,7 +256,12 @@ public class FiscalCalendarEvidenceReaderTests(ParadeDbFixture fixture)
         var document = new Document
         {
             Issuer = stock,
-            Content = new File { Name = "annual", Extension = "txt", ContentType = "text/plain" },
+            Content = new File
+            {
+                Name = "annual",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
             DocumentType = DocumentType.TenK,
             ReportingDate = new(2026, 2, 20),
             ReportingForDate = new(2025, 12, 31),

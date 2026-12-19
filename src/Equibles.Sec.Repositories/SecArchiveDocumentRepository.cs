@@ -12,11 +12,11 @@ public class SecArchiveDocumentRepository(EquiblesFinancialDbContext dbContext)
         var rows = await GetDbSet()
             .FromSqlInterpolated(
                 $"""
-                 SELECT *
-                 FROM "SecArchiveDocument"
-                 WHERE "DocumentId" = {documentId} AND "SentAt" IS NULL
-                 FOR UPDATE SKIP LOCKED
-                 """
+                SELECT *
+                FROM "SecArchiveDocument"
+                WHERE "DocumentId" = {documentId} AND "SentAt" IS NULL
+                FOR UPDATE SKIP LOCKED
+                """
             )
             .ToListAsync(token);
         return rows.SingleOrDefault();

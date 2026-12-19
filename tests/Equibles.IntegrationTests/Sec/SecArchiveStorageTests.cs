@@ -9,10 +9,10 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
-using Equibles.IntegrationTests.Helpers;
 using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
+using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.BusinessLogic.Configuration;
 using Equibles.Media.BusinessLogic.Storage;
@@ -282,12 +282,12 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             while (
                 !await observer
                     .Database.SqlQuery<bool>(
-                $"""
-                 SELECT EXISTS (
-                     SELECT 1 FROM pg_locks
-                     WHERE pid = {contenderPid} AND locktype = 'advisory' AND NOT granted
-                 ) AS "Value"
-                 """
+                        $"""
+                        SELECT EXISTS (
+                            SELECT 1 FROM pg_locks
+                            WHERE pid = {contenderPid} AND locktype = 'advisory' AND NOT granted
+                        ) AS "Value"
+                        """
                     )
                     .SingleAsync(timeout.Token)
             )
@@ -426,7 +426,12 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         {
             EquityIssuerId = issuer.Id,
             DocumentType = DocumentType.TenK,
-            Content = new File { Name = "live", Extension = "txt", ContentType = "text/plain" },
+            Content = new File
+            {
+                Name = "live",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
             ReportingDate = new(2023, 10, 4),
             ReportingForDate = new(2023, 9, 30),
             AccessionNumber = "0001234567-23-000001",
@@ -435,7 +440,12 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         {
             EquityIssuerId = issuer.Id,
             DocumentType = DocumentType.TenK,
-            Content = new File { Name = "archive", Extension = "txt", ContentType = "text/plain" },
+            Content = new File
+            {
+                Name = "archive",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
             ReportingDate = Filed,
             ReportingForDate = Period,
             AccessionNumber = First,

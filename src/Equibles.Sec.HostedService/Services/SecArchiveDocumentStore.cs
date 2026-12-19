@@ -149,8 +149,7 @@ internal sealed class SecArchiveDocumentStore(
                             )
                         ),
                     token
-                )
-            || await archive.GetAll().AnyAsync(a => a.AccessionNumber == accession, token)
+                ) || await archive.GetAll().AnyAsync(a => a.AccessionNumber == accession, token)
         )
         {
             archive.ClearChangeTracker();

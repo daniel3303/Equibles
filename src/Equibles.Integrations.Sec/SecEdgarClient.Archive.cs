@@ -134,16 +134,18 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
                     && IsNumericSubmissionsCik(row.Cik)
                     && selectedCiks.Contains(FormatCik(row.Cik))
                 )
-                .Select(row => row with
-                {
-                    Cik = FormatCik(row.Cik),
-                    AlternateCiks = (row.AlternateCiks ?? [])
-                        .Where(IsNumericSubmissionsCik)
-                        .Select(FormatCik)
-                        .Where(cik => selectedCiks.Contains(cik) && cik != FormatCik(row.Cik))
-                        .Distinct(StringComparer.Ordinal)
-                        .ToArray(),
-                })
+                .Select(row =>
+                    row with
+                    {
+                        Cik = FormatCik(row.Cik),
+                        AlternateCiks = (row.AlternateCiks ?? [])
+                            .Where(IsNumericSubmissionsCik)
+                            .Select(FormatCik)
+                            .Where(cik => selectedCiks.Contains(cik) && cik != FormatCik(row.Cik))
+                            .Distinct(StringComparer.Ordinal)
+                            .ToArray(),
+                    }
+                )
                 .ToArray();
         }
 

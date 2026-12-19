@@ -47,13 +47,12 @@ public class DocumentRepository : BaseRepository<Document>
         // report date) — the pre-accession behaviour.
         if (string.IsNullOrEmpty(accessionNumber))
         {
-            return documents
-                .AnyAsync(d =>
-                    d.EquityIssuerId == issuerId
-                    && d.DocumentType == documentType
-                    && d.ReportingDate == reportingDate
-                    && d.ReportingForDate == reportingForDate
-                );
+            return documents.AnyAsync(d =>
+                d.EquityIssuerId == issuerId
+                && d.DocumentType == documentType
+                && d.ReportingDate == reportingDate
+                && d.ReportingForDate == reportingForDate
+            );
         }
 
         // Dedup by accession when the filing carries one: two DISTINCT filings
@@ -63,19 +62,18 @@ public class DocumentRepository : BaseRepository<Document>
         // different non-empty accession is therefore NOT a duplicate. Legacy
         // rows ingested before the accession was stamped (null/empty) still
         // match on the 4-field key so history is never re-ingested.
-        return documents
-            .AnyAsync(d =>
-                d.EquityIssuerId == issuerId
-                && (
-                    d.AccessionNumber == accessionNumber
-                    || (
-                        d.DocumentType == documentType
-                        && d.ReportingDate == reportingDate
-                        && d.ReportingForDate == reportingForDate
-                        && (d.AccessionNumber == null || d.AccessionNumber == "")
-                    )
+        return documents.AnyAsync(d =>
+            d.EquityIssuerId == issuerId
+            && (
+                d.AccessionNumber == accessionNumber
+                || (
+                    d.DocumentType == documentType
+                    && d.ReportingDate == reportingDate
+                    && d.ReportingForDate == reportingForDate
+                    && (d.AccessionNumber == null || d.AccessionNumber == "")
                 )
-            );
+            )
+        );
     }
 
     public IQueryable<Document> GetLiveDocuments() =>
