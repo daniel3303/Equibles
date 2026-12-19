@@ -519,7 +519,8 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         {
             var oldRow = before.GetValueOrDefault(accession);
             var newRow = fresh.GetRow(accession);
-            if (newRow?.Filing.FilingDate != null && !string.IsNullOrWhiteSpace(newRow.Filing.Form))
+            var filing = newRow?.Filing;
+            if (filing is { FilingDate: not null } && !string.IsNullOrWhiteSpace(filing.Form))
                 state.MissingAccessions.Remove(accession);
 
             if (SameArchiveEntry(oldRow, newRow))
@@ -591,9 +592,11 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
 
     private static bool IsResolved(Resolution resolution, SecArchiveListingEntry row, int maxBytes)
     {
+        if (resolution == null)
+            return false;
         if (IsHeldOrTombstoned(resolution))
             return true;
-        if (!SameArchiveEntry(resolution?.Entry, row))
+        if (!SameArchiveEntry(resolution.Entry, row))
             return false;
         return resolution.Reason
                 is ResolutionReason.DocumentMissing
