@@ -105,11 +105,8 @@ public sealed class SecArchiveStorage(
             if (missing.Contains(accession))
                 Include(entry);
         }
-        foreach (var resolution in checkpoint.Resolutions)
-        {
-            if (missing.Contains(resolution.Accession))
-                Include(resolution.Entry);
-        }
+        foreach (var resolution in checkpoint.Resolutions.Where(r => missing.Contains(r.Accession)))
+            Include(resolution.Entry);
 
         await using var scope = scopes.CreateAsyncScope();
         var store = scope.ServiceProvider.GetRequiredService<SecArchiveDocumentStore>();

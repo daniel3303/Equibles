@@ -1,147 +1,171 @@
-using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
-using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Media.Data;
+using Equibles.Media.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
-using Microsoft.EntityFrameworkCore;
 using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Sec;
 
-// DocumentRepository.Exists is the document sync's dedup gate. Two DISTINCT
-// filings of the same form can share (filing date, report date) — e.g. two 8-Ks
-// filed the same day for the same period — so when the caller supplies the
-// filing's accession number the gate must dedup on it, while rows ingested
-// before the accession was stamped (null) must still match on the legacy
-// 4-field key so history is never re-ingested as duplicates.
-public class DocumentRepositoryExistsAccessionTests : IDisposable
+[Collection(ParadeDbCollection.Name)]
+public class DocumentRepositoryExistsAccessionTests(ParadeDbFixture fixture)
+    : ParadeDbMcpTestBase(fixture)
 {
-    private readonly EquiblesFinancialDbContext _dbContext;
-    private readonly DocumentRepository _repository;
-    private readonly EquityIssuer _company;
+    private const string Cik = "0001234567";
+    private const string Accession = "0001234567-25-000001";
     private static readonly DateOnly FilingDate = new(2025, 3, 10);
     private static readonly DateOnly ReportDate = new(2025, 3, 10);
 
-    public DocumentRepositoryExistsAccessionTests()
+    private async Task<Document> SeedDocument(string accessionNumber)
     {
-        var options = new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .EnableServiceProviderCaching(false)
-            .Options;
-        _dbContext = new EquiblesFinancialDbContext(
-            options,
-            new IModuleConfiguration[]
-            {
-                new CommonStocksModuleConfiguration(),
-                new MediaModuleConfiguration(),
-                new SecTestModuleConfiguration(),
-            }
-        );
-        _dbContext.Database.EnsureCreated();
-        _repository = new DocumentRepository(_dbContext);
-
-        _company = Equibles.TestSupport.EquityIssuerSeed.Create(
-            Id: Guid.NewGuid(),
-            Ticker: "AAPL",
-            Name: "Apple Inc.",
-            Cik: "0000320193"
-        );
-        _dbContext.Add(_company);
-        _dbContext.SaveChanges();
-    }
-
-    public void Dispose() => _dbContext.Dispose();
-
-    private void SeedDocument(string accessionNumber)
-    {
+        var issuer = new EquityIssuer { Name = "Fixture Filer", Cik = Cik };
         var file = new File
         {
-            Id = Guid.NewGuid(),
             Name = "doc",
             Extension = "txt",
             ContentType = "text/plain",
+            Size = 1,
+            FileContent = new FileContent { Bytes = [0x01] },
         };
-        _dbContext.Add(file);
-        _dbContext.Add(
-            new Document
-            {
-                EquityIssuerId = _company.Id,
-                Content = file,
-                DocumentType = DocumentType.EightK,
-                ReportingDate = FilingDate,
-                ReportingForDate = ReportDate,
-                AccessionNumber = accessionNumber,
-            }
-        );
-        _dbContext.SaveChanges();
+        var document = new Document
+        {
+            EquityIssuerId = issuer.Id,
+            Content = file,
+            DocumentType = DocumentType.EightK,
+            ReportingDate = FilingDate,
+            ReportingForDate = ReportDate,
+            AccessionNumber = accessionNumber,
+        };
+        DbContext.Add(issuer);
+        DbContext.Add(document);
+        await DbContext.SaveChangesAsync();
+        return document;
     }
 
     [Fact]
-    public async Task Exists_SameAccession_ReturnsTrue()
+    public async Task Exists_SameAccession_MatchesOnlyForSameIssuerRegardlessOfTypeAndDates()
     {
-        SeedDocument("0000320193-25-000001");
-
-        var exists = await _repository.Exists(
-            (_company).Id,
+        var document = await SeedDocument(Accession);
+        var sut = new DocumentRepository(DbContext);
+        var sameIssuer = await sut.Exists(
+            document.EquityIssuerId,
+            DocumentType.TenK,
+            FilingDate.AddDays(1),
+            ReportDate.AddDays(1),
+            Accession
+        );
+        var otherIssuer = await sut.Exists(
+            Guid.NewGuid(),
             DocumentType.EightK,
             FilingDate,
             ReportDate,
-            "0000320193-25-000001"
+            Accession
         );
 
-        exists.Should().BeTrue();
+        sameIssuer.Should().BeTrue();
+        otherIssuer.Should().BeFalse();
     }
 
     [Fact]
     public async Task Exists_SameDayKeyButDifferentAccession_ReturnsFalse()
     {
-        // The second same-day filing of the same form is a distinct filing —
-        // the old 4-field key silently dropped it forever.
-        SeedDocument("0000320193-25-000001");
+        var document = await SeedDocument(Accession);
+        var sut = new DocumentRepository(DbContext);
 
-        var exists = await _repository.Exists(
-            (_company).Id,
+        var exists = await sut.Exists(
+            document.EquityIssuerId,
             DocumentType.EightK,
             FilingDate,
             ReportDate,
-            "0000320193-25-000002"
+            "0001234567-25-000002"
         );
 
         exists.Should().BeFalse();
     }
 
-    [Fact]
-    public async Task Exists_LegacyRowWithoutAccession_MatchesOnFourFieldKey()
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task Exists_LegacyRowWithoutAccession_RequiresTypeAndBothDates(string accession)
     {
-        // ~94k prod rows predate accession stamping; they must keep deduping
-        // on the legacy key or the sync would re-ingest them all as duplicates.
-        SeedDocument(accessionNumber: null);
+        var document = await SeedDocument(accession);
+        var sut = new DocumentRepository(DbContext);
+        var issuerId = document.EquityIssuerId;
+        var type = document.DocumentType;
 
-        var exists = await _repository.Exists(
-            (_company).Id,
+        var exact = await sut.Exists(issuerId, type, FilingDate, ReportDate, Accession);
+        var differentType = await sut.Exists(
+            issuerId,
+            DocumentType.TenK,
+            FilingDate,
+            ReportDate,
+            Accession
+        );
+        var differentFilingDate = await sut.Exists(
+            issuerId,
+            type,
+            FilingDate.AddDays(1),
+            ReportDate,
+            Accession
+        );
+        var differentReportDate = await sut.Exists(
+            issuerId,
+            type,
+            FilingDate,
+            ReportDate.AddDays(1),
+            Accession
+        );
+
+        exact.Should().BeTrue();
+        differentType.Should().BeFalse();
+        differentFilingDate.Should().BeFalse();
+        differentReportDate.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    public async Task Exists_NoAccessionSupplied_UsesFourFieldKey(string accession)
+    {
+        var document = await SeedDocument(Accession);
+        var sut = new DocumentRepository(DbContext);
+
+        var exists = await sut.Exists(
+            document.EquityIssuerId,
             DocumentType.EightK,
             FilingDate,
             ReportDate,
-            "0000320193-25-000001"
+            accession
         );
 
         exists.Should().BeTrue();
     }
 
-    [Fact]
-    public async Task Exists_NoAccessionSupplied_UsesFourFieldKey()
+    [Theory]
+    [InlineData(null)]
+    [InlineData(Accession)]
+    public async Task ExistsLive_ArchiveDocumentMatches_ExcludesIt(string accession)
     {
-        SeedDocument("0000320193-25-000001");
-
-        var exists = await _repository.Exists(
-            (_company).Id,
-            DocumentType.EightK,
-            FilingDate,
-            ReportDate
+        var document = await SeedDocument(Accession);
+        DbContext.Add(
+            new SecArchiveDocument
+            {
+                DocumentId = document.Id,
+                AccessionNumber = Accession,
+                FilerCik = Cik,
+                Form = DocumentType.EightK.DisplayName,
+                FilingDate = FilingDate,
+            }
         );
+        await DbContext.SaveChangesAsync();
+        var sut = new DocumentRepository(DbContext);
+        var issuerId = document.EquityIssuerId;
+        var type = document.DocumentType;
+
+        var exists = await sut.Exists(issuerId, type, FilingDate, ReportDate, accession);
+        var existsLive = await sut.ExistsLive(issuerId, type, FilingDate, ReportDate, accession);
 
         exists.Should().BeTrue();
+        existsLive.Should().BeFalse();
     }
 }

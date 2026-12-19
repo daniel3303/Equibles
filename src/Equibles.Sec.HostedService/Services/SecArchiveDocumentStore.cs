@@ -60,11 +60,10 @@ internal sealed class SecArchiveDocumentStore(
         CancellationToken token
     )
     {
-        var type = GetDocumentType(entry.Filing.Form);
-        if (type == null)
+        if (GetFilingKey(entry) is not FilingKey key)
             return (false, null);
 
-        var accession = SecEdgarClient.CanonicalArchiveAccession(entry.Filing.AccessionNumber);
+        var (type, date, accession) = key;
         var submission = Encoding.UTF8.GetString(bytes.Span).TrimStart('\uFEFF');
         var header = SecSubmissionFilers.Parse(submission);
         var issuersByCik = await ResolveIssuers(selectedCiks, token);
@@ -74,7 +73,7 @@ internal sealed class SecArchiveDocumentStore(
             .OfType<string>()
             .Select(issuersByCik.GetValueOrDefault)
             .FirstOrDefault(candidate => candidate != null);
-        var dateMatches = header.FilingDate == null || header.FilingDate == entry.Filing.FilingDate;
+        var dateMatches = header.FilingDate == null || header.FilingDate == date;
         var markdown = issuer != null && dateMatches ? Normalize(submission, accession) : null;
         if (string.IsNullOrWhiteSpace(markdown))
         {
@@ -83,7 +82,7 @@ internal sealed class SecArchiveDocumentStore(
             return (await AnyRetainedContent(held, token), null);
         }
 
-        var filing = ToFilingData(entry, accession);
+        var filing = ToFilingData(entry, date, accession);
         if (filing.ReportDate == DateOnly.MinValue && FundReportCoverPeriod.AppliesTo(type))
         {
             filing.ReportDate =
@@ -215,16 +214,22 @@ internal sealed class SecArchiveDocumentStore(
     )
     {
         var matches = new List<EquityIssuer>();
-        foreach (var batch in ciks.Chunk(128))
-        {
-            var variants = batch.SelectMany(cik =>
-                Enumerable
-                    .Range(cik.Length, CikNormalizer.MaxLength - cik.Length + 1)
-                    .Select(width => cik.PadLeft(width, '0'))
+        var variantsByBatch = ciks
+            .Chunk(128)
+            .Select(batch =>
+                batch
+                    .SelectMany(cik =>
+                        Enumerable
+                            .Range(cik.Length, CikNormalizer.MaxLength - cik.Length + 1)
+                            .Select(width => cik.PadLeft(width, '0'))
+                    )
+                    .ToArray()
             );
+        foreach (var variants in variantsByBatch)
+        {
             matches.AddRange(
                 await issuers
-                    .GetByCiks(variants.ToArray())
+                    .GetByCiks(variants)
                     .AsNoTracking()
                     .Select(i => new EquityIssuer { Id = i.Id, Cik = i.Cik })
                     .ToListAsync(token)
@@ -244,10 +249,11 @@ internal sealed class SecArchiveDocumentStore(
     )
     {
         var locatorsByFiling = entries
-            .Select(entry => (Key: GetFilingKey(entry), Entry: entry))
-            .Where(row => row.Key.HasValue)
+            .SelectMany(entry =>
+                GetFilingKey(entry) is FilingKey key ? new[] { (Key: key, Entry: entry) } : []
+            )
             .ToLookup(
-                row => row.Key.Value,
+                row => row.Key,
                 row => Locators(row.Entry).Select(SecArchiveStorage.CanonicalFilerCik)
             );
         if (locatorsByFiling.Count == 0 || candidates.Count == 0)
@@ -395,7 +401,11 @@ internal sealed class SecArchiveDocumentStore(
         return type?.DisplayName == form ? type : null;
     }
 
-    private static FilingData ToFilingData(SecArchiveListingEntry entry, string accession)
+    private static FilingData ToFilingData(
+        SecArchiveListingEntry entry,
+        DateOnly date,
+        string accession
+    )
     {
         var locator = CikNormalizer.Canonicalize(entry.Cik);
         var compact = accession.Replace("-", "");
@@ -404,7 +414,7 @@ internal sealed class SecArchiveDocumentStore(
         {
             Cik = locator,
             AccessionNumber = accession,
-            FilingDate = entry.Filing.FilingDate.Value,
+            FilingDate = date,
             ReportDate = entry.Filing.ReportDate ?? DateOnly.MinValue,
             Form = entry.Filing.Form,
             PrimaryDocument = entry.Filing.PrimaryDocument,

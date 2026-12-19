@@ -186,6 +186,27 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         await AssertOnlyArchiveRoute();
     }
 
+    [Fact]
+    public async Task Store_MissingListedFilingDate_LeavesDocumentUnacknowledged()
+    {
+        await SeedIssuer();
+        using var handler = new ArchiveHttp([]);
+        await using var provider = Services(handler);
+        await using var scope = provider.CreateAsyncScope();
+        var entry = Entry(First);
+        entry = entry with { Filing = entry.Filing with { FilingDate = null } };
+        var body = Encoding.UTF8.GetBytes(Submission().Replace("<FILING-DATE>20240110", ""));
+
+        var outcome = await scope
+            .ServiceProvider.GetRequiredService<SecArchiveDocumentStore>()
+            .Store(entry, body, new HashSet<string> { "1234567" }, default);
+
+        outcome.Stored.Should().BeFalse();
+        outcome.NewDocumentId.Should().BeNull();
+        (await DbContext.Set<Document>().AnyAsync()).Should().BeFalse();
+        (await DbContext.Set<SecArchiveDocument>().AnyAsync()).Should().BeFalse();
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

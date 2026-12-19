@@ -43,35 +43,24 @@ public class DocumentRepository : BaseRepository<Document>
         string accessionNumber
     )
     {
-        // Without an accession the only possible key is (type, filing date,
-        // report date) — the pre-accession behaviour.
+        var issuerDocuments = documents.Where(d => d.EquityIssuerId == issuerId);
         if (string.IsNullOrEmpty(accessionNumber))
         {
-            return documents.AnyAsync(d =>
-                d.EquityIssuerId == issuerId
-                && d.DocumentType == documentType
+            return issuerDocuments.AnyAsync(d =>
+                d.DocumentType == documentType
                 && d.ReportingDate == reportingDate
                 && d.ReportingForDate == reportingForDate
             );
         }
 
-        // Dedup by accession when the filing carries one: two DISTINCT filings
-        // of the same form can share (filing date, report date) — e.g. two 8-Ks
-        // filed the same day for the same period — and the 4-field key silently
-        // dropped the second forever. A row with the same 4-field key but a
-        // different non-empty accession is therefore NOT a duplicate. Legacy
-        // rows ingested before the accession was stamped (null/empty) still
-        // match on the 4-field key so history is never re-ingested.
-        return documents.AnyAsync(d =>
-            d.EquityIssuerId == issuerId
-            && (
-                d.AccessionNumber == accessionNumber
-                || (
-                    d.DocumentType == documentType
-                    && d.ReportingDate == reportingDate
-                    && d.ReportingForDate == reportingForDate
-                    && (d.AccessionNumber == null || d.AccessionNumber == "")
-                )
+        // Distinct filings may share both dates. Only legacy rows fall back to the full key.
+        return issuerDocuments.AnyAsync(d =>
+            d.AccessionNumber == accessionNumber
+            || (
+                string.IsNullOrEmpty(d.AccessionNumber)
+                && d.DocumentType == documentType
+                && d.ReportingDate == reportingDate
+                && d.ReportingForDate == reportingForDate
             )
         );
     }
