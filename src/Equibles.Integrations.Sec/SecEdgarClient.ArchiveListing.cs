@@ -144,19 +144,20 @@ public partial class SecEdgarClient
             // A page starting on the same day can still supply an earlier accession or
             // preferred evidence for a duplicate. Unknown bounds cannot rule out either.
             return OrderArchiveRows(
-                _pending
-                    .Select(GetRow)
-                    .Where(row =>
-                        !morePages
-                        || (
-                            page.LowerBound.HasValue
-                            && (
-                                !row.Filing.FilingDate.HasValue
-                                || row.Filing.FilingDate < page.LowerBound
+                    _pending
+                        .Select(GetRow)
+                        .Where(row =>
+                            !morePages
+                            || (
+                                page.LowerBound.HasValue
+                                && (
+                                    !row.Filing.FilingDate.HasValue
+                                    || row.Filing.FilingDate < page.LowerBound
+                                )
                             )
                         )
-                    )
-            ).ToArray();
+                )
+                .ToArray();
         }
 
         public void Account(SecArchiveListingEntry row) =>

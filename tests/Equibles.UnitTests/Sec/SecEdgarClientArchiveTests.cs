@@ -334,8 +334,9 @@ public class SecEdgarClientArchiveTests
                 {
                     IndexFile => Json(Index(Cik, [new(First, Day)])),
                     OtherIndexFile => Json(Index(OtherCik, [new(First, Day)])),
-                    _ when request.Url.Contains($"/{Cik}/", StringComparison.Ordinal) =>
-                        new(HttpStatusCode.NotFound),
+                    _ when request.Url.Contains($"/{Cik}/", StringComparison.Ordinal) => new(
+                        HttpStatusCode.NotFound
+                    ),
                     _ when allMissing => new(HttpStatusCode.Gone),
                     _ => Document([42]),
                 },
@@ -404,8 +405,9 @@ public class SecEdgarClientArchiveTests
                 {
                     IndexFile => Json(Index(Cik, [new(First, Day)])),
                     OtherIndexFile => Json(Index(OtherCik, request.Fresh ? [new(First, Day)] : [])),
-                    _ when request.Url.Contains($"/{Cik}/", StringComparison.Ordinal) =>
-                        new(HttpStatusCode.Gone),
+                    _ when request.Url.Contains($"/{Cik}/", StringComparison.Ordinal) => new(
+                        HttpStatusCode.Gone
+                    ),
                     _ => Document([42]),
                 },
         };

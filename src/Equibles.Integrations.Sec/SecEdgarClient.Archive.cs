@@ -560,7 +560,7 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
                     (state.Listing ?? [])
                         .Where(row =>
                             ClassifyArchiveRow(row.Filing, selection, forms)
-                                == ArchiveEligibility.UnknownDateOrForm
+                            == ArchiveEligibility.UnknownDateOrForm
                         )
                         .Where(row =>
                             !IsHeldOrTombstoned(
