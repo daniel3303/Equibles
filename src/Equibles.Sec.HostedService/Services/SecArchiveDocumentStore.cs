@@ -214,8 +214,7 @@ internal sealed class SecArchiveDocumentStore(
     )
     {
         var matches = new List<EquityIssuer>();
-        var variantsByBatch = ciks
-            .Chunk(128)
+        var variantsByBatch = ciks.Chunk(128)
             .Select(batch =>
                 batch
                     .SelectMany(cik =>
