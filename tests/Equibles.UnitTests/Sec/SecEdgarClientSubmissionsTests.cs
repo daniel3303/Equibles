@@ -320,8 +320,8 @@ public class SecEdgarClientSubmissionsTests
         ISecEdgarSubmissionsClient sut = BuildClient(http);
 
         await Assert.ThrowsAsync<InvalidDataException>(() => sut.GetSubmissionsIndex(Cik));
-        await Assert.ThrowsAsync<InvalidDataException>(
-            () => sut.GetSubmissionsArchivePage(Cik, PageOne)
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            sut.GetSubmissionsArchivePage(Cik, PageOne)
         );
         handler.Requests.Should().Equal(IndexFile);
     }
@@ -356,8 +356,8 @@ public class SecEdgarClientSubmissionsTests
         using var http = new HttpClient(handler);
         ISecEdgarSubmissionsClient sut = BuildClient(http);
 
-        await Assert.ThrowsAsync<InvalidDataException>(
-            () => sut.GetSubmissionsArchivePage(Cik, PageOne)
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            sut.GetSubmissionsArchivePage(Cik, PageOne)
         );
         handler.Requests.Should().Equal(IndexFile);
     }
@@ -373,8 +373,8 @@ public class SecEdgarClientSubmissionsTests
         using var http = new HttpClient(handler);
         ISecEdgarSubmissionsClient sut = BuildClient(http);
 
-        await Assert.ThrowsAsync<InvalidDataException>(
-            () => sut.GetSubmissionsArchivePage(Cik, PageOne)
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            sut.GetSubmissionsArchivePage(Cik, PageOne)
         );
         handler.Requests.Should().Equal(IndexFile, PageOne);
     }
@@ -388,8 +388,8 @@ public class SecEdgarClientSubmissionsTests
         using var http = new HttpClient(handler);
         ISecEdgarSubmissionsClient sut = BuildClient(http);
 
-        await Assert.ThrowsAsync<InvalidDataException>(
-            () => sut.GetSubmissionsArchivePage(Cik, PageOne)
+        await Assert.ThrowsAsync<InvalidDataException>(() =>
+            sut.GetSubmissionsArchivePage(Cik, PageOne)
         );
         handler.Requests.Should().Equal(IndexFile, PageOne);
     }
@@ -486,11 +486,11 @@ public class SecEdgarClientSubmissionsTests
         cancellation.Cancel();
         var token = hostStops ? CancellationToken.None : cancellation.Token;
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => sut.GetSubmissionsIndex(Cik, token)
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            sut.GetSubmissionsIndex(Cik, token)
         );
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => sut.GetSubmissionsArchivePage(Cik, PageOne, token)
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() =>
+            sut.GetSubmissionsArchivePage(Cik, PageOne, token)
         );
         handler.Requests.Should().Equal(IndexFile, PageOne);
     }
