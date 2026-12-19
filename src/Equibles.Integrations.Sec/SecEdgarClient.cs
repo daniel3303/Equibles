@@ -396,7 +396,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         lock (_submissionsCacheLock)
         {
             // A read finishing after a CIK switch must leave the new filer's cache alone.
-            if (ReferenceEquals(cache, _submissionsCache))
+            if (cache != null && ReferenceEquals(cache, _submissionsCache))
                 cache[url] = content;
         }
         return content;
