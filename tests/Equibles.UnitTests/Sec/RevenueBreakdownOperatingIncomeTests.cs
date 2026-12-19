@@ -535,12 +535,7 @@ public class RevenueBreakdownOperatingIncomeTests
     {
         var row = Change(
             Row("A", 100m),
-            fact =>
-                fact with
-                {
-                    AccessionNumber = null,
-                    DocumentId = "document-1",
-                }
+            fact => fact with { AccessionNumber = null, DocumentId = "document-1" }
         );
         var subtotal = Subtotal(100m);
         if (!subtotalUsesAccession)
@@ -741,12 +736,7 @@ public class RevenueBreakdownOperatingIncomeTests
         link = link with { Fact = link.Fact with { DocumentId = "document-1" } };
         var documentRow = Change(
             Row(secondMember, secondValue),
-            fact =>
-                fact with
-                {
-                    AccessionNumber = null,
-                    DocumentId = "document-1",
-                }
+            fact => fact with { AccessionNumber = null, DocumentId = "document-1" }
         );
         return ([Row("A", 100m), documentRow], [accessionOnly, documentOnly, link]);
     }
