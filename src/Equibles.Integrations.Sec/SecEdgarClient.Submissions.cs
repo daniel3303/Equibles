@@ -152,7 +152,9 @@ public partial class SecEdgarClient
             ? date
             : null;
 
-    private static IReadOnlyList<SecSubmissionFiling> MapSubmissionRows(SubmissionFilingColumns rows)
+    private static IReadOnlyList<SecSubmissionFiling> MapSubmissionRows(
+        SubmissionFilingColumns rows
+    )
     {
         if (rows == null)
             return [];

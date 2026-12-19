@@ -53,31 +53,33 @@ public class SecEdgarClientSubmissionsTests
         Range firstPageRows = 44..89;
         Range secondPageRows = 87..;
         var recordedIndex = JsonNode.Parse(ReadFixture("ListingEvidence", filename));
-        var recordedColumns = recordedIndex["filings"]["recent"].AsObject();
-        var recordedRows = recordedColumns["accessionNumber"]
+        var columns = recordedIndex["filings"]["recent"].AsObject();
+        var recordedRows = columns["accessionNumber"]
             .AsArray()
             .Select(
-                (accession, i) => new SecSubmissionFiling(
-                    accession.GetValue<string>(),
-                    ReadRecordedDate(recordedColumns["filingDate"][i].GetValue<string>()),
-                    ReadRecordedDate(recordedColumns["reportDate"][i].GetValue<string>()),
-                    recordedColumns["form"][i].GetValue<string>(),
-                    recordedColumns["primaryDocument"][i].GetValue<string>(),
-                    recordedColumns["primaryDocDescription"][i].GetValue<string>(),
-                    recordedColumns["items"][i].GetValue<string>(),
-                    recordedColumns["fileNumber"][i].GetValue<string>(),
-                    recordedColumns["size"][i].GetValue<long>()
-                )
+                (accession, i) =>
+                    new SecSubmissionFiling(
+                        accession.GetValue<string>(),
+                        ReadRecordedDate(columns["filingDate"][i].GetValue<string>()),
+                        ReadRecordedDate(columns["reportDate"][i].GetValue<string>()),
+                        columns["form"][i].GetValue<string>(),
+                        columns["primaryDocument"][i].GetValue<string>(),
+                        columns["primaryDocDescription"][i].GetValue<string>(),
+                        columns["items"][i].GetValue<string>(),
+                        columns["fileNumber"][i].GetValue<string>(),
+                        columns["size"][i].GetValue<long>()
+                    )
             )
             .ToArray();
 
-        // The recording lists no archive files. The simulated pages repeat two rows at each boundary.
+        // The recording lists no archive files.
+        // The simulated pages repeat two rows at each boundary.
         var simulatedIndex = new JsonObject
         {
             ["cik"] = cik,
             ["filings"] = new JsonObject
             {
-                ["recent"] = SliceRecordedColumns(recordedColumns, recentRows),
+                ["recent"] = SliceRecordedColumns(columns, recentRows),
                 ["files"] = new JsonArray(
                     new JsonObject { ["name"] = firstPageName },
                     new JsonObject { ["name"] = secondPageName }
@@ -88,10 +90,8 @@ public class SecEdgarClientSubmissionsTests
             new()
             {
                 [filename] = simulatedIndex.ToJsonString(),
-                [firstPageName] = SliceRecordedColumns(recordedColumns, firstPageRows)
-                    .ToJsonString(),
-                [secondPageName] = SliceRecordedColumns(recordedColumns, secondPageRows)
-                    .ToJsonString(),
+                [firstPageName] = SliceRecordedColumns(columns, firstPageRows).ToJsonString(),
+                [secondPageName] = SliceRecordedColumns(columns, secondPageRows).ToJsonString(),
             }
         );
         using var http = new HttpClient(handler);
@@ -118,7 +118,8 @@ public class SecEdgarClientSubmissionsTests
         var index = await sut.GetSubmissionsIndex("1234567");
 
         index.Cik.Should().Be(Cik);
-        index.ArchivePages.Should()
+        index
+            .ArchivePages.Should()
             .Equal(
                 new SecSubmissionsArchivePage(
                     PageOne,
@@ -130,7 +131,8 @@ public class SecEdgarClientSubmissionsTests
                 new SecSubmissionsArchivePage(PageTwo, null, new(2022, 12, 31), 2, null),
                 new SecSubmissionsArchivePage(PageThree, null, null, null, 0)
             );
-        index.RecentFilings.Should()
+        index
+            .RecentFilings.Should()
             .Equal(
                 new SecSubmissionFiling(
                     RecentAccession,
@@ -156,7 +158,14 @@ public class SecEdgarClientSubmissionsTests
                 ),
                 new SecSubmissionFiling(
                     "0001234567-24-000003",
-                    null, null, null, null, null, null, null, 123
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    123
                 )
             );
         handler.Requests.Should().Equal(IndexFile);
@@ -173,20 +182,41 @@ public class SecEdgarClientSubmissionsTests
         var second = await sut.GetSubmissionsArchivePage("1234567", PageTwo);
         var repeated = await sut.GetSubmissionsArchivePage("1234567", PageOne);
 
-        first.Select(row => row.AccessionNumber)
-            .Should().Equal(RecentAccession, HistoricalAccession, HistoricalAccession);
+        first
+            .Select(row => row.AccessionNumber)
+            .Should()
+            .Equal(RecentAccession, HistoricalAccession, HistoricalAccession);
         first[0].Form.Should().Be("10-K/A");
         first[0].PrimaryDocument.Should().Be("corrected.htm");
         first[1].SizeBytes.Should().BeNull();
-        first[2].Should().Be(
-            new SecSubmissionFiling(
-                HistoricalAccession, null, null, "10-Q/A", null, null, null, null, 2000
-            )
-        );
-        second.Should()
+        first[2]
+            .Should()
+            .Be(
+                new SecSubmissionFiling(
+                    HistoricalAccession,
+                    null,
+                    null,
+                    "10-Q/A",
+                    null,
+                    null,
+                    null,
+                    null,
+                    2000
+                )
+            );
+        second
+            .Should()
             .Equal(
                 new SecSubmissionFiling(
-                    HistoricalAccession, new(2023, 11, 3), null, null, null, null, null, null, 3010
+                    HistoricalAccession,
+                    new(2023, 11, 3),
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    null,
+                    3010
                 ),
                 new SecSubmissionFiling(
                     "0001234567-22-000005",
@@ -295,17 +325,17 @@ public class SecEdgarClientSubmissionsTests
     }
 
     [Theory]
-    [InlineData(
-        """{"cik":"1234567","filings":{"recent":{"accessionNumber":[]},"files":[]}}""",
-        0
-    )]
+    [InlineData("""{"cik":"1234567","filings":{"recent":{"accessionNumber":[]},"files":[]}}""", 0)]
     [InlineData(
         """
         {"cik":"1234567","filings":{"files":[{"name":"CIK0001234567-submissions-001.json"}]}}
         """,
         1
     )]
-    public async Task GetSubmissionsIndex_NoRecentRows_ReturnsListedPages(string body, int pageCount)
+    public async Task GetSubmissionsIndex_NoRecentRows_ReturnsListedPages(
+        string body,
+        int pageCount
+    )
     {
         using var handler = new SubmissionsHandler(new() { [IndexFile] = body });
         using var http = new HttpClient(handler);
@@ -389,11 +419,13 @@ public class SecEdgarClientSubmissionsTests
         first[0].AccessionNumber.Should().Be(RecentAccession);
         other.Should().ContainSingle().Which.AccessionNumber.Should().Be("0007654321-23-000001");
         returned.Should().Equal(first);
-        handler.Requests.Should().Equal(IndexFile, PageOne, otherIndex, otherPage, IndexFile, PageOne);
+        handler
+            .Requests.Should()
+            .Equal(IndexFile, PageOne, otherIndex, otherPage, IndexFile, PageOne);
     }
 
     [Fact]
-    public async Task GetSubmissionsArchivePage_PreviousReadFinishesAfterCikSwitch_KeepsCurrentPage()
+    public async Task GetSubmissionsArchivePage_PreviousReadEndsAfterCikSwitch_KeepsCurrentPage()
     {
         const string otherIndex = "CIK0007654321.json";
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(15));
@@ -536,9 +568,13 @@ public class SecEdgarClientSubmissionsTests
         var rows = await sut.GetSubmissionsArchivePage(Cik, PageOne, timeout.Token);
 
         rows[0].AccessionNumber.Should().Be(RecentAccession);
-        await notifier.Received(1).RateLimited(pause, $"https://data.sec.gov/submissions/{PageOne}");
-        Stopwatch.GetElapsedTime(firstAttemptAt, retryAt)
-            .Should().BeGreaterThan(TimeSpan.FromMilliseconds(40));
+        await notifier
+            .Received(1)
+            .RateLimited(pause, $"https://data.sec.gov/submissions/{PageOne}");
+        Stopwatch
+            .GetElapsedTime(firstAttemptAt, retryAt)
+            .Should()
+            .BeGreaterThan(TimeSpan.FromMilliseconds(40));
         handler.Requests.Should().Equal(IndexFile, PageOne, PageOne);
     }
 
@@ -558,7 +594,10 @@ public class SecEdgarClientSubmissionsTests
         await legacy.GetCompanyMetadata(Cik);
         var filings = await legacy.GetCompanyFilings(Cik, fromDate: new(2023, 1, 1));
 
-        filings.Select(row => row.AccessionNumber).Should().Equal(RecentAccession, HistoricalAccession);
+        filings
+            .Select(row => row.AccessionNumber)
+            .Should()
+            .Equal(RecentAccession, HistoricalAccession);
         filings[0].Form.Should().Be("10-K");
         filings[0].PrimaryDocument.Should().Be("recent.htm");
         handler.Requests.Should().Equal(IndexFile, PageOne);
@@ -584,7 +623,9 @@ public class SecEdgarClientSubmissionsTests
 
     private static IConfiguration Configuration() =>
         new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string> { ["Sec:RateLimitPauseSeconds"] = "0" })
+            .AddInMemoryCollection(
+                new Dictionary<string, string> { ["Sec:RateLimitPauseSeconds"] = "0" }
+            )
             .Build();
 
     private static Dictionary<string, string> SyntheticPages() =>
@@ -596,7 +637,9 @@ public class SecEdgarClientSubmissionsTests
         };
 
     private static string ReadFixture(string folder, string filename) =>
-        File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "TestAssets", "Sec", folder, filename));
+        File.ReadAllText(
+            Path.Combine(AppContext.BaseDirectory, "TestAssets", "Sec", folder, filename)
+        );
 
     private static JsonObject SliceRecordedColumns(JsonObject columns, Range rows)
     {
@@ -624,16 +667,18 @@ public class SecEdgarClientSubmissionsTests
             CancellationToken cancellationToken
         )
         {
-            request.RequestUri.GetLeftPart(UriPartial.Authority).Should().Be("https://data.sec.gov");
-            request.RequestUri.PathAndQuery.Should().StartWith("/submissions/");
-            var file = request.RequestUri.PathAndQuery["/submissions/".Length..];
+            var uri = request.RequestUri;
+            uri.GetLeftPart(UriPartial.Authority).Should().Be("https://data.sec.gov");
+            uri.PathAndQuery.Should().StartWith("/submissions/");
+            var file = uri.PathAndQuery["/submissions/".Length..];
             Requests.Add(file);
 
             var response = intercept == null ? null : await intercept(file, cancellationToken);
-            return response ?? new HttpResponseMessage(HttpStatusCode.OK)
-            {
-                Content = new StringContent(bodies[file]),
-            };
+            return response
+                ?? new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(bodies[file]),
+                };
         }
     }
 }
