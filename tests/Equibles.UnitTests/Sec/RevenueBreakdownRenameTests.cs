@@ -191,14 +191,12 @@ public class RevenueBreakdownRenameTests
             extra = extra with { Fact = extra.Fact with { PeriodStart = null, Decimals = null } };
             rows.AddRange([onAccession, extra]);
             var parent = Parent(onAccession);
-            parents.Add(parent with
-            {
-                Fact = parent.Fact with
+            parents.Add(
+                parent with
                 {
-                    DocumentId = extra.Fact.DocumentId,
-                    Value = 100m,
-                },
-            });
+                    Fact = parent.Fact with { DocumentId = extra.Fact.DocumentId, Value = 100m },
+                }
+            );
         }
         else if (conflict != "none")
         {

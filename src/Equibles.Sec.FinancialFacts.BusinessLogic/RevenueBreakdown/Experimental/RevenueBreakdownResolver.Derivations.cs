@@ -283,11 +283,11 @@ public static partial class RevenueBreakdownResolver
     private static bool PreventsUniquenessProof(RevenueResolutionReason? reason) =>
         reason
             is AmbiguousCover
-            or MemberLimitExceeded
-            or SubsetSearchExhausted
-            or CoverSearchExhausted
-            or SourceLegLimitExceeded
-            or UnrepresentableDerivedValue;
+                or MemberLimitExceeded
+                or SubsetSearchExhausted
+                or CoverSearchExhausted
+                or SourceLegLimitExceeded
+                or UnrepresentableDerivedValue;
 
     private static IEnumerable<CrossCutLeg> PrepareCrossCuts(
         IEnumerable<Occurrence<CrossCutRevenueEvidence>> inputs,
@@ -377,8 +377,9 @@ public static partial class RevenueBreakdownResolver
         where T : class =>
         inputs
             .Where(input => !used.Contains(input))
-            .Select(input =>
-                new RevenueEvidenceDiagnostic<T>(input.Evidence, input.Reason ?? fallback)
-            )
+            .Select(input => new RevenueEvidenceDiagnostic<T>(
+                input.Evidence,
+                input.Reason ?? fallback
+            ))
             .ToArray();
 }

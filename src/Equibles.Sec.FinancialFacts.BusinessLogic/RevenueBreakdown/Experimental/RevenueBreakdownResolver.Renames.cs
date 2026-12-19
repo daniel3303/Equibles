@@ -209,9 +209,10 @@ public static partial class RevenueBreakdownResolver
 
                 var coFilings = filings[i]
                     .Where(filing => filings[j].ContainsKey(filing.Key))
-                    .Select(filing =>
-                        new RevenueRenameCoFiling(filing.Value, filings[j][filing.Key])
-                    )
+                    .Select(filing => new RevenueRenameCoFiling(
+                        filing.Value,
+                        filings[j][filing.Key]
+                    ))
                     .ToArray();
                 var decision = RevenueRenameDecision.InsufficientEvidence;
                 if (coFilings.Length > 0 || overlaps.Any(overlap => overlap.HasContradiction))
@@ -276,16 +277,15 @@ public static partial class RevenueBreakdownResolver
                     if (evidence.Decision != RevenueRenameDecision.Accepted)
                         return evidence;
 
-                    return
-                        blocked.Contains(components[first])
-                            ? evidence with
-                            {
-                                Decision = RevenueRenameDecision.BlockedByConflict,
-                            }
-                            : evidence with
-                            {
-                                Representative = representatives[components[first]],
-                            };
+                    return blocked.Contains(components[first])
+                        ? evidence with
+                        {
+                            Decision = RevenueRenameDecision.BlockedByConflict,
+                        }
+                        : evidence with
+                        {
+                            Representative = representatives[components[first]],
+                        };
                 })
                 .ToArray(),
             RevenueRenameAnalysisStatus.Complete
