@@ -124,13 +124,15 @@ public static class RevenueBreakdownResolver
 
         return new(
             schemes.ToArray(),
-            direct.Where(row => row.Reason.HasValue)
+            direct
+                .Where(row => row.Reason.HasValue)
                 .Select(row => new RevenueEvidenceDiagnostic<DimensionalRevenueEvidence>(
                     row.Evidence,
                     row.Reason!.Value
                 ))
                 .ToArray(),
-            totals.Where(parent => !usedParents.Contains(parent))
+            totals
+                .Where(parent => !usedParents.Contains(parent))
                 .Select(parent => new RevenueEvidenceDiagnostic<RevenueParentEvidence>(
                     parent.Evidence,
                     parent.Reason ?? UnusedParent

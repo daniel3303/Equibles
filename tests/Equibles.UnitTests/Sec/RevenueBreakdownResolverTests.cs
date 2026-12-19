@@ -174,7 +174,10 @@ public class RevenueBreakdownResolverTests
     {
         var first = Change(Row("A", 100m), fact => fact with { DocumentId = "document-1" });
         var matching = new RevenueParentEvidence(
-            first.Fact with { Dimensions = [] },
+            first.Fact with
+            {
+                Dimensions = [],
+            },
             RevenueParentScope.Consolidated
         );
         var conflicting = matching with
@@ -309,7 +312,10 @@ public class RevenueBreakdownResolverTests
         var c = Change(Row("C", 100m), fact => fact with { Dimensions = [fact.Dimensions[0], us] });
         var total = Parent();
         var matching = new RevenueParentEvidence(
-            total.Fact with { Dimensions = [ifrs, us] },
+            total.Fact with
+            {
+                Dimensions = [ifrs, us],
+            },
             RevenueParentScope.ScopedSubtotal
         );
         var other = matching with { Fact = matching.Fact with { Dimensions = [us] } };
@@ -472,7 +478,10 @@ public class RevenueBreakdownResolverTests
         var otherFiling = Change(good, fact => fact with { AccessionNumber = "filing-2" });
         var total = Parent();
         var scoped = new RevenueParentEvidence(
-            total.Fact with { Dimensions = [qualifier] },
+            total.Fact with
+            {
+                Dimensions = [qualifier],
+            },
             RevenueParentScope.ScopedSubtotal
         );
         var otherTotal = scoped with { Fact = scoped.Fact with { AccessionNumber = "filing-2" } };
