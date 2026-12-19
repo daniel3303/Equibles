@@ -1421,11 +1421,8 @@ public class SecEdgarClientArchiveTests
         }
     }
 
-    private sealed class TestReadStream(
-        byte[] bytes,
-        Action afterBody = null,
-        Action onData = null
-    ) : Stream
+    private sealed class TestReadStream(byte[] bytes, Action afterBody = null, Action onData = null)
+        : Stream
     {
         public int Delivered { get; private set; }
 
