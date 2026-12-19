@@ -27,6 +27,7 @@ public class SecTestModuleConfiguration : Equibles.Data.IModuleConfiguration
             b.Ignore(e => e.Chunks);
         });
 
+        builder.Entity<SecArchiveDocument>();
         builder.Entity<FailToDeliver>();
         builder.Entity<BackfillState>();
         builder.Entity<FundSeries>();

@@ -9,6 +9,7 @@ using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -37,7 +38,8 @@ public class FiscalCalendarEvidenceReader(
         var stock = await db.Set<EquityIssuer>()
             .AsNoTracking()
             .SingleAsync(issuer => issuer.Id == issuerId, cancellationToken);
-        var annualReports = await db.Set<Document>()
+        var liveDocuments = new DocumentRepository(db).GetLiveDocuments();
+        var annualReports = await liveDocuments
             .Where(d =>
                 d.EquityIssuerId == stock.Id
                 && (
@@ -103,7 +105,7 @@ public class FiscalCalendarEvidenceReader(
         {
             // Retain metadata for gaps between ordinary annual spans, including transition
             // years, even after a later annual report adopts the current calendar.
-            var candidates = await db.Set<Document>()
+            var candidates = await liveDocuments
                 .Where(d =>
                     d.EquityIssuerId == stock.Id
                     && (
@@ -130,7 +132,7 @@ public class FiscalCalendarEvidenceReader(
             // Read every gap in bounded batches so long histories cannot starve newer filings.
             foreach (var batch in evidenceIds.Chunk(CalendarDocumentBatchSize))
             {
-                var documents = await db.Set<Document>()
+                var documents = await liveDocuments
                     .AsNoTracking()
                     .Where(d =>
                         batch.Contains(d.Id)

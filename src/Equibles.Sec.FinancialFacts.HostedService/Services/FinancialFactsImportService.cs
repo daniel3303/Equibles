@@ -713,8 +713,8 @@ public class FinancialFactsImportService
         var documentRepository = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
 
         var rows = await documentRepository
-            .GetByIssuerId((stock).Id)
-            .Where(d => d.AccessionNumber != null)
+            .GetLiveDocuments()
+            .Where(d => d.EquityIssuerId == stock.Id && d.AccessionNumber != null)
             .Select(d => new
             {
                 d.Id,

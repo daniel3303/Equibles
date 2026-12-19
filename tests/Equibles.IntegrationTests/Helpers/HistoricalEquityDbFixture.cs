@@ -18,6 +18,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
     // Form D insert; AddEquityIssuerPreviousPresentation's column is written by every presentation insert;
     // AddInsiderTradingPlans' Document columns are written by every document insert.
+    // Current XBRL cover extraction checks SecArchiveDocument when it compares filing copies.
     // The FTD sweep reads and writes its claim dates and span table on the same historical schema.
     protected override string PostMigrationSql =>
         "ALTER TABLE \"CashDividend\" ADD COLUMN \"PriceAdjustmentUnservedTime\" timestamp with time zone NULL;"
@@ -45,7 +46,17 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "\"Symbol\" character varying(32) NOT NULL, \"FirstSettledOn\" date NOT NULL, \"LastSettledOn\" date NOT NULL, "
         + "PRIMARY KEY (\"Cusip\", \"Symbol\"));"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
-        + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0";
+        + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
+        + """
+            CREATE TABLE "SecArchiveDocument" (
+                "DocumentId" uuid PRIMARY KEY REFERENCES "Document" ("Id") ON DELETE CASCADE,
+                "AccessionNumber" character varying(20) UNIQUE NOT NULL,
+                "FilerCik" character varying(10) NOT NULL,
+                "Form" character varying(32) NOT NULL,
+                "FilingDate" date NOT NULL,
+                "SentAt" timestamp with time zone NULL
+            );
+            """;
 }
 
 [CollectionDefinition(Name)]

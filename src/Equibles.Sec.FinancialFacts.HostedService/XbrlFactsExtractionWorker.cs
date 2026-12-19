@@ -139,10 +139,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
             // rows soonest while the historical drain catches up behind them.
             var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
             var checkpoints = db.Set<FinancialFactsSyncStatus>();
-            var batch = await SelectDueDocuments(
-                    documentRepository.GetByXbrlStatus(XbrlCaptureStatus.Captured),
-                    checkpoints
-                )
+            var batch = await SelectDueDocuments(documentRepository, checkpoints)
                 .OrderByDescending(d => d.ReportingDate)
                 .Take(batchSize)
                 .ToListAsync(stoppingToken);
@@ -239,6 +236,15 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // rerun: 10-Q/10-K filings filed since TargetedReplayFiledSince or newer than their issuer's
     // Company Facts watermark (the documents a Company Facts gap can still affect), and standalone
     // instances. A whole-corpus re-drain would re-parse every captured filing for nothing.
+    internal static IQueryable<Document> SelectDueDocuments(
+        DocumentRepository documents,
+        IQueryable<FinancialFactsSyncStatus> checkpoints
+    ) =>
+        SelectDueDocuments(
+            documents.GetLiveDocuments().Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
+            checkpoints
+        );
+
     internal static IQueryable<Document> SelectDueDocuments(
         IQueryable<Document> documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints

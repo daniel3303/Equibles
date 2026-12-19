@@ -1,5 +1,6 @@
 using System.Data;
 using System.Text;
+using System.Text.Json;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
@@ -9,6 +10,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using MassTransit;
+using MassTransit.Serialization;
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
@@ -154,5 +156,25 @@ public class DocumentPersistenceServiceSaveTests : ParadeDbMcpTestBase
                 ),
                 Arg.Any<CancellationToken>()
             );
+
+        var published = (DocumentSaved)bus.ReceivedCalls().Single().GetArguments()[0];
+        var tickerJson = unlisted ? "null" : "\"AAPL\"";
+        var expectedWire = $$"""
+            {
+              "documentId": "{{saved.Id}}",
+              "commonStockId": "{{apple.Id}}",
+              "ticker": {{tickerJson}},
+              "documentType": "EightK",
+              "reportingDate": "2024-03-15",
+              "reportingForDate": "2024-03-15",
+              "accessionNumber": "0000320193-24-000123",
+              "items": "2.02,9.01"
+            }
+            """;
+        JsonSerializer
+            .SerializeToUtf8Bytes(published, SystemTextJsonMessageSerializer.Options)
+            .Should()
+            .Equal(Encoding.UTF8.GetBytes(expectedWire));
+        (await verify.Set<SecArchiveDocument>().CountAsync()).Should().Be(0);
     }
 }

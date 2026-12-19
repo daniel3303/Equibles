@@ -7,6 +7,7 @@ using Equibles.Core.Extensions;
 using Equibles.Data;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.Repositories;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
@@ -1170,9 +1171,9 @@ public class XbrlFactExtractionService
         var fileNumbers = coverRegistrants.FileNumbersWithoutCik;
         if (fileNumbers.Count == 0)
             return coverRegistrants;
-        var copyIssuerIds = await scope
-            .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
-            .Set<Document>()
+        var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var copyIssuerIds = await new DocumentRepository(db)
+            .GetLiveDocuments()
             .Where(copy => copy.AccessionNumber == document.AccessionNumber)
             .Select(copy => copy.EquityIssuerId)
             .Distinct()
@@ -1235,9 +1236,9 @@ public class XbrlFactExtractionService
             .ToList();
         if (openSymbols.Count == 0)
             return;
-        var copies = await scope
-            .ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>()
-            .Set<Document>()
+        var db = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var copies = await new DocumentRepository(db)
+            .GetLiveDocuments()
             .Where(copy =>
                 copy.AccessionNumber == document.AccessionNumber
                 && copy.EquityIssuerId != document.EquityIssuerId

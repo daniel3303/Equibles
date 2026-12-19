@@ -76,8 +76,37 @@ public class AsFiledHtmlCaptureService
         CancellationToken cancellationToken = default
     )
     {
-        if (!_options.Enabled)
+        var (bytes, imageFileNames) = Build(submissionContent, filing, _options.Enabled);
+        if (bytes == null)
             return AsFiledHtmlCaptureResult.None;
+
+        var (images, incomplete) = await DownloadImages(filing, imageFileNames, cancellationToken);
+        return AsFiledHtmlCaptureResult.Built(bytes, images) with { ImagesIncomplete = incomplete };
+    }
+
+    internal static AsFiledHtmlCaptureResult CaptureInHand(
+        string submissionContent,
+        FilingData filing,
+        AsFiledHtmlCaptureOptions options
+    )
+    {
+        var (bytes, imageFileNames) = Build(submissionContent, filing, options.Enabled);
+        return bytes == null
+            ? AsFiledHtmlCaptureResult.None
+            : AsFiledHtmlCaptureResult.Built(bytes, []) with
+            {
+                ImagesIncomplete = imageFileNames.Count > 0,
+            };
+    }
+
+    private static (byte[] Bytes, IReadOnlyList<string> ImageFileNames) Build(
+        string submissionContent,
+        FilingData filing,
+        bool enabled
+    )
+    {
+        if (!enabled)
+            return (null, []);
 
         if (
             !SecDocumentEnvelopeParser.TryBuildAsFiledHtml(
@@ -87,17 +116,11 @@ public class AsFiledHtmlCaptureService
                 out var imageFileNames
             )
         )
-        {
-            return AsFiledHtmlCaptureResult.None;
-        }
+            return (null, []);
 
         var bytes = Encoding.UTF8.GetBytes(html);
-        // Too big to ever serve — treat as nothing to stitch so we don't store a dead blob.
-        if (bytes.Length > MaxHtmlBytes)
-            return AsFiledHtmlCaptureResult.None;
-
-        var (images, incomplete) = await DownloadImages(filing, imageFileNames, cancellationToken);
-        return AsFiledHtmlCaptureResult.Built(bytes, images) with { ImagesIncomplete = incomplete };
+        // Keep the stored page within the reader's serve-time bound.
+        return bytes.Length > MaxHtmlBytes ? (null, []) : (bytes, imageFileNames);
     }
 
     // Fetches each referenced image from the filing's EDGAR folder through the shared rate-limited

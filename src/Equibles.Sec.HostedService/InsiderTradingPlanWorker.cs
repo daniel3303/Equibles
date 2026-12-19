@@ -1,5 +1,6 @@
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Equibles.Worker;
@@ -10,7 +11,7 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.Sec.HostedService;
 
 /// <summary>
-/// Reads the insider trading arrangements out of every captured 10-Q and 10-K (see
+/// Reads the insider trading arrangements out of live captured 10-Q and 10-K filings (see
 /// <see cref="InsiderTradingPlanReadService"/>), newest filing first. Selection is
 /// version-stamped, so the first run drains the history, later cycles pick up each newly captured
 /// report, and a reader version bump re-reads them all. A failing document is retried up to its
@@ -44,8 +45,7 @@ public class InsiderTradingPlanWorker : BaseScraperWorker
         await using (var scope = ScopeFactory.CreateAsyncScope())
         {
             var documents = scope.ServiceProvider.GetRequiredService<DocumentRepository>();
-            batch = await InsiderTradingPlanReadService
-                .SelectDue(documents.GetAll())
+            batch = await SelectDueDocuments(documents)
                 .OrderByDescending(d => d.ReportingDate)
                 .ThenBy(d => d.Id)
                 .Select(d => d.Id)
@@ -83,6 +83,9 @@ public class InsiderTradingPlanWorker : BaseScraperWorker
         if (batch.Count == BatchSize)
             RequestImmediateContinuation();
     }
+
+    internal static IQueryable<Document> SelectDueDocuments(DocumentRepository documents) =>
+        InsiderTradingPlanReadService.SelectDue(documents.GetLiveDocuments());
 
     // One scope per document: its rows and its version stamp commit together, and a failure
     // leaves nothing half-tracked for the next document's save.

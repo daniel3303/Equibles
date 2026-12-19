@@ -36,6 +36,137 @@ public class SecEdgarClientArchiveTests
     );
 
     [Fact]
+    public async Task EnumerateArchive_RestoredAlternates_OffersOnlySelectedFilersToStorage()
+    {
+        using var handler = SingleDocument(() => Document([1, 2, 3]));
+        using var http = new HttpClient(handler);
+        ISecEdgarStorageAwareArchiveEnumerator client = BuildClient(http);
+        var state = new SecArchiveResumeState(
+            new()
+            {
+                HasFreshListing = true,
+                Listing =
+                [
+                    new(
+                        "0001234567",
+                        new(
+                            First,
+                            new(2024, 1, 10),
+                            null,
+                            "10-K",
+                            "filing.htm",
+                            null,
+                            null,
+                            null,
+                            null
+                        )
+                    )
+                    {
+                        AlternateCiks = [OtherCik, "0007654321", "1234567x"],
+                    },
+                ],
+            }
+        );
+        var checkedRows = new List<SecArchiveListingEntry>();
+        var savedRows = new List<SecArchiveListingEntry>();
+
+        var result = await client.EnumerateArchive(
+            Selection,
+            new(1, 10, 10),
+            state,
+            (rows, _) =>
+            {
+                checkedRows.AddRange(rows);
+                IReadOnlySet<string> held = rows.Any(r => r.AlternateCiks.Contains("0007654321"))
+                    ? new HashSet<string> { First }
+                    : new HashSet<string>();
+                return Task.FromResult(held);
+            },
+            (row, _, _) =>
+            {
+                savedRows.Add(row);
+                return ValueTask.FromResult(true);
+            }
+        );
+
+        result.Status.Should().Be(Outcome.BudgetExhausted);
+        checkedRows.Should().ContainSingle().Which.AlternateCiks.Should().BeEmpty();
+        savedRows.Should().ContainSingle().Which.AlternateCiks.Should().BeEmpty();
+        handler.Requests.Select(r => r.Filename).Should().Equal(First + ".txt");
+    }
+
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task EnumerateArchive_SameClientAndState_RechecksHeldDocuments(
+        bool initiallyHeld,
+        bool contentLost
+    )
+    {
+        using var handler = new ArchiveHandler
+        {
+            Respond = request =>
+                request.Filename == IndexFile
+                    ? Json(Index(Cik, [new(First, Day), new(Second, Day), new(Third, Day)], []))
+                    : Document([1, 2, 3]),
+        };
+        using var http = new HttpClient(handler);
+        var client = BuildClient(http);
+        var state = new SecArchiveResumeState();
+        var held = new HashSet<string>();
+        if (initiallyHeld)
+            held.Add(First);
+
+        Task<IReadOnlySet<string>> FindStored(
+            IReadOnlyList<SecArchiveListingEntry> rows,
+            CancellationToken _
+        ) =>
+            Task.FromResult<IReadOnlySet<string>>(
+                rows.Select(row => row.Filing.AccessionNumber).Where(held.Contains).ToHashSet()
+            );
+
+        ValueTask<bool> Store(
+            SecArchiveListingEntry row,
+            ReadOnlyMemory<byte> _,
+            CancellationToken token
+        ) => ValueTask.FromResult(held.Add(row.Filing.AccessionNumber));
+
+        var first = await client.EnumerateArchive(
+            Selection,
+            new(1, 10, 10),
+            state,
+            FindStored,
+            Store
+        );
+        first.Status.Should().Be(Outcome.BudgetExhausted);
+        state
+            .GetCheckpoint()
+            .Resolutions.Single(r => r.Accession == First)
+            .Reason.Should()
+            .Be(initiallyHeld ? ResolutionReason.AlreadyHeld : ResolutionReason.Stored);
+        if (contentLost)
+            held.Remove(First);
+
+        var resumed = await client.EnumerateArchive(
+            Selection,
+            new(4, 20, 10),
+            state,
+            FindStored,
+            Store
+        );
+
+        resumed.Status.Should().Be(Outcome.Complete);
+        held.Should().BeEquivalentTo([First, Second, Third]);
+        handler
+            .Requests.Count(r => r.Filename == First + ".txt")
+            .Should()
+            .Be((initiallyHeld ? 0 : 1) + (contentLost ? 1 : 0));
+        handler.Requests.Count(r => r.Filename == IndexFile).Should().Be(2);
+    }
+
+    [Fact]
     public async Task EnumerateArchive_ExactFiltersAndSameDayLimit_ResumesFromAcknowledgments()
     {
         using var handler = new ArchiveHandler

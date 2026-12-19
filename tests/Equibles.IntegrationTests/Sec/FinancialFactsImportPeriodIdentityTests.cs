@@ -749,8 +749,10 @@ public class FinancialFactsImportPeriodIdentityTests : IAsyncLifetime
         status.ImporterVersion.Should().Be(FinancialFactsImportService.CurrentImporterVersion);
     }
 
-    [Fact]
-    public async Task Import_AnnualDocumentPeriodCorrectsHighSecYearWithoutFyeMetadata()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Import_AnnualDocumentPeriodCorrectsHighSecYearOnlyForLiveFilings(bool archive)
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
@@ -784,6 +786,19 @@ public class FinancialFactsImportPeriodIdentityTests : IAsyncLifetime
                         AccessionNumber = accession,
                     }
                 );
+            if (archive)
+            {
+                seed.Add(
+                    new SecArchiveDocument
+                    {
+                        DocumentId = documentId,
+                        AccessionNumber = accession,
+                        FilingDate = filed,
+                        Form = "10-K",
+                        FilerCik = "999998",
+                    }
+                );
+            }
             await seed.SaveChangesAsync(CancellationToken.None);
         }
 
@@ -837,9 +852,9 @@ public class FinancialFactsImportPeriodIdentityTests : IAsyncLifetime
         var fact = await verify
             .Set<FinancialFact>()
             .SingleAsync(f => f.EquityIssuerId == stock.Id, CancellationToken.None);
-        fact.FiscalYear.Should().Be(2025);
+        fact.FiscalYear.Should().Be(archive ? 2026 : 2025);
         fact.FiscalPeriod.Should().Be(SecFiscalPeriod.FullYear);
-        fact.DocumentId.Should().Be(documentId);
+        fact.DocumentId.Should().Be(archive ? null : documentId);
     }
 
     [Fact]

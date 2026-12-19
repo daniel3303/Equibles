@@ -41,7 +41,7 @@ public class DepartedFilerYearEndService(
         var today = DateOnly.FromDateTime(DateTime.UtcNow);
         var currentSince = today.AddDays(-ReportedFiscalYearEnd.CurrentWithinDays);
         var annualReports = documentRepository
-            .GetAll()
+            .GetLiveDocuments()
             .Where(document =>
                 document.DocumentType == DocumentType.TenK
                 || document.DocumentType == DocumentType.TwentyF

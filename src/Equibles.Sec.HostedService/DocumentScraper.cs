@@ -866,8 +866,8 @@ public class DocumentScraper : IDocumentScraper
             // A 10-K's ReportingForDate is the period end, which is the fiscal
             // year-end by definition.
             var latestTenK = await documentRepository
-                .GetByIssuerId((company).Id)
-                .Where(d => d.DocumentType == DocumentType.TenK)
+                .GetLiveDocuments()
+                .Where(d => d.EquityIssuerId == company.Id && d.DocumentType == DocumentType.TenK)
                 .OrderByDescending(d => d.ReportingForDate)
                 .Select(d => new { d.ReportingForDate })
                 .FirstOrDefaultAsync();
@@ -1487,9 +1487,7 @@ public class DocumentScraper : IDocumentScraper
     private string RequiredFilerCik(EquityIssuer company) =>
         _departedPass != null ? company.Cik : null;
 
-    // Returns true when the document is persisted (or already was); false on
-    // the silent skip paths (no extractable content), so callers neither count
-    // an add nor clear a failure tombstone for a filing that stored nothing.
+    // A prior live commit also counts as success when the post-commit publish failed.
     private async Task<bool> CreateDocument(
         EquityIssuer companyOutContext,
         FilingData filing,
@@ -1510,6 +1508,7 @@ public class DocumentScraper : IDocumentScraper
                     scope.ServiceProvider.GetRequiredService<IPdfTextExtractor>();
                 var persistenceService =
                     scope.ServiceProvider.GetRequiredService<IDocumentPersistenceService>();
+                var livePersistence = persistenceService as DocumentPersistenceService;
                 EquityIssuerRepository companyRepository =
                     scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
 
@@ -1543,7 +1542,18 @@ public class DocumentScraper : IDocumentScraper
                         filing.AccessionNumber
                     )
                 )
-                    return true;
+                    return livePersistence == null
+                        || await livePersistence.ExistsLive(company, documentType, filing);
+
+                if (
+                    requiredFilerCik != null
+                    && livePersistence != null
+                    && await livePersistence.HasAccessionUnderAnyIssuer(
+                        filing.AccessionNumber,
+                        cancellationToken
+                    )
+                )
+                    return false;
 
                 var content = await secEdgarClient.GetDocumentContent(filing);
                 if (
@@ -1627,22 +1637,51 @@ public class DocumentScraper : IDocumentScraper
                         FundReportCoverPeriod.Read(markdownDocument, filing.FilingDate)
                         ?? DateOnly.MinValue;
 
-                await persistenceService.Save(
-                    company,
-                    Encoding.UTF8.GetBytes(markdownDocument),
-                    $"{(company.Presentation?.Listing?.Ticker ?? company.Cik)}_{documentType.DisplayName}_{filing.FilingDate:yyyy-MM-dd}.txt",
-                    documentType,
-                    filing.FilingDate,
-                    reportingForDate,
-                    filing.DocumentUrl,
-                    filing.AccessionNumber,
-                    filing.Items,
-                    xbrl,
-                    asFiledHtml,
-                    acceptedAt: SecSubmissionHeader.AcceptedAt(content),
-                    asFiledPdf: asFiledPdf,
-                    cancellationToken: cancellationToken
-                );
+                var markdownBytes = Encoding.UTF8.GetBytes(markdownDocument);
+                var ticker = company.Presentation?.Listing?.Ticker ?? company.Cik;
+                var fileName =
+                    $"{ticker}_{documentType.DisplayName}_{filing.FilingDate:yyyy-MM-dd}.txt";
+                var acceptedAt = SecSubmissionHeader.AcceptedAt(content);
+                if (livePersistence == null)
+                {
+                    await persistenceService.Save(
+                        company,
+                        markdownBytes,
+                        fileName,
+                        documentType,
+                        filing.FilingDate,
+                        reportingForDate,
+                        filing.DocumentUrl,
+                        filing.AccessionNumber,
+                        filing.Items,
+                        xbrl,
+                        asFiledHtml,
+                        acceptedAt: acceptedAt,
+                        asFiledPdf: asFiledPdf,
+                        cancellationToken: cancellationToken
+                    );
+                }
+                else if (
+                    !await livePersistence.SaveDocument(
+                        company,
+                        markdownBytes,
+                        fileName,
+                        documentType,
+                        filing.FilingDate,
+                        reportingForDate,
+                        filing.DocumentUrl,
+                        filing.AccessionNumber,
+                        filing.Items,
+                        xbrl,
+                        asFiledHtml,
+                        XbrlCaptureStatus.NotChecked,
+                        acceptedAt,
+                        asFiledPdf,
+                        skipAccessionUnderAnyIssuer: requiredFilerCik != null,
+                        cancellationToken
+                    )
+                )
+                    return false;
 
                 _logger.LogInformation(
                     "Created document entity for {Ticker} - {DocumentType} - {FilingDate}",

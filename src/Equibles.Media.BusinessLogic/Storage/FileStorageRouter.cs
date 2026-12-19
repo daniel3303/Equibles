@@ -68,4 +68,8 @@ public class FileStorageRouter
         stored == StorageProvider.FileSystem || stored == StorageProvider.FileSystemGzip
             ? _fileSystemProvider
             : _databaseProvider;
+
+    /// <summary>Checks retained bytes for a file stored outside the database.</summary>
+    public Task<bool> HasRetainedContent(File file, CancellationToken token) =>
+        _fileSystemProvider.HasRetainedContent(file, token);
 }
