@@ -47,8 +47,9 @@ public partial class SecEdgarClient
         }
 
         private readonly Dictionary<string, Candidate> _candidates = new(StringComparer.Ordinal);
-        private readonly Dictionary<string, SortedSet<string>> _locators =
-            new(StringComparer.Ordinal);
+        private readonly Dictionary<string, SortedSet<string>> _locators = new(
+            StringComparer.Ordinal
+        );
         private readonly HashSet<string> _pending = new(StringComparer.Ordinal);
         private int _maxDocumentBytes;
 
@@ -209,9 +210,14 @@ public partial class SecEdgarClient
         {
             token.ThrowIfCancellationRequested();
             var mainUrl = BuildUrl($"/submissions/CIK{cik}.json");
-            var index = fresh
-                ? ParseSubmissionsIndex(await FetchFreshArchiveListing(mainUrl, token), cik, token)
-                : await ReadSubmissionsIndex(mainUrl, cik, token);
+            var index =
+                fresh
+                    ? ParseSubmissionsIndex(
+                        await FetchFreshArchiveListing(mainUrl, token),
+                        cik,
+                        token
+                    )
+                    : await ReadSubmissionsIndex(mainUrl, cik, token);
             if (index.Filings.Recent == null && index.Filings.Files is not { Count: > 0 })
                 issues.Add($"No filings columns or archive pages for {cik}");
 
@@ -253,9 +259,10 @@ public partial class SecEdgarClient
     {
         var mainUrl = BuildUrl($"/submissions/CIK{page.Cik}.json");
         var pageUrl = BuildUrl($"/submissions/{page.Name}");
-        var content = scan.Fresh
-            ? await FetchFreshArchiveListing(pageUrl, token)
-            : await GetCachedSubmissionsArtifact(mainUrl, pageUrl, cancellationToken: token);
+        var content =
+            scan.Fresh
+                ? await FetchFreshArchiveListing(pageUrl, token)
+                : await GetCachedSubmissionsArtifact(mainUrl, pageUrl, cancellationToken: token);
         var rows = ParseSubmissionsArchivePage(content, page.Cik);
         token.ThrowIfCancellationRequested();
         scan.AddPage(page, rows);

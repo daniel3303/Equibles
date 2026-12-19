@@ -87,9 +87,7 @@ public class SecEdgarClientArchiveTests
         secondRun.Status.Should().Be(Outcome.Complete);
         stored.Should().Equal(Third, First, Second);
         var completed = resumed.GetCheckpoint();
-        completed
-            .Cursor.Should()
-            .Be(new Position(new(2024, 1, 10), "0001234567-24-000005"));
+        completed.Cursor.Should().Be(new Position(new(2024, 1, 10), "0001234567-24-000005"));
         completed
             .Resolutions.Where(row => row.Reason == ResolutionReason.ExcludedForm)
             .Select(row => row.Entry.Filing.Form)
@@ -629,11 +627,15 @@ public class SecEdgarClientArchiveTests
             Store(stored)
         );
 
-        result.Should().Be(new SecArchiveRunResult(Outcome.DocumentDeferred)
-        {
-            Accession = First,
-            RequiredBytes = 4,
-        });
+        result
+            .Should()
+            .Be(
+                new SecArchiveRunResult(Outcome.DocumentDeferred)
+                {
+                    Accession = First,
+                    RequiredBytes = 4,
+                }
+            );
         stored.Should().BeEmpty();
         budget.RemainingBytes.Should().Be(3);
         handler.Requests.Count.Should().Be(advertised ? 1 : 2);
@@ -767,9 +769,10 @@ public class SecEdgarClientArchiveTests
     )
     {
         var raw = Enumerable.Repeat((byte)42, 100).ToArray();
-        var encoded = multipleMembers
-            ? Compress("gzip", raw[..40]).Concat(Compress("gzip", raw[40..])).ToArray()
-            : Compress("gzip", raw);
+        var encoded =
+            multipleMembers
+                ? Compress("gzip", raw[..40]).Concat(Compress("gzip", raw[40..])).ToArray()
+                : Compress("gzip", raw);
         encoded[^8] ^= 1;
         var corrupt = true;
         var wireReads = 0;
@@ -1233,9 +1236,10 @@ public class SecEdgarClientArchiveTests
                 if (attempt++ != 0)
                     return Document([42, 43]);
 
-                var response = remainingBytes == 0
-                    ? Document(throttle)
-                    : Compressed("gzip", throttle);
+                var response =
+                    remainingBytes == 0
+                        ? Document(throttle)
+                        : Compressed("gzip", throttle);
                 response.StatusCode = HttpStatusCode.Forbidden;
                 return response;
             },

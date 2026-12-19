@@ -30,9 +30,10 @@ public partial class SecEdgarClient
             throw new InvalidDataException("Multiple SEC document encodings are unsupported");
 
         var encoding = encodings.SingleOrDefault();
-        var wireLength = response.Headers.TransferEncoding.Count == 0
-            ? response.Content.Headers.ContentLength
-            : null;
+        var wireLength =
+            response.Headers.TransferEncoding.Count == 0
+                ? response.Content.Headers.ContentLength
+                : null;
         var identityLength = encoding == null ? wireLength : null;
         if (!prefixOnly && identityLength > budget.MaxDocumentBytes)
             return new(null, identityLength.Value, ResolutionReason.IdentityLengthOversize);
@@ -79,9 +80,10 @@ public partial class SecEdgarClient
                     return new(null, required);
                 }
 
-                var ceiling = prefixOnly
-                    ? Math.Min(identityLength ?? long.MaxValue, budget.MaxDocumentBytes)
-                    : identityLength ?? (long)budget.MaxDocumentBytes + 1;
+                var ceiling =
+                    prefixOnly
+                        ? Math.Min(identityLength ?? long.MaxValue, budget.MaxDocumentBytes)
+                        : identityLength ?? (long)budget.MaxDocumentBytes + 1;
                 var allowance = ceiling - observed;
                 var count = (int)Math.Min(
                     buffer.Length,

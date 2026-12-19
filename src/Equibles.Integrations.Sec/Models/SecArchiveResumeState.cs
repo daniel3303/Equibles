@@ -13,8 +13,8 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
         .Select(row =>
             row with
             {
-                Accession = SecEdgarClient.CanonicalArchiveAccession(row.Accession)
-                    ?? row.Accession,
+                Accession =
+                    SecEdgarClient.CanonicalArchiveAccession(row.Accession) ?? row.Accession,
             }
         )
         .GroupBy(row => row.Accession, StringComparer.Ordinal)

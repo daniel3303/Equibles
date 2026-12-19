@@ -385,16 +385,17 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
                     continue;
                 }
 
-                var servingRow = cik == row.Cik
-                    ? row
-                    : row with
-                    {
-                        Cik = cik,
-                        AlternateCiks = locators
-                            .Where(other => other != cik)
-                            .Order(StringComparer.Ordinal)
-                            .ToArray(),
-                    };
+                var servingRow =
+                    cik == row.Cik
+                        ? row
+                        : row with
+                        {
+                            Cik = cik,
+                            AlternateCiks = locators
+                                .Where(other => other != cik)
+                                .Order(StringComparer.Ordinal)
+                                .ToArray(),
+                        };
                 return await StoreArchiveDocument(
                     response,
                     row,
