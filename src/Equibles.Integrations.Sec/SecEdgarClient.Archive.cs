@@ -18,8 +18,12 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         SecArchiveSelection selection,
         SecArchiveBudget budget,
         SecArchiveResumeState state,
-        Func<SecArchiveListingEntry, ReadOnlyMemory<byte>, CancellationToken, ValueTask<bool>>
-            acknowledgeStorage,
+        Func<
+            SecArchiveListingEntry,
+            ReadOnlyMemory<byte>,
+            CancellationToken,
+            ValueTask<bool>
+        > acknowledgeStorage,
         CancellationToken cancellationToken = default
     )
     {
@@ -47,7 +51,11 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         var token = linked.Token;
         token.ThrowIfCancellationRequested();
         state.Begin(
-            selection with { Ciks = ciks, Forms = forms.Order(StringComparer.Ordinal).ToArray() }
+            selection with
+            {
+                Ciks = ciks,
+                Forms = forms.Order(StringComparer.Ordinal).ToArray(),
+            }
         );
         try
         {
@@ -81,8 +89,12 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         HashSet<string> forms,
         SecArchiveBudget budget,
         SecArchiveResumeState state,
-        Func<SecArchiveListingEntry, ReadOnlyMemory<byte>, CancellationToken, ValueTask<bool>>
-            acknowledgeStorage,
+        Func<
+            SecArchiveListingEntry,
+            ReadOnlyMemory<byte>,
+            CancellationToken,
+            ValueTask<bool>
+        > acknowledgeStorage,
         CancellationToken token
     )
     {
@@ -213,7 +225,10 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
             forms
         );
         return !changed && verification.ListingIssues.Count != 0
-            ? verification with { Status = Outcome.ListingIncomplete }
+            ? verification with
+            {
+                Status = Outcome.ListingIncomplete,
+            }
             : verification;
     }
 
@@ -242,7 +257,10 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
                     .ToArray();
                 return alternates.SequenceEqual(preferred.AlternateCiks, StringComparer.Ordinal)
                     ? preferred
-                    : preferred with { AlternateCiks = alternates };
+                    : preferred with
+                    {
+                        AlternateCiks = alternates,
+                    };
             })
             .ToArray();
         state.ListingIssues = scan.GetIssues();
@@ -301,8 +319,12 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         string[] ciks,
         SecArchiveBudget budget,
         SecArchiveResumeState state,
-        Func<SecArchiveListingEntry, ReadOnlyMemory<byte>, CancellationToken, ValueTask<bool>>
-            acknowledgeStorage,
+        Func<
+            SecArchiveListingEntry,
+            ReadOnlyMemory<byte>,
+            CancellationToken,
+            ValueTask<bool>
+        > acknowledgeStorage,
         CancellationToken token
     )
     {
@@ -330,8 +352,8 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         )
             state.ReopenMissingDocument(accession);
 
-        var locators = row.AlternateCiks
-            .Prepend(row.Cik)
+        var locators = row
+            .AlternateCiks.Prepend(row.Cik)
             .Where(cik => ciks.Contains(cik, StringComparer.Ordinal))
             .Distinct(StringComparer.Ordinal)
             .ToArray();
@@ -431,8 +453,12 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         string accession,
         SecArchiveBudget budget,
         SecArchiveResumeState state,
-        Func<SecArchiveListingEntry, ReadOnlyMemory<byte>, CancellationToken, ValueTask<bool>>
-            acknowledgeStorage,
+        Func<
+            SecArchiveListingEntry,
+            ReadOnlyMemory<byte>,
+            CancellationToken,
+            ValueTask<bool>
+        > acknowledgeStorage,
         CancellationToken token
     )
     {
@@ -519,8 +545,8 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
     ) =>
         result with
         {
-            ListingIssues = state.ListingIssues
-                .Concat(
+            ListingIssues = state
+                .ListingIssues.Concat(
                     state.MissingAccessions
                         .Where(accession =>
                             state.GetResolution(accession)?.Reason != ResolutionReason.Tombstone
@@ -616,7 +642,8 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
             return $"{accession[..10]}-{accession[10..12]}-{accession[12..]}";
         if (accession is not { Length: 20 } || accession[10] != '-' || accession[13] != '-')
             return null;
-        return accession.AsSpan(..10).IndexOfAnyExceptInRange('0', '9') < 0
+        return
+            accession.AsSpan(..10).IndexOfAnyExceptInRange('0', '9') < 0
             && accession.AsSpan(11, 2).IndexOfAnyExceptInRange('0', '9') < 0
             && accession.AsSpan(14).IndexOfAnyExceptInRange('0', '9') < 0
             ? accession

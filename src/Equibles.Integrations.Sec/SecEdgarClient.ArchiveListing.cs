@@ -39,7 +39,10 @@ public partial class SecEdgarClient
         {
             public SecArchiveListingEntry WithSize() =>
                 LargestSize.HasValue && Entry.Filing.SizeBytes != LargestSize
-                    ? Entry with { Filing = Entry.Filing with { SizeBytes = LargestSize } }
+                    ? Entry with
+                    {
+                        Filing = Entry.Filing with { SizeBytes = LargestSize },
+                    }
                     : Entry;
         }
 
@@ -64,7 +67,10 @@ public partial class SecEdgarClient
         {
             var row = _candidates.GetValueOrDefault(accession)?.WithSize();
             return _locators.TryGetValue(accession, out var ciks)
-                ? row with { AlternateCiks = ciks.Where(cik => cik != row.Cik).ToArray() }
+                ? row with
+                {
+                    AlternateCiks = ciks.Where(cik => cik != row.Cik).ToArray(),
+                }
                 : row;
         }
 
@@ -114,7 +120,8 @@ public partial class SecEdgarClient
                     {
                         LargestSize = MaxArchiveSize(previous.LargestSize, size),
                     };
-                    var newLocator = canonical != null
+                    var newLocator =
+                        canonical != null
                         && cik != previous.Entry.Cik
                         && AddLocator(key, previous.Entry.Cik, cik);
                     if (candidate == previous && !newLocator)
@@ -210,10 +217,9 @@ public partial class SecEdgarClient
 
             var listing = MapSubmissionsIndex(index, cik);
             indexes.Add(listing);
-            foreach (var group in listing.ArchivePages.GroupBy(
-                page => page.Name,
-                StringComparer.Ordinal
-            ))
+            foreach (
+                var group in listing.ArchivePages.GroupBy(page => page.Name, StringComparer.Ordinal)
+            )
             {
                 var bounds = group.ToArray();
                 var unknownBounds = bounds.Any(page =>
@@ -261,11 +267,12 @@ public partial class SecEdgarClient
             url,
             HttpCompletionOption.ResponseContentRead,
             token,
-            request => request.Headers.CacheControl = new CacheControlHeaderValue
-            {
-                NoCache = true,
-                NoStore = true,
-            }
+            request =>
+                request.Headers.CacheControl = new CacheControlHeaderValue
+                {
+                    NoCache = true,
+                    NoStore = true,
+                }
         );
         response.EnsureSuccessStatusCode();
         if (

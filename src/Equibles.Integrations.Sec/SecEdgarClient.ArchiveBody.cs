@@ -22,8 +22,8 @@ public partial class SecEdgarClient
         bool prefixOnly = false
     )
     {
-        var encodings = response.Content.Headers.ContentEncoding
-            .Select(encoding => encoding.Trim().ToLowerInvariant())
+        var encodings = response
+            .Content.Headers.ContentEncoding.Select(encoding => encoding.Trim().ToLowerInvariant())
             .Where(encoding => encoding != "identity")
             .ToArray();
         if (encodings.Length > 1)

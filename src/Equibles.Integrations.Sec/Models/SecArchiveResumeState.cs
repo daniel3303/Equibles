@@ -7,25 +7,29 @@ namespace Equibles.Integrations.Sec.Models;
 public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null)
 {
     private int _inUse;
-    private readonly Dictionary<string, SecArchiveCheckpoint.Resolution> _resolutions =
-        (checkpoint?.Resolutions ?? [])
-            .Select(row => row with
+    private readonly Dictionary<string, SecArchiveCheckpoint.Resolution> _resolutions = (
+        checkpoint?.Resolutions ?? []
+    )
+        .Select(row =>
+            row with
             {
                 Accession = SecEdgarClient.CanonicalArchiveAccession(row.Accession)
                     ?? row.Accession,
-            })
-            .GroupBy(row => row.Accession, StringComparer.Ordinal)
-            .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal);
+            }
+        )
+        .GroupBy(row => row.Accession, StringComparer.Ordinal)
+        .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal);
     private readonly Dictionary<string, SecArchiveCheckpoint.ReadBound> _readBounds =
         (checkpoint?.ReadBounds ?? []).ToDictionary(row => row.Accession, StringComparer.Ordinal);
-    private readonly Dictionary<string, HashSet<string>> _missingLocators =
-        (checkpoint?.MissingLocators ?? [])
-            .GroupBy(row => row.Accession, StringComparer.Ordinal)
-            .ToDictionary(
-                group => group.Key,
-                group => group.Select(row => row.Cik).ToHashSet(StringComparer.Ordinal),
-                StringComparer.Ordinal
-            );
+    private readonly Dictionary<string, HashSet<string>> _missingLocators = (
+        checkpoint?.MissingLocators ?? []
+    )
+        .GroupBy(row => row.Accession, StringComparer.Ordinal)
+        .ToDictionary(
+            group => group.Key,
+            group => group.Select(row => row.Cik).ToHashSet(StringComparer.Ordinal),
+            StringComparer.Ordinal
+        );
 
     internal SecArchiveCheckpoint.Position Cursor { get; set; } = NormalizePosition(
         checkpoint?.Cursor
@@ -137,12 +141,19 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
     private static SecArchiveSelection CopySelection(SecArchiveSelection selection) =>
         selection == null
             ? null
-            : selection with { Ciks = selection.Ciks.ToArray(), Forms = selection.Forms.ToArray() };
+            : selection with
+            {
+                Ciks = selection.Ciks.ToArray(),
+                Forms = selection.Forms.ToArray(),
+            };
 
     private static SecArchiveCheckpoint.Position NormalizePosition(
         SecArchiveCheckpoint.Position position
     ) =>
         SecEdgarClient.CanonicalArchiveAccession(position?.Accession) is { } accession
-            ? position with { Accession = accession }
+            ? position with
+            {
+                Accession = accession,
+            }
             : null;
 }

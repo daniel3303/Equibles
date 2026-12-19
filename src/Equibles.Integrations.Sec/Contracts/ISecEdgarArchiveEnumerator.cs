@@ -16,8 +16,12 @@ public interface ISecEdgarArchiveEnumerator
         SecArchiveSelection selection,
         SecArchiveBudget budget,
         SecArchiveResumeState state,
-        Func<SecArchiveListingEntry, ReadOnlyMemory<byte>, CancellationToken, ValueTask<bool>>
-            acknowledgeStorage,
+        Func<
+            SecArchiveListingEntry,
+            ReadOnlyMemory<byte>,
+            CancellationToken,
+            ValueTask<bool>
+        > acknowledgeStorage,
         CancellationToken cancellationToken = default
     );
 }

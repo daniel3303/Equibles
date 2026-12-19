@@ -40,27 +40,28 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(
-                    Index(
-                        Cik,
-                        [
-                            new(Second, Day),
-                            new(First, Day),
-                            new("0001234567-24-000004", Day, "10-K/A"),
-                            new("0001234567-24-000005", Day, "10-KT"),
-                            new("0001234567-24-000006", "2024-02-01"),
-                        ],
-                        [
-                            new(PageOne, "2024-01-01", "2024-01-01"),
-                            new(UnrelatedPage, "2023-12-31", "2023-12-31"),
-                        ]
-                    )
-                ),
-                PageOne => Json(Columns([new(Third, "2024-01-01")])),
-                _ => Document([1, 2, 3]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(
+                        Index(
+                            Cik,
+                            [
+                                new(Second, Day),
+                                new(First, Day),
+                                new("0001234567-24-000004", Day, "10-K/A"),
+                                new("0001234567-24-000005", Day, "10-KT"),
+                                new("0001234567-24-000006", "2024-02-01"),
+                            ],
+                            [
+                                new(PageOne, "2024-01-01", "2024-01-01"),
+                                new(UnrelatedPage, "2023-12-31", "2023-12-31"),
+                            ]
+                        )
+                    ),
+                    PageOne => Json(Columns([new(Third, "2024-01-01")])),
+                    _ => Document([1, 2, 3]),
+                },
         };
         using var http = new HttpClient(handler);
         ISecEdgarArchiveEnumerator client = BuildClient(http);
@@ -121,36 +122,37 @@ public class SecEdgarClientArchiveTests
         var revised = false;
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(
-                    Index(
-                        Cik,
-                        [new("0001234567-24-000006", "2024-02-01")],
-                        [
-                            new(PageTwo, "2024-01-20", "2024-01-31"),
-                            revised
-                                ? new(UnrelatedPage, "2024-01-01", "2024-01-11")
-                                : new(PageOne, Day, "2024-01-11"),
-                        ]
-                    )
-                ),
-                PageOne when !revised => Json(
-                    Columns([new(Third, Day), new(pending, "2024-01-11")])
-                ),
-                UnrelatedPage => Json(
-                    Columns(
-                        [
-                            new(Third, Day),
-                            new(Second, Day),
-                            new(First, "2024-01-05"),
-                            new(pending, "2024-01-11"),
-                        ]
-                    )
-                ),
-                PageTwo => Json(Columns([new(later, "2024-01-21")])),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(
+                        Index(
+                            Cik,
+                            [new("0001234567-24-000006", "2024-02-01")],
+                            [
+                                new(PageTwo, "2024-01-20", "2024-01-31"),
+                                revised
+                                    ? new(UnrelatedPage, "2024-01-01", "2024-01-11")
+                                    : new(PageOne, Day, "2024-01-11"),
+                            ]
+                        )
+                    ),
+                    PageOne when !revised => Json(
+                        Columns([new(Third, Day), new(pending, "2024-01-11")])
+                    ),
+                    UnrelatedPage => Json(
+                        Columns(
+                            [
+                                new(Third, Day),
+                                new(Second, Day),
+                                new(First, "2024-01-05"),
+                                new(pending, "2024-01-11"),
+                            ]
+                        )
+                    ),
+                    PageTwo => Json(Columns([new(later, "2024-01-21")])),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler, disposeHandler: false);
         var state = new SecArchiveResumeState();
@@ -200,22 +202,23 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(
-                    Index(
-                        Cik,
-                        [new(First, Day, "10-K/A", 4)],
-                        [new(PageOne, Day, Day), new(PageTwo, "2024-02-01", "2023-12-31")]
-                    )
-                ),
-                OtherIndexFile => Json(
-                    Index(OtherCik, [new(First, "2024-02-01"), new(Second, null, Size: 3)])
-                ),
-                PageOne => Json(Columns([new(Second, Day), new(First.Replace("-", ""), Day)])),
-                PageTwo => Json(Columns([new(First, Day, "10-K/A")])),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(
+                        Index(
+                            Cik,
+                            [new(First, Day, "10-K/A", 4)],
+                            [new(PageOne, Day, Day), new(PageTwo, "2024-02-01", "2023-12-31")]
+                        )
+                    ),
+                    OtherIndexFile => Json(
+                        Index(OtherCik, [new(First, "2024-02-01"), new(Second, null, Size: 3)])
+                    ),
+                    PageOne => Json(Columns([new(Second, Day), new(First.Replace("-", ""), Day)])),
+                    PageTwo => Json(Columns([new(First, Day, "10-K/A")])),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler);
         var client = BuildClient(http);
@@ -257,23 +260,24 @@ public class SecEdgarClientArchiveTests
         var moved = false;
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(
-                    Index(
-                        Cik,
-                        [],
-                        [
-                            new(PageOne, "2024-01-01", "2024-01-01"),
-                            new(moved ? UnrelatedPage : PageTwo, Day, Day),
-                        ]
-                    )
-                ),
-                PageOne => Json(Columns([new(First, "2024-01-01")])),
-                PageTwo when moved => new(HttpStatusCode.Gone),
-                UnrelatedPage => Json(Columns([new(Second, Day)])),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(
+                        Index(
+                            Cik,
+                            [],
+                            [
+                                new(PageOne, "2024-01-01", "2024-01-01"),
+                                new(moved ? UnrelatedPage : PageTwo, Day, Day),
+                            ]
+                        )
+                    ),
+                    PageOne => Json(Columns([new(First, "2024-01-01")])),
+                    PageTwo when moved => new(HttpStatusCode.Gone),
+                    UnrelatedPage => Json(Columns([new(Second, Day)])),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler);
         var client = BuildClient(http);
@@ -305,9 +309,10 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename == IndexFile
-                ? Json(Index(Cik, [], [new(PageOne)]))
-                : new(HttpStatusCode.NotFound),
+            Respond = request =>
+                request.Filename == IndexFile
+                    ? Json(Index(Cik, [], [new(PageOne)]))
+                    : new(HttpStatusCode.NotFound),
         };
         using var http = new HttpClient(handler);
         var state = new SecArchiveResumeState();
@@ -336,15 +341,16 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(Index(Cik, [new(First, Day)])),
-                OtherIndexFile => Json(Index(OtherCik, [new(First, Day)])),
-                _ when request.Url.Contains($"/{Cik}/", StringComparison.Ordinal) =>
-                    new(HttpStatusCode.NotFound),
-                _ when allMissing => new(HttpStatusCode.Gone),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(Index(Cik, [new(First, Day)])),
+                    OtherIndexFile => Json(Index(OtherCik, [new(First, Day)])),
+                    _ when request.Url.Contains($"/{Cik}/", StringComparison.Ordinal) =>
+                        new(HttpStatusCode.NotFound),
+                    _ when allMissing => new(HttpStatusCode.Gone),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler);
         var client = BuildClient(http);
@@ -405,14 +411,15 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(Index(Cik, [new(First, Day)])),
-                OtherIndexFile => Json(Index(OtherCik, request.Fresh ? [new(First, Day)] : [])),
-                _ when request.Url.Contains($"/{Cik}/", StringComparison.Ordinal) =>
-                    new(HttpStatusCode.Gone),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(Index(Cik, [new(First, Day)])),
+                    OtherIndexFile => Json(Index(OtherCik, request.Fresh ? [new(First, Day)] : [])),
+                    _ when request.Url.Contains($"/{Cik}/", StringComparison.Ordinal) =>
+                        new(HttpStatusCode.Gone),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler);
         var client = BuildClient(http);
@@ -448,14 +455,15 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(
-                    Index(Cik, [new(First, Day, Size: 10)], [new(PageOne, Day, Day)])
-                ),
-                PageOne => Json(Columns([new(First, Day, Size: 200)])),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(
+                        Index(Cik, [new(First, Day, Size: 10)], [new(PageOne, Day, Day)])
+                    ),
+                    PageOne => Json(Columns([new(First, Day, Size: 200)])),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler);
         var state = new SecArchiveResumeState();
@@ -482,12 +490,13 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(Index(Cik, [new(First, Day, Size: 4), new(Second, Day)])),
-                First + ".txt" => Document([1, 2, 3, 4]),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(Index(Cik, [new(First, Day, Size: 4), new(Second, Day)])),
+                    First + ".txt" => Document([1, 2, 3, 4]),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler);
         var client = BuildClient(http);
@@ -537,7 +546,10 @@ public class SecEdgarClientArchiveTests
 
         await Assert.ThrowsAsync<ArgumentException>(() =>
             client.EnumerateArchive(
-                Selection with { Ciks = [Cik, cik] },
+                Selection with
+                {
+                    Ciks = [Cik, cik],
+                },
                 new(1, 1, 1),
                 new(),
                 Store([])
@@ -553,13 +565,14 @@ public class SecEdgarClientArchiveTests
         const string invalid = "../unsafe";
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(
-                    Index(Cik, [new(invalid, Day), new(First, Day, Size: 6), new(Second, Day)])
-                ),
-                _ => Document([1, 2, 3, 4, 5, 6]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(
+                        Index(Cik, [new(invalid, Day), new(First, Day, Size: 6), new(Second, Day)])
+                    ),
+                    _ => Document([1, 2, 3, 4, 5, 6]),
+                },
         };
         using var http = new HttpClient(handler);
         var budget = new SecArchiveBudget(2, 8, 5);
@@ -670,18 +683,19 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(
-                    Index(
-                        Cik,
-                        [new(First, Day), new(Second, Day)],
-                        [new(PageOne, "2024-01-11", "2024-01-11")]
-                    )
-                ),
-                PageOne => Json(Columns([new(Third, "2024-01-11")])),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(
+                        Index(
+                            Cik,
+                            [new(First, Day), new(Second, Day)],
+                            [new(PageOne, "2024-01-11", "2024-01-11")]
+                        )
+                    ),
+                    PageOne => Json(Columns([new(Third, "2024-01-11")])),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler);
         var client = BuildClient(http);
@@ -945,20 +959,21 @@ public class SecEdgarClientArchiveTests
         var revised = false;
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(
-                    Index(
-                        Cik,
-                        [new(First, null), new(Second, Day)],
-                        revised && request.Fresh ? [new(PageTwo)] : [new(PageOne)]
-                    )
-                ),
-                OtherIndexFile => Json(Index(OtherCik, [new(Second, Day)])),
-                PageOne => Json(Columns([new(First.Replace("-", ""), Day), new(Third, Day)])),
-                PageTwo => Json(Columns([new(First, "2024-01-02"), new(Second, Day)])),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(
+                        Index(
+                            Cik,
+                            [new(First, null), new(Second, Day)],
+                            revised && request.Fresh ? [new(PageTwo)] : [new(PageOne)]
+                        )
+                    ),
+                    OtherIndexFile => Json(Index(OtherCik, [new(Second, Day)])),
+                    PageOne => Json(Columns([new(First.Replace("-", ""), Day), new(Third, Day)])),
+                    PageTwo => Json(Columns([new(First, "2024-01-02"), new(Second, Day)])),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler);
         var client = BuildClient(http);
@@ -1087,13 +1102,14 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(Index(Cik, [], [new(PageOne)])),
-                PageOne when request.Fresh => new(HttpStatusCode.NotFound),
-                PageOne => Json(Columns([new(First, Day)])),
-                _ => Document([42]),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(Index(Cik, [], [new(PageOne)])),
+                    PageOne when request.Fresh => new(HttpStatusCode.NotFound),
+                    PageOne => Json(Columns([new(First, Day)])),
+                    _ => Document([42]),
+                },
         };
         using var http = new HttpClient(handler);
         var stored = new List<string>();
@@ -1117,12 +1133,13 @@ public class SecEdgarClientArchiveTests
     {
         using var handler = new ArchiveHandler
         {
-            Respond = request => request.Filename switch
-            {
-                IndexFile => Json(Index(Cik, [], [new(PageOne, Count: 2)])),
-                PageOne => Json(Columns([new(First, Day)])),
-                _ => new(HttpStatusCode.Gone),
-            },
+            Respond = request =>
+                request.Filename switch
+                {
+                    IndexFile => Json(Index(Cik, [], [new(PageOne, Count: 2)])),
+                    PageOne => Json(Columns([new(First, Day)])),
+                    _ => new(HttpStatusCode.Gone),
+                },
         };
         using var http = new HttpClient(handler);
         var state = new SecArchiveResumeState();
@@ -1310,9 +1327,10 @@ public class SecEdgarClientArchiveTests
     ) =>
         new()
         {
-            Respond = request => request.Filename == IndexFile
-                ? Json(Index(Cik, [new(First, Day, Size: size)]))
-                : response(),
+            Respond = request =>
+                request.Filename == IndexFile
+                    ? Json(Index(Cik, [new(First, Day, Size: size)]))
+                    : response(),
         };
 
     private static object Index(string cik, Row[] recent, Page[] pages = null) =>
@@ -1376,14 +1394,16 @@ public class SecEdgarClientArchiveTests
     private static byte[] Compress(string format, byte[] bytes)
     {
         using var output = new MemoryStream();
-        using (Stream encoder = format switch
-        {
-            "gzip" => new GZipStream(output, CompressionMode.Compress, leaveOpen: true),
-            "deflate" => new DeflateStream(output, CompressionMode.Compress, leaveOpen: true),
-            "zlib" => new ZLibStream(output, CompressionMode.Compress, leaveOpen: true),
-            "br" => new BrotliStream(output, CompressionMode.Compress, leaveOpen: true),
-            _ => throw new ArgumentOutOfRangeException(nameof(format)),
-        })
+        using (
+            Stream encoder = format switch
+            {
+                "gzip" => new GZipStream(output, CompressionMode.Compress, leaveOpen: true),
+                "deflate" => new DeflateStream(output, CompressionMode.Compress, leaveOpen: true),
+                "zlib" => new ZLibStream(output, CompressionMode.Compress, leaveOpen: true),
+                "br" => new BrotliStream(output, CompressionMode.Compress, leaveOpen: true),
+                _ => throw new ArgumentOutOfRangeException(nameof(format)),
+            }
+        )
         {
             encoder.Write(bytes);
         }
