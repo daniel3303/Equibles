@@ -176,9 +176,10 @@ public class RevenueBreakdownOperatingIncomeTests
 
         Assert.Empty(result.Groups);
         Assert.Equal(
-            rows.Select(row =>
-                new RevenueEvidenceDiagnostic<DimensionalRevenueEvidence>(row, AmbiguousCover)
-            ),
+            rows.Select(row => new RevenueEvidenceDiagnostic<DimensionalRevenueEvidence>(
+                row,
+                AmbiguousCover
+            )),
             result.DirectDiagnostics
         );
         Assert.All(result.ParentDiagnostics, item => Assert.Equal(UnusedParent, item.Reason));

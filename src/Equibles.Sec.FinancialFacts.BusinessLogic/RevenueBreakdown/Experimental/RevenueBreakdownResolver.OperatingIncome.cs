@@ -37,8 +37,7 @@ public static partial class RevenueBreakdownResolver
             .Where(parent => parent.Input.Evidence!.Scope == RevenueParentScope.Consolidated)
             .ToArray();
 
-        var subtotalFacts = rows
-            .Select(row => row.Input.Fact)
+        var subtotalFacts = rows.Select(row => row.Input.Fact)
             .Concat(subtotals.Select(parent => parent.Input.Fact));
         var comparisonFilings = RevenueFilingIdentity.Build(
             subtotalFacts.Concat(

@@ -229,8 +229,8 @@ public class RevenueBreakdownEvidenceReplayTests
         Assert.Equal([new DateOnly(2024, 12, 31), new DateOnly(2025, 12, 31)], series.PeriodEnds);
         Assert.Equal(
             cellCounts,
-            series.PeriodEnds.Select((_, index) =>
-                series.Members.Count(member => member.Values[index].HasValue)
+            series.PeriodEnds.Select(
+                (_, index) => series.Members.Count(member => member.Values[index].HasValue)
             )
         );
         foreach (var (member, fy2024, fy2025) in samples)
