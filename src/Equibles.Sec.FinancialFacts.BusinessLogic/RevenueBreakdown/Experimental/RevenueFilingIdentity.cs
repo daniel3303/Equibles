@@ -20,25 +20,27 @@ internal static class RevenueFilingIdentity
     )
     {
         var filings = new Dictionary<Identifier, Filing>();
-        foreach (var fact in facts)
+        var reported = facts
+            .OfType<RevenueFactEvidence>()
+            .Select(fact =>
+            {
+                var valid = TryRead(fact, out var accession, out var document);
+                return (IsValid: valid, fact.FiledDate, accession, document);
+            });
+        foreach (var (_, date, accession, document) in reported.Where(filing => filing.IsValid))
         {
-            if (fact is null || !TryRead(fact, out var accession, out var document))
-                continue;
-
             if (accession is { } a)
-                Add(a, document, fact.FiledDate);
+                Add(a, document, date);
             if (document is { } d)
-                Add(d, accession, fact.FiledDate);
+                Add(d, accession, date);
         }
 
         // A reported identifier pair can connect accession-only and document-only evidence.
         // Every identifier in the connected component must agree before it can prove a match.
         var keys = new Dictionary<Identifier, Identifier?>();
-        foreach (var id in filings.Keys)
+        foreach (var id in filings.Keys.Where(id => !keys.ContainsKey(id)))
         {
-            if (!keys.TryAdd(id, null))
-                continue;
-
+            keys.Add(id, null);
             var component = new List<Identifier> { id };
             var conflict = false;
             var date = filings[id].Date;
@@ -46,10 +48,10 @@ internal static class RevenueFilingIdentity
             {
                 var filing = filings[component[i]];
                 conflict |= filing.ConflictingDate || filing.Date != date;
-                foreach (var linked in filing.Links)
+                foreach (var linked in filing.Links.Where(link => !keys.ContainsKey(link)))
                 {
-                    if (keys.TryAdd(linked, null))
-                        component.Add(linked);
+                    keys.Add(linked, null);
+                    component.Add(linked);
                 }
             }
 
@@ -91,9 +93,12 @@ internal static class RevenueFilingIdentity
         if (IsToken(fact.DocumentId))
             document = new(fact.IssuerId!, false, fact.DocumentId!);
 
-        return (accession.HasValue || document.HasValue)
-            && (fact.AccessionNumber is null || accession.HasValue)
-            && (fact.DocumentId is null || document.HasValue);
+        if (fact.AccessionNumber is not null && accession is null)
+            return false;
+        if (fact.DocumentId is not null && document is null)
+            return false;
+
+        return accession.HasValue || document.HasValue;
     }
 
     internal static bool IsToken(string? value) =>

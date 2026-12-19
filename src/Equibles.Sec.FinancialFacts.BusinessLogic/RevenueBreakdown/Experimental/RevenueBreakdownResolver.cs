@@ -67,8 +67,10 @@ public static class RevenueBreakdownResolver
         );
 
         var groups = PrepareDirect(direct, filings).GroupBy(row => (Comparison: row.Key, row.Axis));
-        var parentGroups = PrepareParents(totals, filings)
-            .GroupBy(parent => parent.Key)
+        var parentGroups = totals
+            .Select(input => (Input: input, Key: PrepareParent(input, filings)))
+            .Where(parent => parent.Key.HasValue)
+            .GroupBy(parent => parent.Key!.Value)
             .ToDictionary(
                 group => group.Key,
                 group => EvaluateParents(group.Select(parent => parent.Input).ToArray())
@@ -105,14 +107,16 @@ public static class RevenueBreakdownResolver
                 if (reason is null)
                 {
                     var evidence = candidates.Select(candidate => candidate.Evidence!).ToArray();
-                    foreach (var mask in masks)
-                    {
-                        var rows = members
-                            .Where((_, i) => (mask & (1u << i)) != 0)
-                            .Select(row => row.Input.Evidence!)
-                            .ToArray();
-                        schemes.Add(new(group.Key.Axis, rows, evidence));
-                    }
+                    schemes.AddRange(
+                        masks.Select(mask => new ResolvedRevenueScheme(
+                            group.Key.Axis,
+                            members
+                                .Where((_, i) => (mask & (1u << i)) != 0)
+                                .Select(row => row.Input.Evidence!)
+                                .ToArray(),
+                            evidence
+                        ))
+                    );
 
                     usedParents.UnionWith(candidates);
                 }
@@ -177,31 +181,25 @@ public static class RevenueBreakdownResolver
         }
     }
 
-    private static IEnumerable<(
-        Occurrence<RevenueParentEvidence> Input,
-        ComparisonKey Key
-    )> PrepareParents(
-        IEnumerable<Occurrence<RevenueParentEvidence>> inputs,
+    private static ComparisonKey? PrepareParent(
+        Occurrence<RevenueParentEvidence> input,
         Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?> filings
     )
     {
-        foreach (var input in inputs)
+        if (!TryGetKey(input, filings, out var key, out var dimensions))
+            return null;
+
+        var expectedScope =
+            dimensions.Length == 0
+                ? RevenueParentScope.Consolidated
+                : RevenueParentScope.ScopedSubtotal;
+        if (input.Evidence!.Scope != expectedScope)
         {
-            if (!TryGetKey(input, filings, out var key, out var dimensions))
-                continue;
-
-            var expectedScope =
-                dimensions.Length == 0
-                    ? RevenueParentScope.Consolidated
-                    : RevenueParentScope.ScopedSubtotal;
-            if (input.Evidence!.Scope != expectedScope)
-            {
-                input.Reason = InvalidEvidence;
-                continue;
-            }
-
-            yield return (input, key with { Context = ContextKey(dimensions) });
+            input.Reason = InvalidEvidence;
+            return null;
         }
+
+        return key with { Context = ContextKey(dimensions) };
     }
 
     private static (
@@ -359,9 +357,14 @@ public static class RevenueBreakdownResolver
         return key.ToString();
     }
 
-    private static bool IsConcept(RevenueFactEvidence fact) =>
-        (fact.ConceptNamespace is null || RevenueFilingIdentity.IsToken(fact.ConceptNamespace))
-        && (IsQName(fact.Concept) || (fact.ConceptNamespace is not null && IsNcName(fact.Concept)));
+    private static bool IsConcept(RevenueFactEvidence fact)
+    {
+        if (fact.ConceptNamespace is null)
+            return IsQName(fact.Concept);
+
+        return RevenueFilingIdentity.IsToken(fact.ConceptNamespace)
+            && (IsQName(fact.Concept) || IsNcName(fact.Concept));
+    }
 
     private static bool IsQName([NotNullWhen(true)] string? value)
     {

@@ -98,6 +98,28 @@ public class RevenueBreakdownResolverTests
         Assert.Empty(resolved.ParentDiagnostics);
     }
 
+    [Fact]
+    public void Resolve_BlankAccessionWithKnownDocument_BlocksSibling()
+    {
+        var good = Change(
+            Row("A", 100m),
+            fact => fact with { AccessionNumber = null, DocumentId = "document-1" }
+        );
+        var bad = Change(
+            Row("B", 1m),
+            fact => fact with { AccessionNumber = " ", DocumentId = good.Fact.DocumentId }
+        );
+        var parent = Parent() with { Fact = good.Fact with { Dimensions = [] } };
+
+        var result = RevenueBreakdownResolver.Resolve([good, bad], [parent]);
+
+        Assert.Empty(result.Schemes);
+        Assert.Equal(2, result.DirectDiagnostics.Count);
+        Assert.Contains(new(good, InvalidSibling), result.DirectDiagnostics);
+        Assert.Contains(new(bad, InvalidFilingIdentity), result.DirectDiagnostics);
+        Assert.Equal(new(parent, UnusedParent), Assert.Single(result.ParentDiagnostics));
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -342,6 +364,24 @@ public class RevenueBreakdownResolverTests
     }
 
     [Theory]
+    [InlineData("Revenue", "https://example.com/taxonomy")]
+    [InlineData("example:Revenue", null)]
+    public void Resolve_ValidConceptNotation_Reconciles(string concept, string conceptNamespace)
+    {
+        var row = Change(
+            Row("A", 100m),
+            fact => fact with { Concept = concept, ConceptNamespace = conceptNamespace }
+        );
+        var parent = Parent() with { Fact = row.Fact with { Dimensions = [] } };
+
+        var result = RevenueBreakdownResolver.Resolve([row], [parent]);
+
+        var scheme = Assert.Single(result.Schemes);
+        Assert.Same(row, Assert.Single(scheme.Members));
+        Assert.Same(parent, Assert.Single(scheme.Parents));
+    }
+
+    [Theory]
     [InlineData("no-identity", InvalidFilingIdentity)]
     [InlineData("blank-document", InvalidFilingIdentity)]
     [InlineData("malformed-issuer", InvalidFilingIdentity)]
@@ -353,6 +393,7 @@ public class RevenueBreakdownResolverTests
     [InlineData("invalid-qname", InvalidEvidence)]
     [InlineData("duplicate-axis", InvalidEvidence)]
     [InlineData("missing-concept", InvalidEvidence)]
+    [InlineData("malformed-concept-namespace", InvalidEvidence)]
     [InlineData("unqualified-concept", InvalidEvidence)]
     [InlineData("missing-unit", InvalidEvidence)]
     [InlineData("cross-cut", UnsupportedDirectContext)]
@@ -382,6 +423,7 @@ public class RevenueBreakdownResolverTests
                         Dimensions = [fact.Dimensions[0], fact.Dimensions[0]],
                     },
                     "missing-concept" => fact with { Concept = null },
+                    "malformed-concept-namespace" => fact with { ConceptNamespace = " " },
                     "unqualified-concept" => fact with
                     {
                         Concept = "Revenue",
