@@ -689,15 +689,13 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         );
         var excluded = "0001234567-24-000004";
         var outOfWindow = "0001234567-24-000005";
-        using var handler = new ArchiveHttp(
-            [
-                new(First),
-                new(Second),
-                new(Third),
-                new(excluded, Form: "8-K/A"),
-                new(outOfWindow, Date: "2024-01-11"),
-            ]
-        );
+        using var handler = new ArchiveHttp([
+            new(First),
+            new(Second),
+            new(Third),
+            new(excluded, Form: "8-K/A"),
+            new(outOfWindow, Date: "2024-01-11"),
+        ]);
         CaptureSends();
         await using var provider = Services(handler);
         await using var scope = provider.CreateAsyncScope();
@@ -843,9 +841,9 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         if (alreadyHeld)
             await SeedExisting(outside.Id, First, "https://example.test/unselected");
 
-        using var handler = new ArchiveHttp(
-            [new(First, Body: Submission().Replace("<CIK>0001234567", "<CIK>0007654321"))]
-        );
+        using var handler = new ArchiveHttp([
+            new(First, Body: Submission().Replace("<CIK>0001234567", "<CIK>0007654321")),
+        ]);
         await using var provider = Services(handler);
         await using var scope = provider.CreateAsyncScope();
         var checkpoint = new SecArchiveCheckpoint
