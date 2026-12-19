@@ -235,8 +235,7 @@ public static partial class RevenueBreakdownResolver
             return new(legs, [], [], InvalidSibling);
 
         var members = direct.Select(ToResolvedMember).ToList();
-        var missing = legs
-            .Where(leg => !directMembers.Contains(leg.Member))
+        var missing = legs.Where(leg => !directMembers.Contains(leg.Member))
             .GroupBy(leg => leg.Member, StringComparer.Ordinal);
         foreach (var group in missing)
         {

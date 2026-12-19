@@ -54,10 +54,10 @@ public static partial class RevenueBreakdownResolver
         var direct = OrderDirect(observations);
         var totals = parents.ToArray();
         var reconciliation = Resolve(direct.Select(row => row.Evidence), totals);
-        var support =
-            new Dictionary<DimensionalRevenueEvidence, IReadOnlyList<RevenueParentEvidence>>(
-                ReferenceEqualityComparer.Instance
-            );
+        var support = new Dictionary<
+            DimensionalRevenueEvidence,
+            IReadOnlyList<RevenueParentEvidence>
+        >(ReferenceEqualityComparer.Instance);
         foreach (var scheme in reconciliation.Schemes)
         {
             foreach (var member in scheme.Members)
@@ -251,7 +251,8 @@ public static partial class RevenueBreakdownResolver
             )
             .Select(pair => components[pair.First])
             .ToHashSet();
-        var representatives = Enumerable.Range(0, members.Length)
+        var representatives = Enumerable
+            .Range(0, members.Length)
             .GroupBy(index => components[index])
             .Where(component => component.Count() > 1 && !blocked.Contains(component.Key))
             .ToDictionary(

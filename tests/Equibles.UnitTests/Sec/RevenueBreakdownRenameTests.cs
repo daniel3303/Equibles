@@ -25,13 +25,7 @@ public class RevenueBreakdownRenameTests
         var linkedParents = current.Select(row =>
         {
             var parent = Parent(row);
-            return parent with
-            {
-                Fact = parent.Fact with
-                {
-                    AccessionNumber = "second",
-                },
-            };
+            return parent with { Fact = parent.Fact with { AccessionNumber = "second" } };
         });
         var rows = old.Concat(current).ToArray();
         var parents = old.Select(Parent).Concat(linkedParents).ToArray();
@@ -325,14 +319,7 @@ public class RevenueBreakdownRenameTests
         var b = Row("B", "second", 2024, 100m);
         var c = Row("A", "first", 2025, 120m);
         var d = Row("B", "second", 2025, 120m);
-        var unidentified = b with
-        {
-            Fact = b.Fact with
-            {
-                AccessionNumber = null,
-                Value = 999m,
-            },
-        };
+        var unidentified = b with { Fact = b.Fact with { AccessionNumber = null, Value = 999m } };
 
         var axis = Assert.Single(
             Analyze([a, b, c, d, unidentified], [Parent(a), Parent(b), Parent(c), Parent(d)])
@@ -399,7 +386,8 @@ public class RevenueBreakdownRenameTests
     [Fact]
     public void Analyze_MemberLimit_AffectsOnlyItsExactAxis()
     {
-        var wider = Enumerable.Range(0, XbrlMemberRenames.MaxMembers + 1)
+        var wider = Enumerable
+            .Range(0, XbrlMemberRenames.MaxMembers + 1)
             .Select(i => Row($"Wide{i}", "first", 2024, 10m, OtherAxis))
             .ToArray();
         DimensionalRevenueEvidence[] narrow =

@@ -170,14 +170,7 @@ public class RevenueBreakdownDerivationTests
     {
         var a = Leg("A", "X", 45);
         var b = Leg("B", "Y", 55);
-        a = new(
-            a.Fact with
-            {
-                Dimensions = [Qualifier, .. a.Fact.Dimensions],
-            },
-            1,
-            2
-        );
+        a = new(a.Fact with { Dimensions = [Qualifier, .. a.Fact.Dimensions] }, 1, 2);
         b = new(
             b.Fact with
             {
