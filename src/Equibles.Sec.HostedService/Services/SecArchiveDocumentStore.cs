@@ -373,11 +373,10 @@ internal sealed class SecArchiveDocumentStore(
         )
             return null;
 
-        return parts.Length == 7
-            ? SecEdgarClient.CanonicalArchiveAccession(parts[5])
+        return parts.Length == 7 ? SecEdgarClient.CanonicalArchiveAccession(parts[5])
             : parts[5].EndsWith(".txt", StringComparison.OrdinalIgnoreCase)
                 ? SecEdgarClient.CanonicalArchiveAccession(parts[5][..^4])
-                : null;
+            : null;
     }
 
     private static FilingKey? GetFilingKey(SecArchiveListingEntry entry) =>

@@ -483,9 +483,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var persisted = await verify.Set<EquityIssuer>().SingleAsync(i => i.Id == issuer.Id);
         persisted.FiscalYearEndMonth.Should().Be(9);
         persisted.FiscalYearEndDay.Should().Be(30);
-        (await new DocumentRepository(verify).GetByIssuerId(issuer.Id).CountAsync())
-            .Should()
-            .Be(2);
+        (await new DocumentRepository(verify).GetByIssuerId(issuer.Id).CountAsync()).Should().Be(2);
     }
 
     [Theory]
@@ -545,9 +543,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         }
         else
         {
-            moved
-                .Enumeration.Status.Should()
-                .Be(SecArchiveRunResult.Outcome.StorageUnacknowledged);
+            moved.Enumeration.Status.Should().Be(SecArchiveRunResult.Outcome.StorageUnacknowledged);
             moved.Storage.MissingAccessions.Should().Equal(First, Second);
             movedListing.Documents.Should().Equal(First);
             sends
