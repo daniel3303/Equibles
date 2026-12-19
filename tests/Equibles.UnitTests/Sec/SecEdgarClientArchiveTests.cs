@@ -1391,12 +1391,14 @@ public class SecEdgarClientArchiveTests
         string Form = "10-K",
         long? Size = null
     );
+
     private sealed record Page(
         string Name,
         string From = null,
         string To = null,
         int? Count = null
     );
+
     private sealed record Request(string Filename, string Url, bool Fresh);
 
     private sealed class ArchiveHandler : HttpMessageHandler
@@ -1426,10 +1428,12 @@ public class SecEdgarClientArchiveTests
     ) : Stream
     {
         public int Delivered { get; private set; }
+
         public override bool CanRead => true;
         public override bool CanSeek => false;
         public override bool CanWrite => false;
         public override long Length => throw new NotSupportedException();
+
         public override long Position
         {
             get => throw new NotSupportedException();
@@ -1455,10 +1459,14 @@ public class SecEdgarClientArchiveTests
 
         public override int Read(byte[] buffer, int offset, int count) =>
             throw new NotSupportedException();
+
         public override long Seek(long offset, SeekOrigin origin) =>
             throw new NotSupportedException();
+
         public override void Flush() => throw new NotSupportedException();
+
         public override void SetLength(long value) => throw new NotSupportedException();
+
         public override void Write(byte[] buffer, int offset, int count) =>
             throw new NotSupportedException();
     }
