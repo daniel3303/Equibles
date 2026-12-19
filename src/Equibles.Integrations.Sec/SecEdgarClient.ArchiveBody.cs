@@ -80,10 +80,9 @@ public partial class SecEdgarClient
                     return new(null, required);
                 }
 
-                var ceiling =
-                    prefixOnly
-                        ? Math.Min(identityLength ?? long.MaxValue, budget.MaxDocumentBytes)
-                        : identityLength ?? (long)budget.MaxDocumentBytes + 1;
+                var ceiling = prefixOnly
+                    ? Math.Min(identityLength ?? long.MaxValue, budget.MaxDocumentBytes)
+                    : identityLength ?? (long)budget.MaxDocumentBytes + 1;
                 var allowance = ceiling - observed;
                 var count = (int)Math.Min(
                     buffer.Length,

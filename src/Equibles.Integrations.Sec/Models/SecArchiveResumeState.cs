@@ -19,8 +19,9 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
         )
         .GroupBy(row => row.Accession, StringComparer.Ordinal)
         .ToDictionary(group => group.Key, group => group.Last(), StringComparer.Ordinal);
-    private readonly Dictionary<string, SecArchiveCheckpoint.ReadBound> _readBounds =
-        (checkpoint?.ReadBounds ?? []).ToDictionary(row => row.Accession, StringComparer.Ordinal);
+    private readonly Dictionary<string, SecArchiveCheckpoint.ReadBound> _readBounds = (
+        checkpoint?.ReadBounds ?? []
+    ).ToDictionary(row => row.Accession, StringComparer.Ordinal);
     private readonly Dictionary<string, HashSet<string>> _missingLocators = (
         checkpoint?.MissingLocators ?? []
     )
@@ -31,12 +32,10 @@ public sealed class SecArchiveResumeState(SecArchiveCheckpoint checkpoint = null
             StringComparer.Ordinal
         );
 
-    internal SecArchiveCheckpoint.Position Cursor { get; set; } = NormalizePosition(
-        checkpoint?.Cursor
-    );
-    internal SecArchiveSelection Selection { get; private set; } = CopySelection(
-        checkpoint?.Selection
-    );
+    internal SecArchiveCheckpoint.Position Cursor { get; set; } =
+        NormalizePosition(checkpoint?.Cursor);
+    internal SecArchiveSelection Selection { get; private set; } =
+        CopySelection(checkpoint?.Selection);
     internal IReadOnlyList<SecArchiveListingEntry> Listing { get; set; } =
         checkpoint?.Listing?.ToArray();
     internal IReadOnlyList<string> ListingIssues { get; set; } =

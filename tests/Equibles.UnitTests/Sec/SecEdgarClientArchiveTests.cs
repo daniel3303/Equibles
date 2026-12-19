@@ -139,14 +139,12 @@ public class SecEdgarClientArchiveTests
                         Columns([new(Third, Day), new(pending, "2024-01-11")])
                     ),
                     UnrelatedPage => Json(
-                        Columns(
-                            [
-                                new(Third, Day),
-                                new(Second, Day),
-                                new(First, "2024-01-05"),
-                                new(pending, "2024-01-11"),
-                            ]
-                        )
+                        Columns([
+                            new(Third, Day),
+                            new(Second, Day),
+                            new(First, "2024-01-05"),
+                            new(pending, "2024-01-11"),
+                        ])
                     ),
                     PageTwo => Json(Columns([new(later, "2024-01-21")])),
                     _ => Document([42]),
@@ -769,10 +767,9 @@ public class SecEdgarClientArchiveTests
     )
     {
         var raw = Enumerable.Repeat((byte)42, 100).ToArray();
-        var encoded =
-            multipleMembers
-                ? Compress("gzip", raw[..40]).Concat(Compress("gzip", raw[40..])).ToArray()
-                : Compress("gzip", raw);
+        var encoded = multipleMembers
+            ? Compress("gzip", raw[..40]).Concat(Compress("gzip", raw[40..])).ToArray()
+            : Compress("gzip", raw);
         encoded[^8] ^= 1;
         var corrupt = true;
         var wireReads = 0;

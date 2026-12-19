@@ -529,7 +529,8 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
                 && newRow == null
                 && CanonicalArchiveAccession(accession) != null
                 && ClassifyArchiveRow(oldRow.Filing, selection, forms)
-                    is ArchiveEligibility.Eligible or ArchiveEligibility.UnknownDateOrForm
+                    is ArchiveEligibility.Eligible
+                        or ArchiveEligibility.UnknownDateOrForm
             )
                 state.MissingAccessions.Add(accession);
 
@@ -628,7 +629,9 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
 
     private static bool IsHeldOrTombstoned(Resolution resolution) =>
         resolution?.Reason
-        is ResolutionReason.Stored or ResolutionReason.AlreadyHeld or ResolutionReason.Tombstone;
+            is ResolutionReason.Stored
+                or ResolutionReason.AlreadyHeld
+                or ResolutionReason.Tombstone;
 
     private static SecArchiveRunResult DeferredArchiveDocument(string accession, long required) =>
         new(Outcome.DocumentDeferred) { Accession = accession, RequiredBytes = required };
