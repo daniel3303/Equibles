@@ -114,3 +114,43 @@ ending on the same day. `RollUpCrossCuts` suppresses the full-year rows for the 
 while the experimental resolver derives the full-year members with their matching parent. The
 experimental tests also capture partner ties as unresolved. The legacy roll-up ranks those
 candidates and selects one. These cases are available to callers evaluating the opt-in result.
+
+## Inspect reported member renames
+
+Call `RevenueBreakdownResolver.AnalyzeMemberRenames(observations, parents)` with the direct
+evidence from every available filing, including same-day filings and earlier comparatives.
+The experimental result uses exact scopes keyed by issuer, raw axis QName, qualifier pairs,
+unit, concept and concept namespace. It accepts reported revenue and preserves the original
+source rows, labels and spellings.
+
+Each scope exposes its identifiable observations and pair decisions. An observation carries
+the original matching parents when it belongs to a reconciled direct scheme. Its filing IDs
+reflect any coherent accession/document link established by the batch. Observations whose
+filing identity is rejected retain their reported IDs for veto evidence only. Filing dates
+order representative selection and help validate filing identity.
+
+A pair needs at least two distinct exact start/end spans with equal, positive reported values
+reconciled against their respective parents in distinct filings. Positive matches require
+different known IDs of the same kind and exact decimal equality. Repeated occurrences or
+multiple filings for one span contribute at most one match. Unequal values on the same span
+veto a pair even when the IDs cannot establish distinct filings. Identifiable rows can veto a
+pair even if the filing lacks a complete cover.
+
+Co-filing also vetoes a pair across disjoint spans or when a row lacks period start or
+precision. A coherently linked accession and document count as one filing. When the filing
+identity is rejected, a directly shared accession or document ID still establishes a veto.
+The analysis requires a usable filing ID and an exact axis and reporting scope.
+
+`Overlaps` retains both sides of each shared span. Its flags indicate positive support and
+contradiction, which can occur together. `CoFilings` retains both sides of each shared filing.
+`InsufficientEvidence` means the pair has too few supporting periods. `ConflictingEvidence`
+means that a veto applies. If a veto connects two members already linked through proven pairs,
+all otherwise proven pairs in that component return `BlockedByConflict`. Other proved
+components remain accepted. An `Accepted` pair carries the component representative chosen
+from the latest reconciled direct observations by filing date, then period end, then ordinal
+member spelling. Its raw observations remain available under their reported spellings.
+
+Analysis allows up to 64 raw members and 200,000 cross-member row comparisons per exact
+scope. A scope that exceeds either limit retains its observations and reports the
+corresponding status with no pair decisions. Other scopes can still resolve. Callers can
+inspect this evidence before choosing whether to apply a rename in their own projection.
