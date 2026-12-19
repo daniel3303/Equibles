@@ -73,6 +73,50 @@ multiple schemes. Every remaining parent occurrence appears once in `ParentDiagn
 its evidence error, conflict or unused status. Results are ordered deterministically from the
 raw evidence, with members ordered ordinally inside each scheme.
 
+## Resolve reported segment operating income
+
+Call `RevenueBreakdownResolver.ResolveOperatingIncome(observations, parents)` with reported
+`OperatingIncome` evidence. Use the IFRS `SegmentsAxis` with
+`ifrs-full:SegmentConsolidationItemsAxis = ifrs-full:OperatingSegmentsMember`, or the US GAAP
+`StatementBusinessSegmentsAxis` with
+`srt:ConsolidationItemsAxis = us-gaap:OperatingSegmentsMember`. Select the segment axis.
+The matching parent must explicitly declare `ScopedSubtotal` and carry the same qualifier
+as its complete dimensional context. Unqualified rows, geography and product cuts,
+elimination contexts and cross-cuts are ineligible.
+
+Members and subtotal evidence must match on issuer, coherent accession or document identity,
+filing date, exact duration, ordinal unit (including currency), measure, concept and supplied
+namespace. A coherent accession/document pair reported by a member, subtotal or valid
+consolidated operating-income fact can link the filing IDs before members and subtotals are
+grouped. Duplicate raw members across the linked IDs prevent resolution. Reported precision
+is required and every matching subtotal occurrence across those IDs must agree on value
+and precision.
+The resolver preserves signed values, including losses and zeros. Every subset must pass
+both its original rounding bounds and an inclusive 0.5% cap based on the absolute subtotal.
+A zero subtotal requires an exact sum. The direct revenue search limits and uniqueness
+rules apply, including diagnostics for ambiguity, exhaustion, duplicate members and
+identifiable malformed siblings.
+
+Each `ResolvedOperatingIncomeGroup` holds the independent schemes on the same axis and
+their shared `SubtotalEvidence`. Each scheme contains the original member rows.
+`ConsolidatedEvidence` is optional and requires an explicitly dimensionless `Consolidated`
+parent with the same comparison fields. A qualifying `ScopedSubtotal` is always required
+for cover search. Invalid consolidated evidence supplies no filing links. When supplemental
+links conflict, independently established member and subtotal identities still support
+resolution. An absent, invalid or conflicting comparison leaves resolved schemes with a
+null `UnallocatedAmount` and a `ComparisonDiagnostic`.
+
+The unallocated amount is the exact consolidated value minus the reported subtotal.
+For example, synthetic segment values of 2,900 and −281 reconcile to a reported subtotal of
+2,619. A compatible consolidated value of 1,999 yields −620 unallocated. The returned schemes
+contain only the two reported segments. The comparison belongs to the subtotal group once,
+even when it supports multiple complete schemes. The exact difference can be zero. If it
+cannot be represented as a decimal, the group retains the comparison sources and reports
+`UnrepresentableUnallocatedAmount` with a null value.
+
+The result orders evidence deterministically and diagnoses every unused direct or parent
+occurrence, including repeated input IDs.
+
 ## Derive revenue from compatible cross-cuts
 
 Call `RevenueBreakdownResolver.ResolveWithDerivations(targetAxis, observations, crossCuts, parents)`

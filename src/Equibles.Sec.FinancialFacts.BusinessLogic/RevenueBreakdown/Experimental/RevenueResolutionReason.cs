@@ -12,7 +12,7 @@ public enum RevenueResolutionReason
     /// <summary>Linked evidence disagrees on the filing's date, accession or document ID.</summary>
     ConflictingFilingIdentity,
 
-    /// <summary>The resolver accepts reported revenue only.</summary>
+    /// <summary>The evidence measure differs from the one requested by the resolver.</summary>
     UnsupportedMeasure,
 
     /// <summary>The selected context is a cross-cut or includes an unsupported dimension.</summary>
@@ -80,4 +80,13 @@ public enum RevenueResolutionReason
 
     /// <summary>The exact member sum cannot be expressed as a decimal.</summary>
     UnrepresentableDerivedValue,
+
+    /// <summary>No dimensionless consolidated comparison matches the resolved subtotal.</summary>
+    MissingMatchingConsolidated,
+
+    /// <summary>Matching consolidated evidence is invalid or disagrees on filing identity.</summary>
+    InvalidMatchingConsolidated,
+
+    /// <summary>The exact unallocated amount cannot be expressed as a decimal.</summary>
+    UnrepresentableUnallocatedAmount,
 }
