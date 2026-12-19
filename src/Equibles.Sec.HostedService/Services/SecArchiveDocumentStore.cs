@@ -259,11 +259,7 @@ internal sealed class SecArchiveDocumentStore(
         var dates = locatorsByFiling.Select(group => group.Key.Date).Distinct().ToArray();
         var accessions = locatorsByFiling
             .SelectMany(group =>
-                new[]
-                {
-                    group.Key.Accession,
-                    group.Key.Accession.Replace("-", ""),
-                }
+                new[] { group.Key.Accession, group.Key.Accession.Replace("-", "") }
             )
             .Distinct()
             .ToArray();

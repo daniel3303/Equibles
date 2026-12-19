@@ -305,8 +305,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         await using var verify = Fixture.CreateDbContext();
         var document = await verify.Set<Document>().SingleAsync();
         var provenance = await verify.Set<SecArchiveDocument>().ToListAsync();
-        var liveEvents = _bus
-            .ReceivedCalls()
+        var liveEvents = _bus.ReceivedCalls()
             .SelectMany(call => call.GetArguments().OfType<DocumentSaved>());
         (await verify.Set<File>().CountAsync()).Should().Be(archiveFirst ? 3 : 1);
         if (archiveFirst)
@@ -343,8 +342,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var sends = CaptureSends();
         if (pass == "ordinary-bus-loss")
         {
-            _bus
-                .Publish(Arg.Any<DocumentSaved>(), Arg.Any<CancellationToken>())
+            _bus.Publish(Arg.Any<DocumentSaved>(), Arg.Any<CancellationToken>())
                 .Returns(Task.FromException(new InvalidOperationException("Lost live publish")));
         }
         using var handler = new ArchiveHttp([new(First)]);
@@ -410,8 +408,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         (await verify.Set<Document>().CountAsync()).Should().Be(savedLive ? 2 : 1);
         (await verify.Set<SecArchiveDocument>().CountAsync()).Should().Be(1);
         (await verify.Set<FailedFilingIngest>().CountAsync()).Should().Be(savedLive ? 0 : 1);
-        _bus
-            .ReceivedCalls()
+        _bus.ReceivedCalls()
             .SelectMany(call => call.GetArguments().OfType<DocumentSaved>())
             .Select(message => message.CommonStockId)
             .Should()
@@ -909,8 +906,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var state = new SecArchiveResumeState();
 
         var run = () => storage.Run(Selection, Budget(), state);
-        await run
-            .Should()
+        await run.Should()
             .ThrowAsync<InvalidOperationException>()
             .WithMessage("Simulated rollback");
 
@@ -998,11 +994,11 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                                 );
                             await db.SaveChangesAsync();
                             if (document.AccessionNumber == First)
-                                    await SeedExisting(
-                                        issuer.Id,
-                                        Fifth,
-                                        "https://example.test/new-live"
-                                    );
+                                await SeedExisting(
+                                    issuer.Id,
+                                    Fifth,
+                                    "https://example.test/new-live"
+                                );
                         });
                     processor
                         .GenerateEmbeddings(Arg.Any<List<Chunk>>(), Arg.Any<CancellationToken>())
@@ -1010,8 +1006,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
                         {
                             foreach (var chunk in call.Arg<List<Chunk>>())
                             {
-                                var accession = await db
-                                    .Set<Document>()
+                                var accession = await db.Set<Document>()
                                     .Where(d => d.Id == chunk.DocumentId)
                                     .Select(d => d.AccessionNumber)
                                     .SingleAsync();
@@ -1057,8 +1052,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await worker.RunOnce(timeout.Token);
 
-        work
-            .Should()
+        work.Should()
             .Equal(
                 "chunk " + Third,
                 "chunk " + Fourth,
@@ -1225,8 +1219,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     private async Task AssertOnlyArchiveRoute()
     {
         await _bus.Received().GetSendEndpoint(new Uri("queue:sec-archive-document-saved"));
-        _bus
-            .ReceivedCalls()
+        _bus.ReceivedCalls()
             .Select(call => call.GetMethodInfo().Name)
             .Should()
             .OnlyContain(name => name == nameof(IBus.GetSendEndpoint));
