@@ -199,7 +199,10 @@ public static class RevenueBreakdownResolver
             return null;
         }
 
-        return key with { Context = ContextKey(dimensions) };
+        return key with
+        {
+            Context = ContextKey(dimensions),
+        };
     }
 
     private static (
