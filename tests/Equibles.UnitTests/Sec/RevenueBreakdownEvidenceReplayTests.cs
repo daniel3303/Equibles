@@ -236,9 +236,10 @@ public class RevenueBreakdownEvidenceReplayTests
         foreach (var (member, fy2024, fy2025) in samples)
         {
             var actual = Assert.Single(series.Members, row => row.Member == member).Values;
-            var values = unit == "%"
-                ? actual.Select(value => value.HasValue ? Math.Round(value.Value, 4) : value)
-                : actual;
+            var values =
+                unit == "%"
+                    ? actual.Select(value => value.HasValue ? Math.Round(value.Value, 4) : value)
+                    : actual;
             Assert.Equal(new[] { fy2024, fy2025 }, values);
         }
     }
@@ -268,7 +269,9 @@ public class RevenueBreakdownEvidenceReplayTests
             AssertDiagnostics(revenue.Parents, derived.ParentDiagnostics, row => row.Fact);
         }
 
-        Assert.Empty(RevenueBreakdownResolver.AnalyzeMemberRenames(revenue.Direct, revenue.Parents));
+        Assert.Empty(
+            RevenueBreakdownResolver.AnalyzeMemberRenames(revenue.Direct, revenue.Parents)
+        );
 
         var signed = RevenueBreakdownResolver.ResolveOperatingIncome(income.Direct, income.Parents);
         Assert.Empty(signed.Groups);
