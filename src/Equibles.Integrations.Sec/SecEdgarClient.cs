@@ -1087,7 +1087,9 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         string url,
         HttpCompletionOption completionOption,
         CancellationToken cancellationToken = default,
-        Action<HttpRequestMessage> configureRequest = null
+        Action<HttpRequestMessage> configureRequest = null,
+        Func<HttpResponseMessage, CancellationToken, Task<string>> readForbiddenBody = null,
+        Func<bool> canRetryForbidden = null
     )
     {
         // Many callers pass no token, so without the host's stop a backoff (up to five minutes)
@@ -1185,9 +1187,22 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
             // bytes would not match the page. A genuine 403 (a non-trading-day index,
             // an access-restricted path) is not the throttle page, so it falls through
             // for the caller to classify.
-            if (response.StatusCode == HttpStatusCode.Forbidden && attempt < MaxRetries)
+            if (
+                response.StatusCode == HttpStatusCode.Forbidden
+                && (attempt < MaxRetries || readForbiddenBody != null)
+            )
             {
-                var body = await ReadDecodedBody(response, cancellationToken);
+                string body;
+                try
+                {
+                    var readBody = readForbiddenBody ?? ReadDecodedBody;
+                    body = await readBody(response, cancellationToken);
+                }
+                catch
+                {
+                    response.Dispose();
+                    throw;
+                }
                 if (IsRateLimitThresholdPage(body))
                 {
                     var delay = GetRateLimitPause(response);
@@ -1202,6 +1217,8 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
                     RateLimiter.PauseFor(delay);
                     await _rateLimitNotifier.RateLimited(delay, url);
+                    if (attempt == MaxRetries || canRetryForbidden?.Invoke() == false)
+                        return response;
                     response.Dispose();
                     await Task.Delay(delay, cancellationToken);
                     continue;

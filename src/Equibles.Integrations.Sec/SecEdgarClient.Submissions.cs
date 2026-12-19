@@ -21,6 +21,16 @@ public partial class SecEdgarClient
         );
         var url = BuildUrl($"/submissions/CIK{formattedCik}.json");
         var response = await ReadSubmissionsIndex(url, formattedCik, stopOrCaller.Token);
+        var index = MapSubmissionsIndex(response, formattedCik);
+        stopOrCaller.Token.ThrowIfCancellationRequested();
+        return index;
+    }
+
+    private static SecSubmissionsIndex MapSubmissionsIndex(
+        SubmissionsIndexResponse response,
+        string formattedCik
+    )
+    {
         var pages = new List<SecSubmissionsArchivePage>();
         foreach (var archive in response.Filings.Files ?? [])
         {
@@ -36,7 +46,6 @@ public partial class SecEdgarClient
         }
 
         var recent = MapSubmissionRows(response.Filings.Recent);
-        stopOrCaller.Token.ThrowIfCancellationRequested();
         return new(formattedCik, recent, pages.AsReadOnly());
     }
 
@@ -71,6 +80,16 @@ public partial class SecEdgarClient
             BuildUrl($"/submissions/{pageName}"),
             cancellationToken: token
         );
+        var rows = ParseSubmissionsArchivePage(content, formattedCik);
+        token.ThrowIfCancellationRequested();
+        return rows;
+    }
+
+    private static IReadOnlyList<SecSubmissionFiling> ParseSubmissionsArchivePage(
+        string content,
+        string formattedCik
+    )
+    {
         var page = JsonConvert.DeserializeObject<SubmissionFilingColumns>(content);
         if (page?.AccessionNumber == null)
             throw new InvalidDataException("SEC submissions archive lacks an accession column");
@@ -85,9 +104,7 @@ public partial class SecEdgarClient
                 "SEC submissions archive does not identify the requested CIK"
             );
 
-        var rows = MapSubmissionRows(page);
-        token.ThrowIfCancellationRequested();
-        return rows;
+        return MapSubmissionRows(page);
     }
 
     private async Task<SubmissionsIndexResponse> ReadSubmissionsIndex(
@@ -97,6 +114,15 @@ public partial class SecEdgarClient
     )
     {
         var content = await GetCachedSubmissions(mainUrl, cancellationToken: cancellationToken);
+        return ParseSubmissionsIndex(content, formattedCik, cancellationToken);
+    }
+
+    private static SubmissionsIndexResponse ParseSubmissionsIndex(
+        string content,
+        string formattedCik,
+        CancellationToken cancellationToken
+    )
+    {
         var response = JsonConvert.DeserializeObject<SubmissionsIndexResponse>(content);
         cancellationToken.ThrowIfCancellationRequested();
         if (!IsRequestedSubmissionsCik(response?.Cik, formattedCik))
