@@ -84,10 +84,8 @@ public partial class SecEdgarClient
                     ? Math.Min(identityLength ?? long.MaxValue, budget.MaxDocumentBytes)
                     : identityLength ?? (long)budget.MaxDocumentBytes + 1;
                 var allowance = ceiling - observed;
-                var count = (int)Math.Min(
-                    buffer.Length,
-                    Math.Min(allowance, budget.RemainingBytes)
-                );
+                var count = (int)
+                    Math.Min(buffer.Length, Math.Min(allowance, budget.RemainingBytes));
                 int read;
                 try
                 {

@@ -57,7 +57,8 @@ public partial class SecEdgarClient
 
         public Queue<ArchivePage> Pages { get; } =
             new(
-                pages.OrderBy(page => page.LowerBound)
+                pages
+                    .OrderBy(page => page.LowerBound)
                     .ThenBy(page => page.Name, StringComparer.Ordinal)
             );
 

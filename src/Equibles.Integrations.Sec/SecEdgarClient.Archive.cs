@@ -549,8 +549,8 @@ public partial class SecEdgarClient : ISecEdgarArchiveEnumerator
         {
             ListingIssues = state
                 .ListingIssues.Concat(
-                    state.MissingAccessions
-                        .Where(accession =>
+                    state
+                        .MissingAccessions.Where(accession =>
                             state.GetResolution(accession)?.Reason != ResolutionReason.Tombstone
                         )
                         .Order(StringComparer.Ordinal)

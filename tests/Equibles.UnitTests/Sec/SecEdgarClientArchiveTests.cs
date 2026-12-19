@@ -154,12 +154,8 @@ public class SecEdgarClientArchiveTests
         var state = new SecArchiveResumeState();
         var stored = new List<string>();
 
-        var firstRun = await BuildClient(http).EnumerateArchive(
-            Selection,
-            new(1, 10, 5),
-            state,
-            Store(stored)
-        );
+        var firstRun = await BuildClient(http)
+            .EnumerateArchive(Selection, new(1, 10, 5), state, Store(stored));
 
         firstRun.Status.Should().Be(Outcome.BudgetExhausted);
         handler
@@ -176,12 +172,8 @@ public class SecEdgarClientArchiveTests
         );
         var resumed = new SecArchiveResumeState(saved);
         using var resumedHttp = new HttpClient(handler, disposeHandler: false);
-        var result = await BuildClient(resumedHttp).EnumerateArchive(
-            Selection,
-            new(5, 10, 5),
-            resumed,
-            Store(stored)
-        );
+        var result = await BuildClient(resumedHttp)
+            .EnumerateArchive(Selection, new(5, 10, 5), resumed, Store(stored));
 
         result.Status.Should().Be(Outcome.Complete);
         stored.Should().Equal(Third, First, Second, pending, later);
@@ -464,12 +456,8 @@ public class SecEdgarClientArchiveTests
         using var http = new HttpClient(handler);
         var state = new SecArchiveResumeState();
 
-        var result = await BuildClient(http).EnumerateArchive(
-            Selection,
-            new(2, 250, 100),
-            state,
-            Store([])
-        );
+        var result = await BuildClient(http)
+            .EnumerateArchive(Selection, new(2, 250, 100), state, Store([]));
 
         result.Status.Should().Be(Outcome.Complete);
         handler
@@ -618,12 +606,8 @@ public class SecEdgarClientArchiveTests
         var stored = new List<string>();
         var state = new SecArchiveResumeState();
 
-        var result = await BuildClient(http).EnumerateArchive(
-            Selection,
-            budget,
-            state,
-            Store(stored)
-        );
+        var result = await BuildClient(http)
+            .EnumerateArchive(Selection, budget, state, Store(stored));
 
         result
             .Should()
@@ -743,16 +727,17 @@ public class SecEdgarClientArchiveTests
         var budget = new SecArchiveBudget(2, 101, 100);
         var stored = Array.Empty<byte>();
 
-        var result = await BuildClient(http).EnumerateArchive(
-            Selection,
-            budget,
-            new(),
-            (_, bytes, _) =>
-            {
-                stored = bytes.ToArray();
-                return ValueTask.FromResult(true);
-            }
-        );
+        var result = await BuildClient(http)
+            .EnumerateArchive(
+                Selection,
+                budget,
+                new(),
+                (_, bytes, _) =>
+                {
+                    stored = bytes.ToArray();
+                    return ValueTask.FromResult(true);
+                }
+            );
 
         result.Status.Should().Be(Outcome.Complete);
         stored.Should().Equal(raw);
@@ -824,12 +809,8 @@ public class SecEdgarClientArchiveTests
         var budget = new SecArchiveBudget(2, 3, 2);
         var stored = new List<string>();
 
-        var result = await BuildClient(http).EnumerateArchive(
-            Selection,
-            budget,
-            new(),
-            Store(stored)
-        );
+        var result = await BuildClient(http)
+            .EnumerateArchive(Selection, budget, new(), Store(stored));
 
         result.Status.Should().Be(Outcome.Complete);
         stored.Should().Equal(First);
@@ -854,12 +835,8 @@ public class SecEdgarClientArchiveTests
         var budget = new SecArchiveBudget(2, 3, 2);
         var stored = new List<string>();
 
-        var result = await BuildClient(http).EnumerateArchive(
-            Selection,
-            budget,
-            new(),
-            Store(stored)
-        );
+        var result = await BuildClient(http)
+            .EnumerateArchive(Selection, budget, new(), Store(stored));
 
         result.Status.Should().Be(Outcome.Complete);
         stored.Should().Equal(First);
@@ -1144,12 +1121,8 @@ public class SecEdgarClientArchiveTests
         using var http = new HttpClient(handler);
         var state = new SecArchiveResumeState();
 
-        var result = await BuildClient(http).EnumerateArchive(
-            Selection,
-            new(3, 10, 5),
-            state,
-            Store([])
-        );
+        var result = await BuildClient(http)
+            .EnumerateArchive(Selection, new(3, 10, 5), state, Store([]));
 
         result.Status.Should().Be(Outcome.ListingIncomplete);
         result.ListingIssues.Should().ContainSingle().Which.Should().Contain(PageOne);
