@@ -116,9 +116,10 @@ public class RevenueBreakdownEvidenceReplayTests
     {
         Assert.Equal(row.Issuer, fact.IssuerId);
         Assert.Equal($"ifrs-full:{row.Tag}", fact.Concept);
-        var measure = row.Tag == OperatingIncome
-            ? RevenueBreakdownMeasure.OperatingIncome
-            : RevenueBreakdownMeasure.Revenue;
+        var measure =
+            row.Tag == OperatingIncome
+                ? RevenueBreakdownMeasure.OperatingIncome
+                : RevenueBreakdownMeasure.Revenue;
         Assert.Equal(measure, fact.Measure);
         Assert.Equal(
             row.Dimensions.Select(d => (d[0], d[1])),

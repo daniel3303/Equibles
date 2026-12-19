@@ -90,7 +90,11 @@ public class RevenueBreakdownEvidenceTests
         var fact = Fact();
         var forward = new CrossCutRevenueEvidence(fact, DimensionIndexA: 1, DimensionIndexB: 2);
         var reverse = new CrossCutRevenueEvidence(
-            fact with { PeriodStart = null, FiscalYear = 0 },
+            fact with
+            {
+                PeriodStart = null,
+                FiscalYear = 0,
+            },
             DimensionIndexA: 2,
             DimensionIndexB: 1,
             ConceptRank: 6
@@ -212,7 +216,12 @@ public class RevenueBreakdownEvidenceTests
             RevenueParentScope.Consolidated
         );
         var subtotal = new RevenueParentEvidence(
-            fact with { InputId = "subtotal", Dimensions = [fact.Dimensions[0]], Value = -23m },
+            fact with
+            {
+                InputId = "subtotal",
+                Dimensions = [fact.Dimensions[0]],
+                Value = -23m,
+            },
             RevenueParentScope.ScopedSubtotal
         );
 
