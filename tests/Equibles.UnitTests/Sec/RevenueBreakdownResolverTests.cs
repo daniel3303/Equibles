@@ -550,8 +550,14 @@ public class RevenueBreakdownResolverTests
         var alternative = total with
         {
             Fact = changeValue
-                ? total.Fact with { Value = 100.1m }
-                : total.Fact with { Decimals = 1 },
+                ? total.Fact with
+                {
+                    Value = 100.1m,
+                }
+                : total.Fact with
+                {
+                    Decimals = 1,
+                },
         };
 
         var result = RevenueBreakdownResolver.Resolve([Row("A", 100m)], [alternative, total]);
