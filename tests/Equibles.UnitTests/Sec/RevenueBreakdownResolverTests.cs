@@ -121,10 +121,9 @@ public class RevenueBreakdownResolverTests
         );
         var signedParent = total with { Fact = signed.Fact with { Dimensions = [] } };
 
-        var result =
-            useParent
-                ? RevenueBreakdownResolver.Resolve([row], [total, signedParent])
-                : RevenueBreakdownResolver.Resolve([row, signed], [total]);
+        var result = useParent
+            ? RevenueBreakdownResolver.Resolve([row], [total, signedParent])
+            : RevenueBreakdownResolver.Resolve([row, signed], [total]);
 
         Assert.Empty(result.Schemes);
         Assert.Contains(new(row, MissingMatchingParent), result.DirectDiagnostics);
@@ -541,10 +540,9 @@ public class RevenueBreakdownResolverTests
         var total = Parent(100m, 0);
         var alternative = total with
         {
-            Fact =
-                changeValue
-                    ? total.Fact with { Value = 100.1m }
-                    : total.Fact with { Decimals = 1 },
+            Fact = changeValue
+                ? total.Fact with { Value = 100.1m }
+                : total.Fact with { Decimals = 1 },
         };
 
         var result = RevenueBreakdownResolver.Resolve([Row("A", 100m)], [alternative, total]);

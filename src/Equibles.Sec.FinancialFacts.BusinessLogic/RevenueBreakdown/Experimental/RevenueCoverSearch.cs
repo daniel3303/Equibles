@@ -152,9 +152,7 @@ internal static class RevenueCoverSearch
         Span<int> bits = stackalloc int[4];
         decimal.GetBits(value, bits);
         var mantissa =
-            ((BigInteger)(uint)bits[2] << 64)
-            | ((BigInteger)(uint)bits[1] << 32)
-            | (uint)bits[0];
+            ((BigInteger)(uint)bits[2] << 64) | ((BigInteger)(uint)bits[1] << 32) | (uint)bits[0];
         return mantissa * BigInteger.Pow(10, scale - ((bits[3] >> 16) & 0xff));
     }
 }

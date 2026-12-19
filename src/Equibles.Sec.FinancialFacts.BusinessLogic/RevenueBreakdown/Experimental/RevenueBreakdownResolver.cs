@@ -79,10 +79,12 @@ public static class RevenueBreakdownResolver
         foreach (var group in groups)
         {
             var members = group.OrderBy(row => row.Member, StringComparer.Ordinal).ToArray();
-            var (candidates, parentError) =
-                parentGroups.TryGetValue(group.Key.Comparison, out var match)
-                    ? match
-                    : ([], MissingMatchingParent);
+            var (candidates, parentError) = parentGroups.TryGetValue(
+                group.Key.Comparison,
+                out var match
+            )
+                ? match
+                : ([], MissingMatchingParent);
             var reason = parentError;
             if (members.Any(row => row.Input.Reason.HasValue))
                 reason = InvalidSibling;
