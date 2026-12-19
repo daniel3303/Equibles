@@ -280,8 +280,11 @@ public class RevenueBreakdownEvidenceReplayTests
             Measure: row.Tag == OperatingIncome
                 ? RevenueBreakdownMeasure.OperatingIncome
                 : RevenueBreakdownMeasure.Revenue,
-            Dimensions: row
-                .Dimensions.Select(d => new ParsedXbrlDimension { Axis = d[0], Member = d[1] })
+            Dimensions: row.Dimensions.Select(d => new ParsedXbrlDimension
+                {
+                    Axis = d[0],
+                    Member = d[1],
+                })
                 .ToList(),
             Unit: row.Unit,
             Value: row.Value,
