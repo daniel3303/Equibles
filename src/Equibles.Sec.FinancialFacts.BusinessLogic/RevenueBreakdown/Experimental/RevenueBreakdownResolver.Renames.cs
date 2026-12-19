@@ -258,15 +258,16 @@ public static partial class RevenueBreakdownResolver
             .Where(component => component.Count() > 1 && !blocked.Contains(component.Key))
             .ToDictionary(
                 component => component.Key,
-                component => component
-                    .SelectMany(index => members[index])
-                    .Select(source => source.Evidence)
-                    .Where(row => row.Parents.Count > 0)
-                    .OrderByDescending(row => row.Source.Fact.FiledDate)
-                    .ThenByDescending(row => row.Source.Fact.PeriodEnd)
-                    .ThenBy(row => row.Member, StringComparer.Ordinal)
-                    .First()
-                    .Member
+                component =>
+                    component
+                        .SelectMany(index => members[index])
+                        .Select(source => source.Evidence)
+                        .Where(row => row.Parents.Count > 0)
+                        .OrderByDescending(row => row.Source.Fact.FiledDate)
+                        .ThenByDescending(row => row.Source.Fact.PeriodEnd)
+                        .ThenBy(row => row.Member, StringComparer.Ordinal)
+                        .First()
+                        .Member
             );
 
         return Result(

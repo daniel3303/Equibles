@@ -363,9 +363,18 @@ public class RevenueBreakdownRenameTests
         var d = Row("B", "second", 2025, 120m);
         var crossScope = new[]
         {
-            c with { Fact = Change(c.Fact) },
-            d with { Fact = Change(d.Fact) },
-            a with { Fact = Change(a.Fact with { Dimensions = c.Fact.Dimensions, Value = 999m }) },
+            c with
+            {
+                Fact = Change(c.Fact),
+            },
+            d with
+            {
+                Fact = Change(d.Fact),
+            },
+            a with
+            {
+                Fact = Change(a.Fact with { Dimensions = c.Fact.Dimensions, Value = 999m }),
+            },
         };
 
         var isolated = Analyze([a, b, .. crossScope], [Parent(a), Parent(b)]);
