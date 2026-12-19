@@ -353,8 +353,7 @@ public static partial class RevenueBreakdownResolver
         IEnumerable<CrossCutLeg> legs,
         Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?> filings
     ) =>
-        legs
-            .Select(leg =>
+        legs.Select(leg =>
             {
                 if (!TryGetFiling(leg.Input, filings, out var filing))
                     return null;
