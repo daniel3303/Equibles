@@ -9,6 +9,8 @@ using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
+using Equibles.Media.Data.Models;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
@@ -20,17 +22,20 @@ public class InsiderTradingPlanTools
 {
     private readonly InsiderTradingPlanRepository _planRepository;
     private readonly EquityIssuerRepository _issuerRepository;
+    private readonly DocumentRepository _documentRepository;
     private readonly McpToolRunner _runner;
 
     public InsiderTradingPlanTools(
         InsiderTradingPlanRepository planRepository,
         EquityIssuerRepository issuerRepository,
         ErrorManager errorManager,
-        ILogger<InsiderTradingPlanTools> logger
+        ILogger<InsiderTradingPlanTools> logger,
+        DocumentRepository documentRepository = null
     )
     {
         _planRepository = planRepository;
         _issuerRepository = issuerRepository;
+        _documentRepository = documentRepository;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -40,7 +45,7 @@ public class InsiderTradingPlanTools
         ReadOnly = true
     )]
     [Description(
-        "Get the trading plans a company's directors and officers adopted or terminated, as the company discloses them each quarter in its 10-Q and 10-K (Regulation S-K Item 408(a), periods ending on or after April 1, 2023). Each row is one plan and one action: the insider and title as the report states them, adopted or terminated, Rule 10b5-1 plan or another written arrangement, the adoption, termination and expiration dates, the plan's length in days, the shares it covers, and the report's description of its terms (which says whether it sells or buys). A plan is disclosed once, in the quarter it changed; it is the pre-arranged schedule, not the trades made under it (GetInsiderTransactions has those). A value the report does not tag shows as '-'. Most recently filed first; a note flags when more exist than were returned."
+        "Get the trading plans a company's directors and officers adopted or terminated, as the company discloses them each quarter in its 10-Q and 10-K (Regulation S-K Item 408(a), periods ending on or after April 1, 2023). Each row is one plan and one action: the insider and title as the report states them, adopted or terminated, Rule 10b5-1 plan or another written arrangement, the adoption, termination and expiration dates, the plan's length in days, the shares it covers, and the report's description of its terms (which says whether it sells or buys). A plan is disclosed once, in the quarter it changed; it is the pre-arranged schedule, not the trades made under it (GetInsiderTransactions has those). A value the report does not tag shows as '-'. When available, documentId identifies the source filing. Most recently filed first; a note flags when more exist than were returned."
     )]
     public Task<string> GetInsiderTradingPlans(
         [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
@@ -110,17 +115,33 @@ public class InsiderTradingPlanTools
                 if (plans.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {totalCount} plan rows match; lower offset.";
 
+                var sources = await SourceDocuments(stock.Id, plans);
+                var showDocuments = sources.Count > 0;
                 var result = MarkdownTable.Start(
                     $"Insider trading plans disclosed by {stock.Name} ({symbol}):",
                     $"Showing rows {offset + 1}-{offset + plans.Count} of {totalCount}, most recently filed first",
-                    "| Filed | Period End | Insider | Title | Action | Plan Type | Adopted | Terminated | Expires | Length (days) | Shares | Terms |",
+                    "| Filed | Period End | Insider | Title | Action | Plan Type | Adopted | Terminated | Expires | Length (days) | Shares | Terms |"
+                        + (showDocuments ? " documentId |" : ""),
                     "|-------|------------|---------|-------|--------|-----------|---------|------------|---------|---------------|--------|-------|"
+                        + (showDocuments ? "------------|" : "")
                 );
                 result.AppendRows(
                     plans,
                     p =>
                         $"| {Day(p.FilingDate)} | {Day(p.PeriodEnd)} | {MarkdownTable.EscapeCell(p.InsiderName, "-")} | {MarkdownTable.EscapeCell(p.InsiderTitle, "-")} | {p.Action} | {PlanType(p)} | {Day(p.AdoptionDate)} | {Day(p.TerminationDate)} | {Day(p.ExpirationDate)} | {(p.DurationDays.HasValue ? McpFormat.WholeNumber(p.DurationDays.Value) : "-")} | {(p.Shares.HasValue ? McpFormat.WholeNumber(p.Shares.Value) : "-")} | {MarkdownTable.EscapeCell(p.Terms, "-")} |"
+                        + (
+                            showDocuments
+                                ? $" {sources.GetValueOrDefault(p.AccessionNumber)} |"
+                                : ""
+                        )
                 );
+                if (showDocuments)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        "_Pass documentId to ReadDocumentLines or SearchDocument to read the source filing._"
+                    );
+                }
 
                 var note = McpOutput.PagedTruncationNote(plans.Count, totalCount, offset);
                 if (note.Length > 0)
@@ -133,6 +154,37 @@ public class InsiderTradingPlanTools
             "GetInsiderTradingPlans",
             $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, offset: {offset}"
         );
+    }
+
+    private async Task<Dictionary<string, Guid?>> SourceDocuments(
+        Guid issuerId,
+        IEnumerable<InsiderTradingPlan> plans
+    )
+    {
+        if (_documentRepository == null)
+            return [];
+
+        var accessions = plans
+            .Select(p => p.AccessionNumber)
+            .Where(a => !string.IsNullOrWhiteSpace(a))
+            .Distinct()
+            .ToArray();
+        var readable = await _documentRepository
+            .GetByIssuerId(issuerId)
+            .Where(d => accessions.Contains(d.AccessionNumber) && d.LineCount > 0)
+            .Where(d =>
+                d.Content.StorageProvider == StorageProvider.Database
+                    ? d.Content.FileContent.Bytes.Length > 0
+                    : d.Content.Size > 0 && !string.IsNullOrEmpty(d.Content.RelativePath)
+            )
+            .Select(d => new { d.AccessionNumber, d.Id })
+            .ToListAsync();
+
+        // Even within one issuer the accession index is non-unique. Never guess between readable copies.
+        return readable
+            .GroupBy(d => d.AccessionNumber)
+            .Where(group => group.Count() == 1)
+            .ToDictionary(group => group.Key, group => (Guid?)group.Single().Id);
     }
 
     internal static string PlanType(InsiderTradingPlan plan) =>
