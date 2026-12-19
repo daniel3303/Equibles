@@ -264,8 +264,7 @@ public static partial class RevenueBreakdownResolver
 
     private static void MarkDuplicateLegs(IEnumerable<CrossCutLeg> legs)
     {
-        var duplicates = legs
-            .GroupBy(leg => (leg.PartnerAxis, leg.Member, leg.PartnerMember))
+        var duplicates = legs.GroupBy(leg => (leg.PartnerAxis, leg.Member, leg.PartnerMember))
             .Where(pair => pair.Count() > 1);
         foreach (var pair in duplicates)
         {
