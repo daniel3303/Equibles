@@ -309,7 +309,10 @@ public class RevenueBreakdownOperatingIncomeTests
             "selection" => bad with { DimensionIndex = 2 },
             "qualifier-selection" => bad with { DimensionIndex = 0 },
             "member" => Change(
-                bad with { DimensionIndex = -1 },
+                bad with
+                {
+                    DimensionIndex = -1,
+                },
                 f => f with { Dimensions = [Qualifier(), Dimension(Segment, "malformed")] }
             ),
             "repeated-axis" => Change(
