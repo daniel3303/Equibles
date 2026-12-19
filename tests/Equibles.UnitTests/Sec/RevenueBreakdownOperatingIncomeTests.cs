@@ -264,19 +264,20 @@ public class RevenueBreakdownOperatingIncomeTests
         );
         var row = Change(
             Row("A", 100m),
-            fact => fact with
-            {
-                Dimensions = variant switch
+            fact =>
+                fact with
                 {
-                    "unqualified" => [fact.Dimensions[1]],
-                    "wrong-taxonomy" =>
-                        [Dimension(UsQualifierAxis, UsQualifierMember), fact.Dimensions[1]],
-                    "wrong-qualifier-member" => [elimination, fact.Dimensions[1]],
-                    "geography" => [Qualifier(), geography],
-                    "product" => [Qualifier(), product],
-                    _ => [.. fact.Dimensions, geography],
-                },
-            }
+                    Dimensions = variant switch
+                    {
+                        "unqualified" => [fact.Dimensions[1]],
+                        "wrong-taxonomy" =>
+                            [Dimension(UsQualifierAxis, UsQualifierMember), fact.Dimensions[1]],
+                        "wrong-qualifier-member" => [elimination, fact.Dimensions[1]],
+                        "geography" => [Qualifier(), geography],
+                        "product" => [Qualifier(), product],
+                        _ => [.. fact.Dimensions, geography],
+                    },
+                }
         );
 
         var result = Resolve([row], [Subtotal(100m), Consolidated(100m)]);
@@ -457,12 +458,13 @@ public class RevenueBreakdownOperatingIncomeTests
         var a = Row("A", 80m);
         var b = Change(
             Row("B", 20m),
-            fact => fact with
-            {
-                InputId = a.Fact.InputId,
-                AccessionNumber = null,
-                DocumentId = "document-1",
-            }
+            fact =>
+                fact with
+                {
+                    InputId = a.Fact.InputId,
+                    AccessionNumber = null,
+                    DocumentId = "document-1",
+                }
         );
         var amended = Change(Row("A", -40m), fact => fact with { AccessionNumber = "filing-2" });
         var subtotal = Subtotal(100m);
@@ -479,11 +481,12 @@ public class RevenueBreakdownOperatingIncomeTests
         };
         var unrelatedRevenue = Change(
             a,
-            fact => fact with
-            {
-                Measure = RevenueBreakdownMeasure.Revenue,
-                DocumentId = "conflicting-document",
-            }
+            fact =>
+                fact with
+                {
+                    Measure = RevenueBreakdownMeasure.Revenue,
+                    DocumentId = "conflicting-document",
+                }
         );
         var rows = new[] { a, b, amended, unrelatedRevenue, unrelatedRevenue };
         var parents = new[] { consolidated, subtotal, amendmentSubtotal, subtotal };
@@ -526,11 +529,12 @@ public class RevenueBreakdownOperatingIncomeTests
     {
         var row = Change(
             Row("A", 100m),
-            fact => fact with
-            {
-                AccessionNumber = null,
-                DocumentId = "document-1",
-            }
+            fact =>
+                fact with
+                {
+                    AccessionNumber = null,
+                    DocumentId = "document-1",
+                }
         );
         var subtotal = Subtotal(100m);
         if (!subtotalUsesAccession)
@@ -731,11 +735,12 @@ public class RevenueBreakdownOperatingIncomeTests
         link = link with { Fact = link.Fact with { DocumentId = "document-1" } };
         var documentRow = Change(
             Row(secondMember, secondValue),
-            fact => fact with
-            {
-                AccessionNumber = null,
-                DocumentId = "document-1",
-            }
+            fact =>
+                fact with
+                {
+                    AccessionNumber = null,
+                    DocumentId = "document-1",
+                }
         );
         return ([Row("A", 100m), documentRow], [accessionOnly, documentOnly, link]);
     }

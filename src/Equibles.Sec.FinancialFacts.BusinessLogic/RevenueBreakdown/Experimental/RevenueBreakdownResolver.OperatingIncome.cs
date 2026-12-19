@@ -246,8 +246,8 @@ public static partial class RevenueBreakdownResolver
                 RevenueBreakdownCore.ConsolidationItemsAxis,
                 RevenueBreakdownCore.OperatingSegmentsMember
             ) => "us-gaap:StatementBusinessSegmentsAxis",
-            ("ifrs-full:SegmentConsolidationItemsAxis", "ifrs-full:OperatingSegmentsMember")
-                => "ifrs-full:SegmentsAxis",
+            ("ifrs-full:SegmentConsolidationItemsAxis", "ifrs-full:OperatingSegmentsMember") =>
+                "ifrs-full:SegmentsAxis",
             _ => null,
         };
 }
