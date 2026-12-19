@@ -23,14 +23,15 @@ internal sealed class FactDocuments
 
         // A sum can inherit the filing of just one component when the component is restamped.
         var candidates = rows.Where(f =>
-                f?.DocumentId != null
-                && f.Form != null
+                f?.Form != null
                 && f.FinancialConceptId != BankTopLine.ConceptId
                 && !DepreciationTotal.IsSum(f)
                 && AnchoredStandIns.Of(f)?.ReadsParts != true
             )
+            .Select(f => (Fact: f, DocumentId: f.DocumentId.GetValueOrDefault()))
+            .Where(c => c.DocumentId != Guid.Empty)
             .ToList();
-        var ids = candidates.Select(f => f.DocumentId.Value).Distinct().ToArray();
+        var ids = candidates.Select(c => c.DocumentId).Distinct().ToArray();
         if (ids.Length == 0)
             return Empty;
 
@@ -51,15 +52,15 @@ internal sealed class FactDocuments
             .ToDictionaryAsync(d => d.Id);
 
         var sources = new FactDocuments();
-        foreach (var fact in candidates)
-        {
-            if (
-                readable.TryGetValue(fact.DocumentId.Value, out var document)
-                && document.EquityIssuerId == fact.EquityIssuerId
-                && document.DocumentType == StatementTableForms.Filed(fact.Form)
-            )
-                sources._reported.Add(fact);
-        }
+        sources._reported.UnionWith(
+            candidates
+                .Where(c =>
+                    readable.TryGetValue(c.DocumentId, out var document)
+                    && document.EquityIssuerId == c.Fact.EquityIssuerId
+                    && document.DocumentType == StatementTableForms.Filed(c.Fact.Form)
+                )
+                .Select(c => c.Fact)
+        );
         return sources;
     }
 
