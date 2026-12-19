@@ -218,7 +218,8 @@ internal sealed class SecArchiveDocumentStore(
         foreach (var batch in ciks.Chunk(128))
         {
             var variants = batch.SelectMany(cik =>
-                Enumerable.Range(cik.Length, CikNormalizer.MaxLength - cik.Length + 1)
+                Enumerable
+                    .Range(cik.Length, CikNormalizer.MaxLength - cik.Length + 1)
                     .Select(width => cik.PadLeft(width, '0'))
             );
             matches.AddRange(

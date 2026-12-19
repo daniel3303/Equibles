@@ -109,7 +109,8 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         savedIssuer.SecRegistrantProfileReadOn.Should().Be(Filed);
 
         archive.SentAt.Should().NotBeNull();
-        sends.Should()
+        sends
+            .Should()
             .Equal(
                 (
                     new SecArchiveDocumentSaved(
@@ -1056,7 +1057,8 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(30));
         await worker.RunOnce(timeout.Token);
 
-        work.Should()
+        work
+            .Should()
             .Equal(
                 "chunk " + Third,
                 "chunk " + Fourth,

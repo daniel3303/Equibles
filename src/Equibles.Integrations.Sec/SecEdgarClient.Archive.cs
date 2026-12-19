@@ -163,7 +163,8 @@ public partial class SecEdgarClient : ISecEdgarStorageAwareArchiveEnumerator
                     var eligible = batch
                         .Where(row =>
                             GetArchiveSkipReason(row, selection, forms) == null
-                            && state.GetResolution(ArchiveListingKey(row.Filing.AccessionNumber))
+                            && state
+                                .GetResolution(ArchiveListingKey(row.Filing.AccessionNumber))
                                 ?.Reason != ResolutionReason.Tombstone
                         )
                         .ToArray();
