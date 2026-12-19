@@ -814,13 +814,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             .Run(
                 Selection,
                 Budget(),
-                new(
-                    new()
-                    {
-                        Listing = entries.Select(Entry).ToArray(),
-                        HasFreshListing = true,
-                    }
-                )
+                new(new() { Listing = entries.Select(Entry).ToArray(), HasFreshListing = true })
             );
 
         result.Storage.StoredAccessions.Should().Equal(entries);
@@ -1114,13 +1108,7 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         DbContext.Set<EquityIssuer>().Add(issuer);
         DbContext
             .Set<CompanyFilingSyncState>()
-            .Add(
-                new()
-                {
-                    EquityIssuerId = issuer.Id,
-                    LastSyncedAt = PriorSync,
-                }
-            );
+            .Add(new() { EquityIssuerId = issuer.Id, LastSyncedAt = PriorSync });
         DbContext
             .Set<FailedFilingIngest>()
             .Add(
