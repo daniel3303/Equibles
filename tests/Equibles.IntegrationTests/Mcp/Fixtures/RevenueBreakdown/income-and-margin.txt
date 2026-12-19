@@ -1,0 +1,28 @@
+Revenue breakdown for NVDA (NVDA Inc.) — annual fiscal years, latest restated values:
+_Components are shown exactly as the issuer tags them: a renamed member appears as a new row, so '—' gaps can reflect renames or reclassifications rather than zero revenue._
+
+**By segment** (USD):
+
+| Component | 2024-12-31 |
+|-----------|---:|
+| Compute | $35,000,000,000 |
+| Graphics | $25,000,000,000 |
+| **Total revenue (consolidated)** | $60,000,000,000 |
+
+**Segment operating income** (USD):
+
+| Component | 2024-12-31 |
+|-----------|---:|
+| Compute | $11,000,000,000 |
+| Graphics | $8,000,000,000 |
+| Singapore | $2,000,000,000 |
+| **Total operating income (consolidated)** | $30,000,000,000 |
+_Segment operating income is tagged on the same business-segment axis as the revenue facts; unallocated corporate costs mean the members need not add up to consolidated operating income._
+
+**Segment operating margin** (%):
+
+| Component | 2024-12-31 |
+|-----------|---:|
+| Compute | 31.428571428571 |
+| Graphics | 32 |
+_Derived as segment operating income ÷ revenue × 100 only where the same folded raw member QName and exact period match and revenue is positive; missing cells are not estimated._

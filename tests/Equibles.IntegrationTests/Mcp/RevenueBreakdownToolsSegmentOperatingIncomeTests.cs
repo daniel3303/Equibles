@@ -248,11 +248,7 @@ public class RevenueBreakdownToolsSegmentOperatingIncomeTests : ParadeDbMcpTestB
 
         var result = await Sut().GetRevenueBreakdown("NVDA");
 
-        result.Should().Contain("**Segment operating income**");
-        result.Should().Contain("Singapore");
-        result.Should().Contain("$11,000,000,000");
-        result.Should().Contain("$8,000,000,000");
-        result.Should().Contain("$2,000,000,000");
+        RevenueBreakdownToolBaseline.AssertOutput("income-and-margin", result);
     }
 
     [Fact]
