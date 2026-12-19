@@ -24,6 +24,13 @@ public class SecEdgarClientSubmissionsTests
     private const string PageThree = "CIK0001234567-submissions-003.json";
     private const string RecentAccession = "0002000000-24-000001";
     private const string HistoricalAccession = "0001234567-23-000004";
+    private const string IndexMissingAccessionColumnJson = """
+        {"cik":"1234567","filings":{"recent":{"filingDate":["2024-01-10"]},
+        "files":[{"name":"CIK0001234567-submissions-001.json"}]}}
+        """;
+    private const string ArchiveOnlyIndexJson = """
+        {"cik":"1234567","filings":{"files":[{"name":"CIK0001234567-submissions-001.json"}]}}
+        """;
 
     [Fact]
     public async Task GetSubmissionsIndex_RecordedSecIndex_PreservesReportedFilingSize()
@@ -304,12 +311,7 @@ public class SecEdgarClientSubmissionsTests
     [Theory]
     [InlineData("""{"cik":"1234567"}""")]
     [InlineData("""{"cik":"1234567","filings":null}""")]
-    [InlineData(
-        """
-        {"cik":"1234567","filings":{"recent":{"filingDate":["2024-01-10"]},
-        "files":[{"name":"CIK0001234567-submissions-001.json"}]}}
-        """
-    )]
+    [InlineData(IndexMissingAccessionColumnJson)]
     [InlineData("""{"cik":"1234567","filings":{"recent":{"accessionNumber":null}}}""")]
     public async Task GetSubmissions_MalformedIndex_RejectsBeforePageFetch(string body)
     {
@@ -326,12 +328,7 @@ public class SecEdgarClientSubmissionsTests
 
     [Theory]
     [InlineData("""{"cik":"1234567","filings":{"recent":{"accessionNumber":[]},"files":[]}}""", 0)]
-    [InlineData(
-        """
-        {"cik":"1234567","filings":{"files":[{"name":"CIK0001234567-submissions-001.json"}]}}
-        """,
-        1
-    )]
+    [InlineData(ArchiveOnlyIndexJson, 1)]
     public async Task GetSubmissionsIndex_NoRecentRows_ReturnsListedPages(
         string body,
         int pageCount
