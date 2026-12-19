@@ -1261,30 +1261,32 @@ public class SecArchiveStorageTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
     private static SecArchiveBudget Budget() => new(10, 100_000, 10_000);
 
     private static string Submission(
-        string body = """
-            <p>Filing text <ix:nonfraction name="test:Amount">5</ix:nonfraction></p>
-            <img src="local-figure.png" alt="Figure">
-            """,
+        string body =
+            """
+                <p>Filing text <ix:nonfraction name="test:Amount">5</ix:nonfraction></p>
+                <img src="local-figure.png" alt="Figure">
+                """,
         bool includeExhibit = false,
         string cik = ArchiveCik
-    ) => $"""
-        <SEC-DOCUMENT>
-        <SEC-HEADER>
-        <ACCEPTANCE-DATETIME>20240110143000
-        <FILING-DATE>20240110
-        <FILER>
-        <CIK>{cik}
-        </FILER>
-        </SEC-HEADER>
-        <DOCUMENT>
-        <TYPE>8-K
-        <SEQUENCE>1
-        <FILENAME>filing.htm
-        <TEXT><html><body>{body}</body></html></TEXT>
-        </DOCUMENT>
-        {(includeExhibit ? Exhibit : "")}
-        </SEC-DOCUMENT>
-        """;
+    ) =>
+        $"""
+            <SEC-DOCUMENT>
+            <SEC-HEADER>
+            <ACCEPTANCE-DATETIME>20240110143000
+            <FILING-DATE>20240110
+            <FILER>
+            <CIK>{cik}
+            </FILER>
+            </SEC-HEADER>
+            <DOCUMENT>
+            <TYPE>8-K
+            <SEQUENCE>1
+            <FILENAME>filing.htm
+            <TEXT><html><body>{body}</body></html></TEXT>
+            </DOCUMENT>
+            {(includeExhibit ? Exhibit : "")}
+            </SEC-DOCUMENT>
+            """;
 
     private const string Exhibit = """
         <DOCUMENT>
