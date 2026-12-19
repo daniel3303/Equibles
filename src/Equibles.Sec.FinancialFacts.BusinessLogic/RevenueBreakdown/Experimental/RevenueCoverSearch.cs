@@ -12,9 +12,15 @@ internal static class RevenueCoverSearch
     private const int MaxCoverVisits = 200_000;
     private const int DecimalScale = 28;
     private static readonly BigInteger DecimalDenominator = BigInteger.Pow(10, DecimalScale);
+    private static readonly BigInteger MaxMantissa = (BigInteger.One << 96) - 1;
 
     internal static (IReadOnlyList<uint> Masks, RevenueResolutionReason? Reason) Find(
         IReadOnlyList<RevenueFactEvidence> members,
+        RevenueFactEvidence parent
+    ) => Find(members.Select(fact => new[] { fact }).ToArray(), parent);
+
+    internal static (IReadOnlyList<uint> Masks, RevenueResolutionReason? Reason) Find(
+        IReadOnlyList<RevenueFactEvidence[]> members,
         RevenueFactEvidence parent
     )
     {
@@ -30,8 +36,12 @@ internal static class RevenueCoverSearch
         var lower = target - tolerance;
         var upper = target + tolerance;
         var parentBound = RoundingBound(parent.Decimals!.Value, scale);
-        var values = members.Select(m => ScaleValue(m.Value, scale)).ToArray();
-        var bounds = members.Select(m => RoundingBound(m.Decimals!.Value, scale)).ToArray();
+        var values = members
+            .Select(sources => Sum(sources, fact => ScaleValue(fact.Value, scale)))
+            .ToArray();
+        var bounds = members
+            .Select(sources => Sum(sources, fact => RoundingBound(fact.Decimals!.Value, scale)))
+            .ToArray();
         var suffixSums = new BigInteger[members.Count + 1];
         for (var i = members.Count - 1; i >= 0; i--)
             suffixSums[i] = suffixSums[i + 1] + values[i];
@@ -123,20 +133,69 @@ internal static class RevenueCoverSearch
     }
 
     private static int GetScale(
-        IReadOnlyList<RevenueFactEvidence> members,
+        IReadOnlyList<RevenueFactEvidence[]> members,
         RevenueFactEvidence parent
     )
     {
-        // With at most 32 bounds, the omitted tail below two vacant powers is smaller
-        // than one step of the retained rounding lattice. Values are multiples of that step.
-        var precisions = members.Select(m => m.Decimals!.Value).ToHashSet();
-        precisions.Add(parent.Decimals!.Value);
+        // After a gap of d decimal places, even 10^d omitted bounds sum to less than one
+        // step of the retained lattice. Reported values are exact multiples of that step.
+        var count = 1L + members.Sum(sources => (long)sources.Length);
+        var gap = 1;
+        for (; count >= 10; count /= 10)
+            gap++;
+
+        var precisions = members
+            .SelectMany(sources => sources)
+            .Append(parent)
+            .Select(fact => fact.Decimals!.Value)
+            .Where(precision => precision > DecimalScale)
+            .Distinct()
+            .Order();
         var last = DecimalScale;
-        while (precisions.Contains(last + 1) || precisions.Contains(last + 2))
-            last += 2;
+        foreach (var precision in precisions)
+        {
+            if (precision - last > gap)
+                break;
+
+            last = precision;
+        }
 
         return last + 1;
     }
+
+    internal static bool TrySumValue(RevenueFactEvidence[] sources, out decimal value)
+    {
+        var sum = Sum(sources, fact => ScaleValue(fact.Value, DecimalScale));
+        var scale = DecimalScale;
+        // Decimal addition can round a sum even when it fits within the value range.
+        while (scale > 0)
+        {
+            var quotient = BigInteger.DivRem(sum, 10, out var remainder);
+            if (!remainder.IsZero)
+                break;
+
+            sum = quotient;
+            scale--;
+        }
+
+        value = default;
+        if (sum > MaxMantissa)
+            return false;
+
+        value = new(
+            (int)(uint)(sum & uint.MaxValue),
+            (int)(uint)((sum >> 32) & uint.MaxValue),
+            (int)(uint)(sum >> 64),
+            false,
+            (byte)scale
+        );
+        return true;
+    }
+
+    private static BigInteger Sum(
+        RevenueFactEvidence[] sources,
+        Func<RevenueFactEvidence, BigInteger> getValue
+    ) => sources.Aggregate(BigInteger.Zero, (sum, fact) => sum + getValue(fact));
 
     private static BigInteger RoundingBound(int decimals, int scale)
     {

@@ -72,3 +72,45 @@ in each scheme it supports, and counts as used once for the batch, even when reu
 multiple schemes. Every remaining parent occurrence appears once in `ParentDiagnostics` with
 its evidence error, conflict or unused status. Results are ordered deterministically from the
 raw evidence, with members ordered ordinally inside each scheme.
+
+## Derive revenue from compatible cross-cuts
+
+Call `RevenueBreakdownResolver.ResolveWithDerivations(targetAxis, observations, crossCuts, parents)`
+with one raw axis QName. A cross-cut may select either orientation. Its two indices must select
+the target axis and a raw axis from a different known family in `RevenueBreakdownCore.AxisFamilies`.
+The context can also carry the recognized qualifier pairs. Both direct rows and cross-cut legs
+must match the parent using the exact filing, duration, unit, concept and qualifier rules above.
+An admissible cross-cut can link an accession and a document ID. A coherent link places direct
+rows and parents with matching evidence in the same group before reconciliation. A repeated raw
+member or conflicting parent value or decimals prevents resolution, and every agreeing parent
+occurrence is included in each accepted scheme. When supplemental links conflict, direct rows
+and parents use the filing IDs they establish independently, and cross-cuts with conflicting
+identities receive diagnostics. A row or parent with a malformed filing identity can affect a
+group only through an ID established by direct or parent evidence.
+
+Complete direct covers take precedence within their exact group. If valid direct members lack a
+complete cover, try keeping all of them and filling missing members from each raw partner axis
+independently. For example, with a parent of 100 and reported A of 60, product legs of 15 and 25
+for B produce B of 40. Cross-cut legs for A are displaced. A selected member returns the original
+direct observation or all contributing legs, the exact value and the raw member name. Each scheme
+also returns its agreeing parents and any contributing partner axis and family.
+
+Each derived member uses every leg for that member on the candidate partner axis. Duplicate
+target/partner member pairs and identifiable malformed legs invalidate that candidate, including
+legs for members with direct evidence. Each candidate must form a unique disjoint cover with both
+the 0.5% cap and the original source precision bounds. The parent contributes its rounding
+allowance once per scheme. The resolver applies the direct cover limits and at most 4,096
+cross-cut legs per raw partner candidate. Competing valid partners, an ambiguous cover, an
+exhausted search or an inexact decimal member sum leave the exact group unresolved. Members and
+values come from reported sources. The resolver accepts revenue only.
+
+The result carries a diagnostic for each unused direct row, cross-cut leg and parent occurrence.
+Legs displaced by applicable direct members carry `SuppressedByDirect`. Repeated input labels
+remain separate occurrences, and parents can support multiple schemes. Source rows retain their
+original orientation and precision.
+
+The synthetic derivation tests compare a reported shorter-duration cut with full-year cross-cuts
+ending on the same day. `RollUpCrossCuts` suppresses the full-year rows for the covered period end,
+while the experimental resolver derives the full-year members with their matching parent. The
+experimental tests also capture partner ties as unresolved. The legacy roll-up ranks those
+candidates and selects one. These cases are available to callers evaluating the opt-in result.

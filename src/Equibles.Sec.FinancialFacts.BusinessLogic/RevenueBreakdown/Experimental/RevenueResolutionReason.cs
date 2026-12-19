@@ -1,6 +1,6 @@
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown.Experimental;
 
-/// <summary>Why a direct or parent occurrence did not participate in a resolved scheme.</summary>
+/// <summary>Why an evidence occurrence did not participate in a resolved scheme.</summary>
 public enum RevenueResolutionReason
 {
     /// <summary>Required metadata or dimensional context is missing or malformed.</summary>
@@ -12,7 +12,7 @@ public enum RevenueResolutionReason
     /// <summary>Linked evidence disagrees on the filing's date, accession or document ID.</summary>
     ConflictingFilingIdentity,
 
-    /// <summary>The direct resolver accepts reported revenue only.</summary>
+    /// <summary>The resolver accepts reported revenue only.</summary>
     UnsupportedMeasure,
 
     /// <summary>The selected context is a cross-cut or includes an unsupported dimension.</summary>
@@ -21,7 +21,7 @@ public enum RevenueResolutionReason
     /// <summary>The selected dimension index is invalid or selects a qualifier.</summary>
     InvalidDimensionSelection,
 
-    /// <summary>A direct revenue member is negative or a parent is nonpositive.</summary>
+    /// <summary>A revenue contribution is negative or a parent is nonpositive.</summary>
     NonPositiveRevenue,
 
     /// <summary>Reported XBRL decimals are unknown.</summary>
@@ -30,7 +30,7 @@ public enum RevenueResolutionReason
     /// <summary>The same raw member occurs more than once in the group.</summary>
     DuplicateMember,
 
-    /// <summary>Another occurrence in the exact direct group has unusable evidence.</summary>
+    /// <summary>Another occurrence in the exact candidate group has unusable evidence.</summary>
     InvalidSibling,
 
     /// <summary>No reported parent matches the exact group and its residual context.</summary>
@@ -59,4 +59,25 @@ public enum RevenueResolutionReason
 
     /// <summary>Valid parent evidence was used by no resolved scheme.</summary>
     UnusedParent,
+
+    /// <summary>The raw context has no breakdown dimension on the requested axis.</summary>
+    OutsideTargetAxis,
+
+    /// <summary>The cross-cut context does not identify two distinct supported axis families.</summary>
+    UnsupportedCrossCutContext,
+
+    /// <summary>The same target member and partner member are reported more than once.</summary>
+    DuplicateCrossCutLeg,
+
+    /// <summary>Applicable direct evidence displaced this occurrence.</summary>
+    SuppressedByDirect,
+
+    /// <summary>More than one raw partner axis supports a complete cover.</summary>
+    AmbiguousPartner,
+
+    /// <summary>The partner group exceeds the source leg limit.</summary>
+    SourceLegLimitExceeded,
+
+    /// <summary>The exact member sum cannot be expressed as a decimal.</summary>
+    UnrepresentableDerivedValue,
 }

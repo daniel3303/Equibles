@@ -10,8 +10,8 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown.Experimenta
 
 using static RevenueResolutionReason;
 
-/// <summary>Resolves reported direct revenue into independently reconciled schemes.</summary>
-public static class RevenueBreakdownResolver
+/// <summary>Resolves reported revenue into independently reconciled schemes.</summary>
+public static partial class RevenueBreakdownResolver
 {
     private sealed class Occurrence<T>(T? evidence, RevenueFactEvidence? fact)
         where T : class
@@ -35,6 +35,13 @@ public static class RevenueBreakdownResolver
         string Context
     );
 
+    private sealed record DirectObservation(
+        Occurrence<DimensionalRevenueEvidence> Input,
+        ComparisonKey Key,
+        string Axis,
+        string Member
+    );
+
     private static readonly Comparer<IReadOnlyList<ParsedXbrlDimension>?> DimensionOrder =
         Comparer<IReadOnlyList<ParsedXbrlDimension>?>.Create(CompareDimensions);
 
@@ -50,15 +57,8 @@ public static class RevenueBreakdownResolver
         ArgumentNullException.ThrowIfNull(observations);
         ArgumentNullException.ThrowIfNull(parents);
 
-        var direct = InEvidenceOrder(observations, row => row?.Fact)
-            .ThenBy(row => row?.DimensionIndex)
-            .ThenBy(row => row?.ConceptRank)
-            .Select(row => new Occurrence<DimensionalRevenueEvidence>(row, row?.Fact))
-            .ToArray();
-        var totals = InEvidenceOrder(parents, parent => parent?.Fact)
-            .ThenBy(parent => parent?.Scope)
-            .Select(parent => new Occurrence<RevenueParentEvidence>(parent, parent?.Fact))
-            .ToArray();
+        var direct = OrderDirect(observations);
+        var totals = OrderParents(parents);
         var filings = RevenueFilingIdentity.Build(
             direct
                 .Select(row => row.Fact)
@@ -67,14 +67,7 @@ public static class RevenueBreakdownResolver
         );
 
         var groups = PrepareDirect(direct, filings).GroupBy(row => (Comparison: row.Key, row.Axis));
-        var parentGroups = totals
-            .Select(input => (Input: input, Key: PrepareParent(input, filings)))
-            .Where(parent => parent.Key.HasValue)
-            .GroupBy(parent => parent.Key!.Value)
-            .ToDictionary(
-                group => group.Key,
-                group => EvaluateParents(group.Select(parent => parent.Input).ToArray())
-            );
+        var parentGroups = PrepareParents(totals, filings);
         var usedParents = new HashSet<Occurrence<RevenueParentEvidence>>();
         var schemes = new List<ResolvedRevenueScheme>();
 
@@ -87,15 +80,7 @@ public static class RevenueBreakdownResolver
             )
                 ? match
                 : ([], MissingMatchingParent);
-            var reason = parentError;
-            if (members.Any(row => row.Input.Reason.HasValue))
-                reason = InvalidSibling;
-            if (
-                members
-                    .Zip(members.Skip(1))
-                    .Any(p => p.First.Member == p.Second.Member && IsQName(p.First.Member))
-            )
-                reason = DuplicateMember;
+            var reason = DirectError(members) ?? parentError;
 
             if (reason is null)
             {
@@ -145,12 +130,36 @@ public static class RevenueBreakdownResolver
         );
     }
 
-    private static IEnumerable<(
-        Occurrence<DimensionalRevenueEvidence> Input,
-        ComparisonKey Key,
-        string Axis,
-        string Member
-    )> PrepareDirect(
+    private static RevenueResolutionReason? DirectError(DirectObservation[] members)
+    {
+        if (
+            members
+                .Zip(members.Skip(1))
+                .Any(p => p.First.Member == p.Second.Member && IsQName(p.First.Member))
+        )
+            return DuplicateMember;
+
+        return members.Any(row => row.Input.Reason.HasValue) ? InvalidSibling : null;
+    }
+
+    private static Occurrence<DimensionalRevenueEvidence>[] OrderDirect(
+        IEnumerable<DimensionalRevenueEvidence?> observations
+    ) =>
+        InEvidenceOrder(observations, row => row?.Fact)
+            .ThenBy(row => row?.DimensionIndex)
+            .ThenBy(row => row?.ConceptRank)
+            .Select(row => new Occurrence<DimensionalRevenueEvidence>(row, row?.Fact))
+            .ToArray();
+
+    private static Occurrence<RevenueParentEvidence>[] OrderParents(
+        IEnumerable<RevenueParentEvidence?> parents
+    ) =>
+        InEvidenceOrder(parents, parent => parent?.Fact)
+            .ThenBy(parent => parent?.Scope)
+            .Select(parent => new Occurrence<RevenueParentEvidence>(parent, parent?.Fact))
+            .ToArray();
+
+    private static IEnumerable<DirectObservation> PrepareDirect(
         IEnumerable<Occurrence<DimensionalRevenueEvidence>> inputs,
         Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?> filings
     )
@@ -177,9 +186,25 @@ public static class RevenueBreakdownResolver
             // When the context identifies a sole breakdown axis, even a bad selection
             // prevents its siblings from appearing to form a complete group.
             var context = ContextKey(qualifiers);
-            yield return (input, key with { Context = context }, axis.Axis, axis.Member);
+            yield return new(input, key with { Context = context }, axis.Axis, axis.Member);
         }
     }
+
+    private static Dictionary<
+        ComparisonKey,
+        (Occurrence<RevenueParentEvidence>[] Evidence, RevenueResolutionReason? Error)
+    > PrepareParents(
+        Occurrence<RevenueParentEvidence>[] totals,
+        Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?> filings
+    ) =>
+        totals
+            .Select(input => (Input: input, Key: PrepareParent(input, filings)))
+            .Where(parent => parent.Key.HasValue)
+            .GroupBy(parent => parent.Key!.Value)
+            .ToDictionary(
+                group => group.Key,
+                group => EvaluateParents(group.Select(parent => parent.Input).ToArray())
+            );
 
     private static ComparisonKey? PrepareParent(
         Occurrence<RevenueParentEvidence> input,
@@ -227,10 +252,11 @@ public static class RevenueBreakdownResolver
 
     private static bool TryGetKey<T>(
         Occurrence<T> input,
-        Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?> filings,
+        Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?>? filings,
         out ComparisonKey key,
         out ParsedXbrlDimension[] dimensions,
-        int? directDimensionIndex = null
+        int? directDimensionIndex = null,
+        bool crossCut = false
     )
         where T : class
     {
@@ -249,20 +275,8 @@ public static class RevenueBreakdownResolver
             return false;
         }
 
-        if (!RevenueFilingIdentity.TryRead(fact, out var accession, out var document))
-            input.Reason = InvalidFilingIdentity;
-
-        // A usable ID can identify the group an invalid occurrence blocks. Only
-        // well-formed filing evidence contributes to the identity links.
-        var identifier = accession ?? document;
-        if (identifier is not { } id || !filings.TryGetValue(id, out var candidate))
+        if (!TryGetFiling(input, filings, out var filing))
             return false;
-
-        if (candidate is not { } filing)
-        {
-            input.Reason ??= ConflictingFilingIdentity;
-            return false;
-        }
 
         if (
             !IsConcept(fact)
@@ -274,7 +288,8 @@ public static class RevenueBreakdownResolver
                 fact.Dimensions,
                 directDimensionIndex,
                 out dimensions,
-                out var malformedMember
+                out var malformedMember,
+                crossCut
             )
         )
         {
@@ -288,7 +303,7 @@ public static class RevenueBreakdownResolver
             || fact.InputId.Any(char.IsControl)
         )
             input.Reason ??= InvalidEvidence;
-        else if (fact.Value < 0m || (fact.Value == 0m && directDimensionIndex is null))
+        else if (fact.Value < 0m || (fact.Value == 0m && directDimensionIndex is null && !crossCut))
             input.Reason ??= NonPositiveRevenue;
         else if (fact.Decimals is null)
             input.Reason ??= MissingPrecision;
@@ -307,11 +322,47 @@ public static class RevenueBreakdownResolver
         return true;
     }
 
+    private static bool TryGetFiling<T>(
+        Occurrence<T> input,
+        Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?>? filings,
+        out RevenueFilingIdentity.Identifier filing
+    )
+        where T : class
+    {
+        filing = default;
+        if (!RevenueFilingIdentity.TryRead(input.Fact!, out var accession, out var document))
+            input.Reason = InvalidFilingIdentity;
+
+        // A usable ID can identify the group an invalid occurrence blocks. Only
+        // well-formed filing evidence contributes to the identity links.
+        if ((accession ?? document) is not { } id)
+            return false;
+
+        if (filings is null)
+        {
+            filing = id;
+            return true;
+        }
+
+        if (!filings.TryGetValue(id, out var candidate))
+            return false;
+
+        if (candidate is not { } resolved)
+        {
+            input.Reason ??= ConflictingFilingIdentity;
+            return false;
+        }
+
+        filing = resolved;
+        return true;
+    }
+
     private static bool TryReadDimensions(
         IReadOnlyList<ParsedXbrlDimension>? raw,
         int? directDimensionIndex,
         out ParsedXbrlDimension[] dimensions,
-        out bool malformedMember
+        out bool malformedMember,
+        bool crossCut
     )
     {
         dimensions = [];
@@ -324,7 +375,7 @@ public static class RevenueBreakdownResolver
             return false;
 
         malformedMember = dimensions.Any(d => !IsQName(d.Member));
-        if (!malformedMember)
+        if (!malformedMember || crossCut)
             return true;
 
         // The group is identifiable only when the selected axis and all residual pairs are known.
