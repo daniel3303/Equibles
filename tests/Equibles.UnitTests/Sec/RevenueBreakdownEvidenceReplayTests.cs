@@ -154,8 +154,8 @@ public class RevenueBreakdownEvidenceReplayTests
         var rows = issuer.Where(pair => (pair.Row.Tag == OperatingIncome) == isIncome).ToArray();
         foreach (var (row, fact) in rows)
         {
-            var axes = row.Dimensions
-                .Select((dimension, index) => (dimension, index))
+            var axes = row
+                .Dimensions.Select((dimension, index) => (dimension, index))
                 .Where(d => RevenueBreakdownCore.AllAxes.Contains(d.dimension[0]))
                 .Select(d => d.index)
                 .ToArray();
@@ -205,7 +205,8 @@ public class RevenueBreakdownEvidenceReplayTests
                 ))
         );
         var projectedTotals = LegacyTotals(
-            parents.Select(parent => parent.Fact)
+            parents
+                .Select(parent => parent.Fact)
                 .Select(f => new TotalFact(f.PeriodEnd, f.Unit, f.Concept, f.Value, f.FiledDate))
         );
 
@@ -279,8 +280,8 @@ public class RevenueBreakdownEvidenceReplayTests
             Measure: row.Tag == OperatingIncome
                 ? RevenueBreakdownMeasure.OperatingIncome
                 : RevenueBreakdownMeasure.Revenue,
-            Dimensions: row.Dimensions
-                .Select(d => new ParsedXbrlDimension { Axis = d[0], Member = d[1] })
+            Dimensions: row
+                .Dimensions.Select(d => new ParsedXbrlDimension { Axis = d[0], Member = d[1] })
                 .ToList(),
             Unit: row.Unit,
             Value: row.Value,
