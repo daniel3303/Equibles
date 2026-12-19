@@ -24,7 +24,8 @@ internal static class RevenueCoverSearch
         var scale = GetScale(members, parent);
         var target = ScaleValue(parent.Value, scale);
         var tolerance =
-            target * ScaleValue(RevenueBreakdownCore.ReconciliationTolerance, DecimalScale)
+            target
+            * ScaleValue(RevenueBreakdownCore.ReconciliationTolerance, DecimalScale)
             / DecimalDenominator;
         var lower = target - tolerance;
         var upper = target + tolerance;
@@ -150,7 +151,8 @@ internal static class RevenueCoverSearch
     {
         Span<int> bits = stackalloc int[4];
         decimal.GetBits(value, bits);
-        var mantissa = ((BigInteger)(uint)bits[2] << 64)
+        var mantissa =
+            ((BigInteger)(uint)bits[2] << 64)
             | ((BigInteger)(uint)bits[1] << 32)
             | (uint)bits[0];
         return mantissa * BigInteger.Pow(10, scale - ((bits[3] >> 16) & 0xff));

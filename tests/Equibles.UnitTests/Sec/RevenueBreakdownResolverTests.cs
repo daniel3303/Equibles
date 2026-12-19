@@ -25,14 +25,8 @@ public class RevenueBreakdownResolverTests
         var d = Change(Row("B", 30m), fact => fact with { AccessionNumber = "filing-2" });
         var extra = Change(Row("C", 100m), fact => fact with { AccessionNumber = "filing-3" });
         var total = Parent();
-        var amendment = total with
-        {
-            Fact = total.Fact with { AccessionNumber = "filing-2" },
-        };
-        var unused = total with
-        {
-            Fact = total.Fact with { AccessionNumber = "filing-4" },
-        };
+        var amendment = total with { Fact = total.Fact with { AccessionNumber = "filing-2" } };
+        var unused = total with { Fact = total.Fact with { AccessionNumber = "filing-4" } };
         var rows = new[] { a, b, c, d, extra, extra };
         var parents = new[] { total, amendment, unused, total };
 
@@ -86,11 +80,10 @@ public class RevenueBreakdownResolverTests
     public void Resolve_ReportedIdentifierPair_LinksDocumentOnlyToAccessionOnly()
     {
         var a = Row("A", 60m);
-        var b = Change(Row("B", 40m), fact => fact with
-        {
-            AccessionNumber = null,
-            DocumentId = "document-1",
-        });
+        var b = Change(
+            Row("B", 40m),
+            fact => fact with { AccessionNumber = null, DocumentId = "document-1" }
+        );
         var total = Parent();
         var documentOnly = total with { Fact = b.Fact with { Value = 100m, Dimensions = [] } };
         var pair = total with { Fact = total.Fact with { DocumentId = "document-1" } };
@@ -116,12 +109,16 @@ public class RevenueBreakdownResolverTests
         {
             Fact = total.Fact with { AccessionNumber = null, DocumentId = "document-1" },
         };
-        var signed = Change(Row("B", -1m), fact => fact with
-        {
-            Concept = "example:OperatingIncome",
-            Measure = RevenueBreakdownMeasure.OperatingIncome,
-            DocumentId = "document-1",
-        });
+        var signed = Change(
+            Row("B", -1m),
+            fact =>
+                fact with
+                {
+                    Concept = "example:OperatingIncome",
+                    Measure = RevenueBreakdownMeasure.OperatingIncome,
+                    DocumentId = "document-1",
+                }
+        );
         var signedParent = total with { Fact = signed.Fact with { Dimensions = [] } };
 
         var result =
@@ -145,13 +142,17 @@ public class RevenueBreakdownResolverTests
     {
         var row = Change(Row("A", 100m), fact => fact with { DocumentId = "document-1" });
         var total = Parent();
-        var signed = Change(Row("B", -1m), fact => fact with
-        {
-            Concept = "example:OperatingIncome",
-            Measure = RevenueBreakdownMeasure.OperatingIncome,
-            DocumentId = conflictOnDate ? "document-1" : "document-2",
-            FiledDate = conflictOnDate ? Filed.AddDays(1) : Filed,
-        });
+        var signed = Change(
+            Row("B", -1m),
+            fact =>
+                fact with
+                {
+                    Concept = "example:OperatingIncome",
+                    Measure = RevenueBreakdownMeasure.OperatingIncome,
+                    DocumentId = conflictOnDate ? "document-1" : "document-2",
+                    FiledDate = conflictOnDate ? Filed.AddDays(1) : Filed,
+                }
+        );
         var signedParent = total with { Fact = signed.Fact with { Dimensions = [] } };
 
         var result = RevenueBreakdownResolver.Resolve([row, signed], [total, signedParent]);
@@ -231,11 +232,10 @@ public class RevenueBreakdownResolverTests
         var parent = Parent();
         if (field == "document")
         {
-            row = Change(row, fact => fact with
-            {
-                AccessionNumber = null,
-                DocumentId = "document-1",
-            });
+            row = Change(
+                row,
+                fact => fact with { AccessionNumber = null, DocumentId = "document-1" }
+            );
             parent = parent with { Fact = parent.Fact with { AccessionNumber = null } };
         }
 
@@ -303,10 +303,10 @@ public class RevenueBreakdownResolverTests
         var a = Row("A", 60m);
         a = Change(a, fact => fact with { Dimensions = [us, fact.Dimensions[0], ifrs] });
         a = a with { DimensionIndex = 1 };
-        var b = Change(Row("B", 40m), fact => fact with
-        {
-            Dimensions = [fact.Dimensions[0], ifrs, us],
-        });
+        var b = Change(
+            Row("B", 40m),
+            fact => fact with { Dimensions = [fact.Dimensions[0], ifrs, us] }
+        );
         var c = Change(Row("C", 100m), fact => fact with { Dimensions = [fact.Dimensions[0], us] });
         var total = Parent();
         var matching = new RevenueParentEvidence(
@@ -450,10 +450,7 @@ public class RevenueBreakdownResolverTests
     [InlineData("", true)]
     [InlineData("example:invalid QName", false)]
     [InlineData("example:invalid QName", true)]
-    public void Resolve_MalformedSelectedMember_BlocksOnlyItsExactGroup(
-        string member,
-        bool reverse
-    )
+    public void Resolve_MalformedSelectedMember_BlocksOnlyItsExactGroup(string member, bool reverse)
     {
         var qualifier = Dimension(
             RevenueBreakdownCore.ConsolidationItemsAxis,
@@ -621,7 +618,8 @@ public class RevenueBreakdownResolverTests
     {
         var tiny = 0.0000000000000000000000000001m;
         var a = Row("A", tiny * 10_000, decimals: 29);
-        var rest = Enumerable.Range(0, 9)
+        var rest = Enumerable
+            .Range(0, 9)
             .Select(i => Row($"B{i:00}", tiny, decimals: 29))
             .ToArray();
         var last = Row("C", tiny, decimals: 28);

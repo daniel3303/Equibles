@@ -66,8 +66,7 @@ public static class RevenueBreakdownResolver
                 .Where(fact => fact?.Measure == RevenueBreakdownMeasure.Revenue)
         );
 
-        var groups = PrepareDirect(direct, filings)
-            .GroupBy(row => (Comparison: row.Key, row.Axis));
+        var groups = PrepareDirect(direct, filings).GroupBy(row => (Comparison: row.Key, row.Axis));
         var parentGroups = PrepareParents(totals, filings)
             .GroupBy(parent => parent.Key)
             .ToDictionary(
@@ -88,7 +87,8 @@ public static class RevenueBreakdownResolver
             if (members.Any(row => row.Input.Reason.HasValue))
                 reason = InvalidSibling;
             if (
-                members.Zip(members.Skip(1))
+                members
+                    .Zip(members.Skip(1))
                     .Any(p => p.First.Member == p.Second.Member && IsQName(p.First.Member))
             )
                 reason = DuplicateMember;
@@ -385,7 +385,8 @@ public static class RevenueBreakdownResolver
         IEnumerable<T> inputs,
         Func<T, RevenueFactEvidence?> getFact
     ) =>
-        inputs.OrderBy(x => x is not null)
+        inputs
+            .OrderBy(x => x is not null)
             .ThenBy(x => getFact(x) is not null)
             .ThenBy(x => getFact(x)?.IssuerId, StringComparer.Ordinal)
             .ThenBy(x => getFact(x)?.AccessionNumber, StringComparer.Ordinal)
