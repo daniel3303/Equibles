@@ -230,4 +230,79 @@ public class FinancialFactSeriesShaperSelectAnnualTests
         selection.IsWithheld.Should().BeFalse();
         selection.TiedBeforeAccession.Should().BeEmpty();
     }
+
+    // Projected copies can carry no id, so the source they name must order them.
+    [Fact]
+    public void SelectAnnual_DuplicatesWithEmptyIds_OrdersThemByForm()
+    {
+        var original = Year(412m);
+        var amendment = Year(412m, form: DocumentType.TenKa);
+        original.Id = amendment.Id = Guid.Empty;
+
+        var selection = SelectInEveryOrder(amendment, original);
+
+        selection.IsWithheld.Should().BeFalse();
+        selection.Winner.Form.Should().Be(DocumentType.TenK);
+        selection.EquallyRanked.Should().Equal(original, amendment);
+    }
+
+    [Fact]
+    public void SelectAnnual_DuplicatesWithEmptyIds_OrdersThemByDocument()
+    {
+        var first = Year(412m);
+        var second = Year(412m);
+        first.Id = second.Id = Guid.Empty;
+        first.DocumentId = new Guid("00000000-0000-0000-0000-000000000001");
+        second.DocumentId = new Guid("00000000-0000-0000-0000-000000000002");
+
+        var selection = SelectInEveryOrder(second, first);
+
+        selection.Winner.DocumentId.Should().Be(first.DocumentId);
+        selection.EquallyRanked.Should().Equal(first, second);
+    }
+
+    [Fact]
+    public void SelectAnnual_MissingAccessionsSpeltTwoWaysDisagree_WithholdsTheYear()
+    {
+        var selection = SelectInEveryOrder(Year(412m, accession: null), Year(398m, accession: ""));
+
+        selection.Winner.Should().BeNull();
+        selection.EquallyRanked.Should().HaveCount(2);
+        selection.ConflictingValues.Should().Equal((398m, "USD"), (412m, "USD"));
+    }
+
+    [Fact]
+    public void SelectAnnual_AnnualSpanLabelledAsAQuarter_SelectsNothing()
+    {
+        var quarter = Year(412m);
+        quarter.FiscalPeriod = SecFiscalPeriod.Q4;
+
+        SelectInEveryOrder(quarter).TiedBeforeAccession.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void SelectAnnual_AnnualSpanTypedAsAnInstant_SelectsNothing()
+    {
+        var instant = Year(412m);
+        instant.PeriodType = FactPeriodType.Instant;
+
+        SelectInEveryOrder(instant).TiedBeforeAccession.Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData(FiscalPeriodSpanDays.MinAnnual - 1, false)]
+    [InlineData(FiscalPeriodSpanDays.MinAnnual, true)]
+    [InlineData(FiscalPeriodSpanDays.MaxAnnual, true)]
+    [InlineData(FiscalPeriodSpanDays.MaxAnnual + 1, false)]
+    public void SelectAnnual_SpanAtTheAnnualBounds_AdmitsOnlyTheInclusiveRange(
+        int spanDays,
+        bool admitted
+    )
+    {
+        var fact = Year(412m, start: YearEnd.AddDays(-spanDays));
+
+        var selection = SelectInEveryOrder(fact);
+
+        selection.Winner.Should().BeSameAs(admitted ? fact : null);
+    }
 }

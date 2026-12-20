@@ -93,6 +93,8 @@ public static class FinancialFactSeriesShaper
     /// filings says which of two equally ranked figures is right, so unlike <see cref="PickBestFact"/> no unit vote
     /// and no row order settles it. Only full-year durations count, so a transition stub, a discrete quarter or a
     /// point under the year selects nothing. The caller passes consolidated facts, as for <see cref="PickBestFact"/>.
+    /// Duplicates of the winning figure are ordered by what they say of their source. Copies alike on every key state
+    /// equivalent data, so which instance is returned cannot matter.
     /// </summary>
     public static AnnualFactSelection SelectAnnual(
         IEnumerable<FinancialFact> bucket,
@@ -107,12 +109,16 @@ public static class FinancialFactSeriesShaper
             .ThenBy(f => Authority(f).FormRank)
             .ThenBy(f => Authority(f).ConceptRank)
             .ThenByDescending(f => f.FiledDate)
-            .ThenByDescending(f => f.AccessionNumber, StringComparer.Ordinal)
+            .ThenByDescending(Accession, StringComparer.Ordinal)
             .ThenBy(f => f.Value)
             .ThenBy(f => f.Unit, StringComparer.Ordinal)
             .ThenBy(f => f.PeriodStart)
             .ThenBy(f => f.FinancialConceptId)
             .ThenBy(f => f.DimensionsKey, StringComparer.Ordinal)
+            .ThenBy(f => f.Form?.Value, StringComparer.Ordinal)
+            .ThenBy(f => f.DocumentId)
+            .ThenBy(f => f.Source)
+            .ThenBy(f => f.Frame, StringComparer.Ordinal)
             .ThenBy(f => f.Id)
             .ToList();
         if (ranked.Count == 0)
@@ -121,9 +127,7 @@ public static class FinancialFactSeriesShaper
         var first = ranked[0];
         var tiedBeforeAccession = ranked.Where(f => Authority(f) == Authority(first)).ToList();
         var equallyRanked = tiedBeforeAccession
-            .Where(f =>
-                string.Equals(f.AccessionNumber, first.AccessionNumber, StringComparison.Ordinal)
-            )
+            .Where(f => string.Equals(Accession(f), Accession(first), StringComparison.Ordinal))
             .ToList();
         var figures = equallyRanked.Select(f => (f.Value, f.Unit)).Distinct().ToList();
         return new AnnualFactSelection
@@ -133,6 +137,10 @@ public static class FinancialFactSeriesShaper
             TiedBeforeAccession = tiedBeforeAccession,
             ConflictingValues = figures.Count == 1 ? [] : figures,
         };
+
+        // A derived fact names no filing, as null or as empty (StatementQuarterDerivation.IsDerived);
+        // the two spellings never rank one figure above another.
+        static string Accession(FinancialFact fact) => fact.AccessionNumber ?? "";
 
         (DateOnly PeriodEnd, int FormRank, int ConceptRank, DateOnly FiledDate) Authority(
             FinancialFact fact
