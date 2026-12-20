@@ -10,7 +10,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown.Experimenta
 
 using static RevenueResolutionReason;
 
-/// <summary>Resolves reported revenue into independently reconciled schemes.</summary>
+/// <summary>Resolves reported breakdowns into independently reconciled schemes.</summary>
 public static partial class RevenueBreakdownResolver
 {
     private sealed class Occurrence<T>(T? evidence, RevenueFactEvidence? fact)
@@ -95,10 +95,7 @@ public static partial class RevenueBreakdownResolver
                     schemes.AddRange(
                         masks.Select(mask => new ResolvedRevenueScheme(
                             group.Key.Axis,
-                            members
-                                .Where((_, i) => (mask & (1u << i)) != 0)
-                                .Select(row => row.Input.Evidence!)
-                                .ToArray(),
+                            MembersForMask(members, mask),
                             evidence
                         ))
                     );
@@ -129,6 +126,15 @@ public static partial class RevenueBreakdownResolver
                 .ToArray()
         );
     }
+
+    private static DimensionalRevenueEvidence[] MembersForMask(
+        DirectObservation[] members,
+        uint mask
+    ) =>
+        members
+            .Where((_, i) => (mask & (1u << i)) != 0)
+            .Select(row => row.Input.Evidence!)
+            .ToArray();
 
     private static RevenueResolutionReason? DirectError(DirectObservation[] members)
     {
@@ -196,9 +202,15 @@ public static partial class RevenueBreakdownResolver
     > PrepareParents(
         Occurrence<RevenueParentEvidence>[] totals,
         Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?> filings
+    ) => GroupParents(totals.Select(input => (Input: input, Key: PrepareParent(input, filings))));
+
+    private static Dictionary<
+        ComparisonKey,
+        (Occurrence<RevenueParentEvidence>[] Evidence, RevenueResolutionReason? Error)
+    > GroupParents(
+        IEnumerable<(Occurrence<RevenueParentEvidence> Input, ComparisonKey? Key)> parents
     ) =>
-        totals
-            .Select(input => (Input: input, Key: PrepareParent(input, filings)))
+        parents
             .Where(parent => parent.Key.HasValue)
             .GroupBy(parent => parent.Key!.Value)
             .ToDictionary(
@@ -260,8 +272,37 @@ public static partial class RevenueBreakdownResolver
     )
         where T : class
     {
-        key = default;
         dimensions = [];
+        if (!TryGetAnchor(input, filings, RevenueBreakdownMeasure.Revenue, out key))
+            return false;
+
+        if (
+            !TryReadDimensions(
+                input.Fact!.Dimensions,
+                directDimensionIndex,
+                out dimensions,
+                out var malformedMember,
+                crossCut
+            )
+        )
+        {
+            input.Reason ??= InvalidEvidence;
+            return false;
+        }
+
+        ValidateFact(input, malformedMember, directDimensionIndex is null && !crossCut);
+        return true;
+    }
+
+    private static bool TryGetAnchor<T>(
+        Occurrence<T> input,
+        Dictionary<RevenueFilingIdentity.Identifier, RevenueFilingIdentity.Identifier?>? filings,
+        RevenueBreakdownMeasure measure,
+        out ComparisonKey key
+    )
+        where T : class
+    {
+        key = default;
         var fact = input.Fact;
         if (fact is null)
         {
@@ -269,7 +310,7 @@ public static partial class RevenueBreakdownResolver
             return false;
         }
 
-        if (fact.Measure != RevenueBreakdownMeasure.Revenue)
+        if (fact.Measure != measure)
         {
             input.Reason = UnsupportedMeasure;
             return false;
@@ -284,29 +325,11 @@ public static partial class RevenueBreakdownResolver
             || fact.PeriodStart is not { } start
             || start == default
             || start > fact.PeriodEnd
-            || !TryReadDimensions(
-                fact.Dimensions,
-                directDimensionIndex,
-                out dimensions,
-                out var malformedMember,
-                crossCut
-            )
         )
         {
             input.Reason ??= InvalidEvidence;
             return false;
         }
-
-        if (
-            malformedMember
-            || string.IsNullOrWhiteSpace(fact.InputId)
-            || fact.InputId.Any(char.IsControl)
-        )
-            input.Reason ??= InvalidEvidence;
-        else if (fact.Value < 0m || (fact.Value == 0m && directDimensionIndex is null && !crossCut))
-            input.Reason ??= NonPositiveRevenue;
-        else if (fact.Decimals is null)
-            input.Reason ??= MissingPrecision;
 
         key = new(
             filing,
@@ -320,6 +343,29 @@ public static partial class RevenueBreakdownResolver
             ""
         );
         return true;
+    }
+
+    private static void ValidateFact<T>(
+        Occurrence<T> input,
+        bool malformedContext = false,
+        bool needsPositiveRevenue = false
+    )
+        where T : class
+    {
+        var fact = input.Fact!;
+        if (
+            malformedContext
+            || string.IsNullOrWhiteSpace(fact.InputId)
+            || fact.InputId.Any(char.IsControl)
+        )
+            input.Reason ??= InvalidEvidence;
+        else if (
+            fact.Measure == RevenueBreakdownMeasure.Revenue
+            && (fact.Value < 0m || (fact.Value == 0m && needsPositiveRevenue))
+        )
+            input.Reason ??= NonPositiveRevenue;
+        else if (fact.Decimals is null)
+            input.Reason ??= MissingPrecision;
     }
 
     private static bool TryGetFiling<T>(
