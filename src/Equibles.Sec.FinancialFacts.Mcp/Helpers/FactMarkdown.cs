@@ -26,7 +26,7 @@ public static class FactMarkdown
     /// <summary>
     /// Formats a reported value culture-invariantly. Per-share units get cents
     /// precision; large monetary / share-count units get grouped whole numbers;
-    /// dimensionless or ratio units (e.g. <c>pure</c>) keep their fractional
+    /// percentages get one decimal place. Ratios (e.g. <c>pure</c>) keep their fractional
     /// precision rather than being rounded to an integer. Only USD is prefixed
     /// with '$'; other currencies (EUR/GBP for 20-F / 40-F filers) are conveyed
     /// by the unit column rather than mislabelled with a dollar sign.
@@ -34,6 +34,10 @@ public static class FactMarkdown
     public static string Value(decimal value, string unit)
     {
         var u = unit?.Trim();
+        // Margins are already multiplied by 100 and the table heading carries the % sign.
+        if (u == "%")
+            return McpFormat.Invariant(value, "F1");
+
         var isPerShare = u != null && u.EndsWith("/shares", StringComparison.OrdinalIgnoreCase);
         var isUsd = u != null && u.StartsWith("USD", StringComparison.OrdinalIgnoreCase);
         // "shares" is a large integer count; other plain-currency units are

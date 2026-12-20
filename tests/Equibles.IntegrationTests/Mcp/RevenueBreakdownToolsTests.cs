@@ -302,7 +302,7 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
             .And.Contain(
                 $"| **Total operating income (consolidated)** | $40 |\n| documentId | {totals.Id} |"
             )
-            .And.Contain($"| Cloud | 25 |\n| documentId | {marginIds} |")
+            .And.Contain($"| Cloud | 25.0 |\n| documentId | {marginIds} |")
             .And.Contain("ReadDocumentLines or SearchDocument", Exactly.Times(1));
     }
 }

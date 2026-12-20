@@ -19,6 +19,6 @@ The assistant calls the `GetRevenueBreakdown` tool and replies with one table pe
 
 ## What you should see
 
-One or more annual Markdown tables in the assistant's reply. Revenue and operating income are the latest restated figures exactly as the company reported them, in its reporting currency (each table names it; nothing is converted), and are never estimated or allocated. Intersegment eliminations and other reconciling items are never shown as a segment. Segment operating margin is explicitly labelled as the mechanical calculation `operating income ÷ revenue × 100`; unmatched cells stay blank.
+One or more annual Markdown tables in the assistant's reply. Revenue and operating income are the latest restated figures exactly as the company reported them, in its reporting currency (each table names it; nothing is converted), and are never estimated or allocated. Intersegment eliminations and other reconciling items are never shown as a segment. The table shows segment operating margin (`operating income ÷ revenue × 100`) as a percentage rounded to one decimal place. Unmatched cells show `—`.
 
 If a table is missing or the reply says there's no breakdown, the most likely reasons are that the company doesn't disaggregate revenue on that axis in its filings, or the scraper hasn't imported its XBRL facts yet. Companies vary widely in how much they break out: a large, diversified issuer (for example AAPL or MSFT) is the best place to confirm the data is flowing.
