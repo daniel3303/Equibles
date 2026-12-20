@@ -9,14 +9,20 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
+using Equibles.Media.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Mcp.Helpers;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
+using DisplayTotals = System.Collections.Generic.Dictionary<
+    (System.DateOnly PeriodEnd, string Unit),
+    (decimal Value, System.Guid? DocumentId)
+>;
 
 namespace Equibles.Sec.FinancialFacts.Mcp.Tools;
 
@@ -33,6 +39,7 @@ public class RevenueBreakdownTools
     private readonly FinancialFactRepository _financialFactRepository;
     private readonly FinancialConceptRepository _financialConceptRepository;
     private readonly EquityIssuerRepository _commonStockRepository;
+    private readonly DocumentRepository _documents;
     private readonly McpToolRunner _runner;
 
     public RevenueBreakdownTools(
@@ -40,12 +47,14 @@ public class RevenueBreakdownTools
         FinancialConceptRepository financialConceptRepository,
         EquityIssuerRepository commonStockRepository,
         ErrorManager errorManager,
-        ILogger<RevenueBreakdownTools> logger
+        ILogger<RevenueBreakdownTools> logger,
+        DocumentRepository documents = null
     )
     {
         _financialFactRepository = financialFactRepository;
         _financialConceptRepository = financialConceptRepository;
         _commonStockRepository = commonStockRepository;
+        _documents = documents;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -129,35 +138,7 @@ public class RevenueBreakdownTools
                 // Several revenue concepts can be tagged (e.g. Revenues plus the ASC 606 tag),
                 // so we keep one candidate total per (period, unit, concept) — latest-filed
                 // wins — and the members need only reconcile to any one of them.
-                var consolidated = await _financialFactRepository
-                    .GetConsolidatedByIssuerId(stock.Id)
-                    .Where(f =>
-                        conceptIds.Contains(f.FinancialConceptId)
-                        && f.PeriodType == FactPeriodType.Duration
-                        && f.PeriodStart.AddDays(FiscalPeriodSpanDays.MinAnnual) <= f.PeriodEnd
-                        && f.PeriodStart.AddDays(FiscalPeriodSpanDays.MaxAnnual) >= f.PeriodEnd
-                    )
-                    .Select(f => new
-                    {
-                        f.PeriodEnd,
-                        f.Unit,
-                        f.FinancialConceptId,
-                        f.Value,
-                        f.FiledDate,
-                    })
-                    .ToListAsync();
-                var totals = consolidated
-                    .GroupBy(f => (f.PeriodEnd, f.Unit))
-                    .ToDictionary(
-                        g => g.Key,
-                        g =>
-                            (IReadOnlyList<decimal>)
-                                g.GroupBy(f => f.FinancialConceptId)
-                                    .Select(c =>
-                                        c.OrderByDescending(f => f.FiledDate).First().Value
-                                    )
-                                    .ToList()
-                    );
+                var (totals, displayTotals) = await LoadTotals(stock, conceptIds, priorityById);
 
                 // Filers can move a cut to TWO-dimensional tagging entirely (SoFi tags every
                 // product fact product × segment from FY2023; XOM tags segments and
@@ -175,21 +156,41 @@ public class RevenueBreakdownTools
                     );
                 }
 
-                // One display figure per (period, unit) for the tables' total
-                // row: the alias's primary tag wins, then the latest filing —
-                // mirroring GetFinancialFact's deterministic pick.
-                var displayTotals = consolidated
-                    .GroupBy(f => (f.PeriodEnd, f.Unit))
-                    .ToDictionary(
-                        g => g.Key,
-                        g =>
-                            g.OrderBy(f => priorityById[f.FinancialConceptId])
-                                .ThenByDescending(f => f.FiledDate)
-                                .First()
-                                .Value
-                    );
-
                 var years = Math.Clamp(maxYears, 1, MaxYearsCap);
+                var segments = RevenueBreakdownCore.BuildAxisSeries(
+                    rows,
+                    RevenueBreakdownCore.SegmentAxes,
+                    years,
+                    totals
+                );
+                var geography = RevenueBreakdownCore.BuildAxisSeries(
+                    rows,
+                    RevenueBreakdownCore.GeographyAxes,
+                    years,
+                    totals
+                );
+                var products = RevenueBreakdownCore.BuildAxisSeries(
+                    rows,
+                    RevenueBreakdownCore.ProductAxes,
+                    years,
+                    totals
+                );
+                var income = await LoadSegmentOperatingIncome(stock, years);
+                if (rows.Count == 0 && income.Series.Members.Count == 0)
+                {
+                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
+                    return $"{EquityListingSymbol.Display(stock)} has no dimensional revenue or segment operating "
+                        + "income tagging on record.";
+                }
+
+                // Margins only use filings already selected for the two segment tables.
+                var readable = await ReadableDocuments(
+                    stock,
+                    Sources(segments, displayTotals)
+                        .Concat(Sources(geography, displayTotals))
+                        .Concat(Sources(products, displayTotals))
+                        .Concat(Sources(income.Series, income.DisplayTotals))
+                );
                 var result = new StringBuilder();
                 result.AppendLine(
                     $"Revenue breakdown for {EquityListingSymbol.Display(stock)} ({FactMarkdown.Cell(stock.Name)}) — "
@@ -214,44 +215,46 @@ public class RevenueBreakdownTools
                         "By segment",
                         rows,
                         RevenueBreakdownCore.SegmentAxes,
-                        years,
-                        totals,
-                        displayTotals
+                        segments,
+                        displayTotals,
+                        readable
                     );
                     AppendAxis(
                         result,
                         "By geography",
                         rows,
                         RevenueBreakdownCore.GeographyAxes,
-                        years,
-                        totals,
-                        displayTotals
+                        geography,
+                        displayTotals,
+                        readable
                     );
                     AppendAxis(
                         result,
                         "By product & service",
                         rows,
                         RevenueBreakdownCore.ProductAxes,
-                        years,
-                        totals,
-                        displayTotals
+                        products,
+                        displayTotals,
+                        readable
                     );
                 }
 
-                var hasSegmentOperatingIncome = await AppendSegmentOperatingIncome(
-                    result,
-                    stock,
-                    years,
-                    rows,
-                    totals
-                );
-                if (rows.Count == 0 && !hasSegmentOperatingIncome)
+                if (income.Series.Members.Count > 0)
                 {
-                    AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
-                    return $"{EquityListingSymbol.Display(stock)} has no dimensional revenue or segment operating "
-                        + "income tagging on record.";
+                    AppendSegmentOperatingIncome(
+                        result,
+                        segments,
+                        income.Series,
+                        income.Rows,
+                        income.DisplayTotals,
+                        readable
+                    );
                 }
 
+                if (readable.Count > 0)
+                    result.AppendLine(
+                        "\n_Pass documentId to ReadDocumentLines or SearchDocument to read the source filing._"
+                    );
                 return result.ToString();
             },
             "GetRevenueBreakdown",
@@ -308,6 +311,7 @@ public class RevenueBreakdownTools
                 f.FiledDate,
                 f.PeriodStart,
                 f.FiscalYear,
+                f.DocumentId,
                 f.FinancialConceptId,
             })
             .ToListAsync();
@@ -322,7 +326,10 @@ public class RevenueBreakdownTools
                 f.PeriodStart,
                 f.FiscalYear,
                 ConceptRank(rankByConceptId, f.FinancialConceptId)
-            ))
+            )
+            {
+                DocumentIds = f.DocumentId is Guid id && id != Guid.Empty ? [id] : null,
+            })
             .ToList();
     }
 
@@ -370,6 +377,7 @@ public class RevenueBreakdownTools
                 f.FiledDate,
                 f.PeriodStart,
                 f.FiscalYear,
+                f.DocumentId,
                 f.FinancialConceptId,
                 Dims = members
                     .Where(d =>
@@ -394,7 +402,10 @@ public class RevenueBreakdownTools
                 f.PeriodStart,
                 f.FiscalYear,
                 ConceptRank(rankByConceptId, f.FinancialConceptId)
-            ))
+            )
+            {
+                DocumentId = f.DocumentId,
+            })
             .ToList();
     }
 
@@ -402,16 +413,14 @@ public class RevenueBreakdownTools
     // business-segment axis. Unallocated corporate costs mean segments rarely add up to
     // consolidated operating income, so this axis is rendered on its own reconciliation
     // (its own consolidated totals) and never mixed into the revenue tables above.
-    private async Task<bool> AppendSegmentOperatingIncome(
-        StringBuilder result,
-        EquityIssuer stock,
-        int years,
-        List<DimensionalRevenueRow> revenueRows,
-        IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> revenueTotals
-    )
+    private async Task<(
+        AxisSeries Series,
+        List<DimensionalRevenueRow> Rows,
+        DisplayTotals DisplayTotals
+    )> LoadSegmentOperatingIncome(EquityIssuer stock, int years)
     {
         if (!FinancialConceptAliases.TryResolve("operating-income", out var conceptRefs))
-            return false;
+            return (new AxisSeries(null, [], []), [], []);
 
         var taxonomies = conceptRefs.Select(r => r.Taxonomy).Distinct().ToList();
         var tags = conceptRefs.Select(r => r.Tag).ToList();
@@ -420,12 +429,31 @@ public class RevenueBreakdownTools
             .Select(c => c.Id)
             .ToListAsync();
         if (conceptIds.Count == 0)
-            return false;
+            return (new AxisSeries(null, [], []), [], []);
 
         var rows = await LoadSingleAxisRows(stock, conceptIds, RevenueBreakdownCore.SegmentAxes);
         if (rows.Count == 0)
-            return false;
+            return (new AxisSeries(null, [], []), [], []);
 
+        var (totals, displayTotals) = await LoadTotals(stock, conceptIds);
+        var series = RevenueBreakdownCore.BuildAxisSeries(
+            rows,
+            RevenueBreakdownCore.SegmentAxes,
+            years,
+            totals
+        );
+        return (series, rows, displayTotals);
+    }
+
+    private async Task<(
+        Dictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> Totals,
+        DisplayTotals DisplayTotals
+    )> LoadTotals(
+        EquityIssuer stock,
+        List<Guid> conceptIds,
+        IReadOnlyDictionary<Guid, int> priorityById = null
+    )
+    {
         var consolidated = await _financialFactRepository
             .GetConsolidatedByIssuerId(stock.Id)
             .Where(f =>
@@ -439,6 +467,7 @@ public class RevenueBreakdownTools
                 f.PeriodEnd,
                 f.Unit,
                 f.FinancialConceptId,
+                f.DocumentId,
                 f.Value,
                 f.FiledDate,
             })
@@ -454,27 +483,70 @@ public class RevenueBreakdownTools
                             .Select(c => c.OrderByDescending(f => f.FiledDate).First().Value)
                             .ToList()
             );
+        // Revenue prefers the primary alias, then filing date. Income uses filing date alone.
         var displayTotals = consolidated
             .GroupBy(f => (f.PeriodEnd, f.Unit))
-            .ToDictionary(g => g.Key, g => g.OrderByDescending(f => f.FiledDate).First().Value);
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    var winner = g.OrderBy(f => ConceptRank(priorityById, f.FinancialConceptId))
+                        .ThenByDescending(f => f.FiledDate)
+                        .First();
+                    return (winner.Value, winner.DocumentId);
+                }
+            );
+        return (totals, displayTotals);
+    }
 
-        var incomeSeries = RevenueBreakdownCore.BuildAxisSeries(
-            rows,
-            RevenueBreakdownCore.SegmentAxes,
-            years,
-            totals
-        );
-        if (incomeSeries.Members.Count == 0)
-            return false;
+    private static IEnumerable<Guid> Sources(AxisSeries series, DisplayTotals totals) =>
+        series
+            .Members.SelectMany(m => m.DocumentIdsByPeriod)
+            .SelectMany(ids => ids ?? [])
+            .Concat(
+                series.PeriodEnds.Select(p =>
+                    totals.GetValueOrDefault((p, series.Unit)).DocumentId.GetValueOrDefault()
+                )
+            );
 
+    private async Task<HashSet<Guid>> ReadableDocuments(
+        EquityIssuer stock,
+        IEnumerable<Guid> candidates
+    )
+    {
+        var ids = candidates.Where(id => id != Guid.Empty).Distinct().ToArray();
+        if (_documents == null || ids.Length == 0)
+            return [];
+
+        return await _documents
+            .GetByIssuerId(stock.Id)
+            .Where(d => ids.Contains(d.Id) && d.LineCount > 0)
+            .Where(d =>
+                d.Content.StorageProvider == StorageProvider.Database
+                    ? d.Content.FileContent.Bytes.Length > 0
+                    : d.Content.Size > 0 && !string.IsNullOrEmpty(d.Content.RelativePath)
+            )
+            .Select(d => d.Id)
+            .ToHashSetAsync();
+    }
+
+    private static void AppendSegmentOperatingIncome(
+        StringBuilder result,
+        AxisSeries revenueSeries,
+        AxisSeries incomeSeries,
+        List<DimensionalRevenueRow> rows,
+        DisplayTotals displayTotals,
+        HashSet<Guid> readable
+    )
+    {
         AppendAxis(
             result,
             "Segment operating income",
             rows,
             RevenueBreakdownCore.SegmentAxes,
-            years,
-            totals,
+            incomeSeries,
             displayTotals,
+            readable,
             totalLabel: "Total operating income (consolidated)",
             checkOverlap: false
         );
@@ -484,27 +556,19 @@ public class RevenueBreakdownTools
                 + "consolidated operating income._"
         );
 
-        var revenueSeries = RevenueBreakdownCore.BuildAxisSeries(
-            revenueRows,
-            RevenueBreakdownCore.SegmentAxes,
-            years,
-            revenueTotals
-        );
         var marginSeries = RevenueBreakdownCore.BuildSegmentMarginSeries(
             revenueSeries,
             incomeSeries
         );
         if (marginSeries.Members.Count > 0)
         {
-            AppendSeriesTable(result, "Segment operating margin", marginSeries);
+            AppendSeriesTable(result, "Segment operating margin", marginSeries, readable);
             result.AppendLine(
                 "_Derived as segment operating income ÷ revenue × 100 only where the same folded "
                     + "raw member QName and exact period match and revenue is positive; missing cells "
                     + "are not estimated._"
             );
         }
-
-        return true;
     }
 
     // How far above the consolidated total a period's member sum must land before the
@@ -518,9 +582,9 @@ public class RevenueBreakdownTools
         string title,
         List<DimensionalRevenueRow> rows,
         string[] axes,
-        int maxYears,
-        IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), IReadOnlyList<decimal>> totals,
-        IReadOnlyDictionary<(DateOnly PeriodEnd, string Unit), decimal> displayTotals,
+        AxisSeries series,
+        DisplayTotals displayTotals,
+        HashSet<Guid> readable,
         // The total row is labelled per axis: printing an operating-income total under
         // "Total revenue" would answer a revenue question with a profit figure.
         string totalLabel = "Total revenue (consolidated)",
@@ -530,11 +594,10 @@ public class RevenueBreakdownTools
         bool checkOverlap = true
     )
     {
-        var series = RevenueBreakdownCore.BuildAxisSeries(rows, axes, maxYears, totals);
         if (series.Members.Count == 0)
             return;
 
-        AppendSeriesTable(result, title, series);
+        AppendSeriesTable(result, title, series, readable);
         var (unit, periodEnds, members) = series;
 
         // The consolidated figure the members must be read against — lets a
@@ -543,12 +606,23 @@ public class RevenueBreakdownTools
         var totalCells = periodEnds
             .Select(p =>
                 displayTotals.TryGetValue((p, unit), out var total)
-                    ? FactMarkdown.Value(total, unit)
+                    ? FactMarkdown.Value(total.Value, unit)
                     : "—"
             )
             .ToList();
         if (totalCells.Any(c => c != "—"))
+        {
             result.AppendLine($"| **{totalLabel}** | " + string.Join(" | ", totalCells) + " |");
+            AppendSources(
+                result,
+                periodEnds.Select(p =>
+                    displayTotals.GetValueOrDefault((p, unit)).DocumentId is Guid id
+                        ? new[] { id }
+                        : null
+                ),
+                readable
+            );
+        }
 
         // An issuer can tag a parent level alongside its components on the same
         // axis (XOM's Canada highlight inside Non-US; NVDA's Data Center next to
@@ -559,10 +633,13 @@ public class RevenueBreakdownTools
         var overlaps = false;
         for (var i = 0; i < periodEnds.Count && !overlaps && checkOverlap; i++)
         {
-            if (!displayTotals.TryGetValue((periodEnds[i], unit), out var total) || total == 0m)
+            if (
+                !displayTotals.TryGetValue((periodEnds[i], unit), out var total)
+                || total.Value == 0m
+            )
                 continue;
             var memberSum = members.Sum(m => m.Values[i] ?? 0m);
-            overlaps = memberSum - total > Math.Abs(total) * OverlapNoteTolerance;
+            overlaps = memberSum - total.Value > Math.Abs(total.Value) * OverlapNoteTolerance;
         }
         if (overlaps)
             result.AppendLine(
@@ -587,7 +664,12 @@ public class RevenueBreakdownTools
             );
     }
 
-    private static void AppendSeriesTable(StringBuilder result, string title, AxisSeries series)
+    private static void AppendSeriesTable(
+        StringBuilder result,
+        string title,
+        AxisSeries series,
+        HashSet<Guid> readable
+    )
     {
         result.AppendLine();
         result.AppendLine($"**{title}** ({FactMarkdown.Cell(series.Unit)}):");
@@ -601,11 +683,29 @@ public class RevenueBreakdownTools
         foreach (var member in series.Members)
         {
             var cells = member.Values.Select(v =>
-                v.HasValue ? FactMarkdown.Value(v.Value, series.Unit) : "—"
+                v is decimal value ? FactMarkdown.Value(value, series.Unit) : "—"
             );
             result.AppendLine(
                 $"| {FactMarkdown.Cell(member.Label)} | " + string.Join(" | ", cells) + " |"
             );
+            AppendSources(result, member.DocumentIdsByPeriod, readable);
         }
+    }
+
+    private static void AppendSources(
+        StringBuilder result,
+        IEnumerable<Guid[]> sources,
+        HashSet<Guid> readable
+    )
+    {
+        var cells = sources
+            .Select(ids => string.Join(", ", (ids ?? []).Where(readable.Contains)))
+            .ToList();
+        if (cells.Any(cell => cell.Length > 0))
+            result.AppendLine(
+                "| documentId | "
+                    + string.Join(" | ", cells.Select(cell => cell.Length == 0 ? "—" : cell))
+                    + " |"
+            );
     }
 }

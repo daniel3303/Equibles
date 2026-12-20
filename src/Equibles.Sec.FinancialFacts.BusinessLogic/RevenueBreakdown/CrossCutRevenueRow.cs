@@ -19,4 +19,7 @@ public sealed record CrossCutRevenueRow(
     DateOnly? PeriodStart = null,
     int FiscalYear = 0,
     int ConceptRank = 0
-);
+)
+{
+    public Guid? DocumentId { get; init; }
+}
