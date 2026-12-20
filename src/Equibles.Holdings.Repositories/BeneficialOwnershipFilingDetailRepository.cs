@@ -64,9 +64,8 @@ public class BeneficialOwnershipFilingDetailRepository : BaseRepository<Benefici
             .GroupBy(filing => filing.ClassTitleReadStatus)
             .Select(group => new { Status = group.Key, Count = group.Count() })
             .ToDictionaryAsync(row => row.Status.Value, row => row.Count, cancellationToken);
-        return FinalWithoutTitle.ToDictionary(
-            status => status.Value,
-            status => counts.GetValueOrDefault(status.Value)
-        );
+        return FinalWithoutTitle
+            .OfType<ClassTitleReadStatus>()
+            .ToDictionary(status => status, status => counts.GetValueOrDefault(status));
     }
 }
