@@ -142,12 +142,13 @@ public class IdentityCaptureRecorder(IServiceScopeFactory scopeFactory)
         var setHash = Hash(
             string.Join(',', members.Select(id => id.ToString(CultureInfo.InvariantCulture)))
         );
-        await dbContext.Database.ExecuteSqlAsync(
-            $"""
+        await dbContext.Database.ExecuteSqlRawAsync(
+            """
             INSERT INTO "IdentityObservationSet" ("SetHash", "ObservationIds", "ObservationCount")
-            VALUES ({setHash}, {members}, {members.Length})
+            VALUES ({0}, {1}, {2})
             ON CONFLICT ("SetHash") DO NOTHING
             """,
+            [setHash, members, members.Length],
             cancellationToken
         );
         return await dbContext
@@ -182,25 +183,28 @@ public class IdentityCaptureRecorder(IServiceScopeFactory scopeFactory)
         string[] Column(Func<IdentityStatement, string> field) =>
             rows.Select(row => Stated(field(row.Statement))).ToArray();
 
-        var hashes = rows.Select(row => row.Hash).ToArray();
-        var ciks = Column(row => row.Cik);
-        var isins = Column(row => row.Isin);
-        var cusips = Column(row => row.Cusip);
-        var symbols = Column(row => row.Symbol);
-        var venues = Column(row => row.Venue);
-        var names = Column(row => row.Name);
-        var assetClasses = Column(row => row.StatedAssetClass);
-        var types = Column(row => row.StatedSecurityType);
-        var groups = Column(row => row.StatedSecurityGroup);
-        var standings = rows.Select(row => (int)row.Statement.Standing).ToArray();
-        return dbContext.Database.ExecuteSqlAsync(
-            $"""
+        object[] columns =
+        [
+            rows.Select(row => row.Hash).ToArray(),
+            Column(row => row.Cik),
+            Column(row => row.Isin),
+            Column(row => row.Cusip),
+            Column(row => row.Symbol),
+            Column(row => row.Venue),
+            Column(row => row.Name),
+            Column(row => row.StatedAssetClass),
+            Column(row => row.StatedSecurityType),
+            Column(row => row.StatedSecurityGroup),
+            rows.Select(row => (int)row.Statement.Standing).ToArray(),
+        ];
+        return dbContext.Database.ExecuteSqlRawAsync(
+            """
             INSERT INTO "IdentityObservation" ("ContentHash", "Cik", "Isin", "Cusip", "Symbol", "Venue",
                 "Name", "StatedAssetClass", "StatedSecurityType", "StatedSecurityGroup", "Standing")
-            SELECT * FROM unnest({hashes}, {ciks}, {isins}, {cusips}, {symbols}, {venues},
-                {names}, {assetClasses}, {types}, {groups}, {standings})
+            SELECT * FROM unnest({0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}, {9}, {10})
             ON CONFLICT ("ContentHash") DO NOTHING
             """,
+            columns,
             cancellationToken
         );
     }
