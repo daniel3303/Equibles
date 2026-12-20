@@ -1,8 +1,10 @@
+using System.Data.Common;
 using Equibles.CommonStocks.BusinessLogic.IdentityEvidence;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
@@ -92,6 +94,7 @@ public class IdentityCaptureRecorderTests(ParadeDbFixture fixture) : ParadeDbMcp
     [InlineData(IdentityCaptureOutcome.Unpublished)]
     [InlineData(IdentityCaptureOutcome.Unsupported)]
     [InlineData(IdentityCaptureOutcome.Refused)]
+    [InlineData(IdentityCaptureOutcome.Abandoned)]
     public async Task Record_AnAttemptWithoutEvidence_KeepsItsOutcomeAndNoSet(
         IdentityCaptureOutcome outcome
     )
@@ -152,14 +155,110 @@ public class IdentityCaptureRecorderTests(ParadeDbFixture fixture) : ParadeDbMcp
         (await Counts()).Should().Be((1, 1, 1));
     }
 
-    [Fact]
-    public async Task Record_ARowThatCannotBeStored_LeavesNothingOfTheCapture()
-    {
-        var act = () =>
-            Record(Accepted(FirstRead, Alpha, Beta with { Isin = new string('X', 33) }));
+    public static TheoryData<IdentityStatement> UnstorableRows =>
+        new()
+        {
+            Beta with
+            {
+                Isin = new string('X', 33),
+            },
+            Beta with
+            {
+                Symbol = new string('X', 65),
+            },
+            Beta with
+            {
+                Venue = new string('X', 201),
+            },
+            Beta with
+            {
+                Name = "Be\0ta",
+            },
+            Beta with
+            {
+                Name = "Beta \ud83d",
+            },
+        };
 
-        await act.Should().ThrowAsync<PostgresException>();
-        (await Counts()).Should().Be((0, 0, 0));
+    [Theory]
+    [MemberData(nameof(UnstorableRows))]
+    public async Task Record_ARowNoColumnCanHold_RefusesTheReadAndKeepsTheAttempt(
+        IdentityStatement row
+    )
+    {
+        var attempt = Accepted(FirstRead, Alpha, row);
+
+        var capture = await Record(attempt);
+
+        capture.Id.Should().Be(attempt.Id);
+        capture.Outcome.Should().Be(IdentityCaptureOutcome.Refused);
+        capture.FailureCode.Should().Be("not-storable");
+        capture.Sha256.Should().Be(attempt.Sha256);
+        capture.RowsRead.Should().Be(2);
+        capture.RowsKept.Should().Be(0);
+        (await Counts()).Should().Be((0, 0, 1));
+    }
+
+    [Fact]
+    public async Task Record_AFieldThatFillsItsColumnInCharacters_IsStored()
+    {
+        // 64 characters, each two UTF-16 units.
+        var symbol = string.Concat(Enumerable.Repeat("\U0001F600", 64));
+
+        var capture = await Record(Accepted(FirstRead, Alpha with { Symbol = symbol }));
+
+        capture.Outcome.Should().Be(IdentityCaptureOutcome.Accepted);
+        (await Members(capture.Id)).Single().Symbol.Should().Be(symbol);
+    }
+
+    [Fact]
+    public async Task Record_ABlankAndAMissingField_AreOneObservation()
+    {
+        var capture = await Record(
+            Accepted(FirstRead, Alpha with { Venue = "" }, Alpha with { Venue = null })
+        );
+
+        capture.RowsKept.Should().Be(1);
+        (await Members(capture.Id)).Single().Venue.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Record_APartialRead_KeepsUnusableRowsApartFromRepeatedOnes()
+    {
+        var capture = await Record(
+            Accepted(FirstRead, Alpha, Alpha, Beta) with
+            {
+                RowsRead = 10,
+                RowsUnusable = 7,
+            }
+        );
+
+        capture.Outcome.Should().Be(IdentityCaptureOutcome.Accepted);
+        (capture.RowsRead, capture.RowsUnusable, capture.RowsKept).Should().Be((10, 7, 2));
+    }
+
+    [Fact]
+    public async Task Record_ACommitWhoseAnswerWasLost_IsRetriedAndStoredOnce()
+    {
+        var lost = new LostCommitAnswer();
+        await using var services = new ServiceCollection()
+            .AddScoped<EquiblesFinancialDbContext>(_ =>
+                Fixture.CreateDbContext(
+                    options => options.AddInterceptors(lost),
+                    npgsql => npgsql.EnableRetryOnFailure(3, TimeSpan.FromMilliseconds(10), null),
+                    includeLegacyMappings: false
+                )
+            )
+            .BuildServiceProvider();
+        var attempt = Accepted(FirstRead, Alpha, Beta);
+
+        var capture = await new IdentityCaptureRecorder(
+            services.GetRequiredService<IServiceScopeFactory>()
+        ).Record(attempt);
+
+        lost.Transactions.Should().Be(2, "the strategy ran the store again");
+        capture.Id.Should().Be(attempt.Id);
+        (await Counts()).Should().Be((2, 1, 1));
     }
 
     [Fact]
@@ -309,10 +408,29 @@ public class IdentityCaptureRecorderTests(ParadeDbFixture fixture) : ParadeDbMcp
     [InlineData("IdentityObservation", "\"Name\" = 'changed'")]
     [InlineData("IdentityObservationSet", "\"ObservationCount\" = 9")]
     [InlineData("IdentityCapture", "\"RowsRead\" = 9")]
+    public async Task Evidence_RefusesAChangeThatMatchesNoRow(string table, string change)
+    {
+        (await Counts()).Should().Be((0, 0, 0));
+
+        await RefusesEveryChange(table, change);
+    }
+
+    [Theory]
+    [InlineData("IdentityObservation", "\"Name\" = 'changed'")]
+    [InlineData("IdentityObservationSet", "\"ObservationCount\" = 9")]
+    [InlineData("IdentityCapture", "\"RowsRead\" = 9")]
     public async Task Evidence_RefusesEveryChange(string table, string change)
     {
         await Record(Accepted(FirstRead, Alpha));
         var before = await Counts();
+
+        await RefusesEveryChange(table, change);
+
+        (await Counts()).Should().Be(before);
+    }
+
+    private async Task RefusesEveryChange(string table, string change)
+    {
         string[] statements =
         [
             $"UPDATE \"{table}\" SET {change}",
@@ -327,7 +445,6 @@ public class IdentityCaptureRecorderTests(ParadeDbFixture fixture) : ParadeDbMcp
                 .Which.MessageText.Should()
                 .Contain("append-only");
         }
-        (await Counts()).Should().Be(before);
     }
 
     private static IdentityStatement Share(string symbol, string cusip) =>
@@ -349,6 +466,8 @@ public class IdentityCaptureRecorderTests(ParadeDbFixture fixture) : ParadeDbMcp
             SubjectKey = "file.csv",
             SourceUrl = new Uri("https://files.example.com/file.csv"),
             RequestedAt = capturedAt.AddSeconds(-2),
+            RequestsSent = 1,
+            LastRequestSentAt = capturedAt.AddSeconds(-1),
             CapturedAt = capturedAt,
             ParserVersion = 1,
             Outcome = IdentityCaptureOutcome.Accepted,
@@ -426,5 +545,28 @@ public class IdentityCaptureRecorderTests(ParadeDbFixture fixture) : ParadeDbMcp
         {
             await Task.Delay(50, timeout.Token);
         }
+    }
+
+    // The commit stands and the client never hears so, which is when a strategy runs it again.
+    private sealed class LostCommitAnswer : DbTransactionInterceptor
+    {
+        public int Transactions { get; private set; }
+
+        public override ValueTask<DbTransaction> TransactionStartedAsync(
+            DbConnection connection,
+            TransactionEndEventData eventData,
+            DbTransaction result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Transactions++;
+            return ValueTask.FromResult(result);
+        }
+
+        public override Task TransactionCommittedAsync(
+            DbTransaction transaction,
+            TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default
+        ) => throw new TimeoutException("The commit's answer was lost.");
     }
 }

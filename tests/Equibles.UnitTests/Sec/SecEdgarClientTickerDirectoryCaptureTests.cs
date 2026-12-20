@@ -5,7 +5,9 @@ using Equibles.Integrations.Sec;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
+using NSubstitute;
 
 namespace Equibles.UnitTests.Sec;
 
@@ -39,6 +41,10 @@ public class SecEdgarClientTickerDirectoryCaptureTests
         capture.ETag.Should().Be("W/\"1a2b\"");
         capture.Failure.Should().BeNull();
         capture.RowsRead.Should().Be(3);
+        capture.RowsUnusable.Should().Be(1);
+        capture.RequestsSent.Should().Be(1);
+        capture.LastRequestSentAt.Should().BeOnOrAfter(capture.RequestedAt);
+        capture.Abandoned.Should().BeFalse();
         capture
             .Rows.Should()
             .Equal(
@@ -69,6 +75,8 @@ public class SecEdgarClientTickerDirectoryCaptureTests
 
         calls.Should().BeGreaterThan(1);
         var capture = _sink.Captures.Should().ContainSingle().Subject;
+        capture.RequestsSent.Should().Be(calls);
+        capture.Abandoned.Should().BeFalse();
         capture.Failure.Should().BeSameAs(thrown).And.BeOfType<HttpRequestException>();
         capture.Sha256.Should().BeNull();
         capture.Rows.Should().BeNull();
@@ -103,7 +111,77 @@ public class SecEdgarClientTickerDirectoryCaptureTests
         capture.RowsRead.Should().Be(1);
     }
 
-    private SecEdgarClient Client(Func<HttpResponseMessage> respond) =>
+    [Theory]
+    [InlineData("""{"fields":["cik","name","ticker","exchange"],"rows":[[1,"A","B","NYSE"]]}""", 0)]
+    [InlineData(
+        """{"fields":["cik","name","ticker","exchange"],"data":[[1,"A"," ","NYSE"],[null,"B","C",""]]}""",
+        2
+    )]
+    public async Task FileWithNoUsableRow_OffersNoRowsAndCountsThem(string body, int rows)
+    {
+        await Client(() => Ok(body)).GetActiveCompanies();
+
+        var capture = _sink.Captures.Should().ContainSingle().Subject;
+        capture.Rows.Should().BeNull();
+        (capture.RowsRead, capture.RowsUnusable).Should().Be((rows, rows));
+    }
+
+    [Fact]
+    public async Task EmptyDirectory_OffersAnEmptyListOfRows()
+    {
+        await Client(() => Ok("""{"fields":["cik","name","ticker","exchange"],"data":[]}"""))
+            .GetActiveCompanies();
+
+        _sink.Captures.Should().ContainSingle().Which.Rows.Should().NotBeNull().And.BeEmpty();
+    }
+
+    [Fact]
+    public async Task HostShutdown_OffersAnAbandonedRead()
+    {
+        using var stopping = new CancellationTokenSource();
+        var client = Client(
+            () =>
+            {
+                stopping.Cancel();
+                return new HttpResponseMessage(HttpStatusCode.ServiceUnavailable);
+            },
+            stopping.Token
+        );
+
+        var thrown = await Record.ExceptionAsync(client.GetUnlistedTickerRegistrants);
+
+        var capture = _sink.Captures.Should().ContainSingle().Subject;
+        capture.Abandoned.Should().BeTrue();
+        capture.Failure.Should().BeSameAs(thrown).And.BeAssignableTo<OperationCanceledException>();
+        capture.RequestsSent.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task UnparseableBodyWhileTheHostStops_IsStillTheSourcesFailure()
+    {
+        // The stop arrives once the whole answer is in hand, which is when the client says so.
+        using var stopping = new CancellationTokenSource();
+        var notifier = Substitute.For<ISecRateLimitNotifier>();
+        notifier
+            .Reachable(Arg.Any<string>())
+            .Returns(Task.CompletedTask)
+            .AndDoes(_ => stopping.Cancel());
+        var client = Client(() => Ok("<html>blocked"), stopping.Token, notifier);
+
+        await Record.ExceptionAsync(client.GetUnlistedTickerRegistrants);
+
+        stopping.IsCancellationRequested.Should().BeTrue();
+        var capture = _sink.Captures.Should().ContainSingle().Subject;
+        capture.Abandoned.Should().BeFalse();
+        capture.Failure.Should().NotBeNull();
+        capture.Sha256.Should().NotBeNull();
+    }
+
+    private SecEdgarClient Client(
+        Func<HttpResponseMessage> respond,
+        CancellationToken stopping = default,
+        ISecRateLimitNotifier notifier = null
+    ) =>
         new(
             new HttpClient(new Handler(respond)),
             NullLogger<SecEdgarClient>.Instance,
@@ -116,8 +194,17 @@ public class SecEdgarClientTickerDirectoryCaptureTests
                     }
                 )
                 .Build(),
+            rateLimitNotifier: notifier,
+            hostLifetime: Host(stopping),
             tickerDirectorySink: _sink
         );
+
+    private static IHostApplicationLifetime Host(CancellationToken stopping)
+    {
+        var host = Substitute.For<IHostApplicationLifetime>();
+        host.ApplicationStopping.Returns(stopping);
+        return host;
+    }
 
     private static HttpResponseMessage Ok(string body)
     {

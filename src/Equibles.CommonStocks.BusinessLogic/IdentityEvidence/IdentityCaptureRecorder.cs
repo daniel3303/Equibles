@@ -13,7 +13,10 @@ namespace Equibles.CommonStocks.BusinessLogic.IdentityEvidence;
 /// <summary>
 /// The one writer of identity evidence. Each attempt is stored in a context and a transaction of
 /// its own, so it stands whatever the caller's own write does and never touches the caller's
-/// tracked rows. It throws on failure: a caller whose main work must go on isolates the call.
+/// tracked rows. Rows the columns cannot hold are refused as
+/// <see cref="IdentityCaptureFailure.NotStorable"/> and the attempt is still stored, so only a
+/// database that cannot be written loses one. It throws then: a caller whose main work must go on
+/// isolates the call.
 /// </summary>
 [Service(ServiceLifetime.Singleton)]
 public class IdentityCaptureRecorder(IServiceScopeFactory scopeFactory)
@@ -30,6 +33,16 @@ public class IdentityCaptureRecorder(IServiceScopeFactory scopeFactory)
                 nameof(attempt)
             );
 
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        if (!IsStorable(dbContext, attempt.Statements))
+            attempt = attempt with
+            {
+                Outcome = IdentityCaptureOutcome.Refused,
+                Failure = new IdentityCaptureFailure(IdentityCaptureFailure.NotStorable),
+                Statements = [],
+            };
+
         // One row per distinct statement, in one order for every writer, so two recorders that
         // insert the same new rows wait for each other instead of deadlocking.
         var rows = attempt
@@ -38,8 +51,6 @@ public class IdentityCaptureRecorder(IServiceScopeFactory scopeFactory)
             .OrderBy(row => row.Hash, StringComparer.Ordinal)
             .ToList();
 
-        await using var scope = scopeFactory.CreateAsyncScope();
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
         return await dbContext
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(token => Store(dbContext, attempt, rows, token), cancellationToken);
@@ -88,6 +99,8 @@ public class IdentityCaptureRecorder(IServiceScopeFactory scopeFactory)
                 UriFormat.UriEscaped
             ),
             RequestedAt = attempt.RequestedAt,
+            RequestsSent = attempt.RequestsSent,
+            LastRequestSentAt = attempt.LastRequestSentAt,
             CapturedAt = attempt.CapturedAt,
             RecordedAt = DateTime.UtcNow,
             SourceAvailableAt = attempt.SourceAvailableAt,
@@ -107,13 +120,58 @@ public class IdentityCaptureRecorder(IServiceScopeFactory scopeFactory)
             FailureCode = attempt.Failure?.Code,
             ExceptionType = attempt.Failure?.ExceptionType,
             RowsRead = attempt.RowsRead,
+            RowsUnusable = attempt.RowsUnusable,
             RowsKept = rowsKept,
             ObservationSetId = setId,
             CorrectsCaptureId = attempt.CorrectsCaptureId,
         };
 
-    // A header too long for its column is left out: a cut one is a value the source never sent.
-    private static string Header(string value) => value is { Length: > 256 } ? null : value;
+    // A header its column cannot hold is left out: a cut one is a value the source never sent.
+    private static string Header(string value) => IsStorable(value, 256) ? value : null;
+
+    private static bool IsStorable(
+        EquiblesFinancialDbContext dbContext,
+        IReadOnlyCollection<IdentityStatement> statements
+    )
+    {
+        var entity = dbContext.Model.FindEntityType(typeof(IdentityObservation));
+        int Limit(string property) =>
+            entity.FindProperty(property).GetMaxLength()
+            ?? throw new InvalidOperationException($"{property} has no maximum length.");
+
+        (Func<IdentityStatement, string> Field, int Limit)[] columns =
+        [
+            (row => row.Cik, Limit(nameof(IdentityObservation.Cik))),
+            (row => row.Isin, Limit(nameof(IdentityObservation.Isin))),
+            (row => row.Cusip, Limit(nameof(IdentityObservation.Cusip))),
+            (row => row.Symbol, Limit(nameof(IdentityObservation.Symbol))),
+            (row => row.Venue, Limit(nameof(IdentityObservation.Venue))),
+            (row => row.Name, Limit(nameof(IdentityObservation.Name))),
+            (row => row.StatedAssetClass, Limit(nameof(IdentityObservation.StatedAssetClass))),
+            (row => row.StatedSecurityType, Limit(nameof(IdentityObservation.StatedSecurityType))),
+            (
+                row => row.StatedSecurityGroup,
+                Limit(nameof(IdentityObservation.StatedSecurityGroup))
+            ),
+        ];
+        return statements.All(row =>
+            columns.All(column => IsStorable(Stated(column.Field(row)), column.Limit))
+        );
+    }
+
+    // PostgreSQL counts characters, not UTF-16 units, and its text holds neither a NUL nor half a
+    // surrogate pair.
+    private static bool IsStorable(string value, int limit)
+    {
+        var characters = 0;
+        for (var index = 0; index < (value?.Length ?? 0); characters++)
+        {
+            if (!Rune.TryGetRuneAt(value, index, out var rune) || rune.Value == 0)
+                return false;
+            index += rune.Utf16SequenceLength;
+        }
+        return characters <= limit;
+    }
 
     private static async Task<long> StoreSet(
         EquiblesFinancialDbContext dbContext,
@@ -209,6 +267,7 @@ public class IdentityCaptureRecorder(IServiceScopeFactory scopeFactory)
         );
     }
 
+    // A blank and a missing value are one observation: neither states anything.
     private static string Stated(string value) => string.IsNullOrWhiteSpace(value) ? null : value;
 
     // Each field carries its length, so no two different rows can join into the same text.

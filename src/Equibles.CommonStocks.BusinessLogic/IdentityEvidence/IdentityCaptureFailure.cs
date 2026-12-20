@@ -13,6 +13,9 @@ public sealed record IdentityCaptureFailure(string Code, string ExceptionType = 
     public const string Cancelled = "cancelled";
     public const string InvalidContent = "invalid-content";
     public const string LayoutChanged = "layout-changed";
+
+    /// <summary>A stated row holds text no column can hold, so none of the answer is evidence.</summary>
+    public const string NotStorable = "not-storable";
     public const string Unexpected = "unexpected";
 
     public static IdentityCaptureFailure Of(Exception exception) =>

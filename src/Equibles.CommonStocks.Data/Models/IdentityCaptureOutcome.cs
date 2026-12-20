@@ -19,6 +19,12 @@ public enum IdentityCaptureOutcome
     /// <summary>The source answered in a form the reader does not support yet.</summary>
     Unsupported = 5,
 
-    /// <summary>An answer arrived and the reader refused it: a changed layout, or another subject's file.</summary>
+    /// <summary>An answer arrived and the reader refused it: a changed layout, another subject's file, or a row no column can hold.</summary>
     Refused = 6,
+
+    /// <summary>
+    /// The reader gave up, such as on a host shutdown during a backoff. It says nothing about the
+    /// source, so it counts neither as coverage nor as a failure of the source.
+    /// </summary>
+    Abandoned = 7,
 }

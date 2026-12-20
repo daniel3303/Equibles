@@ -137,7 +137,16 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         CompanyTickersResponse directory;
         try
         {
-            using var response = await SendWithRetryAsync(url);
+            using var response = await SendWithRetryAsync(
+                url,
+                HttpCompletionOption.ResponseContentRead,
+                configureRequest: _ =>
+                    capture = capture with
+                    {
+                        RequestsSent = capture.RequestsSent + 1,
+                        LastRequestSentAt = DateTime.UtcNow,
+                    }
+            );
             response.EnsureSuccessStatusCode();
             var bytes = await response.Content.ReadAsByteArrayAsync();
             var content = await response.Content.ReadAsStringAsync();
@@ -157,16 +166,24 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 {
                     CompletedAt = capture.CompletedAt ?? DateTime.UtcNow,
                     Failure = exception,
+                    Abandoned =
+                        _hostStopping.IsCancellationRequested
+                        && exception
+                            is OperationCanceledException { InnerException: not TimeoutException },
                 }
             );
             throw;
         }
 
+        var rows = ParseDirectoryRows(directory);
+        var rowsRead = directory?.Data?.Count ?? 0;
         await _tickerDirectorySink.Captured(
             capture with
             {
-                RowsRead = directory?.Data?.Count ?? 0,
-                Rows = ParseDirectoryRows(directory),
+                RowsRead = rowsRead,
+                RowsUnusable = rowsRead - (rows?.Count ?? 0),
+                // Rows of which none is usable mean the columns changed, not that nothing is listed.
+                Rows = rowsRead > 0 && rows?.Count == 0 ? null : rows,
             }
         );
         return directory;
@@ -197,7 +214,9 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
                 ValueAt(row, tickerIndex),
                 ValueAt(row, exchangeIndex)
             ))
-            .Where(row => !string.IsNullOrEmpty(row.Cik) && !string.IsNullOrEmpty(row.Ticker))
+            .Where(row =>
+                !string.IsNullOrWhiteSpace(row.Cik) && !string.IsNullOrWhiteSpace(row.Ticker)
+            )
             .ToList();
     }
 

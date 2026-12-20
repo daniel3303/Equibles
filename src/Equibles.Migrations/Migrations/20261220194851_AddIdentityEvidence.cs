@@ -60,6 +60,8 @@ namespace Equibles.Migrations.Migrations
                     SubjectKey = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: false),
                     SourceUrl = table.Column<string>(type: "character varying(1000)", maxLength: 1000, nullable: false),
                     RequestedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
+                    RequestsSent = table.Column<int>(type: "integer", nullable: false),
+                    LastRequestSentAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
                     CapturedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     RecordedAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: false),
                     SourceAvailableAt = table.Column<DateTime>(type: "timestamp with time zone", nullable: true),
@@ -73,6 +75,7 @@ namespace Equibles.Migrations.Migrations
                     FailureCode = table.Column<string>(type: "character varying(32)", maxLength: 32, nullable: true),
                     ExceptionType = table.Column<string>(type: "character varying(200)", maxLength: 200, nullable: true),
                     RowsRead = table.Column<int>(type: "integer", nullable: false),
+                    RowsUnusable = table.Column<int>(type: "integer", nullable: false),
                     RowsKept = table.Column<int>(type: "integer", nullable: false),
                     ObservationSetId = table.Column<long>(type: "bigint", nullable: true),
                     CorrectsCaptureId = table.Column<Guid>(type: "uuid", nullable: true)
@@ -169,6 +172,21 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            // Nothing can rebuild evidence, so a rollback never drops any. The lock keeps a recorder
+            // from adding a row between this check and the drop.
+            migrationBuilder.Sql(
+                """
+                LOCK TABLE "IdentityCapture", "IdentityObservation", "IdentityObservationSet" IN ACCESS EXCLUSIVE MODE;
+                DO $$
+                BEGIN
+                    IF EXISTS (SELECT 1 FROM "IdentityCapture")
+                        OR EXISTS (SELECT 1 FROM "IdentityObservation")
+                        OR EXISTS (SELECT 1 FROM "IdentityObservationSet") THEN
+                        RAISE EXCEPTION 'AddIdentityEvidence cannot be reverted: it would drop stored identity evidence';
+                    END IF;
+                END $$;
+                """);
+
             migrationBuilder.DropTable(
                 name: "IdentityCapture");
 

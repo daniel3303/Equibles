@@ -2,6 +2,7 @@ using Equibles.CommonStocks.BusinessLogic.IdentityEvidence;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
@@ -32,23 +33,39 @@ public class SecTickerDirectoryCaptureRecorder(
     {
         try
         {
-            await recorder.Record(Attempt(capture));
+            var recorded = await recorder.Record(Attempt(capture));
+            if (recorded.FailureCode == IdentityCaptureFailure.NotStorable)
+                await Report(
+                    $"The directory read of {recorded.CapturedAt:O} states a row no column can hold and is stored as refused",
+                    null
+                );
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        // No token reaches the store, so a cancellation from it is a failure like any other; let
+        // through, it would replace the directory or the caller's own exception.
+        catch (Exception ex)
         {
             logger.LogError(ex, "Error recording a capture of the SEC ticker directory");
-            await errorReporter.Report(
-                ErrorSource.DocumentScraper,
-                "SecTickerDirectory.RecordCapture",
-                ex
-            );
+            await Report(ex.ToSummaryMessage(), ex.ToString());
         }
     }
+
+    // In text: the reporter drops an OperationCanceledException handed to it as an exception.
+    private Task Report(string message, string details) =>
+        errorReporter.Report(
+            ErrorSource.DocumentScraper,
+            "SecTickerDirectory.RecordCapture",
+            message,
+            details
+        );
 
     private static IdentityCaptureAttempt Attempt(SecTickerDirectoryCapture capture)
     {
         var (outcome, failure) = capture switch
         {
+            { Abandoned: true, Failure: { } exception } => (
+                IdentityCaptureOutcome.Abandoned,
+                IdentityCaptureFailure.Of(exception)
+            ),
             { Failure: { } exception, Sha256: null } => (
                 IdentityCaptureOutcome.DownloadFailed,
                 IdentityCaptureFailure.Of(exception)
@@ -73,6 +90,8 @@ public class SecTickerDirectoryCaptureRecorder(
             SubjectKey = capture.Url.Segments[^1],
             SourceUrl = capture.Url,
             RequestedAt = capture.RequestedAt,
+            RequestsSent = capture.RequestsSent,
+            LastRequestSentAt = capture.LastRequestSentAt,
             CapturedAt = capture.CompletedAt ?? capture.RequestedAt,
             ParserVersion = ParserVersion,
             Outcome = outcome,
@@ -81,6 +100,7 @@ public class SecTickerDirectoryCaptureRecorder(
             HttpLastModified = capture.LastModified,
             HttpETag = capture.ETag,
             RowsRead = capture.RowsRead,
+            RowsUnusable = capture.RowsUnusable,
             Statements = (capture.Rows ?? [])
                 .Select(row => new IdentityStatement(IdentityEvidenceStanding.SecurityTypeNotStated)
                 {

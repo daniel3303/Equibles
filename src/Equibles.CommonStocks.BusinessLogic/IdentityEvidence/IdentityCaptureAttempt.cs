@@ -13,6 +13,8 @@ public sealed record IdentityCaptureAttempt
     public required string SubjectKey { get; init; }
     public required Uri SourceUrl { get; init; }
     public required DateTime RequestedAt { get; init; }
+    public required int RequestsSent { get; init; }
+    public DateTime? LastRequestSentAt { get; init; }
     public required DateTime CapturedAt { get; init; }
     public required int ParserVersion { get; init; }
 
@@ -26,6 +28,7 @@ public sealed record IdentityCaptureAttempt
     public DateOnly? StatedEffectiveOn { get; init; }
     public IdentityCaptureFailure Failure { get; init; }
     public int RowsRead { get; init; }
+    public int RowsUnusable { get; init; }
     public IReadOnlyCollection<IdentityStatement> Statements { get; init; } = [];
     public Guid? CorrectsCaptureId { get; init; }
 }

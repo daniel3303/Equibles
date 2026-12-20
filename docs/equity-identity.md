@@ -176,9 +176,10 @@
 
 ## Append-only identity evidence
 
-- `IdentityCapture` keeps one row per attempt to read an identity source: unchanged, empty, failed and refused reads too, so a day the source said the same differs from a day nobody read it. Only an `Accepted` capture is evidence; no other outcome counts as coverage.
+- `IdentityCapture` keeps one row per attempt to read an identity source: unchanged, empty, failed, refused and abandoned reads too, so a day the source said the same differs from a day nobody read it. Only an `Accepted` capture is evidence; no other outcome counts as coverage. `Abandoned` means the reader stopped, such as on a host shutdown, and is no failure of the source.
+- `RequestedAt` precedes every wait and retry, `LastRequestSentAt` is when the last of the `RequestsSent` requests went out, and `CapturedAt` is when the whole answer was in hand. `RowsUnusable` shows how partial an accepted read is.
 - `IdentityObservation` holds each distinct stated row once and `IdentityObservationSet` the rows one accepted capture stated. They name no stored issuer, security or listing, so a merge or move never rewrites them.
-- Database triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on all three tables. A correction is a new capture that names the one it corrects.
+- Database triggers refuse `UPDATE`, `DELETE` and `TRUNCATE` on all three tables. A correction is a new capture that names the one it corrects. The migration's `Down` refuses while any of them holds a row.
 - `SourceAvailableAt` is set only when the source itself states when its data became available. `Last-Modified` and `ETag` are kept as sent and are never availability.
 - `Standing` comes from the type fields the source states, never from a name or ticker. Only `Qualifying` rows are evidence of a share; the SEC ticker directory states no type, so none of its rows qualify.
-- `IdentityCaptureRecorder` is the one writer, in its own transaction. Its caller reports a failure to the error inbox and goes on.
+- `IdentityCaptureRecorder` is the one writer, in its own transaction. An answer with a row no column can hold is stored as `Refused` with the code `not-storable` and no rows, so only a database that cannot be written loses an attempt. Its caller reports both to the error inbox and goes on.

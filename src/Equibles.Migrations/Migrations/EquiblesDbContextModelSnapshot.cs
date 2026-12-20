@@ -1066,6 +1066,9 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<DateTime?>("LastRequestSentAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<long?>("ObservationSetId")
                         .HasColumnType("bigint");
 
@@ -1081,10 +1084,16 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime>("RequestedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("RequestsSent")
+                        .HasColumnType("integer");
+
                     b.Property<int>("RowsKept")
                         .HasColumnType("integer");
 
                     b.Property<int>("RowsRead")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RowsUnusable")
                         .HasColumnType("integer");
 
                     b.Property<string>("Sha256")

@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261220161712_AddIdentityEvidence")]
+    [Migration("20261220194851_AddIdentityEvidence")]
     partial class AddIdentityEvidence
     {
         /// <inheritdoc />
@@ -1069,6 +1069,9 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(256)
                         .HasColumnType("character varying(256)");
 
+                    b.Property<DateTime?>("LastRequestSentAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<long?>("ObservationSetId")
                         .HasColumnType("bigint");
 
@@ -1084,10 +1087,16 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime>("RequestedAt")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int>("RequestsSent")
+                        .HasColumnType("integer");
+
                     b.Property<int>("RowsKept")
                         .HasColumnType("integer");
 
                     b.Property<int>("RowsRead")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RowsUnusable")
                         .HasColumnType("integer");
 
                     b.Property<string>("Sha256")
@@ -3466,6 +3475,15 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<int>("ClassTitleFailedReads")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ClassTitleReadStatus")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ClassTitleRetryAt")
+                        .HasColumnType("timestamp with time zone");
 
                     b.Property<DateOnly?>("DateOfEvent")
                         .HasColumnType("date");
