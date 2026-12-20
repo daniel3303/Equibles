@@ -24,7 +24,8 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     // SEC has undocumented rolling-window rate limits beyond the 10 req/s rule; 5 req/s stays
     // comfortably under the documented ceiling while still leaving headroom before the 403
     // "Request Rate Threshold Exceeded" page (handled below via the penalty pause).
-    private static readonly IRateLimiter RateLimiter = new RateLimiter(
+    // No background reserve: a request sent behind others takes a slot only while none of them waits.
+    private static readonly RateLimiter RateLimiter = new(
         maxRequests: 5,
         timeWindow: TimeSpan.FromSeconds(1)
     );
@@ -690,11 +691,26 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         }
     }
 
-    public async Task<byte[]> GetDocumentFileBytes(
+    public Task<byte[]> GetDocumentFileBytes(
         string cik,
         string accessionNumber,
         string filename,
         CancellationToken cancellationToken = default
+    ) => GetDocumentFileBytes(cik, accessionNumber, filename, false, cancellationToken);
+
+    public Task<byte[]> GetDocumentFileBytesBehindOthers(
+        string cik,
+        string accessionNumber,
+        string filename,
+        CancellationToken cancellationToken = default
+    ) => GetDocumentFileBytes(cik, accessionNumber, filename, true, cancellationToken);
+
+    private async Task<byte[]> GetDocumentFileBytes(
+        string cik,
+        string accessionNumber,
+        string filename,
+        bool behindOthers,
+        CancellationToken cancellationToken
     )
     {
         if (
@@ -708,7 +724,12 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         _logger.LogInformation("Requesting filing artifact: {Url}", url);
 
-        using var response = await SendWithRetryAsync(url, cancellationToken);
+        using var response = await SendWithRetryAsync(
+            url,
+            HttpCompletionOption.ResponseContentRead,
+            cancellationToken,
+            behindOthers: behindOthers
+        );
 
         // 404 means the parsed filename does not match a published artifact (renamed, case
         // mismatch, etc.). Return empty so the caller can warn-and-skip rather than retry-loop.
@@ -1157,7 +1178,8 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         CancellationToken cancellationToken = default,
         Action<HttpRequestMessage> configureRequest = null,
         Func<HttpResponseMessage, CancellationToken, Task<string>> readForbiddenBody = null,
-        Func<bool> canRetryForbidden = null
+        Func<bool> canRetryForbidden = null,
+        bool behindOthers = false
     )
     {
         // Many callers pass no token, so without the host's stop a backoff (up to five minutes)
@@ -1170,7 +1192,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
         for (var attempt = 0; attempt <= MaxRetries; attempt++)
         {
-            await RateLimiter.WaitAsync(cancellationToken);
+            await RateLimiter.WaitAsync(urgent: !behindOthers, cancellationToken);
 
             var sw = System.Diagnostics.Stopwatch.StartNew();
             HttpResponseMessage response;

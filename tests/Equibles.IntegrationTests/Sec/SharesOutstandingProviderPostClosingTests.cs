@@ -2,8 +2,11 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
+using Equibles.Data;
 using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
+using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic;
@@ -11,6 +14,8 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
+using NSubstitute;
 using Xunit;
 using File = Equibles.Media.Data.Models.File;
 
@@ -641,6 +646,104 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
         results.Should().ContainKey(postClosingIssuer.Id);
         results[postClosingIssuer.Id].Shares.Should().Be(32_162_338);
         results.Should().NotContainKey(ordinaryIssuer.Id);
+    }
+
+    [Theory]
+    // The provider answers from a count-bearing filing: an eligible title on a sibling adds nothing.
+    [InlineData(true)]
+    // The issuer has only untitled filings: their new titles make no filing eligible.
+    [InlineData(false)]
+    public async Task ClassTitleReplay_NewTitles_ChangeNoAnswerAndNoInputsVersion(
+        bool hasCountBearingFiling
+    )
+    {
+        const string untitled = "0000902664-26-004830";
+        const string untitledCount = "0000902664-26-004831";
+        var stock = SeedIssuer();
+        SeedCoverFact(stock, 2_347_568, new DateOnly(2026, 10, 29), new DateOnly(2026, 11, 2));
+        Seed8K(
+            stock,
+            "0001193125-26-493784",
+            new DateOnly(2026, 12, 11),
+            new DateOnly(2026, 12, 9),
+            "2.01,3.02"
+        );
+        if (hasCountBearingFiling)
+            Seed13DG(
+                "0000902664-26-004833",
+                "798528",
+                new DateOnly(2026, 12, 11),
+                new DateOnly(2026, 12, 9),
+                32_162_338
+            );
+        Seed13DG(
+            untitled,
+            "798528",
+            new DateOnly(2026, 12, 12),
+            new DateOnly(2026, 12, 10),
+            shares: null,
+            classTitle: null
+        );
+        // No reader stores a count without a title; a row that had one would become eligible.
+        Seed13DG(
+            untitledCount,
+            "798528",
+            new DateOnly(2026, 12, 12),
+            new DateOnly(2026, 12, 10),
+            40_000_000,
+            classTitle: null
+        );
+        await DbContext.SaveChangesAsync();
+        var evidence = await BuildSut().GetCurrentSharesEvidence(stock);
+        var postClosing = await BuildSut().GetPostClosingShareCounts([stock.Id]);
+        var version = await BuildSut().ReadOwnershipInputsVersion(stock, CancellationToken.None);
+        evidence.Shares.Should().Be(hasCountBearingFiling ? 32_162_338 : 2_347_568);
+
+        // The same cover the count was read from, so only the stored count could matter.
+        var cover = await System.IO.File.ReadAllBytesAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Holdings13DG",
+                "sc13da-twoseas-aomc.xml"
+            )
+        );
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .GetDocumentFileBytesBehindOthers(
+                Arg.Any<string>(),
+                Arg.Any<string>(),
+                "primary_doc.xml",
+                Arg.Any<CancellationToken>()
+            )
+            .Returns(cover);
+        await new Schedule13DGClassTitleReplayService(
+            Fixture.CreateDbContext(),
+            edgar,
+            new Filing13DGXmlParser(),
+            new Filing13DGTextParser(),
+            new BeneficialOwnershipDetailWriter(
+                ServiceScopeSubstitute.Create(
+                    (typeof(EquiblesFinancialDbContext), Fixture.CreateDbContext())
+                ),
+                NullLogger<BeneficialOwnershipDetailWriter>()
+            ),
+            NullLogger<Schedule13DGClassTitleReplayService>()
+        ).ReplayTitles(10, CancellationToken.None);
+
+        await using var verify = Fixture.CreateDbContext();
+        var titles = await verify
+            .Set<BeneficialOwnershipFiling>()
+            .ToDictionaryAsync(row => row.AccessionNumber, row => row.SecuritiesClassTitle);
+        titles[untitled].Should().Be("Common Stock, par value $0.0001 per share");
+        titles[untitledCount].Should().BeNull();
+        (await BuildSut().GetCurrentSharesEvidence(stock)).Should().Be(evidence);
+        (await BuildSut().GetPostClosingShareCounts([stock.Id]))
+            .Should()
+            .BeEquivalentTo(postClosing);
+        (await BuildSut().ReadOwnershipInputsVersion(stock, CancellationToken.None))
+            .Should()
+            .Be(version);
     }
 
     private SharesOutstandingProvider BuildSut(DateOnly? today = null) =>

@@ -87,6 +87,42 @@ public partial class BeneficialOwnershipDetailWriter
             );
     }
 
+    /// <summary>
+    /// Records one title-only read of a stored filing that has no title: the title, how the read
+    /// ended, when a failed one is due again and how many failed, and nothing else. A filing that carries an
+    /// issuer-supplied share count is never written, because only its count makes
+    /// <c>SharesOutstandingProvider</c> read a title.
+    /// </summary>
+    public async Task WriteClassTitle(
+        string accessionNumber,
+        ClassTitleReadStatus status,
+        string title,
+        DateTime? retryAt,
+        int failedReads,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var stored = Truncate(title, 500);
+        await dbContext
+            .Set<BeneficialOwnershipFiling>()
+            .Where(row =>
+                row.AccessionNumber == accessionNumber
+                && row.SecuritiesClassTitle == null
+                && row.IssuerSuppliedSharesOutstanding == null
+            )
+            .ExecuteUpdateAsync(
+                setters =>
+                    setters
+                        .SetProperty(row => row.SecuritiesClassTitle, stored)
+                        .SetProperty(row => row.ClassTitleReadStatus, status)
+                        .SetProperty(row => row.ClassTitleRetryAt, retryAt)
+                        .SetProperty(row => row.ClassTitleFailedReads, failedReads),
+                cancellationToken
+            );
+    }
+
     /// <summary>Records an accession whose document EDGAR no longer serves or that cannot be parsed.</summary>
     public Task WriteUnreadable(
         string accessionNumber,
@@ -103,6 +139,8 @@ public partial class BeneficialOwnershipDetailWriter
                 FilingType = filingType,
                 FilingDate = filingDate,
                 FilerCik = filerCik?.TrimStart('0'),
+                // No title outcome: a pre-XML filing also lands here under the XML document's name,
+                // so the title replay still has to try both documents.
                 IsUnreadable = true,
                 XmlParserVersion = xmlParserVersion,
             },
@@ -127,6 +165,7 @@ public partial class BeneficialOwnershipDetailWriter
                 FilerCik = Truncate(filing.FilerCik?.TrimStart('0'), 16),
                 IssuerCik = Truncate(filing.IssuerCik?.TrimStart('0'), 16),
                 IsUnreadable = true,
+                ClassTitleReadStatus = ClassTitleReadStatus.Refused,
                 ParserVersion = filing.TextParserVersion,
                 RefusalReason = Truncate(parse.RefusalReason, 128),
             },
@@ -171,6 +210,9 @@ public partial class BeneficialOwnershipDetailWriter
             IssuerCik = Truncate(filing.IssuerCik, 16),
             IssuerCusip = Truncate(filing.IssuerCusip, 16),
             SecuritiesClassTitle = Truncate(filing.SecuritiesClassTitle, 500),
+            ClassTitleReadStatus = string.IsNullOrEmpty(filing.SecuritiesClassTitle)
+                ? ClassTitleReadStatus.NotStated
+                : ClassTitleReadStatus.Stated,
             IssuerSuppliedSharesOutstanding = filing.IssuerSuppliedSharesOutstanding,
             IssuerSuppliedSharesOutstandingAsOf = filing.IssuerSuppliedSharesOutstandingAsOf,
             XmlParserVersion = filing.XmlParserVersion,

@@ -27,6 +27,24 @@ public class Filing13DGXmlParserSharesOutstandingTests
         result.IssuerSuppliedSharesOutstandingAsOf.Should().Be(new DateOnly(2026, 12, 9));
     }
 
+    // Why a stored count always has its title: the title replay and SharesOutstandingProvider rely on it.
+    [Fact]
+    public void ParseFiling_CountWithoutAClassTitle_StoresNoCount()
+    {
+        var untitled = Asset("sc13da-twoseas-aomc.xml")
+            .Replace("Common Stock, par value $0.0001 per share</sec", "</sec");
+
+        var result = _sut.ParseFiling(
+            untitled,
+            accessionNumber: "0000902664-26-004833",
+            cik: "0001823138",
+            filingDate: new DateOnly(2026, 12, 11)
+        );
+
+        result.SecuritiesClassTitle.Should().BeNullOrEmpty();
+        result.IssuerSuppliedSharesOutstanding.Should().BeNull();
+    }
+
     [Fact]
     public void ParseFiling_RealGreywolf13GA_RejectsApproximatedStaleCount()
     {

@@ -3464,6 +3464,15 @@ namespace Equibles.Migrations.Migrations
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
 
+                    b.Property<int>("ClassTitleFailedReads")
+                        .HasColumnType("integer");
+
+                    b.Property<int?>("ClassTitleReadStatus")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime?>("ClassTitleRetryAt")
+                        .HasColumnType("timestamp with time zone");
+
                     b.Property<DateOnly?>("DateOfEvent")
                         .HasColumnType("date");
 
