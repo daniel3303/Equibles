@@ -87,6 +87,73 @@ public static class FinancialFactSeriesShaper
     }
 
     /// <summary>
+    /// The annual flow of one fiscal-year bucket, with the evidence behind the choice. Authority is, in order: the
+    /// latest period end, the best form rank for the period, the lowest concept priority, the latest filing date and
+    /// the highest accession (ordinal). Facts still tied state one figure or the year is withheld: nothing in the
+    /// filings says which of two equally ranked figures is right, so unlike <see cref="PickBestFact"/> no unit vote
+    /// and no row order settles it. Only full-year durations count, so a transition stub, a discrete quarter or a
+    /// point under the year selects nothing. The caller passes consolidated facts, as for <see cref="PickBestFact"/>.
+    /// Duplicates of the winning figure are ordered by what they say of their source. Copies alike on every key state
+    /// equivalent data, so which instance is returned cannot matter.
+    /// </summary>
+    public static AnnualFactSelection SelectAnnual(
+        IEnumerable<FinancialFact> bucket,
+        IReadOnlyDictionary<Guid, int> conceptPriority
+    )
+    {
+        // The keys after accession never choose between figures; they only give duplicates and the
+        // lists returned an order of their own.
+        var ranked = bucket
+            .Where(IsFullYearFlow)
+            .OrderByDescending(f => f.PeriodEnd)
+            .ThenBy(f => Authority(f).FormRank)
+            .ThenBy(f => Authority(f).ConceptRank)
+            .ThenByDescending(f => f.FiledDate)
+            .ThenByDescending(Accession, StringComparer.Ordinal)
+            .ThenBy(f => f.Value)
+            .ThenBy(f => f.Unit, StringComparer.Ordinal)
+            .ThenBy(f => f.PeriodStart)
+            .ThenBy(f => f.FinancialConceptId)
+            .ThenBy(f => f.DimensionsKey, StringComparer.Ordinal)
+            .ThenBy(f => f.Form?.Value, StringComparer.Ordinal)
+            .ThenBy(f => f.DocumentId)
+            .ThenBy(f => f.Source)
+            .ThenBy(f => f.Frame, StringComparer.Ordinal)
+            .ThenBy(f => f.Id)
+            .ToList();
+        if (ranked.Count == 0)
+            return AnnualFactSelection.Empty;
+
+        var first = ranked[0];
+        var tiedBeforeAccession = ranked.Where(f => Authority(f) == Authority(first)).ToList();
+        var equallyRanked = tiedBeforeAccession
+            .Where(f => string.Equals(Accession(f), Accession(first), StringComparison.Ordinal))
+            .ToList();
+        var figures = equallyRanked.Select(f => (f.Value, f.Unit)).Distinct().ToList();
+        return new AnnualFactSelection
+        {
+            Winner = figures.Count == 1 ? first : null,
+            EquallyRanked = equallyRanked,
+            TiedBeforeAccession = tiedBeforeAccession,
+            ConflictingValues = figures.Count == 1 ? [] : figures,
+        };
+
+        // A derived fact names no filing, as null or as empty (StatementQuarterDerivation.IsDerived);
+        // the two spellings never rank one figure above another.
+        static string Accession(FinancialFact fact) => fact.AccessionNumber ?? "";
+
+        (DateOnly PeriodEnd, int FormRank, int ConceptRank, DateOnly FiledDate) Authority(
+            FinancialFact fact
+        ) =>
+            (
+                fact.PeriodEnd,
+                FinancialFactSourcePriority.Rank(fact.Form, fact.PeriodStart, fact.PeriodEnd),
+                conceptPriority.GetValueOrDefault(fact.FinancialConceptId, int.MaxValue),
+                fact.FiledDate
+            );
+    }
+
+    /// <summary>
     /// One fact per as-of date, for a series of balances or share counts. The value is the most
     /// authoritative filing of that date. The fiscal stamp is the smallest one the date carries, its
     /// own period, should a filing re-report the date under its own identity.
@@ -153,6 +220,11 @@ public static class FinancialFactSeriesShaper
             : ranked.ThenByDescending(f => f.FiledDate).ThenByDescending(f => f.AccessionNumber);
         return units?.Settle(byFiling) ?? byFiling;
     }
+
+    private static bool IsFullYearFlow(FinancialFact fact) =>
+        fact.FiscalPeriod == SecFiscalPeriod.FullYear
+        && fact.PeriodType == FactPeriodType.Duration
+        && Span(fact) is >= FiscalPeriodSpanDays.MinAnnual and <= FiscalPeriodSpanDays.MaxAnnual;
 
     private static int Span(FinancialFact fact) =>
         fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber;
