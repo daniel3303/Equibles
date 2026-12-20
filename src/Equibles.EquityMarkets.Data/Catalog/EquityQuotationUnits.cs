@@ -26,6 +26,8 @@ public static class EquityQuotationUnits
         ["BRL"] = ("BRL", 1m),
         ["KRW"] = ("KRW", 1m),
         ["AUD"] = ("AUD", 1m),
+        ["SGD"] = ("SGD", 1m),
+        ["TWD"] = ("TWD", 1m),
         ["GBP"] = ("GBP", 1m),
         ["GBp"] = ("GBP", 0.01m),
         ["GBX"] = ("GBP", 0.01m),

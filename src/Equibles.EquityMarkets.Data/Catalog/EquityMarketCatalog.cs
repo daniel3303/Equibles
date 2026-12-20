@@ -476,6 +476,46 @@ public static class EquityMarketCatalog
         {
             AllowsRequestedLinesElsewhere = true,
         },
+        // Singapore has no FIRDS register either; a host-owned directory states SGX's listings with their ISINs, each in
+        // the currency its line trades in. Continuous trading runs 09:00 to 12:00 and 13:00 to 17:00 Singapore time, the
+        // closing routine ends at 17:06, and trade at close follows to 17:16 at the closing price. Typed from SGX-ST
+        // Regulatory Notice 8.2.1, not read from its prints, so provisional until they confirm it:
+        // https://rulebook.sgx.com/rulebook/regulatory-notice-821-trading-hours-market-phases-application-market-phases-and-principles
+        // Every line is stored under the operating code XSES; ISO 10383 also gives Catalist (XSCA) and the Global
+        // Listing board (XSGL) segment codes, and a share homed on either is homed here.
+        // SGX lines precede London, so a Singapore line holds the presentation over a London line of its share.
+        new(
+            "sgx",
+            "Singapore Exchange",
+            "SG",
+            ["XSES"],
+            "SGD",
+            ".SI",
+            "Asia/Singapore",
+            new(9, 0),
+            new(17, 0),
+            new(17, 6),
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            HomeVenueCodes: ["XSES", "XSCA", "XSGL"],
+            FirdsAuthority: null
+        )
+        {
+            MiddayBreakStart = new(12, 0),
+            MiddayBreakEnd = new(13, 0),
+            AllowsRequestedLinesElsewhere = true,
+        },
+        // Taiwan has no FIRDS register either; a host-owned directory states each exchange's listings with their ISINs.
+        // ISO 10383 gives neither exchange a segment code, so the Taiwan Innovation Board trades under XTAI. Continuous
+        // trading runs 09:00 to 13:25 Taipei time with no midday break and the closing call uncrosses at 13:30, or at
+        // 13:33 for a stock whose indicative price moved more than 3.5% in the last minute. Typed from each exchange's
+        // published trading mechanism, not read from its prints, so provisional until they confirm it:
+        // https://www.twse.com.tw/en/products/system/trading.html
+        // https://www.tpex.org.tw/en-us/mainboard/trading/rules/system.html
+        // Both precede London, so a Taipei line holds the presentation over a London line of its share.
+        Taiwanese("twse", "Taiwan Stock Exchange", "XTAI", ".TW"),
+        Taiwanese("tpex", "Taipei Exchange", "ROCO", ".TWO"),
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
@@ -661,6 +701,27 @@ public static class EquityMarketCatalog
         )
         {
             OrdinarySharePresents = true,
+        };
+
+    private static EquityMarket Taiwanese(string code, string name, string mic, string suffix) =>
+        new(
+            code,
+            name,
+            "TW",
+            [mic],
+            "TWD",
+            suffix,
+            "Asia/Taipei",
+            new(9, 0),
+            new(13, 25),
+            new(13, 30),
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            FirdsAuthority: null
+        )
+        {
+            AllowsRequestedLinesElsewhere = true,
         };
 
     // The directory names a main-market or First North line by its exchange; the lit MIC of each is what the
