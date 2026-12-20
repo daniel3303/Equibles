@@ -386,7 +386,7 @@ public class Schedule13DGCoverageService
     internal static bool IsTextForm(string formType) =>
         formType?.TrimStart().StartsWith("SC 13", StringComparison.OrdinalIgnoreCase) == true;
 
-    private static string TextFormType(FilingType filingType, bool isAmendment) =>
+    internal static string TextFormType(FilingType filingType, bool isAmendment) =>
         (filingType == FilingType.Schedule13G ? "SC 13G" : "SC 13D") + (isAmendment ? "/A" : "");
 
     // EDGAR serves most submissions as UTF-8; older filer software sends Latin-1 bytes, whose
@@ -618,7 +618,7 @@ public class Schedule13DGCoverageService
     }
 
     // A missing status, a server error, a throttle or a 403 (SEC's rate-limit answer) is an outage.
-    private static bool IsOutage(HttpRequestException exception) =>
+    internal static bool IsOutage(HttpRequestException exception) =>
         exception.StatusCode
             is null
                 or >= HttpStatusCode.InternalServerError
