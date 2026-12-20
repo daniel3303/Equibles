@@ -23,6 +23,6 @@ _Segment operating income is tagged on the same business-segment axis as the rev
 
 | Component | 2024-12-31 |
 |-----------|---:|
-| Compute | 31.428571428571 |
-| Graphics | 32 |
+| Compute | 31.4 |
+| Graphics | 32.0 |
 _Derived as segment operating income ÷ revenue × 100 only where the same folded raw member QName and exact period match and revenue is positive; missing cells are not estimated._
