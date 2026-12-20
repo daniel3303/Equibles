@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Equibles.Integrations.Common.RateLimiter;
 
 namespace Equibles.UnitTests.Integrations;
@@ -56,15 +57,17 @@ public class RateLimiterReservedShareTests
     {
         var limiter = new RateLimiter(maxRequests: 1, timeWindow: TimeSpan.FromMilliseconds(400));
         await limiter.WaitAsync(urgent: true);
+        var served = new ConcurrentQueue<string>();
+        async Task Take(bool urgent)
+        {
+            await limiter.WaitAsync(urgent);
+            served.Enqueue(urgent ? "urgent" : "background");
+        }
 
-        // The background caller queues first, yet both urgent ones take the next two windows.
-        var background = limiter.WaitAsync(urgent: false);
-        await Task.Delay(50);
-        var urgent = Enumerable.Range(0, 2).Select(_ => limiter.WaitAsync(urgent: true)).ToArray();
+        // All three queue at once, the background caller first.
+        await Task.WhenAll(Take(urgent: false), Take(urgent: true), Take(urgent: true));
 
-        await Task.WhenAll(urgent);
-        background.IsCompleted.Should().BeFalse();
-        await background;
+        served.Should().Equal("urgent", "urgent", "background");
     }
 
     [Fact]
