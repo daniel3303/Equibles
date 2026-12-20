@@ -39,6 +39,12 @@ public class BeneficialOwnershipFiling
     [MaxLength(500)]
     public string SecuritiesClassTitle { get; set; }
 
+    /// <summary>How the last read of the class title ended; null when no reader looked for it.</summary>
+    public ClassTitleReadStatus? ClassTitleReadStatus { get; set; }
+
+    /// <summary>When a <see cref="Models.ClassTitleReadStatus.RetryPending"/> title read is due again.</summary>
+    public DateTime? ClassTitleRetryAt { get; set; }
+
     /// <summary>
     /// Explicit issuer-supplied basic common shares outstanding extracted from Item 5(a) (13D) or
     /// Item 4 (13G) and verified against every reporting person's cover percent; null when absent,

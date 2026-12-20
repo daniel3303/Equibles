@@ -52,6 +52,22 @@ public class RateLimiterReservedShareTests
     }
 
     [Fact]
+    public async Task WithoutAReserveABackgroundCallerWaitsBehindEveryUrgentOne()
+    {
+        var limiter = new RateLimiter(maxRequests: 1, timeWindow: TimeSpan.FromMilliseconds(400));
+        await limiter.WaitAsync(urgent: true);
+
+        // The background caller queues first, yet both urgent ones take the next two windows.
+        var background = limiter.WaitAsync(urgent: false);
+        await Task.Delay(50);
+        var urgent = Enumerable.Range(0, 2).Select(_ => limiter.WaitAsync(urgent: true)).ToArray();
+
+        await Task.WhenAll(urgent);
+        background.IsCompleted.Should().BeFalse();
+        await background;
+    }
+
+    [Fact]
     public void AReserveThatLeavesUrgentCallersNothingIsRejected()
     {
         var act = () => new RateLimiter(maxRequests: 5, backgroundReserve: 5);
