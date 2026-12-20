@@ -9,9 +9,14 @@ using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Mcp.Tools;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.Media.Data;
+using Equibles.Media.Data.Models;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.Repositories;
+using Equibles.UnitTests.Sec;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
+using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.UnitTests.Mcp;
 
@@ -30,6 +35,7 @@ public class InsiderTradingPlanToolsTests
                 new InsiderTradingModuleConfiguration(),
                 new ErrorsModuleConfiguration(),
                 new MediaModuleConfiguration(),
+                new DocumentOnlyModuleConfiguration(),
             }
         );
         ctx.Database.EnsureCreated();
@@ -41,7 +47,8 @@ public class InsiderTradingPlanToolsTests
             new InsiderTradingPlanRepository(db),
             new EquityIssuerRepository(db),
             new ErrorManager(new ErrorRepository(db)),
-            Substitute.For<ILogger<InsiderTradingPlanTools>>()
+            Substitute.For<ILogger<InsiderTradingPlanTools>>(),
+            new DocumentRepository(db)
         );
 
     private static async Task<EquiblesFinancialDbContext> SeededDb()
@@ -88,6 +95,82 @@ public class InsiderTradingPlanToolsTests
         return db;
     }
 
+    private static Document Filing(InsiderTradingPlan plan) =>
+        new()
+        {
+            EquityIssuerId = plan.EquityIssuerId,
+            AccessionNumber = plan.AccessionNumber,
+            DocumentType = DocumentType.TenQ,
+            LineCount = 1,
+            Content = new File
+            {
+                FileContent = new FileContent { Bytes = "Trading plans"u8.ToArray() },
+            },
+        };
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Shared_accessions_cite_only_the_requested_issuers_filing_on_the_matching_row(
+        bool fileSystem
+    )
+    {
+        await using var db = await SeededDb();
+        var plans = db.Set<InsiderTradingPlan>().Local.OrderBy(p => p.FilingDate).ToArray();
+        var report = Filing(plans[0]);
+        if (fileSystem)
+        {
+            report.Content = new File
+            {
+                StorageProvider = StorageProvider.FileSystem,
+                RelativePath = "filings/plan.txt",
+                Size = 13,
+            };
+        }
+        var otherIssuer = Guid.NewGuid();
+        var shared = Filing(plans[0]);
+        shared.EquityIssuerId = otherIssuer;
+        var wrongIssuerOnly = Filing(plans[1]);
+        wrongIssuerOnly.EquityIssuerId = otherIssuer;
+        db.AddRange(shared, report, wrongIssuerOnly);
+        await db.SaveChangesAsync();
+
+        var output = await Sut(db).GetInsiderTradingPlans("NVDA");
+
+        output
+            .Should()
+            .Contain("| Terms | documentId |")
+            .And.Contain("Pass documentId to ReadDocumentLines or SearchDocument");
+        var rows = output.Split('\n');
+        rows.Single(row => row.Contains("Aarti Shah"))
+            .TrimEnd()
+            .Should()
+            .EndWith($"| {report.Id} |");
+        rows.Single(row => row.Contains("Melissa Lora")).TrimEnd().Should().EndWith("|  |");
+    }
+
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(1, false)]
+    public async Task Ambiguous_or_unreadable_filings_leave_the_plans_uncited(
+        int lineCount,
+        bool hasBytes
+    )
+    {
+        await using var db = await SeededDb();
+        var plans = db.Set<InsiderTradingPlan>().Local.OrderBy(p => p.FilingDate).ToArray();
+        var unreadable = Filing(plans[1]);
+        unreadable.LineCount = lineCount;
+        if (!hasBytes)
+            unreadable.Content.FileContent.Bytes = [];
+        db.AddRange(Filing(plans[0]), Filing(plans[0]), unreadable);
+        await db.SaveChangesAsync();
+
+        var output = await Sut(db).GetInsiderTradingPlans("NVDA");
+
+        output.Should().Contain("Showing rows 1-2 of 2").And.NotContain("documentId");
+    }
+
     [Fact]
     public async Task Lists_the_most_recently_filed_plan_first_and_dashes_what_the_report_left_untagged()
     {
@@ -95,7 +178,7 @@ public class InsiderTradingPlanToolsTests
 
         var output = await Sut(db).GetInsiderTradingPlans("NVDA");
 
-        output.Should().Contain("Showing rows 1-2 of 2");
+        output.Should().Contain("Showing rows 1-2 of 2").And.NotContain("documentId");
         output
             .Should()
             .Contain(
