@@ -721,10 +721,10 @@ public class RevenueBreakdownOperatingIncomeTests
         Assert.Empty(result.ParentDiagnostics);
     }
 
-    private static (
-        DimensionalRevenueEvidence[] Rows,
-        RevenueParentEvidence[] Parents
-    ) SplitFiling(string secondMember = "B", decimal secondValue = 100m)
+    private static (DimensionalRevenueEvidence[] Rows, RevenueParentEvidence[] Parents) SplitFiling(
+        string secondMember = "B",
+        decimal secondValue = 100m
+    )
     {
         var accessionOnly = Subtotal(100m);
         var documentOnly = Subtotal(secondValue);
