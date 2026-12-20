@@ -166,8 +166,7 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
 
         pdf.XbrlStatus.Should().Be(XbrlCaptureStatus.NotPresent);
         pdf.XbrlContentId.Should().BeNull();
-        pdf
-            .XbrlCaptureAttempts.Should()
+        pdf.XbrlCaptureAttempts.Should()
             .Be(XbrlDocumentSetRecaptureService.WrappedMisreadAttemptCeiling);
         (await _service.Recapture(batchSize: 10)).Processed.Should().Be(0);
     }
