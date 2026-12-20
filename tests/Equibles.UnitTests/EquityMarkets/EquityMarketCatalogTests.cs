@@ -69,7 +69,11 @@ public class EquityMarketCatalogTests
             if (!SegmentFiledMarkets.Contains(market.Code))
             {
                 market.FirdsVenueCodes.Should().Equal(market.MarketIdentifierCodes);
-                market.HomeVenueCodes.Should().Equal(market.MarketIdentifierCodes);
+                // SGX alone adds boards of its own that no listing stores: Catalist and the Global Listing board.
+                string[] unstoredBoards = market.Code == "sgx" ? ["XSCA", "XSGL"] : [];
+                market
+                    .HomeVenueCodes.Should()
+                    .Equal([.. market.MarketIdentifierCodes, .. unstoredBoards]);
             }
         }
         foreach (
@@ -199,6 +203,9 @@ public class EquityMarketCatalogTests
     [InlineData("konex", "XKON", "KR", "KRW", null, "Asia/Seoul")]
     [InlineData("asx", "XASX", "AU", "AUD", ".AX", "Australia/Sydney")]
     [InlineData("six", "XSWX", "CH", "CHF", ".SW", "Europe/Zurich")]
+    [InlineData("sgx", "XSES", "SG", "SGD", ".SI", "Asia/Singapore")]
+    [InlineData("twse", "XTAI", "TW", "TWD", ".TW", "Asia/Taipei")]
+    [InlineData("tpex", "ROCO", "TW", "TWD", ".TWO", "Asia/Taipei")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
         string mic,
@@ -480,6 +487,9 @@ public class EquityMarketCatalogTests
         codes.IndexOf("konex").Should().BeLessThan(codes.IndexOf("lse"));
         codes.IndexOf("asx").Should().BeLessThan(codes.IndexOf("lse"));
         codes.IndexOf("six").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("sgx").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("twse").Should().BeLessThan(codes.IndexOf("tpex"));
+        codes.IndexOf("tpex").Should().BeLessThan(codes.IndexOf("lse"));
     }
 
     // ASX normal trading runs 10:00 to 16:00 Sydney time with no midday break, and the closing single price auction
@@ -513,18 +523,66 @@ public class EquityMarketCatalogTests
         EquityMarketCatalog.ByMarketIdentifierCode("XSWX").Should().BeSameAs(market);
     }
 
-    // The registered markets already hold Swiss companies' requested lines (a Zurich company on Xetra, Oslo or
-    // Amsterdam), so cataloguing Switzerland must leave the countries and venues their admission reads as they were.
+    // SGX trades continuously from 09:00 to 12:00 and 13:00 to 17:00 Singapore time and its closing routine ends at
+    // 17:06; trade at close to 17:16 repeats the closing price and moves nothing.
     [Fact]
-    public void Switzerland_ChangesNoAdmissionInputOfARegisteredMarket()
+    public void SgxSession_MatchesThePublishedTradingHours()
     {
+        var market = EquityMarketCatalog.TryGet("sgx");
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.MiddayBreakStart.Should().Be(new TimeOnly(12, 0));
+        market.MiddayBreakEnd.Should().Be(new TimeOnly(13, 0));
+        market.SessionClose.Should().Be(new TimeOnly(17, 0));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(17, 6));
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode("XSES").Should().BeSameAs(market);
+    }
+
+    // ISO 10383 gives Catalist and the Global Listing board segment codes of their own. A share homed on one is homed on
+    // SGX, whose listings are stored under the operating code alone.
+    [Theory]
+    [InlineData("XSCA")]
+    [InlineData("XSGL")]
+    public void SgxBoards_AreHomeVenuesNoListingStores(string mic)
+    {
+        EquityMarketCatalog.TryGet("sgx").IsHomeVenue(mic).Should().BeTrue();
+        EquityMarketCatalog.ByMarketIdentifierCode(mic).Should().BeNull();
+    }
+
+    // Both exchanges trade continuously from 09:00 to 13:25 Taipei time with no midday break, and the closing call
+    // uncrosses at 13:30.
+    [Theory]
+    [InlineData("twse", "XTAI")]
+    [InlineData("tpex", "ROCO")]
+    public void TaiwaneseSessions_MatchThePublishedTradingHours(string code, string mic)
+    {
+        var market = EquityMarketCatalog.TryGet(code);
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.SessionClose.Should().Be(new TimeOnly(13, 25));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(13, 30));
+        market.MiddayBreakStart.Should().BeNull();
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode(mic).Should().BeSameAs(market);
+    }
+
+    // The registered markets already admit the lines that companies of these countries requested on them (a Zurich
+    // company on Xetra, Oslo or Amsterdam), so cataloguing a market whose directory states ISINs must leave the
+    // countries and venues their admission reads as they were.
+    [Fact]
+    public void MarketsWhoseDirectoryStatesIsins_ChangeNoAdmissionInputOfARegisteredMarket()
+    {
+        string[] statingIsins = ["XSWX", "XSES", "XTAI", "ROCO"];
         EquityMarketCatalog
             .IssuingCountriesHomedOutsideFirds.Should()
             .BeEquivalentTo("US", "CA", "JP", "CN", "HK", "IN", "BR", "KR", "AU");
-        EquityMarketCatalog.CodesAllowingRequestedLinesElsewhere.Should().Equal("XSWX");
+        EquityMarketCatalog.CodesAllowingRequestedLinesElsewhere.Should().Equal(statingIsins);
         EquityMarketCatalog
             .All.Where(market => market.FirdsAuthority != null)
             .Should()
-            .NotContain(market => market.IsFirdsVenue("XSWX") || market.IsHomeVenue("XSWX"));
+            .NotContain(market =>
+                statingIsins.Any(mic => market.IsFirdsVenue(mic) || market.IsHomeVenue(mic))
+            );
     }
 }
