@@ -1,5 +1,6 @@
 using System.Net;
 using System.Text.RegularExpressions;
+using System.Xml;
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
@@ -271,9 +272,9 @@ public partial class Schedule13DGClassTitleReplayService
             title = parse.Filing.SecuritiesClassTitle;
             return !parse.IsRefused;
         }
-        catch (Exception exception)
+        catch (Exception exception) when (exception is XmlException or FormatException)
         {
-            // Parsing the same bytes again fails the same way, whatever the exception.
+            // Parsing the same bytes again fails the same way.
             _logger.LogWarning(
                 exception,
                 "13D/13G {Accession} cannot be parsed for its class title",
