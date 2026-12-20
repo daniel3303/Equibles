@@ -1,0 +1,14 @@
+<DOCUMENT>
+<TYPE>EX-99.1
+<SEQUENCE>2
+<FILENAME>knop-ex99d1.pdf
+<TEXT>
+<PDF>
+begin 644 knop-ex99d1.pdf
+M)5!$1BTQ+C<-)>+CS],-"C8V(# @;V)J#3P\+T%&6S$Q,2 P(%)=+TQA;F<H
+MB!UC<IX:X;3+ROPCOXVZ_/B&=57-BGA6@TM(I[VN,0NLB>%"X/'3(O74+^G;
+
+end
+</PDF>
+</TEXT>
+</DOCUMENT>

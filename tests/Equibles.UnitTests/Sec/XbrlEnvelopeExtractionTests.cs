@@ -12,7 +12,12 @@ public class XbrlEnvelopeExtractionTests
 
     private const string InstanceBody = "<xbrl>standalone instance</xbrl>";
 
-    private static string Submission(string primaryFileName, string primaryBody, bool withInstance)
+    private static string Submission(
+        string primaryFileName,
+        string primaryBody,
+        bool withInstance,
+        string instanceBody = InstanceBody
+    )
     {
         var instanceBlock = withInstance
             ? $"""
@@ -21,7 +26,7 @@ public class XbrlEnvelopeExtractionTests
                 <SEQUENCE>7
                 <FILENAME>acme-20201231.xml
                 <TEXT>
-                {InstanceBody}
+                {instanceBody}
                 </TEXT>
                 </DOCUMENT>
                 """
@@ -96,6 +101,35 @@ public class XbrlEnvelopeExtractionTests
         type.Should().Be(XbrlType.StandaloneXbrl);
         sourceFileName.Should().Be("acme-20201231.xml");
         content.Should().Be(InstanceBody);
+    }
+
+    [Theory]
+    [InlineData(false, XbrlType.StandaloneXbrl, "acme-20201231.xml")]
+    [InlineData(true, XbrlType.InlineIxbrl, "acme-10k.htm")]
+    public void TryExtractXbrlEnvelope_InstanceWithIssuerIxPrefix_DistinguishesInlineMarkup(
+        bool inline,
+        XbrlType expectedType,
+        string expectedFile
+    )
+    {
+        const string primaryName = "acme-10k.htm";
+        var fixture = Path.Combine(
+            AppContext.BaseDirectory,
+            "Sec",
+            "Fixtures",
+            "instance-orix-6k-0001193125-20-034043-issuer-ix.txt"
+        );
+        var instance = File.ReadAllText(fixture).Trim();
+        var primary = inline ? InlinePrimaryBody : PlainPrimaryBody;
+        var envelope = Submission(primaryName, primary, withInstance: true, instanceBody: instance);
+
+        SecDocumentEnvelopeParser
+            .TryExtractXbrlEnvelope(envelope, primaryName, out var type, out var file, out var body)
+            .Should()
+            .BeTrue();
+        type.Should().Be(expectedType);
+        file.Should().Be(expectedFile);
+        body.Should().Be(inline ? primary : instance);
     }
 
     [Fact]

@@ -37,6 +37,12 @@ public partial class XbrlDocumentSetRecaptureService
     // and which a worker still on the earlier release never selects.
     internal const int MisreadAttemptCeiling = Document.MaxXbrlCaptureAttempts * 2;
 
+    // The first repair left wrapped PDFs and standalone instances unchanged at its ceiling.
+    // Those filenames reopen once, while parked failures from images stay parked.
+    internal const int WrappedMisreadAttemptCeiling = MisreadAttemptCeiling + 1;
+    private const string PdfExtension = ".pdf";
+    private const string XmlExtension = ".xml";
+
     private const string EdgarArchivePrefix = "https://www.sec.gov/Archives/edgar/data/";
 
     private static readonly DocumentType[] PeriodicTypes =
@@ -119,8 +125,8 @@ public partial class XbrlDocumentSetRecaptureService
             );
 
     /// <summary>
-    /// EDGAR filings of any form whose inline capture is not a markup document: the parser took a
-    /// binary for inline XBRL. Also the completion query for that part of this repair.
+    /// EDGAR filings of any form whose stored name suggests a binary was taken for inline XBRL.
+    /// The replay reads the full submission to determine what it carries.
     /// </summary>
     public IQueryable<Document> MisreadPending() =>
         _documentRepository
@@ -129,7 +135,16 @@ public partial class XbrlDocumentSetRecaptureService
                 d.XbrlStatus == XbrlCaptureStatus.Captured
                 && d.XbrlType == XbrlType.InlineIxbrl
                 && d.XbrlContentId != null
-                && d.XbrlCaptureAttempts < MisreadAttemptCeiling
+                && (
+                    d.XbrlCaptureAttempts < MisreadAttemptCeiling
+                    || (
+                        d.XbrlCaptureAttempts == MisreadAttemptCeiling
+                        && (
+                            d.XbrlContent.Name.ToLower().EndsWith(PdfExtension)
+                            || d.XbrlContent.Name.ToLower().EndsWith(XmlExtension)
+                        )
+                    )
+                )
                 && d.SourceUrl.StartsWith(EdgarArchivePrefix)
                 && !d.XbrlContent.Name.ToLower().EndsWith(".htm")
                 && !d.XbrlContent.Name.ToLower().EndsWith(".html")
@@ -202,14 +217,20 @@ public partial class XbrlDocumentSetRecaptureService
                 continue;
 
             result.Processed++;
-            // A failure counts one attempt; only a finished re-read stamps the ceiling.
+            var isMisread = misread.Contains(documentId);
+            var ceiling = Document.MaxXbrlCaptureAttempts;
+            if (isMisread)
+            {
+                var name = document.XbrlContent.Name;
+                var couldBeWrapped =
+                    name.EndsWith(PdfExtension, StringComparison.OrdinalIgnoreCase)
+                    || name.EndsWith(XmlExtension, StringComparison.OrdinalIgnoreCase);
+                ceiling = couldBeWrapped ? WrappedMisreadAttemptCeiling : MisreadAttemptCeiling;
+            }
             var failedAttempts = document.XbrlCaptureAttempts + 1;
-            var ceiling = misread.Contains(documentId)
-                ? MisreadAttemptCeiling
-                : Document.MaxXbrlCaptureAttempts;
             try
             {
-                switch (await Recapture(document, ceiling, cancellationToken))
+                switch (await Recapture(document, ceiling, isMisread, cancellationToken))
                 {
                     case RecaptureOutcome.Replaced:
                         result.Grown++;
@@ -256,6 +277,7 @@ public partial class XbrlDocumentSetRecaptureService
     private async Task<RecaptureOutcome> Recapture(
         Document document,
         int ceiling,
+        bool isMisread,
         CancellationToken cancellationToken
     )
     {
@@ -268,24 +290,27 @@ public partial class XbrlDocumentSetRecaptureService
             EdgarSubmissionAddress.Cik(document),
             cancellationToken
         );
+        // A truncated response cannot establish the complete set or that the filing has none.
+        var finalBlockStart =
+            submission?.LastIndexOf("<DOCUMENT>", StringComparison.OrdinalIgnoreCase) ?? -1;
+        if (
+            finalBlockStart < 0
+            || submission.LastIndexOf("</DOCUMENT>", StringComparison.OrdinalIgnoreCase)
+                <= finalBlockStart
+        )
+            throw new InvalidOperationException("EDGAR returned no complete filing submission.");
+
         if (
             !SecDocumentEnvelopeParser.TryExtractXbrlEnvelope(
                 submission,
-                document.XbrlContent.Name,
+                // A misread exhibit's stored name cannot identify the original primary.
+                isMisread ? null : document.XbrlContent.Name,
                 out var type,
                 out var sourceFileName,
                 out var body
             )
         )
         {
-            // Only a whole submission proves the filing carries no XBRL; anything else is a
-            // failed read and counts one attempt.
-            if (
-                submission == null
-                || !submission.Contains("<DOCUMENT>", StringComparison.OrdinalIgnoreCase)
-            )
-                throw new InvalidOperationException("EDGAR returned no filing submission.");
-
             var binary = document.XbrlContent;
             document.XbrlStatus = XbrlCaptureStatus.NotPresent;
             document.XbrlType = null;
@@ -300,7 +325,11 @@ public partial class XbrlDocumentSetRecaptureService
         }
 
         var raw = Encoding.UTF8.GetBytes(body);
-        if (type == document.XbrlType && raw.LongLength == document.XbrlUncompressedSize)
+        if (
+            type == document.XbrlType
+            && raw.LongLength == document.XbrlUncompressedSize
+            && (!isMisread || sourceFileName == document.XbrlContent.Name)
+        )
         {
             document.XbrlCaptureAttempts = ceiling;
             return RecaptureOutcome.Unchanged;
