@@ -9,5 +9,7 @@ public record ClassTitleCandidate(
     bool IsAmendment,
     DateOnly FilingDate,
     string Cik,
-    bool IsTextFiling
+    bool IsTextFiling,
+    bool IsFormatUnknown,
+    int FailedReads
 );

@@ -12,7 +12,7 @@ namespace Equibles.Holdings.HostedService.Services;
 /// <summary>
 /// Reads the share class title of every stored 13D/13G filing that has none, newest first, and
 /// writes only that title and how the read ended. A finite repair: the current writers record a
-/// title outcome on every filing they store, so the queue does not refill.
+/// title outcome on every filing they read, and one they could not read is taken up once here.
 /// </summary>
 [Service]
 public partial class Schedule13DGClassTitleReplayService
@@ -22,7 +22,10 @@ public partial class Schedule13DGClassTitleReplayService
     // One document may fail on its own; a second failure in a row is an outage and ends the pass.
     private const int FailuresInARowThatEndAPass = 2;
 
-    internal static readonly TimeSpan RetryBackoff = TimeSpan.FromHours(1);
+    // Waits of 1, 2, 4, 8 and 16 hours: a filing is given up only after failing six separate reads
+    // over at least 31 hours, longer than an EDGAR outage or a block of this address lasts.
+    internal const int MaxFailedReads = 6;
+    private static readonly TimeSpan FirstRetryWait = TimeSpan.FromHours(1);
 
     private readonly EquiblesFinancialDbContext _dbContext;
     private readonly ISecEdgarClient _edgarClient;
@@ -74,7 +77,11 @@ public partial class Schedule13DGClassTitleReplayService
                     )
                 )
             )
-            .OrderByDescending(filing => filing.FilingDate)
+            // Unread filings first, whatever their date: filings that keep failing can then never
+            // end a pass ahead of one that was not tried. Retries follow, longest due first.
+            .OrderBy(filing => filing.ClassTitleReadStatus != null)
+            .ThenBy(filing => filing.ClassTitleRetryAt)
+            .ThenByDescending(filing => filing.FilingDate)
             .ThenByDescending(filing => filing.AccessionNumber)
             .Select(filing => new ClassTitleCandidate(
                 filing.AccessionNumber,
@@ -82,7 +89,9 @@ public partial class Schedule13DGClassTitleReplayService
                 filing.IsAmendment,
                 filing.FilingDate,
                 filing.FilerCik ?? filing.IssuerCik,
-                filing.ParserVersion != null
+                filing.ParserVersion != null,
+                filing.IsUnreadable && filing.ParserVersion == null,
+                filing.ClassTitleFailedReads
             ))
             .Take(maxFilings + 1)
             .ToListAsync(cancellationToken);
@@ -103,28 +112,45 @@ public partial class Schedule13DGClassTitleReplayService
                     status,
                     title,
                     null,
+                    candidate.FailedReads,
                     cancellationToken
                 );
                 failuresInARow = 0;
             }
             catch (Exception exception)
-                when (exception is not OperationCanceledException
-                    || !cancellationToken.IsCancellationRequested
+                when (!cancellationToken.IsCancellationRequested
+                    && (
+                        exception is not OperationCanceledException
+                        || exception.InnerException is TimeoutException
+                    )
                 )
             {
+                // The client also cancels on the host's stop, before this token does. Only a
+                // request timeout is a failed read; any other cancellation leaves the filing as is.
+                var failedReads = candidate.FailedReads + 1;
+                status =
+                    failedReads < MaxFailedReads
+                        ? ClassTitleReadStatus.RetryPending
+                        : ClassTitleReadStatus.Abandoned;
+                DateTime? retryAt =
+                    status == ClassTitleReadStatus.RetryPending
+                        ? _clock.GetUtcNow().UtcDateTime + RetryWait(failedReads)
+                        : null;
                 _logger.LogWarning(
                     exception,
-                    "13D/13G class title of {Accession} could not be read; retrying after {Backoff}",
+                    "13D/13G class title of {Accession} could not be read ({FailedReads} of {MaxFailedReads}); next read {RetryAt}",
                     candidate.AccessionNumber,
-                    RetryBackoff
+                    failedReads,
+                    MaxFailedReads,
+                    retryAt
                 );
-                status = ClassTitleReadStatus.RetryPending;
                 failuresInARow++;
                 await _writer.WriteClassTitle(
                     candidate.AccessionNumber,
                     status,
                     null,
-                    _clock.GetUtcNow().UtcDateTime + RetryBackoff,
+                    retryAt,
+                    failedReads,
                     cancellationToken
                 );
             }
@@ -135,14 +161,18 @@ public partial class Schedule13DGClassTitleReplayService
         }
 
         _logger.LogInformation(
-            "13D/13G class title replay stored {Stated} titles; {NotStated} filings state none, {Refused} were refused and {Retrying} will be retried",
+            "13D/13G class title replay stored {Stated} titles; {NotStated} filings state none, {Refused} were refused, {Retrying} will be retried and {Abandoned} were given up",
             counts.GetValueOrDefault(ClassTitleReadStatus.Stated),
             counts.GetValueOrDefault(ClassTitleReadStatus.NotStated),
             counts.GetValueOrDefault(ClassTitleReadStatus.Refused),
-            counts.GetValueOrDefault(ClassTitleReadStatus.RetryPending)
+            counts.GetValueOrDefault(ClassTitleReadStatus.RetryPending),
+            counts.GetValueOrDefault(ClassTitleReadStatus.Abandoned)
         );
         return candidates.Count > maxFilings && failuresInARow < FailuresInARowThatEndAPass;
     }
+
+    internal static TimeSpan RetryWait(int failedReads) =>
+        FirstRetryWait * Math.Pow(2, failedReads - 1);
 
     // Returns a final outcome; a failure that may pass is thrown.
     private async Task<(ClassTitleReadStatus Status, string Title)> Read(
@@ -153,13 +183,27 @@ public partial class Schedule13DGClassTitleReplayService
         if (string.IsNullOrWhiteSpace(candidate.Cik))
             return (ClassTitleReadStatus.Refused, null);
 
+        var outcome = await ReadDocument(candidate, candidate.IsTextFiling, cancellationToken);
+        // An unreadable filing without a text reader version may be of either kind, and its date
+        // does not tell, because voluntary XML filings predate the mandate.
+        if (outcome.Status == ClassTitleReadStatus.Refused && candidate.IsFormatUnknown)
+            outcome = await ReadDocument(candidate, isText: true, cancellationToken);
+        return outcome;
+    }
+
+    private async Task<(ClassTitleReadStatus Status, string Title)> ReadDocument(
+        ClassTitleCandidate candidate,
+        bool isText,
+        CancellationToken cancellationToken
+    )
+    {
         byte[] bytes;
         try
         {
             bytes = await _edgarClient.GetDocumentFileBytesBehindOthers(
                 candidate.Cik,
                 candidate.AccessionNumber,
-                candidate.IsTextFiling ? $"{candidate.AccessionNumber}.txt" : PrimaryDocument,
+                isText ? $"{candidate.AccessionNumber}.txt" : PrimaryDocument,
                 cancellationToken
             );
         }
@@ -185,19 +229,24 @@ public partial class Schedule13DGClassTitleReplayService
         if (WebPage().IsMatch(content))
             throw new InvalidDataException("EDGAR served a web page in place of the filing");
 
-        if (!TryReadTitle(candidate, content, out var title))
+        if (!TryReadTitle(candidate, isText, content, out var title))
             return (ClassTitleReadStatus.Refused, null);
         return string.IsNullOrWhiteSpace(title)
             ? (ClassTitleReadStatus.NotStated, null)
             : (ClassTitleReadStatus.Stated, title);
     }
 
-    private bool TryReadTitle(ClassTitleCandidate candidate, string content, out string title)
+    private bool TryReadTitle(
+        ClassTitleCandidate candidate,
+        bool isText,
+        string content,
+        out string title
+    )
     {
         title = null;
         try
         {
-            if (!candidate.IsTextFiling)
+            if (!isText)
             {
                 title = _parser
                     .ParseFiling(

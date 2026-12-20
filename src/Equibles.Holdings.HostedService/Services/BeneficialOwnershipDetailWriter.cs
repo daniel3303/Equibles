@@ -89,7 +89,7 @@ public partial class BeneficialOwnershipDetailWriter
 
     /// <summary>
     /// Records one title-only read of a stored filing that has no title: the title, how the read
-    /// ended and when a failed one is due again, and nothing else. A filing that carries an
+    /// ended, when a failed one is due again and how many failed, and nothing else. A filing that carries an
     /// issuer-supplied share count is never written, because only its count makes
     /// <c>SharesOutstandingProvider</c> read a title.
     /// </summary>
@@ -98,6 +98,7 @@ public partial class BeneficialOwnershipDetailWriter
         ClassTitleReadStatus status,
         string title,
         DateTime? retryAt,
+        int failedReads,
         CancellationToken cancellationToken
     )
     {
@@ -116,7 +117,8 @@ public partial class BeneficialOwnershipDetailWriter
                     setters
                         .SetProperty(row => row.SecuritiesClassTitle, stored)
                         .SetProperty(row => row.ClassTitleReadStatus, status)
-                        .SetProperty(row => row.ClassTitleRetryAt, retryAt),
+                        .SetProperty(row => row.ClassTitleRetryAt, retryAt)
+                        .SetProperty(row => row.ClassTitleFailedReads, failedReads),
                 cancellationToken
             );
     }
@@ -137,8 +139,9 @@ public partial class BeneficialOwnershipDetailWriter
                 FilingType = filingType,
                 FilingDate = filingDate,
                 FilerCik = filerCik?.TrimStart('0'),
+                // No title outcome: a pre-XML filing also lands here under the XML document's name,
+                // so the title replay still has to try both documents.
                 IsUnreadable = true,
-                ClassTitleReadStatus = ClassTitleReadStatus.Refused,
                 XmlParserVersion = xmlParserVersion,
             },
             cancellationToken

@@ -12,6 +12,13 @@ namespace Equibles.Migrations.Migrations
         protected override void Up(MigrationBuilder migrationBuilder)
         {
             migrationBuilder.AddColumn<int>(
+                name: "ClassTitleFailedReads",
+                table: "BeneficialOwnershipFiling",
+                type: "integer",
+                nullable: false,
+                defaultValue: 0);
+
+            migrationBuilder.AddColumn<int>(
                 name: "ClassTitleReadStatus",
                 table: "BeneficialOwnershipFiling",
                 type: "integer",
@@ -27,6 +34,10 @@ namespace Equibles.Migrations.Migrations
         /// <inheritdoc />
         protected override void Down(MigrationBuilder migrationBuilder)
         {
+            migrationBuilder.DropColumn(
+                name: "ClassTitleFailedReads",
+                table: "BeneficialOwnershipFiling");
+
             migrationBuilder.DropColumn(
                 name: "ClassTitleReadStatus",
                 table: "BeneficialOwnershipFiling");

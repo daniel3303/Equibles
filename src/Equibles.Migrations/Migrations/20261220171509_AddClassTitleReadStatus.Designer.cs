@@ -14,7 +14,7 @@ using Pgvector;
 namespace Equibles.Migrations.Migrations
 {
     [DbContext(typeof(EquiblesFinancialDbContext))]
-    [Migration("20261220164414_AddClassTitleReadStatus")]
+    [Migration("20261220171509_AddClassTitleReadStatus")]
     partial class AddClassTitleReadStatus
     {
         /// <inheritdoc />
@@ -3276,6 +3276,9 @@ namespace Equibles.Migrations.Migrations
                         .IsRequired()
                         .HasMaxLength(32)
                         .HasColumnType("character varying(32)");
+
+                    b.Property<int>("ClassTitleFailedReads")
+                        .HasColumnType("integer");
 
                     b.Property<int?>("ClassTitleReadStatus")
                         .HasColumnType("integer");

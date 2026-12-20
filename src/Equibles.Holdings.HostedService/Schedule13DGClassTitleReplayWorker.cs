@@ -8,7 +8,7 @@ namespace Equibles.Holdings.HostedService;
 
 /// <summary>
 /// Runs <see cref="Schedule13DGClassTitleReplayService"/> until every stored 13D/13G filing has a
-/// title outcome. Its requests go behind every other SEC request of the process. Remove it, with
+/// final title outcome. Its requests go behind every other SEC request of the process. Remove it, with
 /// its service, once production has no filing unread and none waiting for a retry.
 /// </summary>
 public class Schedule13DGClassTitleReplayWorker : BaseScraperWorker
@@ -20,8 +20,8 @@ public class Schedule13DGClassTitleReplayWorker : BaseScraperWorker
 
     protected override string WorkerName => "13D/13G class title replay";
 
-    // Short, so an outage that ended a pass costs the drain half an hour at most.
-    protected override TimeSpan SleepInterval => TimeSpan.FromMinutes(30);
+    // After an outage ended a pass: as long as SEC's own penalty, so the drain resumes soon after.
+    protected override TimeSpan SleepInterval => TimeSpan.FromMinutes(10);
     protected override ErrorSource ErrorSource => ErrorSource.HoldingsScraper;
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(5);
 

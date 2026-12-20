@@ -17,4 +17,10 @@ public enum ClassTitleReadStatus
 
     /// <summary>The read failed for a passing reason and is due again at the stored time.</summary>
     RetryPending = 4,
+
+    /// <summary>
+    /// Every allowed read failed for a reason that should have passed; final, and counted apart
+    /// from <see cref="Refused"/> because nothing was learned about the document.
+    /// </summary>
+    Abandoned = 5,
 }

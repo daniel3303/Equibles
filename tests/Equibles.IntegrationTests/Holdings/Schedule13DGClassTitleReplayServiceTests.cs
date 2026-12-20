@@ -123,7 +123,7 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
         _edgar.ReceivedCalls().Should().BeEmpty();
 
         // Past it, only the transient failure is.
-        _now += Schedule13DGClassTitleReplayService.RetryBackoff;
+        _now += Schedule13DGClassTitleReplayService.RetryWait(1);
         Serve(transient, "primary_doc.xml", structured);
         await Sut().ReplayTitles(10, CancellationToken.None);
 
@@ -156,6 +156,141 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
         rows["0000000003-26-000001"].ClassTitleReadStatus.Should().BeNull();
     }
 
+    // Review finding 1: newer filings that keep failing must not hold back an unread older one.
+    [Fact]
+    public async Task ReplayTitles_NewerFilingsKeepFailing_StillReadsTheOlderUnreadOnes()
+    {
+        string[] failing =
+        [
+            "0000000005-26-000009",
+            "0000000005-26-000008",
+            "0000000005-26-000007",
+            "0000000005-26-000006",
+            "0000000005-26-000005",
+        ];
+        const string older = "0000000005-24-000001";
+        const string oldest = "0000000005-23-000001";
+        foreach (var accession in failing)
+        {
+            Seed(accession, new DateOnly(2026, 11, 2));
+            Throw(accession, HttpStatusCode.Forbidden);
+        }
+        Seed(older, new DateOnly(2024, 1, 2));
+        Seed(oldest, new DateOnly(2023, 11, 2));
+        await DbContext.SaveChangesAsync();
+        var structured = Asset("sc13ga-morgan-stanley-x0202.xml");
+        Serve(older, "primary_doc.xml", structured);
+        Serve(oldest, "primary_doc.xml", structured);
+
+        // Half an hour apart, the first two failures are due again by the third pass.
+        for (var pass = 0; pass < 3; pass++)
+        {
+            await Sut().ReplayTitles(10, CancellationToken.None);
+            _now += TimeSpan.FromMinutes(30);
+        }
+
+        var rows = await Rows();
+        rows[older].ClassTitleReadStatus.Should().Be(ClassTitleReadStatus.Stated);
+        rows[oldest].ClassTitleReadStatus.Should().Be(ClassTitleReadStatus.Stated);
+        failing
+            .Select(accession => rows[accession].ClassTitleReadStatus)
+            .Should()
+            .OnlyContain(status => status == ClassTitleReadStatus.RetryPending);
+    }
+
+    [Fact]
+    public async Task ReplayTitles_FailuresThatNeverPass_WaitLongerEachTimeAndEndAbandoned()
+    {
+        const string accession = "0000000006-26-000001";
+        Seed(accession, new DateOnly(2026, 11, 2));
+        await DbContext.SaveChangesAsync();
+        Throw(accession, HttpStatusCode.Forbidden);
+
+        var waits = new List<double>();
+        for (var read = 1; read < Schedule13DGClassTitleReplayService.MaxFailedReads; read++)
+        {
+            await Sut().ReplayTitles(10, CancellationToken.None);
+            var row = (await Rows())[accession];
+            row.ClassTitleReadStatus.Should().Be(ClassTitleReadStatus.RetryPending);
+            waits.Add((row.ClassTitleRetryAt.Value - _now.UtcDateTime).TotalHours);
+            _now = new DateTimeOffset(row.ClassTitleRetryAt.Value, TimeSpan.Zero);
+        }
+        await Sut().ReplayTitles(10, CancellationToken.None);
+
+        waits.Should().Equal(1, 2, 4, 8, 16);
+        var final = (await Rows())[accession];
+        final.ClassTitleReadStatus.Should().Be(ClassTitleReadStatus.Abandoned);
+        final.ClassTitleRetryAt.Should().BeNull();
+        _edgar.ClearReceivedCalls();
+        _now += TimeSpan.FromDays(30);
+        await Sut().ReplayTitles(10, CancellationToken.None);
+        _edgar.ReceivedCalls().Should().BeEmpty();
+    }
+
+    // Review finding 2: such a row does not say whether its filing is XML or text.
+    [Fact]
+    public async Task ReplayTitles_UnreadableFilingOfUnknownFormat_TriesBothDocumentsBeforeRefusing()
+    {
+        const string neither = "0000000007-24-000001";
+        foreach (var accession in new[] { Text, neither })
+        {
+            await Writer()
+                .WriteUnreadable(
+                    accession,
+                    FilingType.Schedule13G,
+                    new DateOnly(2024, 12, 16),
+                    "19617",
+                    CancellationToken.None
+                );
+        }
+        Serve(Text, "primary_doc.xml", "");
+        Serve(Text, $"{Text}.txt", TextSubmission());
+        Serve(neither, "primary_doc.xml", "");
+        Serve(neither, $"{neither}.txt", "");
+
+        await Sut().ReplayTitles(10, CancellationToken.None);
+
+        var rows = await Rows();
+        rows[Text].ClassTitleReadStatus.Should().Be(ClassTitleReadStatus.Stated);
+        rows[Text].SecuritiesClassTitle.Should().StartWith("Class A common stock");
+        rows[Text].IsUnreadable.Should().BeTrue();
+        rows[neither].ClassTitleReadStatus.Should().Be(ClassTitleReadStatus.Refused);
+        _edgar.ReceivedCalls().Should().HaveCount(4);
+    }
+
+    // Review finding 4: the client cancels on the host's stop, before the worker's own token.
+    [Fact]
+    public async Task ReplayTitles_HostStopCancelsTheRequest_LeavesTheFilingUnread()
+    {
+        const string accession = "0000000008-26-000001";
+        Seed(accession, new DateOnly(2026, 11, 2));
+        await DbContext.SaveChangesAsync();
+        Throw(accession, new TaskCanceledException());
+
+        var act = () => Sut().ReplayTitles(10, CancellationToken.None);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        var row = (await Rows())[accession];
+        row.ClassTitleReadStatus.Should().BeNull();
+        row.ClassTitleFailedReads.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task ReplayTitles_RequestTimeout_IsAFailedRead()
+    {
+        const string accession = "0000000008-26-000002";
+        Seed(accession, new DateOnly(2026, 11, 2));
+        await DbContext.SaveChangesAsync();
+        // The shape HttpClient gives its own timeout.
+        Throw(accession, new TaskCanceledException("timed out", new TimeoutException()));
+
+        await Sut().ReplayTitles(10, CancellationToken.None);
+
+        (await Rows())[accession]
+            .ClassTitleReadStatus.Should()
+            .Be(ClassTitleReadStatus.RetryPending);
+    }
+
     [Fact]
     public async Task ReplayTitles_FilingWithATitleOrAShareCount_IsNeverReadOrWritten()
     {
@@ -181,6 +316,7 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
                     ClassTitleReadStatus.Stated,
                     "Common Stock",
                     null,
+                    0,
                     CancellationToken.None
                 );
         }
@@ -235,6 +371,9 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
             .Returns(Encoding.UTF8.GetBytes(content));
 
     private void Throw(string accession, HttpStatusCode status) =>
+        Throw(accession, new HttpRequestException("refused", null, status));
+
+    private void Throw(string accession, Exception exception) =>
         _edgar
             .GetDocumentFileBytesBehindOthers(
                 Arg.Any<string>(),
@@ -242,7 +381,7 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
                 Arg.Any<string>(),
                 Arg.Any<CancellationToken>()
             )
-            .ThrowsAsync(new HttpRequestException("refused", null, status));
+            .ThrowsAsync(exception);
 
     private static string Asset(string name) =>
         File.ReadAllText(
@@ -266,7 +405,7 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
             .ToDictionaryAsync(row => row.AccessionNumber);
     }
 
-    // Every mapped column of the filings and their persons, except the three the replay writes.
+    // Every mapped column of the filings and their persons, except the four the replay writes.
     private async Task<string> StoredExceptTitle()
     {
         await using var verify = Fixture.CreateDbContext();
@@ -283,6 +422,7 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
             nameof(BeneficialOwnershipFiling.SecuritiesClassTitle),
             nameof(BeneficialOwnershipFiling.ClassTitleReadStatus),
             nameof(BeneficialOwnershipFiling.ClassTitleRetryAt),
+            nameof(BeneficialOwnershipFiling.ClassTitleFailedReads),
         ];
         return JsonSerializer.Serialize(
             filings

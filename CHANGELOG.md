@@ -9,7 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
-- Read the share class title of every stored Schedule 13D and 13G filing that has none (`Schedule13DGClassTitleReplayWorker`), structured and pre-XML alike, newest first. The replay writes the title and how the read ended, nothing else, and sends its requests only while no other SEC request is waiting. A failed read is retried an hour later; a filing EDGAR does not serve, or whose cover states no title, is recorded as final.
+- Read the share class title of every stored Schedule 13D and 13G filing that has none (`Schedule13DGClassTitleReplayWorker`), structured and pre-XML alike, newest first. The replay writes the title and how the read ended, nothing else, and sends its requests only while no other SEC request is waiting. A failed read is retried after waits that double from one hour and given up after six; a filing EDGAR does not serve, or whose cover states no title, is recorded as final.
 - Cite the source filing with `documentId` on reported rows in `GetFinancialFact`, `CompareFinancialFact` and `GetFinancialStatement`. Pass it to `ReadDocumentLines` or `SearchDocument`. Calculated totals, derived quarters and rows without a readable source have no ID.
 - List source filings by period in `GetRevenueBreakdown` for revenue, segment operating income, consolidated totals and margins. Pass each `documentId` to `ReadDocumentLines` or `SearchDocument`.
 - Cite the source filing of each `GetInsiderTradingPlans` plan that has a single readable one as `documentId`. Pass it to `ReadDocumentLines` or `SearchDocument` to inspect the filing.
