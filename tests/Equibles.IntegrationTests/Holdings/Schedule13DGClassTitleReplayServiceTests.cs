@@ -368,7 +368,7 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
             }
         );
         SeedEnded("0000000009-26-000006", ClassTitleReadStatus.Refused);
-        SeedEnded("0000000009-26-000007", ClassTitleReadStatus.Refused);
+        SeedEnded("0000000009-26-000007", ClassTitleReadStatus.Abandoned);
         SeedEnded("0000000009-26-000008", ClassTitleReadStatus.NotStated);
         Seed(
             "0000000009-26-000009",
@@ -394,8 +394,8 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
                 new Dictionary<ClassTitleReadStatus, int>
                 {
                     [ClassTitleReadStatus.NotStated] = 1,
-                    [ClassTitleReadStatus.Refused] = 2,
-                    [ClassTitleReadStatus.Abandoned] = 0,
+                    [ClassTitleReadStatus.Refused] = 1,
+                    [ClassTitleReadStatus.Abandoned] = 1,
                 }
             );
 
@@ -406,7 +406,7 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
         (await Pending()).Should().BeEquivalentTo([waiting, countOnly, countRefused]);
         (await filings.CountFinalWithoutTitle(CancellationToken.None))[ClassTitleReadStatus.Refused]
             .Should()
-            .Be(4);
+            .Be(3);
     }
 
     private void Seed(
