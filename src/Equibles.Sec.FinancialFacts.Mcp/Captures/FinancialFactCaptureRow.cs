@@ -19,5 +19,6 @@ public sealed record FinancialFactCaptureRow(
     DateOnly Filed,
     bool Derived = false,
     bool WithImpairment = false,
-    string StandInMarker = null
+    string StandInMarker = null,
+    Guid? DocumentId = null
 );

@@ -10,6 +10,7 @@ using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -27,7 +28,8 @@ public class FinancialFactsCompareToolsTests : ParadeDbMcpTestBase
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialFactsTools>()
+            NullLogger<FinancialFactsTools>(),
+            new DocumentRepository(DbContext)
         );
 
     private EquityIssuer AddStock(string ticker, string name)
@@ -65,7 +67,8 @@ public class FinancialFactsCompareToolsTests : ParadeDbMcpTestBase
         DateOnly filed,
         int fy = 2023,
         string accn = null,
-        string unit = "USD"
+        string unit = "USD",
+        Document document = null
     )
     {
         DbContext
@@ -77,6 +80,7 @@ public class FinancialFactsCompareToolsTests : ParadeDbMcpTestBase
                     EquityIssuerId = stock.Id,
                     FinancialConceptId = RevenueConcept().Id,
                     Unit = unit,
+                    Document = document,
                     PeriodType = FactPeriodType.Duration,
                     PeriodStart = new DateOnly(fy, 1, 1),
                     PeriodEnd = new DateOnly(fy, 12, 31),
@@ -135,6 +139,66 @@ public class FinancialFactsCompareToolsTests : ParadeDbMcpTestBase
         var result = await sut.CompareFinancialFact(tickers, "revenue", 2023);
 
         result.Should().Contain("Invalid ticker");
+    }
+
+    [Theory]
+    [InlineData("fiscal")]
+    [InlineData("calendar")]
+    public async Task CompareFinancialFact_MixedSources_CitesOnlyReadableFilingsOfEachIssuer(
+        string basis
+    )
+    {
+        var apple = AddStock("AAPL", "Apple Inc.");
+        var other = AddStock("MSFT", "Microsoft Corp");
+        var peer = AddStock("AVGO", "Broadcom");
+        var empty = AddStock("ZERO", "Empty report");
+        var missing = AddStock("NONE", "No lines");
+        var wrongForm = AddStock("FORM", "Different form");
+        var report = FactDocumentSeed.Filing(apple, DocumentType.TenK, "Revenue 400");
+        var annual = FactDocumentSeed.Filing(peer, DocumentType.TenK, "Revenue 150");
+        var blank = FactDocumentSeed.Filing(empty, DocumentType.TenK, "");
+        var noLines = FactDocumentSeed.Filing(missing, DocumentType.TenK, "No readable lines");
+        noLines.LineCount = 0;
+        var quarter = FactDocumentSeed.Filing(wrongForm, DocumentType.TenQ, "Quarterly revenue");
+        var filed = new DateOnly(2024, 1, 15);
+        AddRevenue(apple, 400, filed, accn: "apple", document: report);
+        AddRevenue(other, 211, filed, accn: "other", document: report);
+        AddRevenue(peer, 150, filed, accn: "peer", document: annual);
+        AddRevenue(empty, 100, filed, accn: "empty", document: blank);
+        AddRevenue(missing, 90, filed, accn: "no-lines", document: noLines);
+        AddRevenue(wrongForm, 80, filed, accn: "wrong-form", document: quarter);
+        await DbContext.SaveChangesAsync();
+
+        using var scope = McpResultCapture.Begin();
+        var result = await Sut()
+            .CompareFinancialFact("AAPL,MSFT,AVGO,ZERO,NONE,FORM", "revenue", 2023, basis: basis);
+
+        var rows = scope.Get<FinancialFactComparisonCapture>().Rows;
+        rows.Select(row => row.Fact.DocumentId)
+            .Should()
+            .Equal(report.Id, null, annual.Id, null, null, null);
+        result.Should().Contain("| documentId |").And.Contain("ReadDocumentLines");
+        result
+            .Split('\n')
+            .Single(line => line.StartsWith("| AAPL |"))
+            .Should()
+            .EndWith($"| {report.Id} |");
+        result
+            .Split('\n')
+            .Single(line => line.StartsWith("| MSFT |"))
+            .Should()
+            .Contain("$211")
+            .And.EndWith("|  |");
+        result
+            .Split('\n')
+            .Single(line => line.StartsWith("| AVGO |"))
+            .Should()
+            .EndWith($"| {annual.Id} |");
+        result
+            .Should()
+            .NotContain(blank.Id.ToString())
+            .And.NotContain(noLines.Id.ToString())
+            .And.NotContain(quarter.Id.ToString());
     }
 
     [Fact]

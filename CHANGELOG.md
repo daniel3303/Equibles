@@ -9,6 +9,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Added
 
+- Cite the source filing with `documentId` on reported rows in `GetFinancialFact`, `CompareFinancialFact` and `GetFinancialStatement`. Pass it to `ReadDocumentLines` or `SearchDocument`. Calculated totals, derived quarters and rows without a readable source have no ID.
 - List source filings by period in `GetRevenueBreakdown` for revenue, segment operating income, consolidated totals and margins. Pass each `documentId` to `ReadDocumentLines` or `SearchDocument`.
 - Cite the source filing of each `GetInsiderTradingPlans` plan that has a single readable one as `documentId`. Pass it to `ReadDocumentLines` or `SearchDocument` to inspect the filing.
 - Date the 52-week closing high and low on `GetLatestClosingPrices`. Two columns, `52W High Date` and `52W Low Date`, follow the existing ones, so no column moves: each names the latest session whose stored close equals that extreme, over the same bars the range is taken from, so an old peak beside a far lower close reads as a dated high rather than a bad tick. Closes that differ only past the shown cents are not a tie, a flat or single-bar range gives the same date twice, and a row with no range shows `—`.

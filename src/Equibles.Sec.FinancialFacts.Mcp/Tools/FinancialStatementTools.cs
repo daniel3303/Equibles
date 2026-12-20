@@ -636,18 +636,22 @@ public class FinancialStatementTools
             }
         }
 
-        var splitSensitive = statementLines.Any(line =>
-        {
-            var (reportedConcept, fact) = StatementLineFacts.PickConceptFact(
-                line,
-                conceptIdByKey,
-                latestByConcept,
-                operatingCostsClaimant,
-                derivedOperatingIncomeRounding
-            );
-            return fact != null
-                && FactSplitBasis.Classify(fact, reportedConcept) != FactSplitKind.None;
-        });
+        var selected = statementLines
+            .Select(line =>
+            {
+                var (concept, fact) = StatementLineFacts.PickConceptFact(
+                    line,
+                    conceptIdByKey,
+                    latestByConcept,
+                    operatingCostsClaimant,
+                    derivedOperatingIncomeRounding
+                );
+                return (Line: line, Concept: concept, Fact: fact);
+            })
+            .ToList();
+        var splitSensitive = selected.Any(row =>
+            row.Fact != null && FactSplitBasis.Classify(row.Fact, row.Concept) != FactSplitKind.None
+        );
         var splits = splitSensitive
             ? await _stockSplitRepository
                 .GetEffectiveByStock(stock.Id, knownOn ?? DateOnly.FromDateTime(DateTime.UtcNow))
@@ -659,11 +663,11 @@ public class FinancialStatementTools
             statementType,
             selectedYear,
             selectedPeriod,
-            statementLines,
+            selected,
             conceptIdByKey,
             latestByConcept,
             splits,
-            operatingCostsClaimant,
+            await FactDocuments.Load(_documentRepository, selected.Select(row => row.Fact)),
             derivedOperatingIncomeRounding,
             ownersProfitSign,
             knownOn
@@ -771,11 +775,15 @@ public class FinancialStatementTools
         FinancialStatementType statementType,
         int selectedYear,
         SecFiscalPeriod selectedPeriod,
-        IReadOnlyList<StatementLine> statementLines,
+        IReadOnlyList<(
+            StatementLine Line,
+            FinancialConceptAliases.ConceptRef Concept,
+            FinancialFact Fact
+        )> selected,
         Dictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
         Dictionary<Guid, FinancialFact> latestByConcept,
         IReadOnlyList<StockSplit> splits,
-        string operatingCostsClaimant,
+        FactDocuments sources,
         decimal derivedOperatingIncomeRounding,
         OwnersProfitSign.Reading ownersProfitSign = null,
         DateOnly? knownOn = null
@@ -785,8 +793,10 @@ public class FinancialStatementTools
             $"{statementType.NameForHumans()} for {EquityListingSymbol.Display(stock)} "
                 + $"({FactMarkdown.Cell(stock.Name)}) — "
                 + $"FY{FiscalYearLabel.For(selectedYear, stock)} {selectedPeriod.NameForHumans()}:",
-            "| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |",
+            "| Line Item | Value | Unit | Basis | Period Start | Period End | Form | Filed |"
+                + sources.Header,
             "|-----------|------:|------|-------|--------------|------------|------|-------|"
+                + sources.Separator
         );
 
         var lines = new List<FinancialStatementCaptureLine>();
@@ -804,15 +814,8 @@ public class FinancialStatementTools
         var offStatementShown = false;
         DateOnly? earliestFiled = null;
         DateOnly? latestFiled = null;
-        foreach (var line in statementLines)
+        foreach (var (line, reportedConcept, fact) in selected)
         {
-            var (reportedConcept, fact) = StatementLineFacts.PickConceptFact(
-                line,
-                conceptIdByKey,
-                latestByConcept,
-                operatingCostsClaimant,
-                derivedOperatingIncomeRounding
-            );
             if (fact == null)
             {
                 // The template carries industry-specific lines (bank/insurer/
@@ -882,6 +885,7 @@ public class FinancialStatementTools
                         ? OffStatementFigures.Basis
                         : $"{basis}, {OffStatementFigures.Basis.ToLowerInvariant()}";
             }
+            var documentId = sources.IdFor(fact);
             lines.Add(
                 new FinancialStatementCaptureLine(
                     line.Label,
@@ -902,7 +906,8 @@ public class FinancialStatementTools
                         fact.Form?.DisplayName,
                         fact.FiledDate,
                         WithImpairment: withImpairment,
-                        StandInMarker: anchoredStandIn?.Marker
+                        StandInMarker: anchoredStandIn?.Marker,
+                        DocumentId: documentId
                     )
                 )
             );
@@ -915,6 +920,7 @@ public class FinancialStatementTools
                     + $"{fact.PeriodEnd:yyyy-MM-dd} | "
                     + $"{FactMarkdown.Cell(fact.Form?.DisplayName)} | "
                     + $"{fact.FiledDate:yyyy-MM-dd} |"
+                    + sources.Cell(documentId)
             );
             rendered++;
             if (earliestFiled == null || fact.FiledDate < earliestFiled)
@@ -925,6 +931,8 @@ public class FinancialStatementTools
 
         if (rendered == 0)
             return (null, null);
+
+        result.Append(sources.Note);
 
         // The answer prints each note in full; its card takes a short line for its reader, most important first.
         void Note(string text, string card)

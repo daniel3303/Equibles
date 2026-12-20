@@ -4,12 +4,15 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Mcp;
+using Equibles.Media.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Mcp.Tools;
+using Equibles.Sec.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -27,7 +30,8 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialFactsTools>()
+            NullLogger<FinancialFactsTools>(),
+            new DocumentRepository(DbContext)
         );
 
     private static EquityIssuer Apple() =>
@@ -59,7 +63,8 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
         decimal value,
         DateOnly filed,
         DocumentType form,
-        string accn
+        string accn,
+        Document document = null
     )
     {
         DbContext
@@ -80,6 +85,7 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
                     Form = form,
                     FiledDate = filed,
                     AccessionNumber = accn,
+                    Document = document,
                 }
             );
     }
@@ -446,12 +452,47 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
             );
 
     [Fact]
+    public async Task GetFinancialFact_ReportedRevenue_OpensTheSourceFiling()
+    {
+        var issuer = await BroadcomAnnualReportSeed.Add(DbContext);
+        var report = DbContext.Set<Document>().Local.Single();
+        foreach (var fact in DbContext.Set<FinancialFact>().Local)
+        {
+            fact.DocumentId = report.Id;
+        }
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var result = await Sut().GetFinancialFact("AVGO", "revenue");
+
+        result
+            .Should()
+            .Contain("$63,887,000,000")
+            .And.Contain("| documentId |")
+            .And.Contain("ReadDocumentLines")
+            .And.Contain("SearchDocument");
+        var row = result.Split('\n').Single(line => line.Contains("$63,887,000,000"));
+        var id = Guid.Parse(row.Split('|')[^2].Trim());
+        id.Should().Be(report.Id);
+        var reader = new DocumentTextTools(
+            new DocumentRepository(DbContext),
+            ErrorManager,
+            FileManagerTestFactory.Create(new FileRepository(DbContext)),
+            NullLogger<DocumentTextTools>()
+        );
+        var lines = await reader.ReadDocumentLines(id, 1, 1);
+        lines.Should().Contain(issuer.Name).And.Contain("2025-12-18").And.Contain("1 │ 10-K");
+    }
+
+    [Fact]
     public async Task GetFinancialFact_RestatementAndTagSwitch_LatestRestatedAcrossAliasTags()
     {
         EquityIssuer stock = Apple();
         DbContext.Set<EquityIssuer>().Add(stock);
         var revenues = AddConcept("Revenues");
         var asc606 = AddConcept("RevenueFromContractWithCustomerExcludingAssessedTax");
+        var original = FactDocumentSeed.Filing(stock, DocumentType.TenK, "Revenue 300 billion");
+        var revised = FactDocumentSeed.Filing(stock, DocumentType.TenK, "Revenue 320 billion");
         // FY2022 under the old tag, reported then restated.
         AddFact(
             stock,
@@ -461,7 +502,8 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
             300_000_000_000m,
             new DateOnly(2023, 1, 15),
             DocumentType.TenK,
-            "a-2022-orig"
+            "a-2022-orig",
+            original
         );
         AddFact(
             stock,
@@ -471,7 +513,8 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
             320_000_000_000m,
             new DateOnly(2023, 8, 1),
             DocumentType.TenK,
-            "a-2022-restate"
+            "a-2022-restate",
+            revised
         );
         // FY2023 under the ASC 606 tag — same alias 'revenue'.
         AddFact(
@@ -496,6 +539,12 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
             .Should()
             .Equal((2023, 400_000_000_000m), (2022, 320_000_000_000m));
         capture.TotalPeriods.Should().Be(2);
+        capture.Rows.Select(row => row.DocumentId).Should().Equal(null, revised.Id);
+        result
+            .Should()
+            .Contain($"| a-2022-restate | {revised.Id} |")
+            .And.NotContain(original.Id.ToString());
+        result.Should().Contain("| a-2023 |  |");
         // Newest period first; the alias spans both tags.
         result.Should().Contain("| 2023-01-01 | 2023-12-31 | 2023 | FY | $400,000,000,000 |");
         result.Should().Contain("| 2022-01-01 | 2022-12-31 | 2022 | FY | $320,000,000,000 |");
@@ -503,6 +552,12 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
         var idx2023 = result.IndexOf("2023-12-31", StringComparison.Ordinal);
         var idx2022 = result.IndexOf("2022-12-31", StringComparison.Ordinal);
         idx2023.Should().BeLessThan(idx2022, "rows are ordered newest period first");
+
+        var first = await Sut().GetFinancialFact("AAPL", "revenue", asOriginallyReported: true);
+        first
+            .Should()
+            .Contain($"| a-2022-orig | {original.Id} |")
+            .And.NotContain(revised.Id.ToString());
     }
 
     // The card states the cut without the answer's advice on arguments, which only a model can act on.

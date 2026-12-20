@@ -7,6 +7,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 
 namespace Equibles.IntegrationTests.Mcp;
 
@@ -38,7 +39,8 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialStatementTools>()
+            NullLogger<FinancialStatementTools>(),
+            new DocumentRepository(DbContext)
         );
 
     private FinancialConcept Concept(string tag)
@@ -183,11 +185,26 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
     public async Task GetFinancialStatement_RevenuesIsAFeeSlice_RevenueLineIsTheBankTopLine()
     {
         await SeedZions();
+        var report = FactDocumentSeed.Filing(
+            DbContext.Set<EquityIssuer>().Local.Single(),
+            DocumentType.TenQ,
+            "Net interest income 677 million"
+        );
+        var interest = DbContext.Set<FinancialFact>().Local.Single(f => f.Value == 677_000_000m);
+        DbContext.Add(report);
+        interest.Document = report;
+        await DbContext.SaveChangesAsync();
 
         var result = await StatementSut()
             .GetFinancialStatement("ZION", statement: "income", year: 2026, period: "Q2");
 
         result.Should().Contain("| Revenue | $1,137,000,000 | USD | Reported |");
         result.Should().Contain("| Net Interest Income | $677,000,000 |");
+        result
+            .Split('\n')
+            .Single(line => line.StartsWith("| Net Interest Income |"))
+            .Should()
+            .EndWith($"| {report.Id} |");
+        result.Split('\n').Single(line => line.StartsWith("| Revenue |")).Should().EndWith("|  |");
     }
 }
