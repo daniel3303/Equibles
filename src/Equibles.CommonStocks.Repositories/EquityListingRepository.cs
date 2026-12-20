@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Data;
+using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.CommonStocks.Repositories;
@@ -169,6 +170,7 @@ public class EquityListingRepository : BaseRepository<EquityListing>
             .Where(row =>
                 row.Active
                 && row.IdentityState == EquityIdentityState.Verified
+                && !EquityMarketCatalog.CodesAwaitingPrices.Contains(row.MarketIdentifierCode)
                 && row.MarketIdentifierCode == mic
                 && row.Ticker == ticker
             );

@@ -75,6 +75,24 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         paris.Error.Should().BeNull();
     }
 
+    // No symbol reaches a line of a market whose prices are unproven, and no reply hints at one, even where the line is
+    // stored verified; a market without a price provider (KONEX) answers as ever.
+    [Fact]
+    public async Task AMarketAwaitingPrices_AnswersNoSymbolAndIsNeverHinted()
+    {
+        Venue("AAA", "XSTC", "VN", "An Phat Bioplastics");
+        Venue("GONE", "XSTC", "VN", "Withdrawn line").Presentation.Listing.Active = false;
+        Venue("064850", "XKON", "KR", "FnGuide");
+        await _dbContext.SaveChangesAsync();
+
+        (await _repository.ResolveListing("XSTC:AAA")).Stock.Should().BeNull();
+        (await _repository.ResolveListing("XSTC:AAA")).Error.Should().NotContain("Phat");
+        (await _repository.ResolveListingIncludingRetired("XSTC:GONE")).Stock.Should().BeNull();
+        (await _repository.FindVenuesForBareTicker("AAA")).Venues.Should().BeEmpty();
+        (await _repository.ResolveListing("XPAR:AAA")).Error.Should().NotContain("XSTC");
+        (await _repository.ResolveListing("XKON:064850")).Stock.Name.Should().Be("FnGuide");
+    }
+
     // A short ticker abroad can be two companies, so each spelling carries its issuer; an unverified or after-hours
     // line is never named, and any reply other than a plain US miss passes through.
     [Fact]

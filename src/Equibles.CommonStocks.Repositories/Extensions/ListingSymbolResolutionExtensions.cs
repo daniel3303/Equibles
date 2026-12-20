@@ -58,6 +58,7 @@ public static class ListingSymbolResolutionExtensions
             && listing.MarketCountryCode != "US"
             && listing.MarketIdentifierCode != null
             && listing.IdentityState == EquityIdentityState.Verified
+            && !EquityMarketCatalog.CodesAwaitingPrices.Contains(listing.MarketIdentifierCode)
             && listing.Security.SecurityType != EquitySecurityKind.ExchangeTradedFund
             && listing.Security.SecurityType != EquitySecurityKind.ExchangeTradedNote
             && !listings.Any(other =>
@@ -275,6 +276,9 @@ public static class ListingSymbolResolutionExtensions
                             listing.Active
                             && listing.MarketCountryCode != "US"
                             && listing.IdentityState == EquityIdentityState.Verified
+                            && !EquityMarketCatalog.CodesAwaitingPrices.Contains(
+                                listing.MarketIdentifierCode
+                            )
                             && lookupTickers.Contains(listing.Ticker)
                         )
                         .Select(listing => new
@@ -298,6 +302,9 @@ public static class ListingSymbolResolutionExtensions
                             listing.Active
                             && listing.MarketCountryCode != "US"
                             && listing.IdentityState == EquityIdentityState.Verified
+                            && !EquityMarketCatalog.CodesAwaitingPrices.Contains(
+                                listing.MarketIdentifierCode
+                            )
                             && listing.TickerAliases.Any(alias =>
                                 alias.Ticker == typedSpelling || alias.Ticker == listedSpelling
                             )
@@ -460,7 +467,11 @@ public static class ListingSymbolResolutionExtensions
         var listings = repository
             .GetAll()
             .SelectMany(issuer => issuer.Securities.SelectMany(security => security.Listings))
-            .Where(listing => listing.Active && codes.Contains(listing.MarketIdentifierCode));
+            .Where(listing =>
+                listing.Active
+                && codes.Contains(listing.MarketIdentifierCode)
+                && !EquityMarketCatalog.CodesAwaitingPrices.Contains(listing.MarketIdentifierCode)
+            );
 
         foreach (var spelling in VenueSpellings(codes, ticker))
         {
