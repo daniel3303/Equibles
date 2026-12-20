@@ -14,6 +14,12 @@ public sealed record AxisMemberSeries(
     List<DateOnly?> PeriodStarts = null
 )
 {
+    /// <summary>
+    /// Distinct source filings in the same order as the period columns. A missing
+    /// value or a value without evidence has a null slot.
+    /// </summary>
+    public Guid[][] DocumentIdsByPeriod { get; init; }
+
     public DateOnly? PeriodStartAt(int index) =>
         PeriodStarts != null && index < PeriodStarts.Count ? PeriodStarts[index] : null;
 }

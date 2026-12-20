@@ -187,7 +187,12 @@ public static class RevenueBreakdownCore
                                 legs.Max(l => l.FiledDate),
                                 legs.Min(l => l.PeriodStart),
                                 legs.Min(l => l.FiscalYear)
-                            );
+                            )
+                            {
+                                DocumentIds = SourceIds(
+                                    legs.Select(l => l.DocumentId.GetValueOrDefault())
+                                ),
+                            };
                         })
                         .ToList(),
                 })
@@ -204,6 +209,12 @@ public static class RevenueBreakdownCore
             result.AddRange(best.Rows);
         }
         return result;
+    }
+
+    private static Guid[] SourceIds(IEnumerable<Guid> candidates)
+    {
+        var ids = candidates.Where(id => id != Guid.Empty).Distinct().Order().ToArray();
+        return ids.Length == 0 ? null : ids;
     }
 
     // The index of the family an axis belongs to, -1 for an unknown axis. Drives the
@@ -620,6 +631,13 @@ public static class RevenueBreakdownCore
                         m.ByPeriod.TryGetValue(p, out var row) ? row.Value : (decimal?)null
                     )
                     .ToList(),
+                DocumentIdsByPeriod = periodEnds
+                    .Select(p =>
+                        m.ByPeriod.GetValueOrDefault(p)?.DocumentIds is { } ids
+                            ? SourceIds(ids)
+                            : null
+                    )
+                    .ToArray(),
                 PeriodStarts = periodEnds
                     .Select(p =>
                         m.ByPeriod.TryGetValue(p, out var row) ? row.PeriodStart : (DateOnly?)null
@@ -629,7 +647,10 @@ public static class RevenueBreakdownCore
             .Where(m => m.Values.Any(v => v.HasValue))
             .OrderByDescending(m => m.Latest ?? decimal.MinValue)
             .ThenBy(m => m.Key)
-            .Select(m => new AxisMemberSeries(m.Key, Humanize(m.Key), m.Values, m.PeriodStarts))
+            .Select(m => new AxisMemberSeries(m.Key, Humanize(m.Key), m.Values, m.PeriodStarts)
+            {
+                DocumentIdsByPeriod = m.DocumentIdsByPeriod,
+            })
             .ToList();
 
         return new AxisSeries(unit, periodEnds, ArithmeticRollupMembers.Filter(members));
@@ -675,6 +696,7 @@ public static class RevenueBreakdownCore
             }
 
             var values = new List<decimal?>();
+            var sources = new Guid[revenue.PeriodEnds.Count][];
             var any = false;
             for (var i = 0; i < revenue.PeriodEnds.Count; i++)
             {
@@ -688,6 +710,11 @@ public static class RevenueBreakdownCore
                 )
                 {
                     margin = incomeValue / revenueValue * 100m;
+                    sources[i] = SourceIds(
+                        (revenueMember.DocumentIdsByPeriod?[i] ?? []).Concat(
+                            incomeMember.DocumentIdsByPeriod?[incomeIndex] ?? []
+                        )
+                    );
                     any = true;
                     usedPeriods[i] = true;
                 }
@@ -698,6 +725,9 @@ public static class RevenueBreakdownCore
             {
                 members.Add(
                     new AxisMemberSeries(revenueMember.Member, revenueMember.Label, values)
+                    {
+                        DocumentIdsByPeriod = sources,
+                    }
                 );
             }
         }
@@ -720,7 +750,12 @@ public static class RevenueBreakdownCore
                     m.Label,
                     keptIndexes.Select(i => m.Values[i]).ToList(),
                     keptIndexes.Select(i => m.PeriodStartAt(i)).ToList()
-                ))
+                )
+                {
+                    DocumentIdsByPeriod = keptIndexes
+                        .Select(i => m.DocumentIdsByPeriod[i])
+                        .ToArray(),
+                })
                 .ToList()
         );
     }
