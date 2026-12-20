@@ -290,9 +290,14 @@ public partial class XbrlDocumentSetRecaptureService
             EdgarSubmissionAddress.Cik(document),
             cancellationToken
         );
+        if (submission == null)
+            throw new InvalidOperationException("EDGAR returned no complete filing submission.");
+
         // A truncated response cannot establish the complete set or that the filing has none.
-        var finalBlockStart =
-            submission?.LastIndexOf("<DOCUMENT>", StringComparison.OrdinalIgnoreCase) ?? -1;
+        var finalBlockStart = submission.LastIndexOf(
+            "<DOCUMENT>",
+            StringComparison.OrdinalIgnoreCase
+        );
         if (
             finalBlockStart < 0
             || submission.LastIndexOf("</DOCUMENT>", StringComparison.OrdinalIgnoreCase)

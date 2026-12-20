@@ -152,31 +152,42 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
     }
 
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task Recapture_ParkedPdfWithFailedRead_SpendsTheLastAttempt(bool notFound)
+    [InlineData(HttpStatusCode.NotFound, null)]
+    [InlineData(null, "<DOCUMENT>")]
+    [InlineData(null, null)]
+    public async Task Recapture_ParkedPdfWithFailedRead_SpendsTheLastAttempt(
+        HttpStatusCode? failureStatus,
+        string trailingBlock
+    )
     {
         var document = await Seed(1, PdfName);
         var previous = document.XbrlContentId;
-        if (notFound)
+        if (failureStatus.HasValue)
             Read(document)
                 .Returns<Task<string>>(_ =>
-                    throw new HttpRequestException(
-                        "Filing unavailable",
-                        null,
-                        HttpStatusCode.NotFound
-                    )
+                    throw new HttpRequestException("Filing unavailable", null, failureStatus)
                 );
         else
-            Read(document)
-                .Returns("<SEC-DOCUMENT>\n" + Block(PdfName, PdfBody, "6-K") + "<DOCUMENT>");
+        {
+            var submission =
+                trailingBlock == null
+                    ? null
+                    : "<SEC-DOCUMENT>\n" + Block(PdfName, PdfBody, "6-K") + trailingBlock;
+            Read(document).Returns(submission);
+        }
 
         (await _service.Recapture(batchSize: 10)).Failed.Should().Be(1);
 
         var stored = await DbContext.Set<Document>().SingleAsync(d => d.Id == document.Id);
         stored.XbrlStatus.Should().Be(XbrlCaptureStatus.Captured);
         stored.XbrlContentId.Should().Be(previous);
+        stored
+            .XbrlCaptureAttempts.Should()
+            .Be(XbrlDocumentSetRecaptureService.WrappedMisreadAttemptCeiling);
         (await _service.Recapture(batchSize: 10)).Processed.Should().Be(0);
+        await _edgar
+            .Received(1)
+            .GetDocumentContent(document.AccessionNumber, Cik, Arg.Any<CancellationToken>());
     }
 
     private async Task<Document> Seed(
