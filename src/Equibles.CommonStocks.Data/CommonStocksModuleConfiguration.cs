@@ -46,9 +46,49 @@ public class CommonStocksModuleConfiguration : Equibles.Data.IFinancialModule
             .OnDelete(DeleteBehavior.Restrict);
         builder.Entity<SecTickerDirectoryObservation>();
         builder.Entity<SecListingEvidenceCheck>();
+        ConfigureIdentityEvidence(builder);
         ConfigureEquityIdentity(builder);
         builder.Entity<Industry>();
         builder.Entity<Sector>();
+    }
+
+    // Append-only: triggers in the migration refuse any update, delete or truncate of these tables.
+    private static void ConfigureIdentityEvidence(ModelBuilder builder)
+    {
+        builder.Entity<IdentityObservation>();
+        builder.Entity<IdentityObservationSet>();
+        builder.Entity<IdentityCapture>(capture =>
+        {
+            capture.Property(row => row.Id).ValueGeneratedNever();
+            capture
+                .HasOne(row => row.ObservationSet)
+                .WithMany()
+                .HasForeignKey(row => row.ObservationSetId)
+                .OnDelete(DeleteBehavior.Restrict);
+            capture
+                .HasOne(row => row.CorrectsCapture)
+                .WithMany()
+                .HasForeignKey(row => row.CorrectsCaptureId)
+                .OnDelete(DeleteBehavior.Restrict);
+            capture.ToTable(
+                "IdentityCapture",
+                table =>
+                {
+                    table.HasCheckConstraint(
+                        "CK_IdentityCapture_Evidence",
+                        "(\"Outcome\" = 1) = (\"ObservationSetId\" IS NOT NULL) AND (\"Outcome\" <> 1 OR \"Sha256\" IS NOT NULL)"
+                    );
+                    table.HasCheckConstraint(
+                        "CK_IdentityCapture_Availability",
+                        "(\"AvailabilityBasis\" = 2) = (\"SourceAvailableAt\" IS NOT NULL)"
+                    );
+                    table.HasCheckConstraint(
+                        "CK_IdentityCapture_Correction",
+                        "\"CorrectsCaptureId\" <> \"Id\""
+                    );
+                }
+            );
+        });
     }
 
     private static void ConfigureEquityIdentity(ModelBuilder builder)

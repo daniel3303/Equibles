@@ -1031,6 +1031,196 @@ namespace Equibles.Migrations.Migrations
                     b.ToTable("EquitySecuritySourceIdentifier");
                 });
 
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.IdentityCapture", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .HasColumnType("uuid");
+
+                    b.Property<int>("AvailabilityBasis")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("CapturedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<Guid?>("CorrectsCaptureId")
+                        .HasColumnType("uuid");
+
+                    b.Property<string>("ExceptionType")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("FailureCode")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("FeedKey")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("HttpETag")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<string>("HttpLastModified")
+                        .HasMaxLength(256)
+                        .HasColumnType("character varying(256)");
+
+                    b.Property<long?>("ObservationSetId")
+                        .HasColumnType("bigint");
+
+                    b.Property<int>("Outcome")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("ParserVersion")
+                        .HasColumnType("integer");
+
+                    b.Property<DateTime>("RecordedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<DateTime>("RequestedAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<int>("RowsKept")
+                        .HasColumnType("integer");
+
+                    b.Property<int>("RowsRead")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("Sha256")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<DateTime?>("SourceAvailableAt")
+                        .HasColumnType("timestamp with time zone");
+
+                    b.Property<string>("SourceUrl")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<DateOnly?>("StatedEffectiveOn")
+                        .HasColumnType("date");
+
+                    b.Property<string>("SubjectKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CorrectsCaptureId");
+
+                    b.HasIndex("ObservationSetId");
+
+                    b.HasIndex("FeedKey", "StatedEffectiveOn");
+
+                    b.HasIndex("FeedKey", "SubjectKey", "CapturedAt");
+
+                    b.ToTable("IdentityCapture", null, t =>
+                        {
+                            t.HasCheckConstraint("CK_IdentityCapture_Availability", "(\"AvailabilityBasis\" = 2) = (\"SourceAvailableAt\" IS NOT NULL)");
+
+                            t.HasCheckConstraint("CK_IdentityCapture_Correction", "\"CorrectsCaptureId\" <> \"Id\"");
+
+                            t.HasCheckConstraint("CK_IdentityCapture_Evidence", "(\"Outcome\" = 1) = (\"ObservationSetId\" IS NOT NULL) AND (\"Outcome\" <> 1 OR \"Sha256\" IS NOT NULL)");
+                        });
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.IdentityObservation", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<string>("Cik")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("ContentHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Cusip")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Isin")
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)");
+
+                    b.Property<string>("Name")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)");
+
+                    b.Property<int>("Standing")
+                        .HasColumnType("integer");
+
+                    b.Property<string>("StatedAssetClass")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("StatedSecurityGroup")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("StatedSecurityType")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.Property<string>("Symbol")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.Property<string>("Venue")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ContentHash")
+                        .IsUnique();
+
+                    b.HasIndex("Cusip");
+
+                    b.HasIndex("Isin");
+
+                    b.HasIndex("Symbol");
+
+                    b.ToTable("IdentityObservation");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.IdentityObservationSet", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint");
+
+                    NpgsqlPropertyBuilderExtensions.UseIdentityByDefaultColumn(b.Property<long>("Id"));
+
+                    b.Property<int>("ObservationCount")
+                        .HasColumnType("integer");
+
+                    b.PrimitiveCollection<List<long>>("ObservationIds")
+                        .IsRequired()
+                        .HasColumnType("bigint[]");
+
+                    b.Property<string>("SetHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("SetHash")
+                        .IsUnique();
+
+                    b.ToTable("IdentityObservationSet");
+                });
+
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.IsinLegalEntityLookup", b =>
                 {
                     b.Property<string>("Isin")
@@ -9394,6 +9584,23 @@ namespace Equibles.Migrations.Migrations
                     b.Navigation("Security");
 
                     b.Navigation("SourceRecord");
+                });
+
+            modelBuilder.Entity("Equibles.CommonStocks.Data.Models.IdentityCapture", b =>
+                {
+                    b.HasOne("Equibles.CommonStocks.Data.Models.IdentityCapture", "CorrectsCapture")
+                        .WithMany()
+                        .HasForeignKey("CorrectsCaptureId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.HasOne("Equibles.CommonStocks.Data.Models.IdentityObservationSet", "ObservationSet")
+                        .WithMany()
+                        .HasForeignKey("ObservationSetId")
+                        .OnDelete(DeleteBehavior.Restrict);
+
+                    b.Navigation("CorrectsCapture");
+
+                    b.Navigation("ObservationSet");
                 });
 
             modelBuilder.Entity("Equibles.CommonStocks.Data.Models.IsinLegalEntityLookup", b =>
