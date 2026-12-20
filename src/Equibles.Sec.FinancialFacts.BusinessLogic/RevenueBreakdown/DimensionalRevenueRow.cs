@@ -19,4 +19,7 @@ public sealed record DimensionalRevenueRow(
     DateOnly? PeriodStart = null,
     int FiscalYear = 0,
     int ConceptRank = 0
-);
+)
+{
+    public Guid[] DocumentIds { get; init; }
+}
