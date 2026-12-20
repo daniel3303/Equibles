@@ -2,9 +2,9 @@ using System.Net;
 using System.Text.RegularExpressions;
 using System.Xml;
 using Equibles.Core.AutoWiring;
-using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Models;
+using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Microsoft.EntityFrameworkCore;
 
@@ -28,7 +28,7 @@ public partial class Schedule13DGClassTitleReplayService
     internal const int MaxFailedReads = 6;
     private static readonly TimeSpan FirstRetryWait = TimeSpan.FromHours(1);
 
-    private readonly EquiblesFinancialDbContext _dbContext;
+    private readonly BeneficialOwnershipFilingDetailRepository _filings;
     private readonly ISecEdgarClient _edgarClient;
     private readonly Filing13DGXmlParser _parser;
     private readonly Filing13DGTextParser _textParser;
@@ -37,7 +37,7 @@ public partial class Schedule13DGClassTitleReplayService
     private readonly TimeProvider _clock;
 
     public Schedule13DGClassTitleReplayService(
-        EquiblesFinancialDbContext dbContext,
+        BeneficialOwnershipFilingDetailRepository filings,
         ISecEdgarClient edgarClient,
         Filing13DGXmlParser parser,
         Filing13DGTextParser textParser,
@@ -46,7 +46,7 @@ public partial class Schedule13DGClassTitleReplayService
         TimeProvider clock = null
     )
     {
-        _dbContext = dbContext;
+        _filings = filings;
         _edgarClient = edgarClient;
         _parser = parser;
         _textParser = textParser;
@@ -63,20 +63,13 @@ public partial class Schedule13DGClassTitleReplayService
     {
         var now = _clock.GetUtcNow().UtcDateTime;
         // A filing with a share count but no title cannot be stored today (the count reader needs
-        // the title); if one ever is, it stays unread and visible, as the writer would refuse it.
-        var candidates = await _dbContext
-            .Set<BeneficialOwnershipFiling>()
+        // the title); if one ever is, it stays pending and visible, as the writer would refuse it.
+        var candidates = await _filings
+            .GetPendingClassTitles()
             .AsNoTracking()
             .Where(filing =>
-                filing.SecuritiesClassTitle == null
-                && filing.IssuerSuppliedSharesOutstanding == null
-                && (
-                    filing.ClassTitleReadStatus == null
-                    || (
-                        filing.ClassTitleReadStatus == ClassTitleReadStatus.RetryPending
-                        && filing.ClassTitleRetryAt <= now
-                    )
-                )
+                filing.IssuerSuppliedSharesOutstanding == null
+                && (filing.ClassTitleReadStatus == null || filing.ClassTitleRetryAt <= now)
             )
             // Unread filings first, whatever their date: filings that keep failing can then never
             // end a pass ahead of one that was not tried. Retries follow, longest due first.
