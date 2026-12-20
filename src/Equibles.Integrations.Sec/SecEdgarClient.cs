@@ -4,6 +4,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Authentication;
+using System.Security.Cryptography;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Common.RateLimiter;
 using Equibles.Integrations.Sec.Contracts;
@@ -44,6 +45,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     private readonly ILogger<SecEdgarClient> _logger;
     private readonly ISecRateLimitNotifier _rateLimitNotifier;
     private readonly CancellationToken _hostStopping;
+    private readonly ISecTickerDirectoryCaptureSink _tickerDirectorySink;
 
     // Caches the current company's submissions artifacts (main CIK*.json plus its
     // paginated CIK*-submissions-*.json archive pages) keyed by URL. The scraper
@@ -65,13 +67,15 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
         ILogger<SecEdgarClient> logger,
         IConfiguration configuration,
         ISecRateLimitNotifier rateLimitNotifier = null,
-        IHostApplicationLifetime hostLifetime = null
+        IHostApplicationLifetime hostLifetime = null,
+        ISecTickerDirectoryCaptureSink tickerDirectorySink = null
     )
     {
         _httpClient = httpClient;
         _logger = logger;
         _rateLimitNotifier = rateLimitNotifier ?? NullSecRateLimitNotifier.Instance;
         _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
+        _tickerDirectorySink = tickerDirectorySink ?? NullSecTickerDirectoryCaptureSink.Instance;
 
         var contactEmail = configuration["Sec:ContactEmail"];
         if (!string.IsNullOrWhiteSpace(contactEmail))
@@ -102,13 +106,7 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
     {
         try
         {
-            var url = $"{FilesBaseUrl}/files/company_tickers_exchange.json";
-            _logger.LogInformation("Requesting: {Url}", url);
-
-            var content = await FetchStringAsync(url);
-            var companiesResponse = JsonConvert.DeserializeObject<CompanyTickersResponse>(content);
-
-            var companies = ParseCompaniesFromResponse(companiesResponse);
+            var companies = ParseCompaniesFromResponse(await ReadTickerDirectory());
 
             _logger.LogInformation(
                 "Successfully retrieved {Count} active companies",
@@ -125,12 +123,101 @@ public partial class SecEdgarClient : ISecEdgarClient, ISecEdgarSubmissionsClien
 
     public async Task<List<CompanyInfo>> GetUnlistedTickerRegistrants()
     {
+        return ParseUnlistedRegistrantsFromResponse(await ReadTickerDirectory());
+    }
+
+    // Every read of the directory is offered to the capture sink, a failed one included: that the
+    // file was read and said the same, or could not be read, is itself evidence.
+    private async Task<CompanyTickersResponse> ReadTickerDirectory()
+    {
         var url = $"{FilesBaseUrl}/files/company_tickers_exchange.json";
         _logger.LogInformation("Requesting: {Url}", url);
-        var content = await FetchStringAsync(url);
-        return ParseUnlistedRegistrantsFromResponse(
-            JsonConvert.DeserializeObject<CompanyTickersResponse>(content)
+
+        var capture = new SecTickerDirectoryCapture(new Uri(url), DateTime.UtcNow);
+        CompanyTickersResponse directory;
+        try
+        {
+            using var response = await SendWithRetryAsync(
+                url,
+                HttpCompletionOption.ResponseContentRead,
+                configureRequest: _ =>
+                    capture = capture with
+                    {
+                        RequestsSent = capture.RequestsSent + 1,
+                        LastRequestSentAt = DateTime.UtcNow,
+                    }
+            );
+            response.EnsureSuccessStatusCode();
+            var bytes = await response.Content.ReadAsByteArrayAsync();
+            var content = await response.Content.ReadAsStringAsync();
+            capture = capture with
+            {
+                CompletedAt = DateTime.UtcNow,
+                Sha256 = Convert.ToHexString(SHA256.HashData(bytes)),
+                LastModified = HeaderAsSent(response.Content.Headers, "Last-Modified"),
+                ETag = HeaderAsSent(response.Headers, "ETag"),
+            };
+            directory = JsonConvert.DeserializeObject<CompanyTickersResponse>(content);
+        }
+        catch (Exception exception)
+        {
+            await _tickerDirectorySink.Captured(
+                capture with
+                {
+                    CompletedAt = capture.CompletedAt ?? DateTime.UtcNow,
+                    Failure = exception,
+                    Abandoned =
+                        _hostStopping.IsCancellationRequested
+                        && exception
+                            is OperationCanceledException { InnerException: not TimeoutException },
+                }
+            );
+            throw;
+        }
+
+        var rows = ParseDirectoryRows(directory);
+        var rowsRead = directory?.Data?.Count ?? 0;
+        await _tickerDirectorySink.Captured(
+            capture with
+            {
+                RowsRead = rowsRead,
+                RowsUnusable = rowsRead - (rows?.Count ?? 0),
+                // Rows of which none is usable mean the columns changed, not that nothing is listed.
+                Rows = rowsRead > 0 && rows?.Count == 0 ? null : rows,
+            }
         );
+        return directory;
+    }
+
+    private static string HeaderAsSent(HttpHeaders headers, string name) =>
+        headers.NonValidated.TryGetValues(name, out var values) ? values.ToString() : null;
+
+    // Every row naming a registrant and a ticker, as stated, the blank-exchange ones the company
+    // readers skip included. Null when the file lacks a column, which is a layout not known here.
+    private static List<SecTickerDirectoryRow> ParseDirectoryRows(CompanyTickersResponse response)
+    {
+        if (response?.Fields == null || response.Data == null)
+            return null;
+
+        var cikIndex = response.Fields.IndexOf("cik");
+        var nameIndex = response.Fields.IndexOf("name");
+        var tickerIndex = response.Fields.IndexOf("ticker");
+        var exchangeIndex = response.Fields.IndexOf("exchange");
+        if (cikIndex == -1 || nameIndex == -1 || tickerIndex == -1 || exchangeIndex == -1)
+            return null;
+
+        return response
+            .Data.Where(row => row != null)
+            .Select(row => new SecTickerDirectoryRow(
+                ValueAt(row, cikIndex),
+                ValueAt(row, nameIndex),
+                ValueAt(row, tickerIndex),
+                ValueAt(row, exchangeIndex)
+            ))
+            .Where(row =>
+                !string.IsNullOrWhiteSpace(row.Cik) && !string.IsNullOrWhiteSpace(row.Ticker)
+            )
+            .ToList();
     }
 
     public async Task<List<FundClassTicker>> GetFundClassTickers()

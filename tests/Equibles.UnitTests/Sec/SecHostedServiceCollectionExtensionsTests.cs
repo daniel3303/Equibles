@@ -1,5 +1,6 @@
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
+using Equibles.Integrations.Sec.Contracts;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.HostedService;
 using Equibles.Sec.HostedService.Contracts;
@@ -12,6 +13,23 @@ namespace Equibles.UnitTests.Sec;
 
 public class SecHostedServiceCollectionExtensionsTests
 {
+    [Fact]
+    public void AddSecWorker_SuppliesTheStoringTickerDirectorySink()
+    {
+        // The client falls back to a sink that keeps nothing, so a lost registration is silent.
+        var services = new ServiceCollection();
+
+        services.AddSecWorker();
+
+        var sink = services
+            .Where(d => d.ServiceType == typeof(ISecTickerDirectoryCaptureSink))
+            .Should()
+            .ContainSingle()
+            .Subject;
+        sink.ImplementationType.Should().Be(typeof(SecTickerDirectoryCaptureRecorder));
+        sink.Lifetime.Should().Be(ServiceLifetime.Singleton);
+    }
+
     [Fact]
     public void AddSecWorker_RegistersFilingProcessorsAsScoped()
     {
