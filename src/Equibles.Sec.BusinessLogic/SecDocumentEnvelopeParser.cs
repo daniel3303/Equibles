@@ -94,7 +94,9 @@ public static class SecDocumentEnvelopeParser
         foreach (var block in EnumerateDocumentBlocks(envelope))
         {
             TryExtractSgmlTagValue(block, "FILENAME", out var blockFileName);
+            primaryDocumentFileName ??= blockFileName;
             TryExtractSgmlTagValue(block, "TYPE", out var blockType);
+            var isInstance = blockType.EndsWith(".INS", StringComparison.OrdinalIgnoreCase);
 
             // The filing-fee exhibit is fee metadata tagged in its own taxonomy, never the filing.
             if (
@@ -107,9 +109,12 @@ public static class SecDocumentEnvelopeParser
             // document set. A uuencoded image or PDF can spell "<IX:" by chance, and taking it for
             // inline XBRL stores the binary as the capture and hides that the filing has none. The
             // cheap pre-check on the raw block avoids materializing bodies for other exhibits.
+            // In an instance or its companion XBRL files, ix can be an issuer taxonomy prefix.
             if (
-                ContainsInlineXbrl(block)
+                !isInstance
+                && ContainsInlineXbrl(block)
                 && TryExtractTextBody(block, out var inlineBody)
+                && !inlineBody.StartsWith("<XBRL>", StringComparison.OrdinalIgnoreCase)
                 && !IsUuencoded(inlineBody)
                 && ContainsInlineXbrl(inlineBody)
             )
@@ -128,8 +133,7 @@ public static class SecDocumentEnvelopeParser
             // first one in case no block carries inline XBRL.
             if (
                 standaloneBody == null
-                && !string.IsNullOrEmpty(blockType)
-                && blockType.EndsWith(".INS", StringComparison.OrdinalIgnoreCase)
+                && isInstance
                 && TryExtractTextBody(block, out var instanceBody)
             )
             {
@@ -140,9 +144,8 @@ public static class SecDocumentEnvelopeParser
 
         if (inlineDocuments.Count > 0)
         {
-            // The named primary names the capture; a filing whose PrimaryDocument is missing or
-            // doesn't match the envelope's FILENAME takes its first inline block instead of
-            // being wrongly recorded as NotPresent (terminal).
+            // The named primary (or the first SGML document when unnamed) leads if it has tags;
+            // a filing with an untagged cover takes its first tagged exhibit.
             var members = inlineDocuments.Where(document => document.IsSetMember).ToList();
             if (members.Count == 0)
                 members = [inlineDocuments[0]];
@@ -214,13 +217,18 @@ public static class SecDocumentEnvelopeParser
             || content.Contains("<ix:", StringComparison.OrdinalIgnoreCase);
     }
 
-    // EDGAR carries every binary document (image, PDF, archive, spreadsheet) uuencoded, its text
-    // body opening with a "begin <mode> <name>" line.
+    // EDGAR can nest a PDF wrapper inside TEXT before the uuencode header. The header, rather
+    // than the filename or wrapper alone, distinguishes the encoded bytes from real markup.
     private static bool IsUuencoded(string body)
     {
-        if (!body.StartsWith("begin ", StringComparison.Ordinal))
+        const string pdfWrapper = "<PDF>";
+        var encoded = body.AsSpan();
+        if (encoded.StartsWith(pdfWrapper, StringComparison.OrdinalIgnoreCase))
+            encoded = encoded[pdfWrapper.Length..].TrimStart();
+
+        if (!encoded.StartsWith("begin ", StringComparison.Ordinal))
             return false;
-        var mode = body.AsSpan(6);
+        var mode = encoded[6..];
         var digits = 0;
         while (digits < mode.Length && char.IsAsciiDigit(mode[digits]))
             digits++;

@@ -93,3 +93,10 @@ Recorded 2026-12-18 UTC from `https://www.sec.gov/Archives/edgar/data/937966/000
 | File | Source | SHA-256 |
 |---|---|---|
 | `submission-asml-6k-0001628280-25-034992-image-spells-ix.txt` | ASML Holding 6-K, CIK 937966, cut to the primary document's title and to the `presentationinvestorrela013.jpg` block's opening line and the three uuencoded lines around `<IX:` | `4de1b8be9dcd84dc9852fa50ad06dcb649bbe8dd1a319b1699a461dbef3e85dd` |
+
+Recorded 2026-12-20 UTC from the retained EDGAR exhibit in 6-K accession `0001104659-26-136192`. The reconstructed document block keeps the original PDF wrapper, uuencode header, first payload line, and line spelling `<IX:`.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `submission-knop-6k-0001104659-26-136192-pdf-spells-ix.txt` | KNOT Offshore Partners 6-K exhibit `knop-ex99d1.pdf` | `4078d8467022b359e4078c765f8bc010bc2ebbde5ca59e04f4cf659c7bb8df96` |
+| `instance-orix-6k-0001193125-20-034043-issuer-ix.txt` | ORIX 6-K standalone instance, cut to the wrapper, two root namespace declarations and one issuer fact | `20160e15f57282a40f9968c464b7f17a4a7f4661630233a1caaa28473c6d449a` |
