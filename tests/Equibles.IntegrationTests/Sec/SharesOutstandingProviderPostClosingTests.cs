@@ -718,7 +718,7 @@ public class SharesOutstandingProviderPostClosingTests : ParadeDbMcpTestBase
             )
             .Returns(cover);
         await new Schedule13DGClassTitleReplayService(
-            Fixture.CreateDbContext(),
+            new BeneficialOwnershipFilingDetailRepository(Fixture.CreateDbContext()),
             edgar,
             new Filing13DGXmlParser(),
             new Filing13DGTextParser(),
