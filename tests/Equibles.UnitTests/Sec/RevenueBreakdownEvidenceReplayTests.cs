@@ -12,6 +12,8 @@ public class RevenueBreakdownEvidenceReplayTests
     private const string OperatingIncome = "ProfitLossFromOperatingActivities";
     private const string OperatingSegmentsAxis = "ifrs-full:SegmentConsolidationItemsAxis";
     private const string OperatingSegmentsMember = "ifrs-full:OperatingSegmentsMember";
+    private const string SegmentsAxis = "ifrs-full:SegmentsAxis";
+    private const string GeographyAxis = "ifrs-full:GeographicalAreasAxis";
 
     private sealed record FixtureFact(
         string Issuer,
@@ -26,11 +28,13 @@ public class RevenueBreakdownEvidenceReplayTests
     );
 
     private sealed record MeasureReplay(
-        AxisSeries BaselineSegment,
+        IReadOnlyDictionary<string[], AxisSeries> BaselineSeries,
         AxisSeries ProjectedSegment,
-        int DirectCount,
-        int CrossCutCount,
-        int ConsolidatedCount
+        IReadOnlyList<DimensionalRevenueEvidence> Direct,
+        IReadOnlyList<CrossCutRevenueEvidence> CrossCuts,
+        IReadOnlyList<RevenueParentEvidence> Parents,
+        IReadOnlyList<RevenueFactEvidence> Excluded,
+        IReadOnlyDictionary<(DateOnly, string), IReadOnlyList<decimal>> BaselineTotals
     );
 
     private sealed record TotalFact(
@@ -42,7 +46,7 @@ public class RevenueBreakdownEvidenceReplayTests
     );
 
     [Fact]
-    public void Replay_PhilipsAndNokia_PreservesAllRecordedFactsAndLegacyResults()
+    public void Replay_PhilipsAndNokia_PreservesLegacyResultsAndComparesOptInResolution()
     {
         var fixture = Path.Combine(
             AppContext.BaseDirectory,
@@ -63,40 +67,252 @@ public class RevenueBreakdownEvidenceReplayTests
             AssertFact(row, fact);
 
         var revenueRanks = GetIfrsRevenueRanks();
-        var directCount = 0;
-        var crossCutCount = 0;
-        var consolidatedCount = 0;
-        var subtotals = new List<RevenueParentEvidence>();
-        var excluded = new List<RevenueFactEvidence>();
+        var segmentAxes = RevenueBreakdownCore.SegmentAxes;
 
         foreach (var issuer in pairs.GroupBy(pair => pair.First.Issuer))
         {
-            var revenue = ReplayMeasure(issuer, revenueRanks, subtotals, excluded, isIncome: false);
-            var income = ReplayMeasure(issuer, revenueRanks, subtotals, excluded, isIncome: true);
-            directCount += revenue.DirectCount + income.DirectCount;
-            crossCutCount += revenue.CrossCutCount + income.CrossCutCount;
-            consolidatedCount += revenue.ConsolidatedCount + income.ConsolidatedCount;
+            var revenue = ReplayMeasure(issuer, revenueRanks, isIncome: false);
+            var income = ReplayMeasure(issuer, revenueRanks, isIncome: true);
 
             var baselineMargin = RevenueBreakdownCore.BuildSegmentMarginSeries(
-                revenue.BaselineSegment,
-                income.BaselineSegment
+                revenue.BaselineSeries[segmentAxes],
+                income.BaselineSeries[segmentAxes]
             );
             var projectedMargin = RevenueBreakdownCore.BuildSegmentMarginSeries(
                 revenue.ProjectedSegment,
                 income.ProjectedSegment
             );
             AssertSerializedEqual(baselineMargin, projectedMargin);
+
+            var inventory = issuer.Key switch
+            {
+                "philips" => (85, 0, 6, 0, 12, 3, 0, 0),
+                "nokia" => (86, 27, 3, 24, 17, 3, 1, 4),
+                _ => throw new InvalidOperationException($"Unexpected issuer {issuer.Key}"),
+            };
+            Assert.Equal(
+                inventory,
+                (
+                    revenue.Direct.Count,
+                    revenue.CrossCuts.Count,
+                    revenue.Parents.Count,
+                    revenue.Excluded.Count,
+                    income.Direct.Count,
+                    income.Parents.Count(p => p.Scope == RevenueParentScope.Consolidated),
+                    income.Parents.Count(p => p.Scope == RevenueParentScope.ScopedSubtotal),
+                    income.Excluded.Count
+                )
+            );
+            Assert.Empty(income.CrossCuts);
+
+            AssertOptInResults(issuer.Select(pair => pair.Second), revenue, income);
+            AssertLegacyResults(issuer.Key, revenue, income, baselineMargin);
+
+            if (issuer.Key == "nokia")
+            {
+                var subtotal = Assert.Single(
+                    income.Parents,
+                    p => p.Scope == RevenueParentScope.ScopedSubtotal
+                );
+                Assert.Equal(RevenueBreakdownMeasure.OperatingIncome, subtotal.Fact.Measure);
+                Assert.Equal(new DateOnly(2024, 12, 31), subtotal.Fact.PeriodEnd);
+                Assert.Equal(2_619_000_000m, subtotal.Fact.Value);
+                var qualifier = Assert.Single(subtotal.Fact.Dimensions);
+                Assert.Equal(
+                    (OperatingSegmentsAxis, OperatingSegmentsMember),
+                    (qualifier.Axis, qualifier.Member)
+                );
+
+                var originalConsolidated = Assert.Single(
+                    income.Parents,
+                    p =>
+                        p.Scope == RevenueParentScope.Consolidated
+                        && p.Fact.PeriodEnd == subtotal.Fact.PeriodEnd
+                        && p.Fact.FiledDate == subtotal.Fact.FiledDate
+                );
+                Assert.Equal(1_999_000_000m, originalConsolidated.Fact.Value);
+            }
+        }
+    }
+
+    private static void AssertLegacyResults(
+        string issuer,
+        MeasureReplay revenue,
+        MeasureReplay income,
+        AxisSeries margin
+    )
+    {
+        var segments = revenue.BaselineSeries[RevenueBreakdownCore.SegmentAxes];
+        var geography = revenue.BaselineSeries[RevenueBreakdownCore.GeographyAxes];
+        var products = revenue.BaselineSeries[RevenueBreakdownCore.ProductAxes];
+        var segmentIncome = income.BaselineSeries[RevenueBreakdownCore.SegmentAxes];
+        Assert.Null(products.Unit);
+        Assert.Empty(products.PeriodEnds);
+        Assert.Empty(products.Members);
+
+        if (issuer == "philips")
+        {
+            AssertLegacySeries(
+                segments,
+                "EUR",
+                [4, 4],
+                ("phg:ConnectedCareMember", 5_134_000_000m, 5_076_000_000m)
+            );
+            AssertLegacySeries(
+                geography,
+                "EUR",
+                [11, 10],
+                ("country:US", 7_227_000_000m, 7_130_000_000m),
+                ("ifrs-full:ForeignCountriesMember", 18_021_000_000m, null)
+            );
+            AssertLegacySeries(
+                segmentIncome,
+                "EUR",
+                [4, 4],
+                ("phg:ConnectedCareMember", -466_000_000m, 89_000_000m),
+                ("phg:OtherMember", -142_000_000m, -100_000_000m)
+            );
+            AssertLegacySeries(margin, "%", [4, 4], ("phg:ConnectedCareMember", -9.0767m, 1.7533m));
+        }
+        else
+        {
+            AssertLegacySeries(
+                segments,
+                "EUR",
+                [9, 9],
+                ("nok:MobileNetworksMember", 8_154_000_000m, 7_800_000_000m)
+            );
+            AssertLegacySeries(
+                geography,
+                "EUR",
+                [16, 7],
+                ("srt:NorthAmericaMember", 5_381_000_000m, 6_201_000_000m),
+                ("country:US", 5_032_000_000m, null)
+            );
+            AssertLegacySeries(
+                segmentIncome,
+                "EUR",
+                [6, 6],
+                ("nok:MobileNetworksMember", 452_000_000m, 220_000_000m),
+                ("nok:GroupCommonAndOtherMember", -349_000_000m, -373_000_000m),
+                ("ifrs-full:ReportableSegmentsMember", 2_584_000_000m, 2_024_000_000m)
+            );
+            AssertLegacySeries(
+                margin,
+                "%",
+                [6, 6],
+                ("nok:MobileNetworksMember", 5.5433m, 2.8205m),
+                ("nok:GroupCommonAndOtherMember", -1057.5758m, -2194.1176m)
+            );
         }
 
-        Assert.Equal(200, directCount);
-        Assert.Equal(27, crossCutCount);
-        Assert.Equal(15, consolidatedCount);
-        Assert.Equal(28, excluded.Count);
-        var subtotal = Assert.Single(subtotals);
-        Assert.Equal(RevenueParentScope.ScopedSubtotal, subtotal.Scope);
-        Assert.Equal(RevenueBreakdownMeasure.OperatingIncome, subtotal.Fact.Measure);
-        Assert.Equal(2_619_000_000m, subtotal.Fact.Value);
-        Assert.Equal(OperatingSegmentsMember, Assert.Single(subtotal.Fact.Dimensions).Member);
+        var totals = income.BaselineTotals;
+        Assert.Equal(2, totals.Count);
+        Assert.Equal(
+            issuer == "philips" ? 529_000_000m : 1_970_000_000m,
+            Assert.Single(totals[(new DateOnly(2024, 12, 31), "EUR")])
+        );
+        Assert.Equal(
+            issuer == "philips" ? 1_424_000_000m : 885_000_000m,
+            Assert.Single(totals[(new DateOnly(2025, 12, 31), "EUR")])
+        );
+    }
+
+    private static void AssertLegacySeries(
+        AxisSeries series,
+        string unit,
+        int[] cellCounts,
+        params (string Member, decimal? Fy2024, decimal? Fy2025)[] samples
+    )
+    {
+        Assert.Equal(unit, series.Unit);
+        Assert.Equal([new DateOnly(2024, 12, 31), new DateOnly(2025, 12, 31)], series.PeriodEnds);
+        Assert.Equal(
+            cellCounts,
+            series.PeriodEnds.Select(
+                (_, index) => series.Members.Count(member => member.Values[index].HasValue)
+            )
+        );
+        foreach (var (member, fy2024, fy2025) in samples)
+        {
+            var actual = Assert.Single(series.Members, row => row.Member == member).Values;
+            var values =
+                unit == "%"
+                    ? actual.Select(value => value.HasValue ? Math.Round(value.Value, 4) : value)
+                    : actual;
+            Assert.Equal(new[] { fy2024, fy2025 }, values);
+        }
+    }
+
+    private static void AssertOptInResults(
+        IEnumerable<RevenueFactEvidence> facts,
+        MeasureReplay revenue,
+        MeasureReplay income
+    )
+    {
+        var direct = RevenueBreakdownResolver.Resolve(revenue.Direct, revenue.Parents);
+        Assert.Empty(direct.Schemes);
+        AssertDiagnostics(revenue.Direct, direct.DirectDiagnostics, row => row.Fact);
+        AssertDiagnostics(revenue.Parents, direct.ParentDiagnostics, row => row.Fact);
+
+        foreach (var axis in new[] { SegmentsAxis, GeographyAxis })
+        {
+            var derived = RevenueBreakdownResolver.ResolveWithDerivations(
+                axis,
+                revenue.Direct,
+                revenue.CrossCuts,
+                revenue.Parents
+            );
+            Assert.Empty(derived.Schemes);
+            AssertDiagnostics(revenue.Direct, derived.DirectDiagnostics, row => row.Fact);
+            AssertDiagnostics(revenue.CrossCuts, derived.CrossCutDiagnostics, row => row.Fact);
+            AssertDiagnostics(revenue.Parents, derived.ParentDiagnostics, row => row.Fact);
+        }
+
+        Assert.Empty(
+            RevenueBreakdownResolver.AnalyzeMemberRenames(revenue.Direct, revenue.Parents)
+        );
+
+        var signed = RevenueBreakdownResolver.ResolveOperatingIncome(income.Direct, income.Parents);
+        Assert.Empty(signed.Groups);
+        AssertDiagnostics(income.Direct, signed.DirectDiagnostics, row => row.Fact);
+        AssertDiagnostics(income.Parents, signed.ParentDiagnostics, row => row.Fact);
+
+        var classified = revenue
+            .Direct.Select(row => row.Fact)
+            .Concat(revenue.CrossCuts.Select(row => row.Fact))
+            .Concat(revenue.Parents.Select(row => row.Fact))
+            .Concat(revenue.Excluded)
+            .Concat(income.Direct.Select(row => row.Fact))
+            .Concat(income.Parents.Select(row => row.Fact))
+            .Concat(income.Excluded);
+        Assert.Equal(
+            facts.OrderBy(fact => fact.InputId, StringComparer.Ordinal),
+            classified.OrderBy(fact => fact.InputId, StringComparer.Ordinal)
+        );
+    }
+
+    private static void AssertDiagnostics<T>(
+        IReadOnlyList<T> inputs,
+        IReadOnlyList<RevenueEvidenceDiagnostic<T>> diagnostics,
+        Func<T, RevenueFactEvidence> source
+    )
+        where T : class
+    {
+        Assert.All(
+            diagnostics,
+            diagnostic =>
+            {
+                Assert.NotNull(diagnostic.Evidence);
+                Assert.Equal(RevenueResolutionReason.InvalidFilingIdentity, diagnostic.Reason);
+            }
+        );
+        Assert.Equal(
+            inputs.OrderBy(row => source(row).InputId, StringComparer.Ordinal),
+            diagnostics
+                .Select(d => d.Evidence)
+                .OrderBy(row => source(row).InputId, StringComparer.Ordinal)
+        );
     }
 
     private static Dictionary<string, int> GetIfrsRevenueRanks()
@@ -141,16 +357,15 @@ public class RevenueBreakdownEvidenceReplayTests
     private static MeasureReplay ReplayMeasure(
         IEnumerable<(FixtureFact Row, RevenueFactEvidence Fact)> issuer,
         IReadOnlyDictionary<string, int> revenueRanks,
-        List<RevenueParentEvidence> subtotals,
-        List<RevenueFactEvidence> excluded,
         bool isIncome
     )
     {
-        var directRows = new List<DimensionalRevenueRow>();
+        var direct = new List<DimensionalRevenueEvidence>();
         var baselineDirect = new List<DimensionalRevenueRow>();
-        var crossCutRows = new List<CrossCutRevenueRow>();
+        var crossCuts = new List<CrossCutRevenueEvidence>();
         var baselineCrossCuts = new List<CrossCutRevenueRow>();
         var parents = new List<RevenueParentEvidence>();
+        var excluded = new List<RevenueFactEvidence>();
         var rows = issuer.Where(pair => (pair.Row.Tag == OperatingIncome) == isIncome).ToArray();
         foreach (var (row, fact) in rows)
         {
@@ -167,13 +382,12 @@ public class RevenueBreakdownEvidenceReplayTests
             if (axes.Length == 1 && allowed)
             {
                 baselineDirect.Add(LegacyDirect(row, axes[0], rank));
-                directRows.Add(new DimensionalRevenueEvidence(fact, axes[0], rank).ToLegacy());
+                direct.Add(new(fact, axes[0], rank));
             }
             else if (axes.Length == 2 && allowed)
             {
                 baselineCrossCuts.Add(LegacyCrossCut(row, axes[0], axes[1], rank));
-                var crossCut = new CrossCutRevenueEvidence(fact, axes[0], axes[1], rank);
-                crossCutRows.Add(crossCut.ToLegacy());
+                crossCuts.Add(new(fact, axes[0], axes[1], rank));
             }
             else if (row.Dimensions.Length == 0)
             {
@@ -181,7 +395,7 @@ public class RevenueBreakdownEvidenceReplayTests
             }
             else if (row.Dimensions.Length == 1 && IsOperatingSegments(row.Dimensions[0]))
             {
-                subtotals.Add(new(fact, RevenueParentScope.ScopedSubtotal));
+                parents.Add(new(fact, RevenueParentScope.ScopedSubtotal));
             }
             else
             {
@@ -189,7 +403,8 @@ public class RevenueBreakdownEvidenceReplayTests
             }
         }
 
-        var directCount = directRows.Count;
+        var directRows = direct.Select(row => row.ToLegacy()).ToList();
+        var crossCutRows = crossCuts.Select(row => row.ToLegacy()).ToList();
         Assert.Equal(baselineDirect, directRows);
         Assert.Equal(baselineCrossCuts, crossCutRows);
 
@@ -206,6 +421,7 @@ public class RevenueBreakdownEvidenceReplayTests
         );
         var projectedTotals = LegacyTotals(
             parents
+                .Where(parent => parent.Scope == RevenueParentScope.Consolidated)
                 .Select(parent => parent.Fact)
                 .Select(f => new TotalFact(f.PeriodEnd, f.Unit, f.Concept, f.Value, f.FiledDate))
         );
@@ -226,13 +442,14 @@ public class RevenueBreakdownEvidenceReplayTests
                     directRows,
                     projectedTotals
                 );
+                Assert.Empty(baselineRolled);
                 Assert.Equal(baselineRolled, projectedRolled);
                 baselineDirect.AddRange(baselineRolled);
                 directRows.AddRange(projectedRolled);
             }
         }
 
-        AxisSeries baselineSegment = null;
+        var baselineSeries = new Dictionary<string[], AxisSeries>();
         AxisSeries projectedSegment = null;
         var segmentAxes = RevenueBreakdownCore.SegmentAxes;
         var families = isIncome ? [segmentAxes] : RevenueBreakdownCore.AxisFamilies;
@@ -252,20 +469,20 @@ public class RevenueBreakdownEvidenceReplayTests
             );
             var series = new RevenueAxisSeriesEvidence(projected).ToLegacy();
             AssertSerializedEqual(baseline, series);
+            baselineSeries.Add(family, baseline);
 
             if (family == segmentAxes)
-            {
-                baselineSegment = baseline;
                 projectedSegment = series;
-            }
         }
 
         return new(
-            baselineSegment,
+            baselineSeries,
             projectedSegment,
-            directCount,
-            crossCutRows.Count,
-            parents.Count
+            direct,
+            crossCuts,
+            parents,
+            excluded,
+            baselineTotals
         );
     }
 

@@ -73,6 +73,50 @@ multiple schemes. Every remaining parent occurrence appears once in `ParentDiagn
 its evidence error, conflict or unused status. Results are ordered deterministically from the
 raw evidence, with members ordered ordinally inside each scheme.
 
+## Resolve reported segment operating income
+
+Call `RevenueBreakdownResolver.ResolveOperatingIncome(observations, parents)` with reported
+`OperatingIncome` evidence. Use the IFRS `SegmentsAxis` with
+`ifrs-full:SegmentConsolidationItemsAxis = ifrs-full:OperatingSegmentsMember`, or the US GAAP
+`StatementBusinessSegmentsAxis` with
+`srt:ConsolidationItemsAxis = us-gaap:OperatingSegmentsMember`. Select the segment axis.
+The matching parent must explicitly declare `ScopedSubtotal` and carry the same qualifier
+as its complete dimensional context. Unqualified rows, geography and product cuts,
+elimination contexts and cross-cuts are ineligible.
+
+Members and subtotal evidence must match on issuer, coherent accession or document identity,
+filing date, exact duration, ordinal unit (including currency), measure, concept and supplied
+namespace. A coherent accession/document pair reported by a member, subtotal or valid
+consolidated operating-income fact can link the filing IDs before members and subtotals are
+grouped. Duplicate raw members across the linked IDs prevent resolution. Reported precision
+is required and every matching subtotal occurrence across those IDs must agree on value
+and precision.
+The resolver preserves signed values, including losses and zeros. Every subset must pass
+both its original rounding bounds and an inclusive 0.5% cap based on the absolute subtotal.
+A zero subtotal requires an exact sum. The direct revenue search limits and uniqueness
+rules apply, including diagnostics for ambiguity, exhaustion, duplicate members and
+identifiable malformed siblings.
+
+Each `ResolvedOperatingIncomeGroup` holds the independent schemes on the same axis and
+their shared `SubtotalEvidence`. Each scheme contains the original member rows.
+`ConsolidatedEvidence` is optional and requires an explicitly dimensionless `Consolidated`
+parent with the same comparison fields. A qualifying `ScopedSubtotal` is always required
+for cover search. Invalid consolidated evidence supplies no filing links. When supplemental
+links conflict, independently established member and subtotal identities still support
+resolution. An absent, invalid or conflicting comparison leaves resolved schemes with a
+null `UnallocatedAmount` and a `ComparisonDiagnostic`.
+
+The unallocated amount is the exact consolidated value minus the reported subtotal.
+For example, synthetic segment values of 2,900 and −281 reconcile to a reported subtotal of
+2,619. A compatible consolidated value of 1,999 yields −620 unallocated. The returned schemes
+contain only the two reported segments. The comparison belongs to the subtotal group once,
+even when it supports multiple complete schemes. The exact difference can be zero. If it
+cannot be represented as a decimal, the group retains the comparison sources and reports
+`UnrepresentableUnallocatedAmount` with a null value.
+
+The result orders evidence deterministically and diagnoses every unused direct or parent
+occurrence, including repeated input IDs.
+
 ## Derive revenue from compatible cross-cuts
 
 Call `RevenueBreakdownResolver.ResolveWithDerivations(targetAxis, observations, crossCuts, parents)`
@@ -154,3 +198,55 @@ Analysis allows up to 64 raw members and 200,000 cross-member row comparisons pe
 scope. A scope that exceeds either limit retains its observations and reports the
 corresponding status with no pair decisions. Other scopes can still resolve. Callers can
 inspect this evidence before choosing whether to apply a rename in their own projection.
+
+## Philips and Nokia recorded fixture comparison
+
+The offline FY2024–25 IFRS replay uses the same recorded inputs for the legacy projection
+and the opt-in APIs. The 271 rows include both original and comparative reports.
+[Replay test](../../tests/Equibles.UnitTests/Sec/RevenueBreakdownEvidenceReplayTests.cs)
+
+| Issuer | Direct revenue | Revenue cross-cuts | Consolidated revenue | Direct operating income | Consolidated operating income | Qualified operating income subtotal | Other contexts |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Philips | 85 | 0 | 6 | 12 | 3 | 0 | 0 |
+| Nokia | 86 | 27 | 3 | 17 | 3 | 1 | 28 |
+
+Nokia's 28 excluded contexts comprise 24 revenue rows and four operating-income rows
+with eliminations or material reconciling items. The qualifier-only operating-income
+subtotal stays parent evidence. Consolidated facts also stay parents.
+
+The legacy `BuildAxisSeries` and `BuildSegmentMarginSeries` calls produce these populated
+cell counts. FY2024 and FY2025 both end on December 31.
+
+| Issuer | FY | Segment revenue | Geography revenue | Product revenue | Segment operating income | Segment operating margin |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Philips | 2024 | 4 | 11 | 0 | 4 | 4 |
+| Philips | 2025 | 4 | 10 | 0 | 4 | 4 |
+| Nokia | 2024 | 9 | 16 | 0 | 6 | 6 |
+| Nokia | 2025 | 9 | 7 | 0 | 6 | 6 |
+
+- Philips Connected Care shows revenue of €5,134m and €5,076m, operating income of
+  −€466m and €89m, and margins of −9.08% and 1.75% for FY2024 and FY2025 respectively.
+  US revenue is €7,227m and €7,130m. Legacy consolidated operating income is €529m and €1,424m.
+- Nokia Mobile Networks shows revenue of €8,154m and €7,800m, operating income of
+  €452m and €220m, and margins of 5.54% and 2.82%. Group Common and Other shows
+  operating losses of €349m and €373m. North America revenue is €5,381m and €6,201m.
+  Legacy consolidated operating income is €1,970m and €885m. The legacy series also
+  includes the explicitly tagged `ifrs-full:ReportableSegmentsMember` income line at
+  €2,584m and €2,024m. Existing direct coverage on both axes makes `RollUpCrossCuts`
+  emit zero extra rows from Nokia's 27 segment-by-geography observations.
+
+The fixture has filing dates but no accession or document IDs and no reported XBRL
+decimals. The replay keeps those fields null. `Resolve` and both segment and geography
+calls to `ResolveWithDerivations` return zero schemes. `ResolveOperatingIncome` returns
+zero groups. Every submitted occurrence, including each unused parent, returns with
+`InvalidFilingIdentity` before precision is checked. The three resolution paths diagnose
+243 unique inputs in total, 106 from Philips and 137 from Nokia. The derivation calls inspect
+the same direct rows and revenue parents as `Resolve` and both inspect the same 27 Nokia
+cross-cuts. `AnalyzeMemberRenames` returns no scopes because it requires identifiable filings.
+Keep the original inputs alongside the rename result.
+
+Nokia's March 13, 2025 figures for FY2024 include the reported €2,619m operating-segments
+subtotal and €1,999m consolidated operating income. Legacy consolidated selection uses
+the later €1,970m comparative for FY2024. The recorded inputs produce no signed
+`UnallocatedAmount`. The synthetic 2,619 versus 1,999 example above supplies coherent
+filing identity and known precision, so it resolves a subtotal group and returns −620.

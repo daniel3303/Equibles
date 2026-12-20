@@ -30,7 +30,7 @@ internal static class RevenueCoverSearch
         var scale = GetScale(members, parent);
         var target = ScaleValue(parent.Value, scale);
         var tolerance =
-            target
+            BigInteger.Abs(target)
             * ScaleValue(RevenueBreakdownCore.ReconciliationTolerance, DecimalScale)
             / DecimalDenominator;
         var lower = target - tolerance;
@@ -42,9 +42,13 @@ internal static class RevenueCoverSearch
         var bounds = members
             .Select(sources => Sum(sources, fact => RoundingBound(fact.Decimals!.Value, scale)))
             .ToArray();
-        var suffixSums = new BigInteger[members.Count + 1];
+        var remainingMin = new BigInteger[members.Count + 1];
+        var remainingMax = new BigInteger[members.Count + 1];
         for (var i = members.Count - 1; i >= 0; i--)
-            suffixSums[i] = suffixSums[i + 1] + values[i];
+        {
+            remainingMin[i] = remainingMin[i + 1] + BigInteger.Min(values[i], BigInteger.Zero);
+            remainingMax[i] = remainingMax[i + 1] + BigInteger.Max(values[i], BigInteger.Zero);
+        }
 
         var subsets = new List<uint>();
         var subsetBudget = MaxSubsetVisits;
@@ -58,10 +62,10 @@ internal static class RevenueCoverSearch
             if (subsetBudget-- == 0)
                 return false;
 
-            if (sum > upper || sum + suffixSums[start] < lower)
+            if (sum + remainingMin[start] > upper || sum + remainingMax[start] < lower)
                 return true;
 
-            if (mask != 0 && sum >= lower && BigInteger.Abs(sum - target) <= bound)
+            if (mask != 0 && sum >= lower && sum <= upper && BigInteger.Abs(sum - target) <= bound)
             {
                 if (subsets.Count == MaxSubsets)
                     return false;
@@ -163,30 +167,36 @@ internal static class RevenueCoverSearch
         return last + 1;
     }
 
-    internal static bool TrySumValue(RevenueFactEvidence[] sources, out decimal value)
+    internal static bool TrySumValue(RevenueFactEvidence[] sources, out decimal value) =>
+        TryToDecimal(Sum(sources, fact => ScaleValue(fact.Value, DecimalScale)), out value);
+
+    internal static bool TryDifference(decimal left, decimal right, out decimal value) =>
+        TryToDecimal(ScaleValue(left, DecimalScale) - ScaleValue(right, DecimalScale), out value);
+
+    private static bool TryToDecimal(BigInteger scaled, out decimal value)
     {
-        var sum = Sum(sources, fact => ScaleValue(fact.Value, DecimalScale));
+        var mantissa = BigInteger.Abs(scaled);
         var scale = DecimalScale;
-        // Decimal addition can round a sum even when it fits within the value range.
+        // Decimal arithmetic can round a result even when it fits within the value range.
         while (scale > 0)
         {
-            var quotient = BigInteger.DivRem(sum, 10, out var remainder);
+            var quotient = BigInteger.DivRem(mantissa, 10, out var remainder);
             if (!remainder.IsZero)
                 break;
 
-            sum = quotient;
+            mantissa = quotient;
             scale--;
         }
 
         value = default;
-        if (sum > MaxMantissa)
+        if (mantissa > MaxMantissa)
             return false;
 
         value = new(
-            (int)(uint)(sum & uint.MaxValue),
-            (int)(uint)((sum >> 32) & uint.MaxValue),
-            (int)(uint)(sum >> 64),
-            false,
+            (int)(uint)(mantissa & uint.MaxValue),
+            (int)(uint)((mantissa >> 32) & uint.MaxValue),
+            (int)(uint)(mantissa >> 64),
+            scaled.Sign < 0,
             (byte)scale
         );
         return true;
@@ -212,6 +222,9 @@ internal static class RevenueCoverSearch
         decimal.GetBits(value, bits);
         var mantissa =
             ((BigInteger)(uint)bits[2] << 64) | ((BigInteger)(uint)bits[1] << 32) | (uint)bits[0];
+        if (bits[3] < 0)
+            mantissa = -mantissa;
+
         return mantissa * BigInteger.Pow(10, scale - ((bits[3] >> 16) & 0xff));
     }
 }
