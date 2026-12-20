@@ -117,4 +117,22 @@ public class BeneficialOwnershipDetailMappingTests
         unrecognized.Should().BeNull();
         types.Should().Be(Enum.GetValues<ReportingPersonTypes>().Aggregate((a, b) => a | b));
     }
+
+    [Theory]
+    [InlineData("Common Stock", ClassTitleReadStatus.Stated)]
+    [InlineData("", ClassTitleReadStatus.NotStated)]
+    [InlineData(null, ClassTitleReadStatus.NotStated)]
+    public void ToEntity_RecordsHowTheTitleReadEnded(string title, ClassTitleReadStatus expected)
+    {
+        var entity = BeneficialOwnershipDetailWriter.ToEntity(
+            new Parsed13DGFiling
+            {
+                AccessionNumber = "0000895421-26-000285",
+                FilingType = FilingType.Schedule13G,
+                SecuritiesClassTitle = title,
+            }
+        );
+
+        entity.ClassTitleReadStatus.Should().Be(expected);
+    }
 }

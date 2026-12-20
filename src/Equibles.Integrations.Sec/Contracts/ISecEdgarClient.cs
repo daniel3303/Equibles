@@ -68,6 +68,17 @@ public interface ISecEdgarClient
     );
 
     /// <summary>
+    /// <see cref="GetDocumentFileBytes"/> for a backfill: each request is sent only while no other
+    /// SEC request of this process is waiting for its turn.
+    /// </summary>
+    Task<byte[]> GetDocumentFileBytesBehindOthers(
+        string cik,
+        string accessionNumber,
+        string filename,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
     /// Downloads a file from sec.gov with rate limiting, retries, and 429 handling.
     /// Use this for any SEC download (FTD files, 13F data sets, etc.).
     /// </summary>
