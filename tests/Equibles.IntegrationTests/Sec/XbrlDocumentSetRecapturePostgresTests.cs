@@ -191,7 +191,12 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
         var document = new Document
         {
             Issuer = _issuer,
-            Content = new File { Name = "filing", Extension = "txt", ContentType = "text/plain" },
+            Content = new File
+            {
+                Name = "filing",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
             DocumentType = DocumentType.SixK,
             ReportingDate = new DateOnly(2026, 12, 1),
             AccessionNumber = accession,
