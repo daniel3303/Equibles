@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using Equibles.Data;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
+using Equibles.Holdings.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
@@ -327,6 +328,87 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
         rows["0000000004-26-000002"].SecuritiesClassTitle.Should().BeNull();
     }
 
+    // What the replay takes is pending, and so is what it must leave alone but nobody has settled.
+    [Fact]
+    public async Task PendingClassTitles_HoldEveryUntitledFilingWithoutAFinalOutcome()
+    {
+        const string unread = "0000000009-26-000001";
+        const string due = "0000000009-26-000002";
+        const string waiting = "0000000009-26-000003";
+        const string countOnly = "0000000009-26-000004";
+        const string countRefused = "0000000009-26-000005";
+        var filed = new DateOnly(2026, 11, 2);
+        void SeedEnded(
+            string accession,
+            ClassTitleReadStatus status,
+            double? retryInHours = null
+        ) =>
+            Seed(
+                accession,
+                filed,
+                row =>
+                {
+                    row.ClassTitleReadStatus = status;
+                    row.ClassTitleRetryAt = retryInHours is { } hours
+                        ? _now.UtcDateTime.AddHours(hours)
+                        : null;
+                }
+            );
+        Seed(unread, filed);
+        SeedEnded(due, ClassTitleReadStatus.RetryPending, -1);
+        SeedEnded(waiting, ClassTitleReadStatus.RetryPending, 1);
+        Seed(countOnly, filed, row => row.IssuerSuppliedSharesOutstanding = 1_000_000);
+        Seed(
+            countRefused,
+            filed,
+            row =>
+            {
+                row.IssuerSuppliedSharesOutstanding = 1_000_000;
+                row.ClassTitleReadStatus = ClassTitleReadStatus.Refused;
+            }
+        );
+        SeedEnded("0000000009-26-000006", ClassTitleReadStatus.Refused);
+        SeedEnded("0000000009-26-000007", ClassTitleReadStatus.Abandoned);
+        SeedEnded("0000000009-26-000008", ClassTitleReadStatus.NotStated);
+        Seed(
+            "0000000009-26-000009",
+            filed,
+            row =>
+            {
+                row.SecuritiesClassTitle = "Common Stock";
+                row.ClassTitleReadStatus = ClassTitleReadStatus.Stated;
+            }
+        );
+        Seed("0000000009-26-000010", filed, row => row.SecuritiesClassTitle = "Common Stock");
+        await DbContext.SaveChangesAsync();
+        Throw(unread, HttpStatusCode.Gone);
+        Throw(due, HttpStatusCode.Gone);
+        var filings = new BeneficialOwnershipFilingDetailRepository(Fixture.CreateDbContext());
+        Task<List<string>> Pending() =>
+            filings.GetPendingClassTitles().Select(filing => filing.AccessionNumber).ToListAsync();
+
+        (await Pending()).Should().BeEquivalentTo([unread, due, waiting, countOnly, countRefused]);
+        (await filings.CountFinalWithoutTitle(CancellationToken.None))
+            .Should()
+            .BeEquivalentTo(
+                new Dictionary<ClassTitleReadStatus, int>
+                {
+                    [ClassTitleReadStatus.NotStated] = 1,
+                    [ClassTitleReadStatus.Refused] = 1,
+                    [ClassTitleReadStatus.Abandoned] = 1,
+                }
+            );
+
+        await Sut().ReplayTitles(10, CancellationToken.None);
+
+        // The replay took exactly the two it could, and a final outcome settled them.
+        _edgar.ReceivedCalls().Should().HaveCount(2);
+        (await Pending()).Should().BeEquivalentTo([waiting, countOnly, countRefused]);
+        (await filings.CountFinalWithoutTitle(CancellationToken.None))[ClassTitleReadStatus.Refused]
+            .Should()
+            .Be(3);
+    }
+
     private void Seed(
         string accession,
         DateOnly filed,
@@ -450,7 +532,7 @@ public class Schedule13DGClassTitleReplayServiceTests : ParadeDbMcpTestBase
 
     private Schedule13DGClassTitleReplayService Sut() =>
         new(
-            Fixture.CreateDbContext(),
+            new BeneficialOwnershipFilingDetailRepository(Fixture.CreateDbContext()),
             _edgar,
             new Filing13DGXmlParser(),
             new Filing13DGTextParser(),
