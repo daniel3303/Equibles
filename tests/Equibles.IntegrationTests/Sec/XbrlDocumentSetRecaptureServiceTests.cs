@@ -15,6 +15,7 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using NSubstitute;
 using File = Equibles.Media.Data.Models.File;
@@ -314,6 +315,55 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
         stored.XbrlCaptureAttempts.Should().Be(1);
         stored.XbrlContentId.Should().Be(document.XbrlContentId);
         (await service.Pending().Select(d => d.Id).ToListAsync()).Should().Equal(document.Id);
+    }
+
+    // A worker restart cancelled every EDGAR read of a replay batch at once and parked seven
+    // annual-report PDFs as inline XBRL on their last attempt.
+    [Fact]
+    public async Task Recapture_HostStopping_SpendsNoAttemptAndEndsTheBatch()
+    {
+        const int attempts = XbrlDocumentSetRecaptureService.MisreadAttemptCeiling + 1;
+        var first = await Seed(
+            DocumentType.AnnualReportToHolders,
+            attempts: attempts,
+            captureName: "first_ars.pdf"
+        );
+        var second = await Seed(
+            DocumentType.AnnualReportToHolders,
+            attempts: attempts,
+            captureName: "second_ars.pdf"
+        );
+        using var stopping = new CancellationTokenSource();
+        await stopping.CancelAsync();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(stopping.Token);
+        var service = new XbrlDocumentSetRecaptureService(
+            new DocumentRepository(_dbContext),
+            new FinancialFactRepository(_dbContext),
+            _secEdgarClient,
+            _fileManager,
+            Substitute.For<ILogger<XbrlDocumentSetRecaptureService>>(),
+            lifetime
+        );
+        _secEdgarClient
+            .GetDocumentContent(Accession, _issuer.Cik, Arg.Any<CancellationToken>())
+            .Returns<Task<string>>(_ => throw new TaskCanceledException());
+
+        var act = () => service.Recapture(batchSize: 10);
+
+        await act.Should().ThrowAsync<OperationCanceledException>();
+        var stored = await _dbContext
+            .Set<Document>()
+            .AsNoTracking()
+            .Where(d => d.Id == first.Id || d.Id == second.Id)
+            .ToListAsync();
+        stored.Should().OnlyContain(d => d.XbrlCaptureAttempts == attempts);
+        await _secEdgarClient
+            .Received(1)
+            .GetDocumentContent(Accession, _issuer.Cik, Arg.Any<CancellationToken>());
+        (await service.MisreadPending().Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo([first.Id, second.Id]);
     }
 
     // The issuer took a new CIK after this filing; EDGAR serves it only under the one that

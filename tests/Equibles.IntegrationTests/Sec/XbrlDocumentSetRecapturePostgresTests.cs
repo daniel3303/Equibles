@@ -151,6 +151,26 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
         (await _service.Recapture(batchSize: 10)).Processed.Should().Be(0);
     }
 
+    // The first release gave these filenames one replay, which a failed read spent.
+    [Fact]
+    public async Task Recapture_PdfWhoseOnlyReplayFailed_IsReadAgainAndMarkedAsCarryingNone()
+    {
+        var pdf = await Seed(
+            1,
+            PdfName,
+            attempts: XbrlDocumentSetRecaptureService.MisreadAttemptCeiling + 1
+        );
+        Read(pdf).Returns(Submission(Block(PdfName, PdfBody, "ARS")));
+
+        (await _service.Recapture(batchSize: 10)).Absent.Should().Be(1);
+
+        pdf.XbrlStatus.Should().Be(XbrlCaptureStatus.NotPresent);
+        pdf.XbrlContentId.Should().BeNull();
+        pdf.XbrlCaptureAttempts.Should()
+            .Be(XbrlDocumentSetRecaptureService.WrappedMisreadAttemptCeiling);
+        (await _service.Recapture(batchSize: 10)).Processed.Should().Be(0);
+    }
+
     [Theory]
     [InlineData(HttpStatusCode.NotFound, null)]
     [InlineData(null, "<DOCUMENT>")]
@@ -160,7 +180,11 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
         string trailingBlock
     )
     {
-        var document = await Seed(1, PdfName);
+        var document = await Seed(
+            1,
+            PdfName,
+            attempts: XbrlDocumentSetRecaptureService.WrappedMisreadAttemptCeiling - 1
+        );
         var previous = document.XbrlContentId;
         if (failureStatus.HasValue)
             Read(document)
