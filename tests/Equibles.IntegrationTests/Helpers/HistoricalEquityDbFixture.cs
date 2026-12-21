@@ -47,6 +47,7 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
         + "PRIMARY KEY (\"Cusip\", \"Symbol\"));"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
         + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Decimals\" integer NULL;"
         + """
             CREATE TABLE "SecArchiveDocument" (
                 "DocumentId" uuid PRIMARY KEY REFERENCES "Document" ("Id") ON DELETE CASCADE,

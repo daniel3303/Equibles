@@ -910,6 +910,7 @@ public class XbrlFactExtractionService
             PeriodStart = fact.PeriodStart,
             PeriodEnd = fact.PeriodEnd,
             Value = fact.Value,
+            Decimals = fact.Decimals,
             FiscalYear = fiscalYear,
             FiscalPeriod = fiscalPeriod,
             Form = document.DocumentType,
@@ -1570,8 +1571,21 @@ public class XbrlFactExtractionService
             });
         if (fillOnly && !refreshFiscalIdentity)
         {
-            // Calendar fallback must not replace fiscal labels supplied by the SEC.
-            await upsert.NoUpdate().RunAsync();
+            // Calendar fallback must not replace fiscal labels supplied by the SEC. A stored row
+            // holding the same value under this accession is this very fact, so it takes the
+            // filing's precision; a row with another value is left exactly as it is.
+            await upsert
+                .WhenMatched(
+                    (existing, incoming) => new FinancialFact { Decimals = incoming.Decimals }
+                )
+                // In SQL a comparison with a missing precision is unknown, so the missing case is
+                // named on its own.
+                .UpdateIf(
+                    (existing, incoming) =>
+                        existing.Value == incoming.Value
+                        && (existing.Decimals == null || existing.Decimals != incoming.Decimals)
+                )
+                .RunAsync();
             return;
         }
         if (fillOnly)
@@ -1585,6 +1599,11 @@ public class XbrlFactExtractionService
                         {
                             FiscalYear = incoming.FiscalYear,
                             FiscalPeriod = incoming.FiscalPeriod,
+                            // Only the same reported value takes the filing's precision.
+                            Decimals =
+                                existing.Value == incoming.Value
+                                    ? incoming.Decimals
+                                    : existing.Decimals,
                         }
                 )
                 .RunAsync();
@@ -1598,6 +1617,8 @@ public class XbrlFactExtractionService
                         FiscalYear = incoming.FiscalYear,
                         FiscalPeriod = incoming.FiscalPeriod,
                         Value = incoming.Value,
+                        // The precision travels with the value it describes.
+                        Decimals = incoming.Decimals,
                         FiledDate = incoming.FiledDate,
                         DocumentId = incoming.DocumentId,
                     }

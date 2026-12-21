@@ -854,6 +854,12 @@ public class FinancialFactsImportService
                     new FinancialFact
                     {
                         Value = incoming.Value,
+                        // The API carries no precision: an unchanged value keeps the stored one,
+                        // a changed value drops it (it described the old value).
+                        Decimals =
+                            existing.Value == incoming.Value
+                                ? existing.Decimals
+                                : incoming.Decimals,
                         PeriodType = incoming.PeriodType,
                         FiscalYear = incoming.FiscalYear,
                         FiscalPeriod = incoming.FiscalPeriod,
