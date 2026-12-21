@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Comparison;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
@@ -347,6 +348,31 @@ public class AnnualFactRowsTests
         rows.IsSignCorrected(annual.Single(row => row.FiscalYear == 2025)).Should().BeTrue();
         rows.IsSignCorrected(annual.Single(row => row.FiscalYear == 2024)).Should().BeFalse();
         rows.IsSignCorrected(Filed(2025, SecFiscalPeriod.FullYear, 1m)).Should().BeFalse();
+    }
+
+    [Fact]
+    public void StatedFigureOf_ComparedStatedRow_GivesItsFigureAndAStoredFactNone()
+    {
+        // A comparison reader outside the tools takes a stated row's provenance from its figure, whose filed date
+        // may be empty, never from the row's own date.
+        var figure = Figure(2025, 90m) with
+        {
+            FiledDate = null,
+        };
+        var rows = Rows(AnnualFactsMetric.Revenue, figure);
+        var stated = rows.Annual(Issuer, AnnualFactsMetric.Revenue).Single();
+        var stored = Filed(2025, SecFiscalPeriod.FullYear, 100m);
+        var comparison = new FinancialFactComparison(
+            new Dictionary<Guid, FinancialFact> { [Issuer] = stated },
+            new HashSet<Guid>(),
+            new Dictionary<Guid, FinancialConceptAliases.ConceptRef>()
+        )
+        {
+            Annual = rows,
+        };
+
+        comparison.StatedFigureOf(stated).Should().BeSameAs(figure);
+        comparison.StatedFigureOf(stored).Should().BeNull();
     }
 
     [Fact]
