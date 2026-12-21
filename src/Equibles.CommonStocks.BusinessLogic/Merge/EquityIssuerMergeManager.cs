@@ -30,16 +30,19 @@ public class EquityIssuerMergeManager
     private readonly EquiblesFinancialDbContext _context;
     private readonly EquityIssuerRepository _issuers;
     private readonly IEnumerable<IEquityReferenceRules> _rules;
+    private readonly IEnumerable<IEquityListingFoldGuard> _foldGuards;
 
     public EquityIssuerMergeManager(
         EquiblesFinancialDbContext context,
         EquityIssuerRepository issuers,
-        IEnumerable<IEquityReferenceRules> rules
+        IEnumerable<IEquityReferenceRules> rules,
+        IEnumerable<IEquityListingFoldGuard> foldGuards = null
     )
     {
         _context = context;
         _issuers = issuers;
         _rules = rules;
+        _foldGuards = foldGuards ?? [];
     }
 
     public EquityReferencePolicy Policy() =>
@@ -265,6 +268,24 @@ public class EquityIssuerMergeManager
             await AdoptRegistrant(survivor, retired, cancellationToken);
     }
 
+    // Asked while MergeCore holds both issuer locks, so a writer that takes its issuer's lock cannot change what a guard reads.
+    private async Task HoldFolds(
+        List<(EquityListing From, EquityListing To)> folds,
+        EquityIssuerMergeReport report,
+        CancellationToken cancellationToken
+    )
+    {
+        var listingFolds = folds
+            .Select(fold => new EquityListingFold(fold.From.Id, fold.To.Id, fold.To.Ticker))
+            .ToList();
+        foreach (var guard in _foldGuards)
+        {
+            var holds = await guard.Holds(listingFolds, cancellationToken);
+            report.Refusals.AddRange(holds);
+            report.Held |= holds.Count > 0;
+        }
+    }
+
     // The retired issuer's U.S. listings now belong to the survivor; each one that repeats a survivor
     // listing's ticker folds into that listing, so the ticker keeps one series and one id. The survivor
     // listing takes the live directory designation and the retired listing's current identity (venue,
@@ -341,6 +362,12 @@ public class EquityIssuerMergeManager
                 return;
             }
             absorbed.Add((security, survivor.Securities.Single(row => row.Id == targets[0])));
+        }
+        if (folds.Count > 0)
+        {
+            await HoldFolds(folds, report, cancellationToken);
+            if (!report.IsClean)
+                return;
         }
 
         var policy = ListingPolicy();

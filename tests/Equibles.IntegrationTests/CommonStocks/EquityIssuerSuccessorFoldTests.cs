@@ -3,6 +3,7 @@ using Equibles.CommonStocks.BusinessLogic.Merge;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
+using Equibles.Data;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
@@ -41,8 +42,26 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         Guid Evidence
     );
 
-    private EquityIssuerMergeManager Manager() =>
-        new(DbContext, new EquityIssuerRepository(DbContext), []);
+    private EquityIssuerMergeManager Manager(IEquityListingFoldGuard guard = null) =>
+        new(DbContext, new EquityIssuerRepository(DbContext), [], guard == null ? null : [guard]);
+
+    // Records what it was asked, and whether the merge's transaction was open then.
+    private sealed class RecordingGuard(EquiblesFinancialDbContext context, params string[] holds)
+        : IEquityListingFoldGuard
+    {
+        public List<EquityListingFold> Asked { get; } = [];
+        public bool AskedInsideTheMerge { get; private set; }
+
+        public Task<IReadOnlyList<string>> Holds(
+            IReadOnlyList<EquityListingFold> folds,
+            CancellationToken cancellationToken
+        )
+        {
+            Asked.AddRange(folds);
+            AskedInsideTheMerge = context.Database.CurrentTransaction != null;
+            return Task.FromResult<IReadOnlyList<string>>(holds);
+        }
+    }
 
     private static EquityIssuerMergeRequest Request(
         Pair pair,
@@ -342,6 +361,50 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
                 && change.Moved == 1
                 && change.DroppedDuplicates == 2
             );
+    }
+
+    // A guard keeps the two listings apart: nothing moves, and the merge is held rather than refused for good.
+    [Fact]
+    public async Task AGuardHoldsTheFold_NothingMovesAndTheMergeIsHeld()
+    {
+        var pair = await SeedSplitPair();
+        var guard = new RecordingGuard(DbContext, "Both listings must stay apart for now.");
+
+        var report = await Manager(guard).Merge(Request(pair));
+
+        report.Executed.Should().BeFalse();
+        report.Held.Should().BeTrue();
+        report.Refusals.Should().Equal("Both listings must stay apart for now.");
+        guard
+            .Asked.Should()
+            .Equal(new EquityListingFold(pair.ShellListing, pair.PredecessorListing, Ticker));
+        guard.AskedInsideTheMerge.Should().BeTrue();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityListing>().AnyAsync(row => row.Id == pair.ShellListing))
+            .Should()
+            .BeTrue();
+        (await DbContext.Set<EquityIssuer>().SingleAsync(row => row.Id == pair.Predecessor))
+            .Cik.Should()
+            .Be(PredecessorCik);
+        (await DbContext.Set<EquityIssuerMerge>().AnyAsync()).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task AGuardWithNoReason_LetsTheFoldThrough()
+    {
+        var pair = await SeedSplitPair();
+        var guard = new RecordingGuard(DbContext);
+
+        var report = await Manager(guard).Merge(Request(pair));
+
+        report.Refusals.Should().BeEmpty();
+        report.Executed.Should().BeTrue();
+        report.Held.Should().BeFalse();
+        guard.Asked.Should().ContainSingle();
+        DbContext.ChangeTracker.Clear();
+        (await DbContext.Set<EquityListing>().AnyAsync(row => row.Id == pair.ShellListing))
+            .Should()
+            .BeFalse();
     }
 
     [Fact]
