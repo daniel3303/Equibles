@@ -97,7 +97,10 @@ public sealed record EquityMarket(
 
     // Weekdays whose break differs from the usual one above, which every other weekday keeps (Jakarta breaks longer on
     // Fridays). Only a market with a usual break has any.
-    public IReadOnlyDictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)> MiddayBreakOverrides { get; init; } =
+    public IReadOnlyDictionary<
+        DayOfWeek,
+        (TimeOnly Start, TimeOnly End)
+    > MiddayBreakOverrides { get; init; } =
         new Dictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)>();
 
     // The midday break of one trading day on the market's own clock, start inclusive and end exclusive; null where

@@ -41,7 +41,9 @@ public class EquityMarketCatalogTests
                 breakEnd.Should().BeBefore(market.SessionClose);
             }
             if (market.MiddayBreakOverrides.Count > 0)
-                market.MiddayBreakStart.Should().NotBeNull("only a market with a usual break has another on some weekday");
+                market
+                    .MiddayBreakStart.Should()
+                    .NotBeNull("only a market with a usual break has another on some weekday");
             foreach (var (day, (start, end)) in market.MiddayBreakOverrides)
             {
                 day.Should().NotBe(DayOfWeek.Saturday).And.NotBe(DayOfWeek.Sunday);
@@ -600,7 +602,15 @@ public class EquityMarketCatalogTests
     [InlineData(2026, 12, 17, 12, 0, 13, 30)]
     [InlineData(2026, 12, 18, 11, 30, 14, 0)]
     [InlineData(2026, 12, 19, 12, 0, 13, 30)]
-    public void IdxBreak_IsLongerOnFridays(int year, int month, int day, int startHour, int startMinute, int endHour, int endMinute)
+    public void IdxBreak_IsLongerOnFridays(
+        int year,
+        int month,
+        int day,
+        int startHour,
+        int startMinute,
+        int endHour,
+        int endMinute
+    )
     {
         EquityMarketCatalog
             .TryGet("idx")
@@ -614,18 +624,33 @@ public class EquityMarketCatalogTests
     public void MiddayBreakOn_IsTheUsualBreakOnEveryDayOfAMarketWithoutOverrides()
     {
         var week = Enumerable.Range(14, 7).Select(day => new DateOnly(2026, 12, day)).ToList();
-        foreach (var market in EquityMarketCatalog.All.Where(market => market.MiddayBreakOverrides.Count == 0))
+        foreach (
+            var market in EquityMarketCatalog.All.Where(market =>
+                market.MiddayBreakOverrides.Count == 0
+            )
+        )
         {
-            (TimeOnly, TimeOnly)? usual = market.MiddayBreakStart is { } start && market.MiddayBreakEnd is { } end
-                ? (start, end)
-                : null;
+            (TimeOnly, TimeOnly)? usual =
+                market.MiddayBreakStart is { } start && market.MiddayBreakEnd is { } end
+                    ? (start, end)
+                    : null;
             week.Select(market.MiddayBreakOn).Should().AllBeEquivalentTo(usual, market.Code);
         }
-        EquityMarketCatalog.TryGet("euronext-paris").MiddayBreakOn(new DateOnly(2026, 12, 18)).Should().BeNull();
-        EquityMarketCatalog.TryGet("sgx").MiddayBreakOn(new DateOnly(2026, 12, 18))
-            .Should().Be((new TimeOnly(12, 0), new TimeOnly(13, 0)));
-        EquityMarketCatalog.All.Where(market => market.MiddayBreakOverrides.Count > 0).Select(market => market.Code)
-            .Should().Equal("idx");
+        EquityMarketCatalog
+            .TryGet("euronext-paris")
+            .MiddayBreakOn(new DateOnly(2026, 12, 18))
+            .Should()
+            .BeNull();
+        EquityMarketCatalog
+            .TryGet("sgx")
+            .MiddayBreakOn(new DateOnly(2026, 12, 18))
+            .Should()
+            .Be((new TimeOnly(12, 0), new TimeOnly(13, 0)));
+        EquityMarketCatalog
+            .All.Where(market => market.MiddayBreakOverrides.Count > 0)
+            .Select(market => market.Code)
+            .Should()
+            .Equal("idx");
     }
 
     // HOSE opens with a call from 09:00, trades continuously to 11:30 and from 13:00 to 14:30 Ho Chi Minh City time, and its
