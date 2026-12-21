@@ -2,6 +2,7 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Equibles.UnitTests" />
     <InternalsVisibleTo Include="Equibles.IntegrationTests" />
+    <InternalsVisibleTo Include="Equibles.Sec.FinancialFacts.Mcp" />
   </ItemGroup>
 
   <ItemGroup>

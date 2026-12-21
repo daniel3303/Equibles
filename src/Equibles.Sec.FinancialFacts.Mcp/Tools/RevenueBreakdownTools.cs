@@ -10,6 +10,7 @@ using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Equibles.Media.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 using Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -42,15 +43,20 @@ public class RevenueBreakdownTools
     private readonly DocumentRepository _documents;
     private readonly McpToolRunner _runner;
 
+    // Optional: without it, the consolidated revenue total row is the facts'.
+    private readonly IAnnualFinancialFactsReader _annualFactsReader;
+
     public RevenueBreakdownTools(
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         EquityIssuerRepository commonStockRepository,
         ErrorManager errorManager,
         ILogger<RevenueBreakdownTools> logger,
-        DocumentRepository documents = null
+        DocumentRepository documents = null,
+        IAnnualFinancialFactsReader annualFactsReader = null
     )
     {
+        _annualFactsReader = annualFactsReader;
         _financialFactRepository = financialFactRepository;
         _financialConceptRepository = financialConceptRepository;
         _commonStockRepository = commonStockRepository;
@@ -139,6 +145,13 @@ public class RevenueBreakdownTools
                 // so we keep one candidate total per (period, unit, concept) — latest-filed
                 // wins — and the members need only reconcile to any one of them.
                 var (totals, displayTotals) = await LoadTotals(stock, conceptIds, priorityById);
+                // A host that states the issuer's annual revenue (IAnnualFinancialFactsReader) gives the total row
+                // shown, and the overlap note reads that row; the candidates the members reconcile to stay the facts'.
+                displayTotals = StatedRevenueTotals(
+                    stock.Id,
+                    displayTotals,
+                    await AnnualFactRows.Read(_annualFactsReader, [stock])
+                );
 
                 // Filers can move a cut to TWO-dimensional tagging entirely (SoFi tags every
                 // product fact product × segment from FY2023; XOM tags segments and
@@ -498,6 +511,28 @@ public class RevenueBreakdownTools
             );
         return (totals, displayTotals);
     }
+
+    // The consolidated revenue totals the tables show: each annual revenue figure the host states, by period end and
+    // unit, the host's first where two share one (a stated figure may name no filing date); the facts' totals where it
+    // states none. A year it withholds has no
+    // total row cell.
+    internal static DisplayTotals StatedRevenueTotals(
+        Guid issuerId,
+        DisplayTotals displayTotals,
+        AnnualFactRows annual
+    ) =>
+        annual.Annual(issuerId, AnnualFactsMetric.Revenue) is { } stated
+            ? stated
+                .GroupBy(row => (row.PeriodEnd, row.Unit))
+                .ToDictionary(
+                    g => g.Key,
+                    g =>
+                    {
+                        var row = g.First();
+                        return (row.Value, row.DocumentId);
+                    }
+                )
+            : displayTotals;
 
     private static IEnumerable<Guid> Sources(AxisSeries series, DisplayTotals totals) =>
         series
