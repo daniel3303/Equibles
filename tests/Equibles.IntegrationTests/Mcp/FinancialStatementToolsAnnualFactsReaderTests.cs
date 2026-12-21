@@ -165,7 +165,7 @@ public class FinancialStatementToolsAnnualFactsReaderTests : ParadeDbMcpTestBase
         result
             .Should()
             .Contain(
-                "| Revenue | $110,000,000 | USD | Reported | 2025-01-01 | 2025-12-31 |  | 2026-02-15 |"
+                "| Revenue | $110,000,000 | USD |  | 2025-01-01 | 2025-12-31 |  | 2026-02-15 |"
             );
         result.Should().Contain("| Cost of Revenue | $60,000,000 |");
         result.Should().NotContain("| Net Income |").And.NotContain("$20,000,000");
@@ -176,7 +176,53 @@ public class FinancialStatementToolsAnnualFactsReaderTests : ParadeDbMcpTestBase
             .Fact.Value.Should()
             .Be(110_000_000m);
         capture.Lines.Should().NotContain(line => line.Concept == "net-income");
+        capture
+            .Lines.Single(line => line.Concept == "revenue")
+            .Basis.Should()
+            .BeEmpty("no filing states the figure, so it is not shown as reported");
         reader.Reads.Should().Be(1);
+    }
+
+    [Fact]
+    public async Task GetFinancialStatement_FigureNamingNoFilingDate_LeavesItsProvenanceEmpty()
+    {
+        var stock = await Seed();
+        var reader = new FakeAnnualFactsReader()
+            .States(
+                stock.Id,
+                AnnualFactsMetric.Revenue,
+                FakeAnnualFactsReader.Figure(2025, 110_000_000m) with
+                {
+                    FiledDate = null,
+                }
+            )
+            .States(
+                stock.Id,
+                AnnualFactsMetric.NetIncome,
+                FakeAnnualFactsReader.Figure(2025, 18_000_000m) with
+                {
+                    Form = DocumentType.TenK,
+                    AccessionNumber = "0000000001-26-000009",
+                }
+            );
+
+        using var scope = McpResultCapture.Begin();
+        var result = await Sut(reader).GetFinancialStatement("ACME", "income", 2025, "FY");
+
+        result
+            .Should()
+            .Contain("| Revenue | $110,000,000 | USD |  | 2025-01-01 | 2025-12-31 |  |  |");
+        result
+            .Should()
+            .Contain(
+                "| Net Income | $18,000,000 | USD | Reported | 2025-01-01 | 2025-12-31 | 10-K | 2026-02-15 |"
+            );
+        result.Should().NotContain("0001-01-01");
+        var revenue = scope
+            .Get<FinancialStatementCapture>()
+            .Lines.Single(line => line.Concept == "revenue");
+        revenue.Fact.Filed.Should().BeNull();
+        revenue.Basis.Should().BeEmpty();
     }
 
     [Fact]

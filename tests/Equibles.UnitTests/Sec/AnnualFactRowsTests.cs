@@ -1,4 +1,5 @@
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CorporateActions.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
@@ -91,6 +92,114 @@ public class AnnualFactRowsTests
     }
 
     [Fact]
+    public void ReplaceAnnual_StatedYear_TakesThePlaceOfTheFiledYear()
+    {
+        // A year and its fourth quarter end on one day, so a sort keeping ties in order needs the stated year where
+        // the filed one stood; a year the facts lack follows them.
+        var q4 = Filed(2025, SecFiscalPeriod.Q4, 28m);
+        var q3 = Filed(2025, SecFiscalPeriod.Q3, 25m);
+        var rows = Rows(
+            AnnualFactsMetric.Revenue,
+            Figure(2022, 60m),
+            Figure(2024, 80m),
+            Figure(2025, 100m)
+        );
+        var stated = rows.Annual(Issuer, AnnualFactsMetric.Revenue);
+
+        var replaced = rows.ReplaceAnnual(
+            Issuer,
+            AnnualFactsMetric.Revenue,
+            [
+                q4,
+                Filed(2025, SecFiscalPeriod.FullYear, 100m),
+                q3,
+                Filed(2024, SecFiscalPeriod.FullYear, 80m),
+            ]
+        );
+
+        replaced
+            .Should()
+            .Equal(
+                [
+                    q4,
+                    stated.Single(r => r.FiscalYear == 2025),
+                    q3,
+                    stated.Single(r => r.FiscalYear == 2024),
+                    stated.Single(r => r.FiscalYear == 2022),
+                ],
+                ReferenceEquals
+            );
+    }
+
+    [Fact]
+    public void FiledDateOf_FigureNamingNoFiling_IsNullAndOtherFactsKeepTheirs()
+    {
+        var rows = Rows(AnnualFactsMetric.Revenue, Figure(2025, 90m) with { FiledDate = null });
+        var stated = rows.Annual(Issuer, AnnualFactsMetric.Revenue).Single();
+        var filed = Filed(2025, SecFiscalPeriod.FullYear, 100m);
+
+        rows.FiledDateOf(stated).Should().BeNull();
+        rows.FiledDateOf(filed).Should().Be(new DateOnly(2026, 2, 1));
+    }
+
+    private static StockSplit Split(DateOnly effective, decimal numerator) =>
+        new()
+        {
+            EffectiveDate = effective,
+            Numerator = numerator,
+            Denominator = 1m,
+            EquityListingId = Listing,
+            PriceSeriesTicker = "X",
+        };
+
+    private static readonly Guid Listing = Guid.NewGuid();
+
+    private static (AnnualFactRows Rows, FinancialFact Row) PerShare(DateOnly? shareBasis)
+    {
+        var rows = Rows(
+            AnnualFactsMetric.DilutedEps,
+            Figure(2025, 4m, split: FactSplitKind.PerShare) with
+            {
+                Unit = "USD/shares",
+                FiledDate = null,
+                ShareBasisDate = shareBasis,
+            }
+        );
+        return (rows, rows.Annual(Issuer, AnnualFactsMetric.DilutedEps).Single());
+    }
+
+    [Fact]
+    public void Restate_StatedPerShareFigure_StartsFromItsShareBasisDate()
+    {
+        var (rows, row) = PerShare(new DateOnly(2026, 2, 15));
+        StockSplit[] splits = [Split(new DateOnly(2026, 6, 1), 2m)];
+
+        var restated = rows.Restate(row, FactSplitKind.PerShare, splits, Listing);
+
+        restated.Value.Should().Be(2m);
+        restated.Adjusted.Should().BeTrue();
+    }
+
+    [Fact]
+    public void Restate_StatedPerShareFigureWithoutABasisDate_StaysAsFiledWhereASplitCouldMoveIt()
+    {
+        var (rows, row) = PerShare(null);
+
+        var withSplit = rows.Restate(
+            row,
+            FactSplitKind.PerShare,
+            [Split(new DateOnly(2026, 6, 1), 2m)],
+            Listing
+        );
+        var withoutSplit = rows.Restate(row, FactSplitKind.PerShare, [], Listing);
+
+        withSplit.Value.Should().Be(4m);
+        withSplit.Unresolved.Should().BeTrue("no date says which side of the split it is on");
+        withoutSplit.Value.Should().Be(4m);
+        withoutSplit.Unresolved.Should().BeFalse();
+    }
+
+    [Fact]
     public void ReplaceAnnual_EmptyHistory_WithholdsEveryYear()
     {
         var quarter = Filed(2025, SecFiscalPeriod.Q2, 25m);
@@ -131,9 +240,8 @@ public class AnnualFactRowsTests
     [Fact]
     public void Row_FigureWithoutConceptOrFiling_CarriesNoneOfThem()
     {
-        var row = Rows(AnnualFactsMetric.Revenue, Figure(2025, 90m))
-            .Annual(Issuer, AnnualFactsMetric.Revenue)
-            .Single();
+        var rows = Rows(AnnualFactsMetric.Revenue, Figure(2025, 90m));
+        var row = rows.Annual(Issuer, AnnualFactsMetric.Revenue).Single();
 
         row.FinancialConceptId.Should().Be(Guid.Empty);
         row.Form.Should().BeNull();
@@ -142,7 +250,7 @@ public class AnnualFactRowsTests
         row.FiscalPeriod.Should().Be(SecFiscalPeriod.FullYear);
         row.PeriodType.Should().Be(FactPeriodType.Duration);
         row.EquityIssuerId.Should().Be(Issuer);
-        row.FiledDate.Should().Be(new DateOnly(2026, 2, 15));
+        rows.FiledDateOf(row).Should().Be(new DateOnly(2026, 2, 15));
     }
 
     [Fact]

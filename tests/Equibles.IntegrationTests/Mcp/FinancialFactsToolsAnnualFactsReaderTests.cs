@@ -13,6 +13,7 @@ using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.Mcp;
 
@@ -390,5 +391,177 @@ public class FinancialFactsToolsAnnualFactsReaderTests : ParadeDbMcpTestBase
             .Get<FinancialFactHistoryCapture>()
             .Notes.Should()
             .Contain("Net income takes the sign the filing's own totals prove.");
+    }
+
+    // A filer whose stored 2025 revenue of 100M and quarters of 20M each work out a fourth quarter of 40M.
+    private async Task<EquityIssuer> SeedEvenQuarters()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "EVEN",
+            Name: "Even Quarters Inc",
+            Cik: "0000000002"
+        );
+        DbContext.Set<EquityIssuer>().Add(stock);
+        var revenue = AddConcept("Revenues");
+        AddYear(stock, revenue, 2025, 100_000_000m);
+        foreach (
+            var (period, quarter) in new[]
+            {
+                (SecFiscalPeriod.Q1, 1),
+                (SecFiscalPeriod.Q2, 2),
+                (SecFiscalPeriod.Q3, 3),
+            }
+        )
+        {
+            var start = new DateOnly(2025, quarter * 3 - 2, 1);
+            AddFact(
+                stock,
+                revenue,
+                2025,
+                period,
+                start,
+                start.AddMonths(3).AddDays(-1),
+                20_000_000m
+            );
+        }
+        await DbContext.SaveChangesAsync();
+        return stock;
+    }
+
+    private const string QuarterFromTheYearShown =
+        "a fourth as the year row less the three quarter rows shown";
+    private const string QuarterFromTheFiledYear =
+        "a fourth as the filed annual figure less the three filed quarters. The annual figures shown are not always "
+        + "the filed ones, so a derived quarter may not add up to the year shown.";
+    private const string QuarterFromTheFiledYearCard =
+        "A quarter with no form is worked out from its fiscal year's filed figures and may not add up to the year shown.";
+
+    [Fact]
+    public async Task GetFinancialFact_StatedOrWithheldYear_SaysTheDerivedQuarterComesFromTheFiledYear()
+    {
+        // Filed 100M less 20M three times is 40M, shown beside a stated 120M year it does not add up to.
+        var stock = await SeedEvenQuarters();
+        var stated = new FakeAnnualFactsReader().States(
+            stock.Id,
+            AnnualFactsMetric.Revenue,
+            FakeAnnualFactsReader.Figure(2025, 120_000_000m)
+        );
+        var withheld = new FakeAnnualFactsReader().States(stock.Id, AnnualFactsMetric.Revenue);
+
+        var standalone = await Sut().GetFinancialFact("EVEN", "revenue");
+        using var scope = McpResultCapture.Begin();
+        var statedAnswer = await Sut(stated).GetFinancialFact("EVEN", "revenue");
+        var statedNotes = scope.Get<FinancialFactHistoryCapture>().Notes;
+        var withheldAnswer = await Sut(withheld).GetFinancialFact("EVEN", "revenue");
+
+        standalone
+            .Should()
+            .Contain(QuarterFromTheYearShown)
+            .And.NotContain(QuarterFromTheFiledYear);
+        statedAnswer.Should().Contain("$40,000,000 (derived)").And.Contain("$120,000,000");
+        statedAnswer
+            .Should()
+            .Contain(QuarterFromTheFiledYear)
+            .And.NotContain(QuarterFromTheYearShown);
+        statedNotes.Should().Contain(QuarterFromTheFiledYearCard);
+        withheldAnswer
+            .Should()
+            .Contain("$40,000,000 (derived)")
+            .And.Contain(QuarterFromTheFiledYear);
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_FigureNamingNoFilingDate_LeavesTheFiledCellEmpty()
+    {
+        var stock = await Seed();
+        var reader = new FakeAnnualFactsReader().States(
+            stock.Id,
+            AnnualFactsMetric.Revenue,
+            FakeAnnualFactsReader.Figure(2025, 110_000_000m) with
+            {
+                FiledDate = null,
+            }
+        );
+
+        using var scope = McpResultCapture.Begin();
+        var result = await Sut(reader).GetFinancialFact("ACME", "revenue", fiscalPeriod: "FY");
+
+        result
+            .Should()
+            .Contain("| 2025-01-01 | 2025-12-31 | 2025 | FY | $110,000,000 | USD |  |  |  |");
+        result.Should().NotContain("0001-01-01");
+        scope.Get<FinancialFactHistoryCapture>().Rows.Single().Filed.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task CompareFinancialFact_FigureNamingNoFilingDate_LeavesTheFiledCellEmpty()
+    {
+        var stock = await Seed();
+        var reader = new FakeAnnualFactsReader().States(
+            stock.Id,
+            AnnualFactsMetric.Revenue,
+            FakeAnnualFactsReader.Figure(2025, 110_000_000m) with
+            {
+                FiledDate = null,
+            }
+        );
+
+        using var scope = McpResultCapture.Begin();
+        var result = await Sut(reader)
+            .CompareFinancialFact(["ACME"], "revenue", fiscalYear: 2025, fiscalPeriod: "FY");
+
+        result.Should().Contain("| $110,000,000 | USD | 2025-12-31 |  |  |");
+        result.Should().NotContain("0001-01-01");
+        scope.Get<FinancialFactComparisonCapture>().Rows.Single().Fact.Filed.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task GetFinancialFact_StatedYearsAsStored_CappedAnswerIsTheFactsAnswer()
+    {
+        // The 2025 year and its derived fourth quarter both end on 31 December; a host stating every year exactly as
+        // stored must leave which of them a one-row answer shows as it was.
+        var stock = await Seed();
+        var stored = await DbContext
+            .Set<FinancialFact>()
+            .Where(f => f.EquityIssuerId == stock.Id && f.FiscalPeriod == SecFiscalPeriod.FullYear)
+            .ToListAsync();
+        var reader = new FakeAnnualFactsReader().States(
+            stock.Id,
+            AnnualFactsMetric.Revenue,
+            [
+                .. stored
+                    .OrderByDescending(f => f.PeriodEnd)
+                    .Select(f => new AnnualFact
+                    {
+                        FiscalYear = f.FiscalYear,
+                        PeriodStart = f.PeriodStart,
+                        PeriodEnd = f.PeriodEnd,
+                        Unit = f.Unit,
+                        FiledValue = f.Value,
+                        FiledDate = f.FiledDate,
+                        ShareBasisDate = f.FiledDate,
+                        SplitKind = FactSplitKind.None,
+                        Form = f.Form,
+                        AccessionNumber = f.AccessionNumber,
+                        FinancialConceptId = f.FinancialConceptId,
+                    }),
+            ]
+        );
+
+        // One row is the year alone; more rows show the derived quarter, whose note then says it comes from the
+        // filed year, so those answers are compared up to that note.
+        (await Sut(reader).GetFinancialFact("ACME", "revenue", maxResults: 1))
+            .Should()
+            .Be(await Sut().GetFinancialFact("ACME", "revenue", maxResults: 1));
+        foreach (var cap in new[] { 2, 50 })
+            Rows(await Sut(reader).GetFinancialFact("ACME", "revenue", maxResults: cap))
+                .Should()
+                .Be(
+                    Rows(await Sut().GetFinancialFact("ACME", "revenue", maxResults: cap)),
+                    $"capped at {cap}"
+                );
+
+        static string Rows(string answer) => answer[..answer.IndexOf("\n_(derived)")];
     }
 }

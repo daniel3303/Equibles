@@ -846,10 +846,14 @@ public class FinancialStatementTools
                 // REIT top lines) most filers never report — dash-only rows
                 // are noise, so unreported lines are omitted and counted.
                 omitted++;
-                // A net income the host states is its own answer, so the facts' reason for leaving it out is not.
+                // A fiscal year whose net income the host states, or withholds, is its answer, so the facts' reason
+                // for leaving the line out is not; any other period's line is the facts' and keeps it.
                 netIncomeWithheld |=
                     line.Alias == NetIncomeAlias
-                    && !annual.Overrides(stock.Id, AnnualFactsMetric.NetIncome)
+                    && !(
+                        selectedPeriod == SecFiscalPeriod.FullYear
+                        && annual.Overrides(stock.Id, AnnualFactsMetric.NetIncome)
+                    )
                     && ownersProfitSign != null
                     && ownersProfitSign.WithheldPeriods.Any(period =>
                         latestByConcept.Values.Any(shown =>
@@ -859,7 +863,7 @@ public class FinancialStatementTools
                 continue;
             }
 
-            var restated = FactSplitBasis.Restate(
+            var restated = annual.Restate(
                 fact,
                 annual.SplitKind(fact, reportedConcept),
                 splits,
@@ -902,6 +906,12 @@ public class FinancialStatementTools
                                 )
                         )
                 );
+            var filed = annual.FiledDateOf(fact);
+            // A figure a host states that no one filing states is not shown as reported: its basis is left empty.
+            var statedWithoutFiling =
+                annual.FigureOf(fact) != null
+                && fact.Form == null
+                && string.IsNullOrEmpty(fact.AccessionNumber);
             var basis =
                 replaced ? "Derived"
                 : summed && withImpairment ? "Sum of reported parts, incl. impairment"
@@ -909,14 +919,14 @@ public class FinancialStatementTools
                 : withImpairment ? "Includes impairment"
                 : anchoredStandIn != null ? anchoredStandIn.Basis
                 : derivedQuarter ? "Derived quarter"
+                : statedWithoutFiling ? ""
                 : "Reported";
             if (line.IsOffStatement)
             {
                 offStatementShown = true;
-                basis =
-                    basis == "Reported"
-                        ? OffStatementFigures.Basis
-                        : $"{basis}, {OffStatementFigures.Basis.ToLowerInvariant()}";
+                basis = basis is "Reported" or ""
+                    ? OffStatementFigures.Basis
+                    : $"{basis}, {OffStatementFigures.Basis.ToLowerInvariant()}";
             }
             var documentId = sources.IdFor(fact);
             lines.Add(
@@ -937,7 +947,7 @@ public class FinancialStatementTools
                         unresolved,
                         summed,
                         fact.Form?.DisplayName,
-                        fact.FiledDate,
+                        filed,
                         WithImpairment: withImpairment,
                         StandInMarker: anchoredStandIn?.Marker,
                         DocumentId: documentId
@@ -952,14 +962,15 @@ public class FinancialStatementTools
                     + $"{fact.PeriodStart:yyyy-MM-dd} | "
                     + $"{fact.PeriodEnd:yyyy-MM-dd} | "
                     + $"{FactMarkdown.Cell(fact.Form?.DisplayName)} | "
-                    + $"{fact.FiledDate:yyyy-MM-dd} |"
+                    + $"{filed:yyyy-MM-dd} |"
                     + sources.Cell(documentId)
             );
             rendered++;
-            if (earliestFiled == null || fact.FiledDate < earliestFiled)
-                earliestFiled = fact.FiledDate;
-            if (latestFiled == null || fact.FiledDate > latestFiled)
-                latestFiled = fact.FiledDate;
+            // A line with no filed date names no filing, so it widens neither end of the range.
+            if (filed != null && (earliestFiled == null || filed < earliestFiled))
+                earliestFiled = filed;
+            if (filed != null && (latestFiled == null || filed > latestFiled))
+                latestFiled = filed;
         }
 
         if (rendered == 0)

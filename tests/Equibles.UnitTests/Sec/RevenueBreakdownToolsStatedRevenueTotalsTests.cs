@@ -12,7 +12,7 @@ public class RevenueBreakdownToolsStatedRevenueTotalsTests
     private static AnnualFact Figure(
         int year,
         decimal value,
-        int filedDay = 1,
+        int? filedDay = 1,
         Guid? document = null
     ) =>
         new()
@@ -22,7 +22,7 @@ public class RevenueBreakdownToolsStatedRevenueTotalsTests
             PeriodEnd = new DateOnly(year, 12, 31),
             Unit = "USD",
             FiledValue = value,
-            FiledDate = new DateOnly(year + 1, 2, filedDay),
+            FiledDate = filedDay is { } day ? new DateOnly(year + 1, 2, day) : null,
             SplitKind = FactSplitKind.None,
             DocumentId = document,
         };
@@ -71,19 +71,20 @@ public class RevenueBreakdownToolsStatedRevenueTotalsTests
     }
 
     [Fact]
-    public void StatedRevenueTotals_TwoFiguresOnOnePeriod_TakesTheLatestFiled()
+    public void StatedRevenueTotals_TwoFiguresOnOnePeriod_TakesTheHostsFirstEvenWithoutAFiledDate()
     {
+        // A figure naming no filing has no date to rank by, and none stands in for it: the host's order decides.
         var totals = RevenueBreakdownTools.StatedRevenueTotals(
             Issuer,
             Filed(),
             Stated(
                 AnnualFactsMetric.Revenue,
-                Figure(2025, 90m, filedDay: 1),
+                Figure(2025, 90m, filedDay: null),
                 Figure(2025, 95m, filedDay: 20)
             )
         );
 
-        totals[(new DateOnly(2025, 12, 31), "USD")].Value.Should().Be(95m);
+        totals[(new DateOnly(2025, 12, 31), "USD")].Value.Should().Be(90m);
     }
 
     [Fact]

@@ -22,14 +22,21 @@ public sealed record AnnualFact
 
     /// <summary>
     /// The figure on its filing's share basis, before any split restatement; a sign or sum the host settled is already
-    /// in it. The tools restate it from <see cref="FiledDate"/> as they restate a filed fact.
+    /// in it. The tools restate it from <see cref="ShareBasisDate"/>.
     /// </summary>
     public required decimal FiledValue { get; init; }
 
     /// <summary>
-    /// When the source stating the figure was filed: the Filed cell, and the share basis date of a per-share figure.
+    /// When the filing stating the figure was filed: the Filed cell. Null when no one filing states it; the cell is
+    /// then left empty, never filled with another date.
     /// </summary>
-    public required DateOnly FiledDate { get; init; }
+    public DateOnly? FiledDate { get; init; }
+
+    /// <summary>
+    /// The date whose share count <see cref="FiledValue"/> is stated on, which a split restatement starts from; read
+    /// only for a figure a split moves. Null when the host cannot name it: such a figure is shown as filed and marked.
+    /// </summary>
+    public DateOnly? ShareBasisDate { get; init; }
 
     /// <summary>How a split moves the figure; a figure with no concept is still classified, by the host.</summary>
     public required FactSplitKind SplitKind { get; init; }

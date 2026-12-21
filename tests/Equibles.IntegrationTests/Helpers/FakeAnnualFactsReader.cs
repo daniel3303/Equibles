@@ -37,7 +37,10 @@ internal sealed class FakeAnnualFactsReader : IAnnualFinancialFactsReader
         return Task.FromResult(_readings.GetValueOrDefault(issuer.Id));
     }
 
-    /// <summary>A calendar-year figure with no concept and no filing, filed on 15 February of the next year.</summary>
+    /// <summary>
+    /// A calendar-year figure with no concept, form or accession, dated (and on the share basis of) 15 February of the
+    /// next year.
+    /// </summary>
     public static AnnualFact Figure(
         int year,
         decimal value,
@@ -52,6 +55,7 @@ internal sealed class FakeAnnualFactsReader : IAnnualFinancialFactsReader
             Unit = unit,
             FiledValue = value,
             FiledDate = new DateOnly(year + 1, 2, 15),
+            ShareBasisDate = new DateOnly(year + 1, 2, 15),
             SplitKind = split,
         };
 }

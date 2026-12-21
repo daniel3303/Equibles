@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -33,14 +34,15 @@ public class FinancialToolsOwnersProfitSignTests : ParadeDbMcpTestBase
             NullLogger<FinancialFactsTools>()
         );
 
-    private FinancialStatementTools StatementSut() =>
+    private FinancialStatementTools StatementSut(IAnnualFinancialFactsReader reader = null) =>
         new(
             new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialStatementTools>()
+            NullLogger<FinancialStatementTools>(),
+            annualFactsReader: reader
         );
 
     private FinancialConcept Concept(string tag)
@@ -221,6 +223,66 @@ public class FinancialToolsOwnersProfitSignTests : ParadeDbMcpTestBase
         proven.Should().Contain(OwnersProfitSign.NegatedNote);
         unchecked2023.Should().Contain("5,000,000,000");
         unchecked2023.Should().NotContain("34,512,000");
+    }
+
+    [Fact]
+    public async Task GetFinancialStatement_QuarterWithheld_KeepsItsReasonWhenAHostStatesTheYear()
+    {
+        // A host stating annual net income answers the fiscal-year column only: a quarter the sign check leaves out
+        // still says why.
+        await Seed();
+        const string quarter2025 = "0001213900-25-070001";
+        DateOnly filedQuarter = new(2025, 8, 30);
+        DateOnly start = new(2025, 4, 1);
+        DateOnly end = new(2025, 6, 30);
+        AddSpan(
+            _picpay,
+            _owners,
+            start,
+            end,
+            SecFiscalPeriod.Q2,
+            -300_123_000m,
+            quarter2025,
+            filedQuarter,
+            DocumentType.SixK
+        );
+        AddSpan(
+            _picpay,
+            _total,
+            start,
+            end,
+            SecFiscalPeriod.Q2,
+            300_123_000m,
+            quarter2025,
+            filedQuarter,
+            DocumentType.SixK
+        );
+        AddSpan(
+            _picpay,
+            _revenue,
+            start,
+            end,
+            SecFiscalPeriod.Q2,
+            2_000_000_000m,
+            quarter2025,
+            filedQuarter,
+            DocumentType.SixK
+        );
+        await DbContext.SaveChangesAsync();
+        var reader = new FakeAnnualFactsReader().States(
+            _picpay.Id,
+            AnnualFactsMetric.NetIncome,
+            FakeAnnualFactsReader.Figure(2025, 1_091_487_000m, "BRL")
+        );
+
+        var standalone = await StatementSut()
+            .GetFinancialStatement("PICS", statement: "income", year: 2025, period: "Q2");
+        var stated = await StatementSut(reader)
+            .GetFinancialStatement("PICS", statement: "income", year: 2025, period: "Q2");
+
+        standalone.Should().Contain(OwnersProfitSign.WithheldNote);
+        stated.Should().Contain("2,000,000,000").And.NotContain("300,123,000");
+        stated.Should().Contain(OwnersProfitSign.WithheldNote);
     }
 
     [Fact]

@@ -495,10 +495,17 @@ public class FinancialFactsTools
                     table += $"\n_{OwnersProfitSign.NegatedNote}_\n";
                     notes.Add(OwnersProfitSignCardNote);
                 }
+                // A host stating or withholding the year shows another annual figure than the filed one the
+                // fourth quarter is worked out from, so the quarters need not add up to the year shown.
                 if (shown.Any(derived.Contains))
                 {
-                    table += DerivedFootnote;
-                    notes.Add(DerivedFootnoteCardText);
+                    var yearOverridden = statedAnnual != null;
+                    table += yearOverridden ? DerivedFromFiledYearFootnote : DerivedFootnote;
+                    notes.Add(
+                        yearOverridden
+                            ? DerivedFromFiledYearFootnoteCardText
+                            : DerivedFootnoteCardText
+                    );
                 }
                 // The rows keep the filer's tagged figure; a gross profit that is the period's
                 // operating income is named, and the statement shows the derived figure.
@@ -1052,6 +1059,18 @@ public class FinancialFactsTools
     private const string DerivedFootnoteCardText =
         "A quarter with no form is worked out from its fiscal year's cumulative figures.";
 
+    private const string DerivedFromFiledYearFootnote =
+        "\n_"
+        + DerivedMarker
+        + ": a quarter the filer reports only inside a cumulative figure, worked out from that fiscal "
+        + "year's filed figures: a second or third quarter as the cumulative figure less the one before "
+        + "it, a fourth as the filed annual figure less the three filed quarters. The annual figures shown "
+        + "are not always the filed ones, so a derived quarter may not add up to the year shown. It has no "
+        + "filing of its own; Filed is the latest filing among the figures it comes from._\n";
+
+    private const string DerivedFromFiledYearFootnoteCardText =
+        "A quarter with no form is worked out from its fiscal year's filed figures and may not add up to the year shown.";
+
     private static string RenderFactHistoryTable(
         string concept,
         EquityIssuer stock,
@@ -1089,6 +1108,7 @@ public class FinancialFactsTools
         AnnualFactRows annual = null
     )
     {
+        annual ??= AnnualFactRows.Empty;
         var rows = new List<FinancialFactCaptureRow>();
         var notes = new List<string>();
         var basis = asOriginallyReported ? "as originally reported" : "latest restated";
@@ -1105,7 +1125,7 @@ public class FinancialFactsTools
             perPeriod,
             f =>
             {
-                var restated = FactSplitBasis.Restate(
+                var restated = annual.Restate(
                     f,
                     SplitKind(f, conceptsById, annual),
                     splits,
@@ -1124,6 +1144,7 @@ public class FinancialFactsTools
                         value,
                         unresolved,
                         documentId,
+                        annual.FiledDateOf(f),
                         isDerived
                     )
                 );
@@ -1132,7 +1153,7 @@ public class FinancialFactsTools
                     + $"{FactMarkdown.Value(value, f.Unit)}{(unresolved ? " (as filed)" : "")}{SumMark(f)}{(isDerived ? " " + DerivedMarker : "")} | "
                     + $"{FactMarkdown.Cell(f.Unit)} | "
                     + $"{FactMarkdown.Cell(f.Form?.DisplayName)} | "
-                    + $"{f.FiledDate:yyyy-MM-dd} | "
+                    + $"{annual.FiledDateOf(f):yyyy-MM-dd} | "
                     + $"{FactMarkdown.Cell(f.AccessionNumber)} |"
                     + sources.Cell(documentId);
             }
@@ -1201,6 +1222,7 @@ public class FinancialFactsTools
         decimal value,
         bool asFiled,
         Guid? documentId,
+        DateOnly? filed,
         bool derived = false
     ) =>
         new(
@@ -1213,7 +1235,7 @@ public class FinancialFactsTools
             asFiled,
             DepreciationTotal.IsSum(fact),
             fact.Form?.DisplayName,
-            fact.FiledDate,
+            filed,
             derived,
             DepreciationTotal.IsImpairmentInclusive(fact),
             AnchoredStandIns.MarkerFor(fact),
@@ -1412,6 +1434,7 @@ public class FinancialFactsTools
         AnnualFactRows annual = null
     )
     {
+        annual ??= AnnualFactRows.Empty;
         var calendar = calendarIssuers != null;
         var captured = new List<FinancialFactComparisonRow>();
         var notes = new List<string>();
@@ -1436,7 +1459,7 @@ public class FinancialFactsTools
             r =>
             {
                 var splits = splitsByStock.GetValueOrDefault(r.Fact.EquityIssuerId) ?? [];
-                var restated = FactSplitBasis.Restate(
+                var restated = annual.Restate(
                     r.Fact,
                     SplitKind(r.Fact, conceptsById, annual),
                     splits,
@@ -1460,7 +1483,14 @@ public class FinancialFactsTools
                     new FinancialFactComparisonRow(
                         r.Ticker,
                         r.Name,
-                        CaptureRow(r.Fact, ownYear, value, unresolved, documentId),
+                        CaptureRow(
+                            r.Fact,
+                            ownYear,
+                            value,
+                            unresolved,
+                            documentId,
+                            annual.FiledDateOf(r.Fact)
+                        ),
                         symbolsByStock.GetValueOrDefault(r.Fact.EquityIssuerId),
                         even
                     )
@@ -1482,7 +1512,7 @@ public class FinancialFactsTools
                     + $"{FactMarkdown.Cell(r.Fact.Unit)} | "
                     + periodCells
                     + $"{FactMarkdown.Cell(r.Fact.Form?.DisplayName)} | "
-                    + $"{r.Fact.FiledDate:yyyy-MM-dd} |"
+                    + $"{annual.FiledDateOf(r.Fact):yyyy-MM-dd} |"
                     + sources.Cell(documentId);
             }
         );

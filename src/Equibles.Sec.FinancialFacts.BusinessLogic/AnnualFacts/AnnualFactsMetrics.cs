@@ -3,7 +3,7 @@ using Equibles.Sec.FinancialFacts.Data.Statements;
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 
 /// <summary>The alias each <see cref="AnnualFactsMetric"/> answers, and the metric an alias or its synonym reads.</summary>
-public static class AnnualFactsMetrics
+internal static class AnnualFactsMetrics
 {
     private static readonly (AnnualFactsMetric Metric, string Alias)[] Aliases =
     [

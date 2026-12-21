@@ -15,7 +15,14 @@ public sealed record FinancialFactComparison(
 )
 {
     /// <summary>The annual figures a host stated for the compared issuers (IAnnualFinancialFactsReader).</summary>
-    public AnnualFactRows Annual { get; init; } = AnnualFactRows.Empty;
+    internal AnnualFactRows Annual { get; init; } = AnnualFactRows.Empty;
+
+    /// <summary>
+    /// The figure a host stated that a compared fact was made from, which carries its filed date (null where no one
+    /// filing states it) and share basis; null for a stored fact. A reader of the comparison other than the tools
+    /// takes provenance from it, never from the fact's own placeholder date.
+    /// </summary>
+    public AnnualFact StatedFigureOf(FinancialFact fact) => Annual.FigureOf(fact);
 
     /// <summary>
     /// How a split moves a compared fact: the host's classification for a figure it stated, else the concept's.

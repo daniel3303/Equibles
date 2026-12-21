@@ -513,7 +513,8 @@ public class RevenueBreakdownTools
     }
 
     // The consolidated revenue totals the tables show: each annual revenue figure the host states, by period end and
-    // unit, the latest-filed where two share one; the facts' totals where it states none. A year it withholds has no
+    // unit, the host's first where two share one (a stated figure may name no filing date); the facts' totals where it
+    // states none. A year it withholds has no
     // total row cell.
     internal static DisplayTotals StatedRevenueTotals(
         Guid issuerId,
@@ -527,7 +528,7 @@ public class RevenueBreakdownTools
                     g => g.Key,
                     g =>
                     {
-                        var row = g.OrderByDescending(f => f.FiledDate).First();
+                        var row = g.First();
                         return (row.Value, row.DocumentId);
                     }
                 )
