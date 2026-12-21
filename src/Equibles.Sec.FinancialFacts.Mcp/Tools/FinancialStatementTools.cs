@@ -1285,7 +1285,7 @@ public class FinancialStatementTools
                 var stated = anchor is { } periodEnd
                     ? annual.For(issuerId, metric, selectedYear, periodEnd)
                     : null;
-                return (row.Line, Concept: (FinancialConceptAliases.ConceptRef)null, Fact: stated);
+                return (row.Line, Concept: null, Fact: stated);
             })
             .ToList();
     }

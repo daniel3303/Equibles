@@ -208,7 +208,7 @@ public class FinancialFactsTools
                 var statedAnnual = annualMetric is { } stated
                     ? annual.Annual(stock.Id, stated)
                     : null;
-                if (conceptPriority.Count == 0 && !(statedAnnual?.Count > 0))
+                if (conceptPriority.Count == 0 && (statedAnnual == null || statedAnnual.Count == 0))
                 {
                     AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
                     return $"No '{concept}' data has been ingested for {EquityListingSymbol.Display(stock)}.";
