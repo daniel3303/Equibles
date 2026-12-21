@@ -12,12 +12,13 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown.Experimental;
 
 /// <summary>
-/// Reads one company's stored revenue facts as evidence for <see cref="RevenueBreakdownResolver"/>.
-/// Concepts come from the <c>revenue</c> alias and axes from <see cref="RevenueBreakdownCore"/>,
-/// as for the served breakdown, but every duration period is read with its exact span, not only
-/// annual ones. A fact's stored precision is passed through unchanged: a fact stored without one
-/// carries none, and the resolver's own <see cref="RevenueResolutionReason.MissingPrecision"/>
-/// outcome stands.
+/// Reads one company's stored revenue or segment operating-income facts as evidence for
+/// <see cref="RevenueBreakdownResolver"/>. Revenue concepts come from the <c>revenue</c> alias on
+/// every breakdown axis of <see cref="RevenueBreakdownCore"/>, as for the served breakdown;
+/// operating income from the <c>operating-income</c> alias on the segment axes only. Every
+/// duration period is read with its exact span, not only annual ones. A fact's stored precision is
+/// passed through unchanged: a fact stored without one carries none, and the resolver's own
+/// <see cref="RevenueResolutionReason.MissingPrecision"/> outcome stands.
 /// </summary>
 [Service(ServiceLifetime.Scoped)]
 public class StoredRevenueEvidenceLoader
@@ -45,17 +46,53 @@ public class StoredRevenueEvidenceLoader
     }
 
     /// <summary>
-    /// Each stored fact on exactly one breakdown axis (beside the operating-segments qualifier) as
-    /// direct evidence, each on two as a cross-cut the resolver may derive members from, and each
-    /// consolidated or qualifier-only fact as a parent.
+    /// Loads the company's segment operating-income evidence and resolves it in one call. The
+    /// evidence's reconciling lines stay out of the resolution.
     /// </summary>
-    public async Task<StoredRevenueEvidence> Load(
+    public async Task<OperatingIncomeBreakdownResolution> ResolveOperatingIncome(
         Guid issuerId,
         CancellationToken cancellationToken = default
     )
     {
-        if (!FinancialConceptAliases.TryResolve("revenue", out var conceptRefs))
-            return new([], [], []);
+        var evidence = await Load(
+            issuerId,
+            RevenueBreakdownMeasure.OperatingIncome,
+            cancellationToken
+        );
+        return RevenueBreakdownResolver.ResolveOperatingIncome(evidence.Direct, evidence.Parents);
+    }
+
+    /// <summary>Loads the company's revenue evidence.</summary>
+    public Task<StoredRevenueEvidence> Load(
+        Guid issuerId,
+        CancellationToken cancellationToken = default
+    ) => Load(issuerId, RevenueBreakdownMeasure.Revenue, cancellationToken);
+
+    /// <summary>
+    /// Each stored fact of <paramref name="measure"/> on exactly one breakdown axis (beside the
+    /// operating-segments qualifier) as direct evidence, each on two as a cross-cut the resolver
+    /// may derive members from, each consolidated or qualifier-only fact as a parent, and each
+    /// fact a consolidation-items member other than that qualifier marks as a reconciling line.
+    /// For operating income, the segment cuts of a consolidated total the repository withholds
+    /// leave with it.
+    /// </summary>
+    public async Task<StoredRevenueEvidence> Load(
+        Guid issuerId,
+        RevenueBreakdownMeasure measure,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var (alias, axes) = measure switch
+        {
+            RevenueBreakdownMeasure.Revenue => ("revenue", RevenueBreakdownCore.AllAxes),
+            RevenueBreakdownMeasure.OperatingIncome => (
+                OperatingIncomeMistag.OperatingIncomeAlias,
+                RevenueBreakdownCore.SegmentAxes
+            ),
+            _ => throw new ArgumentOutOfRangeException(nameof(measure)),
+        };
+        if (!FinancialConceptAliases.TryResolve(alias, out var conceptRefs))
+            return new([], [], [], []);
 
         var taxonomies = conceptRefs.Select(r => r.Taxonomy).Distinct().ToList();
         var tags = conceptRefs.Select(r => r.Tag).ToList();
@@ -74,10 +111,9 @@ public class StoredRevenueEvidenceLoader
                 .ToListAsync(cancellationToken)
         ).Where(c => rankByPair.ContainsKey((c.Taxonomy, c.Tag))).ToDictionary(c => c.Id, c => (Name: QualifiedName(c.Taxonomy, c.Tag), Rank: rankByPair[(c.Taxonomy, c.Tag)]));
         if (concepts.Count == 0)
-            return new([], [], []);
+            return new([], [], [], []);
 
         var conceptIds = concepts.Keys.ToList();
-        var axes = RevenueBreakdownCore.AllAxes;
         var qualifierAxes = RevenueBreakdownCore.QualifierAxes;
         var qualifierMembers = RevenueBreakdownCore.QualifierMembers;
         var members = _financialFactRepository.GetDimensionMembers();
@@ -93,12 +129,27 @@ public class StoredRevenueEvidenceLoader
                     <= 2
                 && members
                     .Where(d => d.DimensionSetKey == f.DimensionsKey)
-                    .All(d =>
-                        axes.Contains(d.Axis)
-                        || (qualifierAxes.Contains(d.Axis) && qualifierMembers.Contains(d.Member))
-                    )
+                    .All(d => axes.Contains(d.Axis) || qualifierAxes.Contains(d.Axis))
             )
             .ToListAsync(cancellationToken);
+        if (measure == RevenueBreakdownMeasure.OperatingIncome)
+        {
+            // The statements' gate: a segment must never stand in for a refused total.
+            var withheldIds = (
+                await _financialFactRepository
+                    .GetOperatingIncomeMistagIds(issuerId)
+                    .ToListAsync(cancellationToken)
+            ).ToHashSet();
+            var withheld = await _financialFactRepository
+                .GetByIssuerId(issuerId)
+                .AsNoTracking()
+                .Where(f => withheldIds.Contains(f.Id))
+                .ToListAsync(cancellationToken);
+            dimensional = FinancialFactRepository.WithoutWithheld(
+                withheld.Concat(dimensional),
+                withheldIds
+            );
+        }
         var consolidated = await _financialFactRepository
             .GetConsolidatedByIssuerId(issuerId)
             .AsNoTracking()
@@ -123,9 +174,10 @@ public class StoredRevenueEvidenceLoader
 
         var direct = new List<DimensionalRevenueEvidence>();
         var crossCuts = new List<CrossCutRevenueEvidence>();
+        var reconcilingLines = new List<StoredReconcilingLine>();
         var parents = consolidated
             .Select(f => new RevenueParentEvidence(
-                ToEvidence(f, concepts[f.FinancialConceptId].Name, []),
+                ToEvidence(f, concepts[f.FinancialConceptId].Name, measure, []),
                 RevenueParentScope.Consolidated
             ))
             .ToList();
@@ -134,13 +186,20 @@ public class StoredRevenueEvidenceLoader
             // A set without its pairs is unknown context: the resolver refuses it as such.
             var dimensions = dimensionsByKey.GetValueOrDefault(fact.DimensionsKey);
             var (name, rank) = concepts[fact.FinancialConceptId];
-            var evidence = ToEvidence(fact, name, dimensions);
+            var evidence = ToEvidence(fact, name, measure, dimensions);
+            // A consolidation-items member other than the operating-segments qualifier marks a
+            // corporate or elimination line, the one the served breakdown also excludes.
+            var reconciling = dimensions?.FirstOrDefault(d =>
+                qualifierAxes.Contains(d.Axis) && !qualifierMembers.Contains(d.Member)
+            );
             var indices = (dimensions ?? [])
                 .Select((d, i) => (d.Axis, Index: i))
                 .Where(d => axes.Contains(d.Axis))
                 .Select(d => d.Index)
                 .ToArray();
-            if (indices.Length == 2)
+            if (reconciling is not null)
+                reconcilingLines.Add(new(evidence, reconciling.Axis, reconciling.Member));
+            else if (indices.Length == 2)
                 crossCuts.Add(new CrossCutRevenueEvidence(evidence, indices[0], indices[1], rank));
             else if (indices.Length == 1)
                 direct.Add(new DimensionalRevenueEvidence(evidence, indices[0], rank));
@@ -148,19 +207,20 @@ public class StoredRevenueEvidenceLoader
                 parents.Add(new RevenueParentEvidence(evidence, RevenueParentScope.ScopedSubtotal));
         }
 
-        return new(direct, crossCuts, parents);
+        return new(direct, crossCuts, parents, reconcilingLines);
     }
 
     private static RevenueFactEvidence ToEvidence(
         FinancialFact fact,
         string? concept,
+        RevenueBreakdownMeasure measure,
         IReadOnlyList<ParsedXbrlDimension>? dimensions
     ) =>
         new(
             InputId: fact.Id.ToString(),
             IssuerId: fact.EquityIssuerId.ToString(),
             Concept: concept,
-            Measure: RevenueBreakdownMeasure.Revenue,
+            Measure: measure,
             Dimensions: dimensions,
             Unit: fact.Unit,
             Value: fact.Value,
