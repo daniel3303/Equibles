@@ -28,6 +28,7 @@ public class BmeEquityMarketDirectorySource(BmeClient client) : IEquityMarketDir
             throw new InvalidOperationException($"{market?.Code} is not the BME market.");
         var companies = await client.GetListedCompanies(cancellationToken);
         var lines = new List<BmeShareDetails>();
+        var changingIdentity = new List<BmeShareDetails>();
         var isins = new HashSet<string>(StringComparer.Ordinal);
         foreach (var company in companies.Companies)
         {
@@ -45,7 +46,13 @@ public class BmeEquityMarketDirectorySource(BmeClient client) : IEquityMarketDir
                 if (!isins.Add(other.Isin))
                     continue;
                 var line = await client.GetShareDetails(other.Isin, cancellationToken);
-                if (line.TradingSystem == BmeParser.ContinuousMarket)
+                if (line.TradingSystem != BmeParser.ContinuousMarket)
+                    continue;
+                // While a share changes ISIN the venue calls both lines current under one ticker. The one its company
+                // list names is the listing; the other waits until the list names it.
+                if (line.Ticker == details.Ticker && line.IssuerCode == details.IssuerCode)
+                    changingIdentity.Add(line);
+                else
                     lines.Add(line);
             }
         }
@@ -88,9 +95,11 @@ public class BmeEquityMarketDirectorySource(BmeClient client) : IEquityMarketDir
                     companies.TotalResults,
                     companies.Companies,
                     Shares = lines.Select(Evidence),
+                    ChangingIdentity = changingIdentity.Select(Evidence),
                 }
             ),
             Rows = rows,
+            Excluded = changingIdentity.Count,
         };
     }
 

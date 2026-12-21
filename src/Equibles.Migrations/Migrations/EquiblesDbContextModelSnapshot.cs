@@ -2050,6 +2050,8 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("EquityIssuerId");
+
                     b.HasIndex("PriceAdjustmentAppliedTime");
 
                     b.HasIndex("EquityIssuerId", "EffectiveDate")

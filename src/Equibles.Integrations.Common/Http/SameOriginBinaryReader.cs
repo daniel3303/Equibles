@@ -20,7 +20,12 @@ public static class SameOriginBinaryReader
         ArgumentNullException.ThrowIfNull(uri);
         if (!IsOnOrigin(origin, uri))
             throw new InvalidDataException($"{uri} is not on {origin.Host}.");
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        // A request built here ignores the client's own version default unless it is copied over.
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri)
+        {
+            Version = httpClient.DefaultRequestVersion,
+            VersionPolicy = httpClient.DefaultVersionPolicy,
+        };
         if (accept != null)
             request.Headers.Accept.ParseAdd(accept);
         using var response = await httpClient.SendAsync(
