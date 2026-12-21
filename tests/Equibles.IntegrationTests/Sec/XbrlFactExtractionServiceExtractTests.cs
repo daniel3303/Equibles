@@ -937,6 +937,225 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     // The Chefs' Warehouse Q2 FY2026 10-Q that SEC Company Facts never processed: a 52/53-week year
     // ending in late December, the discrete quarter, the half-year, a prior-year comparative, a
     // balance-sheet instant, and a 30-day span the calendar cannot place.
+    // A covered quarterly read before precision was stored: its segment row and the total Company Facts wrote
+    // under its accession carry none. The precision replay reads it once more and both take the filing's.
+    [Fact]
+    public async Task PrecisionReplay_CoveredPeriodicReport_GivesStoredRowsThePrecisionAndNothingElse()
+    {
+        var document = await SeedSyntheticCoveredQuarter();
+        var total = await SeedCompanyFactsTotal(document, "Revenues", 80_000_000m);
+        await BuildSut().Extract(document, CancellationToken.None);
+        var segment = await DbContext
+            .Set<FinancialFact>()
+            .SingleAsync(f => f.DocumentId == document.Id && f.DimensionsKey != "");
+        segment.Decimals.Should().Be(-6);
+        total.Decimals.Should().Be(-6);
+        segment.Decimals = null;
+        total.Decimals = null;
+        document.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion - 1;
+        await DbContext.SaveChangesAsync();
+
+        var scopes = ServiceScopeSubstitute.Create(
+            (typeof(EquiblesFinancialDbContext), DbContext),
+            (typeof(DocumentRepository), new DocumentRepository(DbContext)),
+            (typeof(XbrlFactExtractionService), BuildSut()),
+            (
+                typeof(BalanceSheetRefusalGate),
+                new BalanceSheetRefusalGate(
+                    ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext)),
+                    NullLogger<BalanceSheetRefusalGate>()
+                )
+            )
+        );
+        var worker = new XbrlFactsExtractionWorker(
+            NullLogger<XbrlFactsExtractionWorker>(),
+            scopes,
+            new ErrorReporter(scopes, NullLogger<ErrorReporter>()),
+            Options.Create(new XbrlFactsExtractionOptions { BatchSize = 10 })
+        );
+        await (Task)
+            typeof(XbrlFactsExtractionWorker)
+                .GetMethod("DoWork", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(worker, [CancellationToken.None])!;
+
+        await DbContext.Entry(segment).ReloadAsync();
+        await DbContext.Entry(total).ReloadAsync();
+        segment.Decimals.Should().Be(-6);
+        segment.Value.Should().Be(30_000_000m);
+        total.Decimals.Should().Be(-6);
+        total.Value.Should().Be(80_000_000m);
+        total.FiscalYear.Should().Be(2000);
+        total.FiledDate.Should().Be(new DateOnly(2000, 1, 1));
+        total.DocumentId.Should().BeNull();
+        total.Source.Should().Be(FinancialFactSource.CompanyFacts);
+        // The coverage probe, the total and the segment row: nothing duplicated or added.
+        (
+            await DbContext
+                .Set<FinancialFact>()
+                .CountAsync(f => f.EquityIssuerId == document.EquityIssuerId)
+        )
+            .Should()
+            .Be(3);
+        (await DbContext.Set<Error>().CountAsync()).Should().Be(0);
+        await DbContext.Entry(document).ReloadAsync();
+        document.XbrlFactsVersion.Should().Be(XbrlFactExtractionService.PrecisionReplayVersion);
+        (
+            await XbrlFactsExtractionWorker
+                .SelectDueDocuments(
+                    DbContext
+                        .Set<Document>()
+                        .Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
+                    DbContext.Set<FinancialFactsSyncStatus>()
+                )
+                .CountAsync()
+        )
+            .Should()
+            .Be(0);
+    }
+
+    // On a covered filing only a stored total of the same value takes the precision, a point-in-time one
+    // included: another value is left as it is, and a total with no stored row is never inserted. Stored totals
+    // are found through their document link, or through the accession when the importer stored none.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_CoveredPeriodicReport_GivesPrecisionOnlyToStoredTotalsOfTheSameValue(
+        bool linkedToDocument
+    )
+    {
+        var document = await SeedSyntheticCoveredQuarter();
+        var same = await SeedCompanyFactsTotal(
+            document,
+            "Revenues",
+            80_000_000m,
+            linkedToDocument: linkedToDocument
+        );
+        var other = await SeedCompanyFactsTotal(
+            document,
+            "NetIncomeLoss",
+            1m,
+            linkedToDocument: linkedToDocument
+        );
+        var instant = await SeedCompanyFactsTotal(
+            document,
+            "Liabilities",
+            200_000_000m,
+            instant: true,
+            linkedToDocument: linkedToDocument
+        );
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        await DbContext.Entry(same).ReloadAsync();
+        await DbContext.Entry(other).ReloadAsync();
+        same.Decimals.Should().Be(-6);
+        same.Value.Should().Be(80_000_000m);
+        await DbContext.Entry(instant).ReloadAsync();
+        instant.Decimals.Should().Be(-6);
+        instant.Value.Should().Be(200_000_000m);
+        instant.DocumentId.Should().Be(linkedToDocument ? document.Id : null);
+        other.Decimals.Should().BeNull();
+        other.Value.Should().Be(1m);
+        other.FiscalYear.Should().Be(2000);
+        (
+            await DbContext
+                .Set<FinancialFact>()
+                .CountAsync(f =>
+                    f.EquityIssuerId == document.EquityIssuerId
+                    && f.FinancialConcept.Tag == "Assets"
+                )
+        )
+            .Should()
+            .Be(0);
+        (
+            await DbContext
+                .Set<FinancialFact>()
+                .CountAsync(f =>
+                    f.EquityIssuerId == document.EquityIssuerId && f.DimensionsKey == ""
+                )
+        )
+            .Should()
+            .Be(4);
+    }
+
+    // A synthetic covered 10-Q: a consolidated total and one segment of it for the quarter, net income for the
+    // quarter and total assets and liabilities at its end, all reported to the million.
+    private async Task<Document> SeedSyntheticCoveredQuarter()
+    {
+        const string cik = "0000999001";
+        var context = (string id, string segment, string period) =>
+            $"<xbrli:context id=\"{id}\"><xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">{cik}</xbrli:identifier>{segment}</xbrli:entity><xbrli:period>{period}</xbrli:period></xbrli:context>";
+        var fact = (string tag, string contextRef, string value) =>
+            $"<ix:nonFraction name=\"us-gaap:{tag}\" contextRef=\"{contextRef}\" unitRef=\"usd\" decimals=\"-6\" scale=\"6\">{value}</ix:nonFraction>";
+        var quarter =
+            "<xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-03-31</xbrli:endDate>";
+        var envelope =
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\" "
+            + "xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" "
+            + "xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" "
+            + "xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" "
+            + "xmlns:srt=\"http://fasb.org/srt/2024\" "
+            + "xmlns:ex=\"http://www.example.com/20250331\" "
+            + "xmlns:us-gaap=\"http://fasb.org/us-gaap/2024\">"
+            + "<body><div style=\"display:none\"><ix:header><ix:resources>"
+            + context("Q1", "", quarter)
+            + context(
+                "Widgets",
+                "<xbrli:segment><xbrldi:explicitMember dimension=\"srt:ProductOrServiceAxis\">ex:WidgetsMember</xbrldi:explicitMember></xbrli:segment>",
+                quarter
+            )
+            + context("End", "", "<xbrli:instant>2025-03-31</xbrli:instant>")
+            + "<xbrli:unit id=\"usd\"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>"
+            + "</ix:resources></ix:header></div>"
+            + fact("Revenues", "Q1", "80")
+            + fact("Revenues", "Widgets", "30")
+            + fact("NetIncomeLoss", "Q1", "12")
+            + fact("Assets", "End", "500")
+            + fact("Liabilities", "End", "200")
+            + "</body></html>";
+        var document = await SeedDocument(envelope);
+        document.Issuer.Name = "Example Widgets Corp";
+        document.Issuer.Cik = cik;
+        document.AccessionNumber = "0000999001-25-000007";
+        await DbContext.SaveChangesAsync();
+        await SeedCompanyFactsCoverage(document);
+        return document;
+    }
+
+    // A consolidated total for the quarter, or at its end, that Company Facts wrote under the document's
+    // accession: no precision, and labels, filed date and provenance of its own. An instant is stored with its
+    // start equal to its end.
+    private async Task<FinancialFact> SeedCompanyFactsTotal(
+        Document document,
+        string tag,
+        decimal value,
+        bool instant = false,
+        bool linkedToDocument = false
+    )
+    {
+        var fact = new FinancialFact
+        {
+            EquityIssuerId = document.EquityIssuerId,
+            FinancialConcept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag },
+            DocumentId = linkedToDocument ? document.Id : null,
+            Unit = "USD",
+            PeriodType = instant ? FactPeriodType.Instant : FactPeriodType.Duration,
+            PeriodStart = instant ? new DateOnly(2025, 3, 31) : new DateOnly(2025, 1, 1),
+            PeriodEnd = new DateOnly(2025, 3, 31),
+            Value = value,
+            FiscalYear = 2000,
+            FiscalPeriod = SecFiscalPeriod.Q1,
+            Form = document.DocumentType,
+            FiledDate = new DateOnly(2000, 1, 1),
+            AccessionNumber = document.AccessionNumber,
+            DimensionsKey = "",
+            Source = FinancialFactSource.CompanyFacts,
+        };
+        DbContext.Add(fact);
+        await DbContext.SaveChangesAsync();
+        return fact;
+    }
+
     private async Task<Document> SeedChefQuarter()
     {
         var context = (string id, string period) =>

@@ -22,15 +22,17 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [InlineData(XbrlFactExtractionService.CoverRestatementVersion, "TenQ", "2020-01-01", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2026-07-29", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenKa", "2026-02-24", true)]
-    [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2025-10-29", false)]
+    // An older 10-Q Company Facts already read is outside the targeted 10-Q/10-K set, but every
+    // periodic report below the precision replay version is due through that replay.
+    [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2025-10-29", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "TenK", "2025-12-01", true)]
     [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "EightK", "2026-07-29", false)]
-    [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "SixK", "2026-07-29", false)]
+    [InlineData(XbrlFactExtractionService.TargetedReplayFloor, "Def14A", "2026-07-29", false)]
     // A recent quarterly read by the previous version rejoins, so its cover statement is recorded.
     [InlineData(XbrlFactExtractionService.PeriodicReplayVersion - 1, "TenQ", "2026-07-29", true)]
     [InlineData(XbrlFactExtractionService.PeriodicReplayVersion - 1, "EightK", "2026-07-29", false)]
     // A later targeted bump leaves the periodic set read at its replay version alone.
-    [InlineData(XbrlFactExtractionService.PeriodicReplayVersion, "TenQ", "2026-07-29", false)]
+    [InlineData(XbrlFactExtractionService.PrecisionReplayVersion, "TenQ", "2026-07-29", false)]
     [InlineData(XbrlFactExtractionService.CurrentVersion, "TenQ", "2026-07-29", false)]
     public void SelectDueDocuments_PicksOnlyTheTargetedReplay(
         int version,
@@ -85,7 +87,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         bool due
     )
     {
-        var document = Filing(version, "TwentyF", "2020-04-28");
+        // A form outside the precision replay, so only the standalone arm can pick it.
+        var document = Filing(version, "EightK", "2020-04-28");
         document.XbrlType = type;
         var checkpoints = new[]
         {
@@ -114,7 +117,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         bool due
     )
     {
-        var document = Filing(version, "EsefAnnualReport", "2025-04-15");
+        // A form outside the precision replay, so only the xBRL-JSON arm can pick it.
+        var document = Filing(version, "Def14A", "2025-04-15");
         document.XbrlType = type;
         var checkpoints = new[]
         {
@@ -200,7 +204,12 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         "2026-08-31",
         false
     )]
-    [InlineData(XbrlFactExtractionService.CoverNameReplayVersion - 1, "SixK", "2026-12-11", false)]
+    [InlineData(
+        XbrlFactExtractionService.CoverNameReplayVersion - 1,
+        "Def14A",
+        "2026-12-11",
+        false
+    )]
     public void SelectDueDocuments_RecentInline8KBelowCoverNameReplayVersion_IsReplayed(
         int version,
         string form,
@@ -218,6 +227,70 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
             )
             .Should()
             .HaveCount(due ? 1 : 0);
+    }
+
+    // Every captured periodic financial report, whatever its XBRL representation or age, re-reads
+    // once so its stored facts take the reported precision; a report read at that version stays put.
+    [Theory]
+    [InlineData("TenK", XbrlType.InlineIxbrl)]
+    [InlineData("TenKa", XbrlType.StandaloneXbrl)]
+    [InlineData("TenQ", XbrlType.InlineIxbrl)]
+    [InlineData("TenQa", XbrlType.InlineIxbrl)]
+    [InlineData("TwentyF", XbrlType.InlineIxbrl)]
+    [InlineData("TwentyFa", XbrlType.StandaloneXbrl)]
+    [InlineData("FortyF", XbrlType.InlineIxbrl)]
+    [InlineData("FortyFa", XbrlType.InlineIxbrl)]
+    [InlineData("SixK", XbrlType.InlineIxbrl)]
+    [InlineData("SixKa", XbrlType.InlineIxbrl)]
+    [InlineData("EsefAnnualReport", XbrlType.JsonXbrl)]
+    [InlineData("EsefReport", XbrlType.InlineIxbrl)]
+    public void SelectDueDocuments_PeriodicReportBelowThePrecisionReplayVersion_IsReplayed(
+        string form,
+        XbrlType type
+    )
+    {
+        var stale = Filing(
+            XbrlFactExtractionService.PrecisionReplayVersion - 1,
+            form,
+            "2019-03-01"
+        );
+        stale.XbrlType = type;
+        var read = Filing(XbrlFactExtractionService.PrecisionReplayVersion, form, "2019-03-01");
+        read.XbrlType = type;
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { stale, read }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+            )
+            .Should()
+            .Equal(stale);
+    }
+
+    [Theory]
+    [InlineData("EightK", 0)]
+    [InlineData("EightKa", 0)]
+    [InlineData("TenQ", Document.MaxXbrlFactsAttempts)]
+    public void SelectDueDocuments_EightKOrExhaustedPeriodicReport_IsNotPrecisionReplayed(
+        string form,
+        int attempts
+    )
+    {
+        var document = Filing(
+            XbrlFactExtractionService.PrecisionReplayVersion - 1,
+            form,
+            "2019-03-01"
+        );
+        document.XbrlType = XbrlType.InlineIxbrl;
+        document.XbrlFactsAttempts = attempts;
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+            )
+            .Should()
+            .BeEmpty();
     }
 
     private static Document Filing(int version, string form, string filed) =>
