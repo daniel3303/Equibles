@@ -235,7 +235,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
     // Below TargetedReplayFloor everything reruns. Between the floor and CurrentVersion two kinds
     // rerun: 10-Q/10-K filings filed since TargetedReplayFiledSince or newer than their issuer's
     // Company Facts watermark (the documents a Company Facts gap can still affect), and standalone
-    // instances. A whole-corpus re-drain would re-parse every captured filing for nothing.
+    // instances. A whole-corpus re-drain would re-parse every captured filing for nothing. Every
+    // captured periodic financial report below PrecisionReplayVersion reruns too, once.
     internal static IQueryable<Document> SelectDueDocuments(
         DocumentRepository documents,
         IQueryable<FinancialFactsSyncStatus> checkpoints
@@ -303,6 +304,25 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                         s.EquityIssuerId == d.EquityIssuerId
                         && s.LastFiledDateSeen >= d.ReportingDate
                     )
+                )
+            )
+            // Every captured periodic financial report re-reads once so its stored facts take the
+            // reported precision; Form 8-K / 8-K/A stays out.
+            || (
+                d.XbrlFactsVersion < XbrlFactExtractionService.PrecisionReplayVersion
+                && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts
+                && (
+                    d.DocumentType == DocumentType.TenK
+                    || d.DocumentType == DocumentType.TenKa
+                    || d.DocumentType == DocumentType.TenQ
+                    || d.DocumentType == DocumentType.TenQa
+                    || d.DocumentType == DocumentType.TwentyF
+                    || d.DocumentType == DocumentType.TwentyFa
+                    || d.DocumentType == DocumentType.FortyF
+                    || d.DocumentType == DocumentType.FortyFa
+                    || d.DocumentType == DocumentType.SixK
+                    || d.DocumentType == DocumentType.SixKa
+                    || d.DocumentType == DocumentType.EsefAnnualReport
                 )
             )
             || checkpoints.Any(s =>

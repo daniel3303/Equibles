@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using System.Text;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
@@ -98,7 +99,13 @@ public class XbrlFactExtractionService
     // Version 16: record Form 8-K / 8-K/A cover-page registrant name changes (IssuerCoverNameChange), including
     // CSS -sec-ix-hidden display links paired with dei:EntityInformationFormerLegalOrRegisteredName. The replay
     // is recent inline Form 8-K / 8-K/A filings filed on or after CoverNameReplayFiledSince.
-    public const int CurrentVersion = 16;
+    // Version 17: stored facts take the reported precision (FinancialFact.Decimals), and a covered 10-Q/10-K's
+    // stored consolidated totals take the filing's precision where the value is the same. The replay is every
+    // captured periodic financial report (PrecisionReplayVersion).
+    public const int CurrentVersion = 17;
+
+    /// <summary>The version every captured periodic financial report was last re-read at for reported precision.</summary>
+    public const int PrecisionReplayVersion = 17;
 
     /// <summary>The version recent Form 8-K / 8-K/A inline envelopes were last re-read at for cover renames.</summary>
     public const int CoverNameReplayVersion = 16;
@@ -339,11 +346,23 @@ public class XbrlFactExtractionService
 
         // Ask whether Company Facts covers the accession only when the filing has a consolidated
         // standard fact it could fill; most documents have none to offer.
+        List<PersistableXbrlFact> periodicTotals = DomesticPeriodicForms.Contains(
+            document.DocumentType
+        )
+            ? SelectPersistable(parsed, document, periodicFill: true)
+                .Where(c => c.Taxonomy != FactTaxonomy.Custom && c.DimensionsKey == "")
+                .ToList()
+            : [];
         var periodicFill =
-            DomesticPeriodicForms.Contains(document.DocumentType)
-            && SelectPersistable(parsed, document, periodicFill: true)
-                .Any(c => c.Taxonomy != FactTaxonomy.Custom && c.DimensionsKey == "")
-            && !await HasCompanyFactsCoverage(document, cancellationToken);
+            periodicTotals.Count > 0 && !await HasCompanyFactsCoverage(document, cancellationToken);
+        // A covered filing stores none of its consolidated totals, but the rows Company Facts wrote
+        // under its accession carry no precision of their own: they take the filing's.
+        if (!periodicFill)
+            await TakeCoveredTotalsPrecision(
+                document,
+                CollapseToNaturalKey(periodicTotals),
+                cancellationToken
+            );
         var persistable = CollapseToNaturalKey(SelectPersistable(parsed, document, periodicFill));
         if (persistable.Count == 0)
             return 0;
@@ -1545,6 +1564,80 @@ public class XbrlFactExtractionService
         return TickerNormalizer.NormalizeIdentity(trimmed);
     }
 
+    /// <summary>
+    /// When a stored row holding the same value as the incoming fact takes the incoming fact's
+    /// precision. In SQL a comparison with a missing precision is unknown, so the missing case is
+    /// named on its own.
+    /// </summary>
+    private static readonly Expression<
+        Func<FinancialFact, FinancialFact, bool>
+    > SameValueTakesPrecision = (existing, incoming) =>
+        existing.Value == incoming.Value
+        && (existing.Decimals == null || existing.Decimals != incoming.Decimals);
+
+    private static readonly Func<FinancialFact, FinancialFact, bool> SameValueTakesPrecisionCheck =
+        SameValueTakesPrecision.Compile();
+
+    /// <summary>
+    /// Gives a covered filing's precision to the consolidated standard rows already stored under
+    /// its accession with the same natural key and value. Only stored rows are loaded and updated,
+    /// so a total with no stored row stays absent; nothing but the precision changes.
+    /// </summary>
+    private async Task TakeCoveredTotalsPrecision(
+        Document document,
+        List<PersistableXbrlFact> totals,
+        CancellationToken cancellationToken
+    )
+    {
+        if (totals.Count == 0)
+            return;
+        var reported = totals.ToDictionary(c =>
+            (c.Taxonomy, c.Tag, c.Fact.Unit, c.Fact.PeriodStart, c.Fact.PeriodEnd)
+        );
+        using var scope = _scopeFactory.CreateScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var stored = await dbContext
+            .Set<FinancialFact>()
+            .Where(f =>
+                f.EquityIssuerId == document.EquityIssuerId
+                && f.AccessionNumber == document.AccessionNumber
+                && f.DimensionsKey == ""
+                && f.FinancialConcept.Taxonomy != FactTaxonomy.Custom
+            )
+            .Select(f => new
+            {
+                Row = f,
+                f.FinancialConcept.Taxonomy,
+                f.FinancialConcept.Tag,
+            })
+            .ToListAsync(cancellationToken);
+        var matches = stored
+            .Select(s =>
+                (
+                    s.Row,
+                    Incoming: reported.GetValueOrDefault(
+                        (s.Taxonomy, s.Tag, s.Row.Unit, s.Row.PeriodStart, s.Row.PeriodEnd)
+                    )
+                )
+            )
+            .Where(m =>
+                m.Incoming != null
+                && SameValueTakesPrecisionCheck(
+                    m.Row,
+                    new FinancialFact
+                    {
+                        Value = m.Incoming.Fact.Value,
+                        Decimals = m.Incoming.Fact.Decimals,
+                    }
+                )
+            )
+            .ToList();
+        foreach (var (row, incoming) in matches)
+            row.Decimals = incoming.Fact.Decimals;
+        if (matches.Count > 0)
+            await dbContext.SaveChangesAsync(cancellationToken);
+    }
+
     private async Task FlushFacts(
         List<FinancialFact> items,
         bool fillOnly,
@@ -1578,13 +1671,7 @@ public class XbrlFactExtractionService
                 .WhenMatched(
                     (existing, incoming) => new FinancialFact { Decimals = incoming.Decimals }
                 )
-                // In SQL a comparison with a missing precision is unknown, so the missing case is
-                // named on its own.
-                .UpdateIf(
-                    (existing, incoming) =>
-                        existing.Value == incoming.Value
-                        && (existing.Decimals == null || existing.Decimals != incoming.Decimals)
-                )
+                .UpdateIf(SameValueTakesPrecision)
                 .RunAsync();
             return;
         }

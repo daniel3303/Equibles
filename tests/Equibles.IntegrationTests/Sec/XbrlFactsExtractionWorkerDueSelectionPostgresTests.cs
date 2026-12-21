@@ -64,6 +64,39 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         (await due.Select(d => d.Id).ToListAsync()).Should().Equal(live.Id);
     }
 
+    // The precision replay's form list translates, and picks periodic reports of every representation below its
+    // version while an 8-K and a report already read at it stay put.
+    [Fact]
+    public async Task SelectDueDocuments_PeriodicReportsBelowThePrecisionReplayVersion_AreDue()
+    {
+        var annual = await SeedCapturedFiling("ANNUAL", "0000000003-26-000001");
+        var interim = await SeedCapturedFiling("INTERIM", "0000000004-26-000001");
+        var esef = await SeedCapturedFiling("ESEF", "0000000005-26-000001");
+        var eightK = await SeedCapturedFiling("EVENT", "0000000006-26-000001");
+        var read = await SeedCapturedFiling("READ", "0000000007-26-000001");
+        annual.DocumentType = DocumentType.TenK;
+        annual.XbrlType = XbrlType.StandaloneXbrl;
+        interim.DocumentType = DocumentType.SixK;
+        esef.DocumentType = DocumentType.EsefAnnualReport;
+        esef.XbrlType = XbrlType.JsonXbrl;
+        read.DocumentType = DocumentType.TenQ;
+        read.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion;
+        foreach (var document in new[] { annual, interim, esef, eightK })
+        {
+            document.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion - 1;
+        }
+        await DbContext.SaveChangesAsync();
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>()
+        );
+
+        (await due.Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo([annual.Id, interim.Id, esef.Id]);
+    }
+
     [Fact]
     public async Task TradingPlanSelection_OnlySchedulesLiveCapturedAnnualFilings()
     {
