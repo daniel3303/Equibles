@@ -25,6 +25,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- A worker restart no longer spends XBRL replay attempts. The SEC client cancels its reads on the host's stop before the replay worker's own token, so every remaining read in the batch failed at once and seven annual-report PDFs stayed recorded as inline XBRL on their last attempt. `XbrlDocumentSetRecaptureService` now treats a host stop like a cancellation, and PDF- and XML-named captures get three replay attempts instead of one, which reopens those seven.
 - Recognize wrapped PDF exhibits and standalone XBRL instances in SEC filings. Give previously parked PDF and XML captures one additional read to recover the filing's XBRL status and facts.
 - Show segment operating margins in `GetRevenueBreakdown` to one decimal place. A margin of 36.946680969951% now reads `36.9` under the `%` heading.
 - Document search scoped to a ticker, or excluding tickers, returns its matches again on pg_search 0.27.1 and later. A ranked search there compares the ticker filter with the stored uppercase symbol, where earlier versions compare the lowercased index token (paradedb/paradedb#7736), so the lowercased filter matched nothing and every ticker-scoped search came back empty. No casing of the set matches on every scan, so `ChunkRepository` now filters and excludes tickers with a term query, which reads the index token everywhere; it keeps the constant score a term set gave, so ranking and scores are unchanged.

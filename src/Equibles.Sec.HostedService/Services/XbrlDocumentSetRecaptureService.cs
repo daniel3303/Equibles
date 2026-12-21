@@ -9,6 +9,7 @@ using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 namespace Equibles.Sec.HostedService.Services;
@@ -38,8 +39,9 @@ public partial class XbrlDocumentSetRecaptureService
     internal const int MisreadAttemptCeiling = Document.MaxXbrlCaptureAttempts * 2;
 
     // The first repair left wrapped PDFs and standalone instances unchanged at its ceiling.
-    // Those filenames reopen once, while parked failures from images stay parked.
-    internal const int WrappedMisreadAttemptCeiling = MisreadAttemptCeiling + 1;
+    // Those filenames reopen for a few tries, so one failed read cannot park a binary as inline
+    // XBRL, while parked failures from images stay parked.
+    internal const int WrappedMisreadAttemptCeiling = MisreadAttemptCeiling + 3;
     private const string PdfExtension = ".pdf";
     private const string XmlExtension = ".xml";
 
@@ -70,13 +72,15 @@ public partial class XbrlDocumentSetRecaptureService
     private readonly ISecEdgarClient _secEdgarClient;
     private readonly IFileManager _fileManager;
     private readonly ILogger<XbrlDocumentSetRecaptureService> _logger;
+    private readonly CancellationToken _hostStopping;
 
     public XbrlDocumentSetRecaptureService(
         DocumentRepository documentRepository,
         FinancialFactRepository financialFactRepository,
         ISecEdgarClient secEdgarClient,
         IFileManager fileManager,
-        ILogger<XbrlDocumentSetRecaptureService> logger
+        ILogger<XbrlDocumentSetRecaptureService> logger,
+        IHostApplicationLifetime hostLifetime = null
     )
     {
         _documentRepository = documentRepository;
@@ -84,6 +88,7 @@ public partial class XbrlDocumentSetRecaptureService
         _secEdgarClient = secEdgarClient;
         _fileManager = fileManager;
         _logger = logger;
+        _hostStopping = hostLifetime?.ApplicationStopping ?? CancellationToken.None;
     }
 
     /// <summary>
@@ -138,7 +143,7 @@ public partial class XbrlDocumentSetRecaptureService
                 && (
                     d.XbrlCaptureAttempts < MisreadAttemptCeiling
                     || (
-                        d.XbrlCaptureAttempts == MisreadAttemptCeiling
+                        d.XbrlCaptureAttempts < WrappedMisreadAttemptCeiling
                         && (
                             d.XbrlContent.Name.ToLower().EndsWith(PdfExtension)
                             || d.XbrlContent.Name.ToLower().EndsWith(XmlExtension)
@@ -244,7 +249,7 @@ public partial class XbrlDocumentSetRecaptureService
                 }
                 await _documentRepository.SaveChanges();
             }
-            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            catch (OperationCanceledException) when (IsStopping(cancellationToken))
             {
                 throw;
             }
@@ -266,6 +271,11 @@ public partial class XbrlDocumentSetRecaptureService
 
         return result;
     }
+
+    // The EDGAR client cancels on the host's stop before the worker's token, which fails every
+    // remaining read at once; counted as failures, they would park the whole batch for good.
+    private bool IsStopping(CancellationToken cancellationToken) =>
+        cancellationToken.IsCancellationRequested || _hostStopping.IsCancellationRequested;
 
     private enum RecaptureOutcome
     {
