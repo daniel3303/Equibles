@@ -117,8 +117,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         bool due
     )
     {
-        // An ESEF report outside the precision replay, so only the xBRL-JSON arm can pick it.
-        var document = Filing(version, "EsefReport", "2025-04-15");
+        // A form outside the precision replay, so only the xBRL-JSON arm can pick it.
+        var document = Filing(version, "Def14A", "2025-04-15");
         document.XbrlType = type;
         var checkpoints = new[]
         {
@@ -243,6 +243,7 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
     [InlineData("SixK", XbrlType.InlineIxbrl)]
     [InlineData("SixKa", XbrlType.InlineIxbrl)]
     [InlineData("EsefAnnualReport", XbrlType.JsonXbrl)]
+    [InlineData("EsefReport", XbrlType.InlineIxbrl)]
     public void SelectDueDocuments_PeriodicReportBelowThePrecisionReplayVersion_IsReplayed(
         string form,
         XbrlType type

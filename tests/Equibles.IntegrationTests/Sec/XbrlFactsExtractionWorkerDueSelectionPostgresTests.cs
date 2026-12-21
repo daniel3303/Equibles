@@ -74,6 +74,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         var esef = await SeedCapturedFiling("ESEF", "0000000005-26-000001");
         var eightK = await SeedCapturedFiling("EVENT", "0000000006-26-000001");
         var read = await SeedCapturedFiling("READ", "0000000007-26-000001");
+        var esefInterim = await SeedCapturedFiling("ESEFH", "0000000008-26-000001");
+        esefInterim.DocumentType = DocumentType.EsefReport;
         annual.DocumentType = DocumentType.TenK;
         annual.XbrlType = XbrlType.StandaloneXbrl;
         interim.DocumentType = DocumentType.SixK;
@@ -81,7 +83,7 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         esef.XbrlType = XbrlType.JsonXbrl;
         read.DocumentType = DocumentType.TenQ;
         read.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion;
-        foreach (var document in new[] { annual, interim, esef, eightK })
+        foreach (var document in new[] { annual, interim, esef, esefInterim, eightK })
         {
             document.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion - 1;
         }
@@ -94,7 +96,7 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
 
         (await due.Select(d => d.Id).ToListAsync())
             .Should()
-            .BeEquivalentTo([annual.Id, interim.Id, esef.Id]);
+            .BeEquivalentTo([annual.Id, interim.Id, esef.Id, esefInterim.Id]);
     }
 
     [Fact]

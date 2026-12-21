@@ -323,6 +323,7 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                     || d.DocumentType == DocumentType.SixK
                     || d.DocumentType == DocumentType.SixKa
                     || d.DocumentType == DocumentType.EsefAnnualReport
+                    || d.DocumentType == DocumentType.EsefReport
                 )
             )
             || checkpoints.Any(s =>

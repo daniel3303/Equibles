@@ -101,7 +101,7 @@ public class XbrlFactExtractionService
     // is recent inline Form 8-K / 8-K/A filings filed on or after CoverNameReplayFiledSince.
     // Version 17: stored facts take the reported precision (FinancialFact.Decimals), and a covered 10-Q/10-K's
     // stored consolidated totals take the filing's precision where the value is the same. The replay is every
-    // captured periodic financial report (PrecisionReplayVersion).
+    // captured periodic financial report, ESEF reports annual or not included (PrecisionReplayVersion).
     public const int CurrentVersion = 17;
 
     /// <summary>The version every captured periodic financial report was last re-read at for reported precision.</summary>
@@ -1596,7 +1596,7 @@ public class XbrlFactExtractionService
         );
         using var scope = _scopeFactory.CreateScope();
         var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var stored = await dbContext
+        var totalsOfFiling = dbContext
             .Set<FinancialFact>()
             .Where(f =>
                 f.EquityIssuerId == document.EquityIssuerId
@@ -1609,8 +1609,16 @@ public class XbrlFactExtractionService
                 Row = f,
                 f.FinancialConcept.Taxonomy,
                 f.FinancialConcept.Tag,
-            })
+                f.DocumentId,
+            });
+        // As in HasCompanyFactsCoverage: the importer links its rows to the stored document, so the
+        // DocumentId index answers the common case; issuer and accession alone fit no index, so that
+        // probe runs only for rows imported before the document was stored.
+        var stored = await totalsOfFiling
+            .Where(f => f.DocumentId == document.Id)
             .ToListAsync(cancellationToken);
+        if (stored.Count == 0)
+            stored = await totalsOfFiling.ToListAsync(cancellationToken);
         var matches = stored
             .Select(s =>
                 (

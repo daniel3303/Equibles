@@ -1013,14 +1013,36 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .Be(0);
     }
 
-    // On a covered filing only a stored total of the same value takes the precision: another value is left as it
-    // is, and a total with no stored row is never inserted.
-    [Fact]
-    public async Task Extract_CoveredPeriodicReport_GivesPrecisionOnlyToStoredTotalsOfTheSameValue()
+    // On a covered filing only a stored total of the same value takes the precision, a point-in-time one
+    // included: another value is left as it is, and a total with no stored row is never inserted. Stored totals
+    // are found through their document link, or through the accession when the importer stored none.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_CoveredPeriodicReport_GivesPrecisionOnlyToStoredTotalsOfTheSameValue(
+        bool linkedToDocument
+    )
     {
         var document = await SeedSyntheticCoveredQuarter();
-        var same = await SeedCompanyFactsTotal(document, "Revenues", 80_000_000m);
-        var other = await SeedCompanyFactsTotal(document, "NetIncomeLoss", 1m);
+        var same = await SeedCompanyFactsTotal(
+            document,
+            "Revenues",
+            80_000_000m,
+            linkedToDocument: linkedToDocument
+        );
+        var other = await SeedCompanyFactsTotal(
+            document,
+            "NetIncomeLoss",
+            1m,
+            linkedToDocument: linkedToDocument
+        );
+        var instant = await SeedCompanyFactsTotal(
+            document,
+            "Liabilities",
+            200_000_000m,
+            instant: true,
+            linkedToDocument: linkedToDocument
+        );
 
         await BuildSut().Extract(document, CancellationToken.None);
 
@@ -1028,6 +1050,10 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         await DbContext.Entry(other).ReloadAsync();
         same.Decimals.Should().Be(-6);
         same.Value.Should().Be(80_000_000m);
+        await DbContext.Entry(instant).ReloadAsync();
+        instant.Decimals.Should().Be(-6);
+        instant.Value.Should().Be(200_000_000m);
+        instant.DocumentId.Should().Be(linkedToDocument ? document.Id : null);
         other.Decimals.Should().BeNull();
         other.Value.Should().Be(1m);
         other.FiscalYear.Should().Be(2000);
@@ -1049,11 +1075,11 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                 )
         )
             .Should()
-            .Be(3);
+            .Be(4);
     }
 
     // A synthetic covered 10-Q: a consolidated total and one segment of it for the quarter, net income for the
-    // quarter and total assets at its end, all reported to the million.
+    // quarter and total assets and liabilities at its end, all reported to the million.
     private async Task<Document> SeedSyntheticCoveredQuarter()
     {
         const string cik = "0000999001";
@@ -1085,6 +1111,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             + fact("Revenues", "Widgets", "30")
             + fact("NetIncomeLoss", "Q1", "12")
             + fact("Assets", "End", "500")
+            + fact("Liabilities", "End", "200")
             + "</body></html>";
         var document = await SeedDocument(envelope);
         document.Issuer.Name = "Example Widgets Corp";
@@ -1095,21 +1122,25 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         return document;
     }
 
-    // A consolidated quarterly total Company Facts wrote under the document's accession: no precision, and
-    // labels, filed date and provenance of its own.
+    // A consolidated total for the quarter, or at its end, that Company Facts wrote under the document's
+    // accession: no precision, and labels, filed date and provenance of its own. An instant is stored with its
+    // start equal to its end.
     private async Task<FinancialFact> SeedCompanyFactsTotal(
         Document document,
         string tag,
-        decimal value
+        decimal value,
+        bool instant = false,
+        bool linkedToDocument = false
     )
     {
         var fact = new FinancialFact
         {
             EquityIssuerId = document.EquityIssuerId,
             FinancialConcept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag },
+            DocumentId = linkedToDocument ? document.Id : null,
             Unit = "USD",
-            PeriodType = FactPeriodType.Duration,
-            PeriodStart = new DateOnly(2025, 1, 1),
+            PeriodType = instant ? FactPeriodType.Instant : FactPeriodType.Duration,
+            PeriodStart = instant ? new DateOnly(2025, 3, 31) : new DateOnly(2025, 1, 1),
             PeriodEnd = new DateOnly(2025, 3, 31),
             Value = value,
             FiscalYear = 2000,
