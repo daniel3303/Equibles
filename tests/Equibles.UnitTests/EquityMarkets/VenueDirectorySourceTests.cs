@@ -396,6 +396,42 @@ public class VenueDirectorySourceTests
     }
 
     [Fact]
+    public async Task Bme_KeepsTheListedLineOfAShareChangingItsIsin()
+    {
+        using var http = new HttpClient(
+            new EuronextDirectoryTestHandler([
+                await Bme("listed-companies.changing-isin.json"),
+                await Bme("share-details.ES0172708234.json"),
+                await Bme("share-details.ES0172708598.json"),
+            ])
+        );
+        var source = new BmeEquityMarketDirectorySource(
+            new BmeClient(http) { Pace = new CountingRateLimiter() }
+        );
+
+        var snapshot = await source.Capture(
+            EquityMarketCatalog.TryGet("bme"),
+            CancellationToken.None
+        );
+
+        snapshot
+            .Rows.Should()
+            .ContainSingle(
+                "one ticker is one listing, whatever ISINs the venue still calls current"
+            )
+            .Which.Isin.Should()
+            .Be("ES0172708234");
+        snapshot.Excluded.Should().Be(1);
+        using var payload = JsonDocument.Parse(snapshot.PayloadJson);
+        payload
+            .RootElement.GetProperty("ChangingIdentity")[0]
+            .GetProperty("Isin")
+            .GetString()
+            .Should()
+            .Be("ES0172708598");
+    }
+
+    [Fact]
     public async Task Bme_KeepsALineTheVenueFlagsButStillQuotes()
     {
         var market = EquityMarketCatalog.TryGet("bme");

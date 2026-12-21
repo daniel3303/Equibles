@@ -45,6 +45,9 @@ public class CorporateActionsModuleConfiguration : Equibles.Data.IFinancialModul
             .HasIndex(row => new { row.EquityIssuerId, row.ExDate })
             .IsUnique()
             .HasFilter("\"EquityListingId\" IS NULL");
+        // Both issuer-led indexes below are filtered, so neither serves a read of all of an issuer's splits, and
+        // EF skips its own foreign-key index because of them.
+        stockSplit.HasIndex(s => s.EquityIssuerId);
         stockSplit.Property(s => s.Source).HasConversion<string>();
         stockSplit.Property(s => s.ShareCountEvidence).HasConversion<string>().HasMaxLength(32);
         stockSplit

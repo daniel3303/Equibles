@@ -1,3 +1,4 @@
+using System.Net;
 using Equibles.EquityMarkets.HostedService.Extensions;
 using Equibles.Integrations.Bme;
 using Equibles.Integrations.Esma;
@@ -32,6 +33,44 @@ public class EquityMarketsWorkerRegistrationTests
         services.AddEquityMarketsWorker();
         using var provider = services.BuildServiceProvider();
         provider.GetRequiredService(client).Should().BeOfType(client);
+    }
+
+    // The host leaves an HTTP/1.1 request unanswered, so each Nordic directory pass timed out.
+    [Fact]
+    public async Task TheNordicDirectoryIsAskedOverHttp2()
+    {
+        var host = new VersionRecorder();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddEquityMarketsWorker();
+        services
+            .AddHttpClient(nameof(NasdaqNordicClient))
+            .ConfigurePrimaryHttpMessageHandler(() => host);
+        await using var provider = services.BuildServiceProvider();
+
+        var read = () =>
+            provider
+                .GetRequiredService<NasdaqNordicClient>()
+                .GetShares(NasdaqNordicMarket.Stockholm, NasdaqNordicCategory.MainMarket);
+
+        await read.Should().ThrowAsync<HttpRequestException>();
+        host.Asked.Should().Be(HttpVersion.Version20);
+    }
+
+    private sealed class VersionRecorder : HttpMessageHandler
+    {
+        public Version Asked { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request,
+            CancellationToken cancellationToken
+        )
+        {
+            Asked = request.Version;
+            return Task.FromResult(
+                new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request }
+            );
+        }
     }
 
     [Fact]
