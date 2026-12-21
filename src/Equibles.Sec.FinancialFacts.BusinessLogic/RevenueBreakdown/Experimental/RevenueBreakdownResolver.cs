@@ -322,9 +322,7 @@ public static partial class RevenueBreakdownResolver
         if (
             !IsConcept(fact)
             || !RevenueFilingIdentity.IsToken(fact.Unit)
-            || fact.PeriodStart is not { } start
-            || start == default
-            || start > fact.PeriodEnd
+            || !TryGetStart(fact, measure, out var start)
         )
         {
             input.Reason ??= InvalidEvidence;
@@ -343,6 +341,25 @@ public static partial class RevenueBreakdownResolver
             ""
         );
         return true;
+    }
+
+    // A point-in-time figure has no span: its end date alone places it, so its key's start stays
+    // the default for every such fact. A flow keeps its reported, well-ordered start.
+    private static bool TryGetStart(
+        RevenueFactEvidence fact,
+        RevenueBreakdownMeasure measure,
+        out DateOnly start
+    )
+    {
+        start = default;
+        if (measure.IsPointInTime())
+            return true;
+
+        if (fact.PeriodStart is not { } reported || reported == default)
+            return false;
+
+        start = reported;
+        return start <= fact.PeriodEnd;
     }
 
     private static void ValidateFact<T>(
