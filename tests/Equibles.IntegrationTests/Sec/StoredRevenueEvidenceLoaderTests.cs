@@ -115,6 +115,56 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
             .OnlyContain(d => d.Reason == RevenueResolutionReason.MissingPrecision);
     }
 
+    [Fact]
+    public async Task Load_TwoAxisFacts_ReachTheResolverAsCrossCutsAndDeriveMembers()
+    {
+        const string segmentAxis = "us-gaap:StatementBusinessSegmentsAxis";
+        var issuer = EquityIssuerSeed.Create(Id: Guid.NewGuid(), Ticker: "ACME");
+        var concept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = "Revenues" };
+        var annual = Filing(issuer, DocumentType.TenK, AnnualAccession, new(2025, 2, 1));
+        DbContext.AddRange(issuer, concept, annual);
+        await DbContext.SaveChangesAsync();
+        FinancialFact Leg(string product, string segment, decimal value)
+        {
+            var leg = Fact(annual, concept, YearStart, YearEnd, value, -6);
+            leg.DimensionsKey = FinancialDimensionSeed.Key(
+                DbContext,
+                (ProductAxis, $"acme:{product}Member"),
+                (segmentAxis, $"acme:{segment}Member")
+            );
+            return leg;
+        }
+        DbContext.AddRange(
+            Fact(annual, concept, YearStart, YearEnd, 1_000_000_000m, -6),
+            Leg("Hardware", "Consumer", 300_000_000m),
+            Leg("Hardware", "Enterprise", 200_000_000m),
+            Leg("Services", "Enterprise", 500_000_000m)
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var evidence = await Loader().Load(issuer.Id);
+        var resolution = RevenueBreakdownResolver.ResolveWithDerivations(
+            ProductAxis,
+            evidence.Direct,
+            evidence.CrossCuts,
+            evidence.Parents
+        );
+
+        evidence.Direct.Should().BeEmpty();
+        evidence.CrossCuts.Should().HaveCount(3);
+        var scheme = resolution.Schemes.Should().ContainSingle().Subject;
+        scheme.PartnerAxis.Should().Be(segmentAxis);
+        scheme
+            .Members.Select(m => (m.Member, m.Value, Legs: m.CrossCuts.Count))
+            .Should()
+            .Equal(
+                ("acme:HardwareMember", 500_000_000m, 2),
+                ("acme:ServicesMember", 500_000_000m, 1)
+            );
+        resolution.CrossCutDiagnostics.Should().BeEmpty();
+    }
+
     private StoredRevenueEvidenceLoader Loader() =>
         new(new FinancialFactRepository(DbContext), new FinancialConceptRepository(DbContext));
 

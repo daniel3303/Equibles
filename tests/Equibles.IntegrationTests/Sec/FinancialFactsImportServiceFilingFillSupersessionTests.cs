@@ -84,6 +84,7 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
             dimensional = Fill(issuer, revenues, EmittedAccession, DocumentType.TenQ, 500m);
             dimensional.DimensionsKey = new string('a', 64);
             foreignFill = Fill(issuer, eps, ForeignAccession, DocumentType.SixK, 1m, "USD/shares");
+            foreignFill.Decimals = 2;
             missingFill = Fill(issuer, eps, MissingAccession, DocumentType.TenQ, 2m, "USD/shares");
             seed.AddRange(matched, unstated, extensionFill, dimensional, foreignFill, missingFill);
             await seed.SaveChangesAsync();
@@ -94,7 +95,7 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
             .Returns(
                 Response(
                     ("Revenues", "USD", EmittedAccession, 1_168_613_000m),
-                    ("EarningsPerShareDiluted", "USD/shares", ForeignAccession, 1m)
+                    ("EarningsPerShareDiluted", "USD/shares", ForeignAccession, 1.5m)
                 )
             );
 
@@ -111,11 +112,15 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
         rows[matched.Id].Frame.Should().Be("CY2026Q2");
         rows[matched.Id]
             .Decimals.Should()
-            .BeNull("the API wrote the value and carries no precision for it");
+            .Be(-3, "the API rewrote only labels, so the value keeps its precision");
         rows.Should().NotContainKey(unstated.Id, "the API carries the accession but not this fact");
         rows.Should().ContainKey(extensionFill.Id);
         rows.Should().ContainKey(dimensional.Id);
         rows[foreignFill.Id].Source.Should().Be(FinancialFactSource.CompanyFacts);
+        rows[foreignFill.Id].Value.Should().Be(1.5m);
+        rows[foreignFill.Id]
+            .Decimals.Should()
+            .BeNull("the old precision described the value the API replaced");
         rows[missingFill.Id].Source.Should().Be(FinancialFactSource.FilingXbrl);
         rows.Should().HaveCount(5);
     }

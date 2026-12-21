@@ -1571,8 +1571,23 @@ public class XbrlFactExtractionService
             });
         if (fillOnly && !refreshFiscalIdentity)
         {
-            // Calendar fallback must not replace fiscal labels supplied by the SEC.
-            await upsert.NoUpdate().RunAsync();
+            // Calendar fallback must not replace fiscal labels supplied by the SEC. A stored row
+            // holding the same value under this accession is this very fact, so it takes the
+            // filing's precision; a row with another value is left exactly as it is.
+            await upsert
+                .WhenMatched(
+                    (existing, incoming) => new FinancialFact { Decimals = incoming.Decimals }
+                )
+                .UpdateIf(
+                    (existing, incoming) =>
+                        existing.Value == incoming.Value
+                        && (
+                            existing.Decimals != incoming.Decimals
+                            || (existing.Decimals == null && incoming.Decimals != null)
+                            || (existing.Decimals != null && incoming.Decimals == null)
+                        )
+                )
+                .RunAsync();
             return;
         }
         if (fillOnly)
@@ -1586,6 +1601,11 @@ public class XbrlFactExtractionService
                         {
                             FiscalYear = incoming.FiscalYear,
                             FiscalPeriod = incoming.FiscalPeriod,
+                            // Only the same reported value takes the filing's precision.
+                            Decimals =
+                                existing.Value == incoming.Value
+                                    ? incoming.Decimals
+                                    : existing.Decimals,
                         }
                 )
                 .RunAsync();

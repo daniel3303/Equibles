@@ -430,6 +430,54 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             .Be(2);
     }
 
+    // Both fill branches: a resolvable period refreshes fiscal labels, one without a fiscal year
+    // end updates nothing else. Either way only the same reported value takes the precision.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task Extract_ConsolidatedFillOverAnApiRow_TakesThePrecisionOnlyForTheSameValue(
+        bool withoutFiscalYearEnd,
+        bool sameValue
+    )
+    {
+        var document = await SeedDocument(
+            InlineEnvelope().Replace("scheme=\"cik\"", "scheme=\"http://www.sec.gov/CIK\"")
+        );
+        document.DocumentType = DocumentType.SixK;
+        if (withoutFiscalYearEnd)
+        {
+            document.Issuer.FiscalYearEndMonth = null;
+            document.Issuer.FiscalYearEndDay = null;
+        }
+        await DbContext.SaveChangesAsync();
+        var sut = BuildSut();
+        await sut.Extract(document, CancellationToken.None);
+        var consolidated = await DbContext
+            .Set<FinancialFact>()
+            .SingleAsync(f => f.DocumentId == document.Id && f.DimensionsKey == "");
+        consolidated.Decimals.Should().Be(-6);
+
+        // Model the API row under this natural key: no precision, its own provenance.
+        var value = sameValue ? consolidated.Value : 999m;
+        consolidated.Value = value;
+        consolidated.Decimals = null;
+        consolidated.Source = FinancialFactSource.CompanyFacts;
+        consolidated.DocumentId = null;
+        consolidated.FiscalYear = 2000;
+        await DbContext.SaveChangesAsync();
+        await sut.Extract(document, CancellationToken.None);
+        await DbContext.Entry(consolidated).ReloadAsync();
+
+        // Pins which branch ran: only the resolvable period refreshes the labels.
+        consolidated.FiscalYear.Should().Be(withoutFiscalYearEnd ? 2000 : 2025);
+        consolidated.Decimals.Should().Be(sameValue ? -6 : null);
+        consolidated.Value.Should().Be(value);
+        consolidated.Source.Should().Be(FinancialFactSource.CompanyFacts);
+        consolidated.DocumentId.Should().BeNull();
+    }
+
     [Fact]
     public async Task Extract_ForeignInstantWithoutFye_PreservesExistingAnnualIdentity()
     {

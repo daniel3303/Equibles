@@ -46,7 +46,8 @@ public class StoredRevenueEvidenceLoader
 
     /// <summary>
     /// Each stored fact on exactly one breakdown axis (beside the operating-segments qualifier) as
-    /// direct evidence, and each consolidated or qualifier-only fact as a parent.
+    /// direct evidence, each on two as a cross-cut the resolver may derive members from, and each
+    /// consolidated or qualifier-only fact as a parent.
     /// </summary>
     public async Task<StoredRevenueEvidence> Load(
         Guid issuerId,
@@ -54,7 +55,7 @@ public class StoredRevenueEvidenceLoader
     )
     {
         if (!FinancialConceptAliases.TryResolve("revenue", out var conceptRefs))
-            return new([], []);
+            return new([], [], []);
 
         var taxonomies = conceptRefs.Select(r => r.Taxonomy).Distinct().ToList();
         var tags = conceptRefs.Select(r => r.Tag).ToList();
@@ -73,7 +74,7 @@ public class StoredRevenueEvidenceLoader
                 .ToListAsync(cancellationToken)
         ).Where(c => rankByPair.ContainsKey((c.Taxonomy, c.Tag))).ToDictionary(c => c.Id, c => (Name: QualifiedName(c.Taxonomy, c.Tag), Rank: rankByPair[(c.Taxonomy, c.Tag)]));
         if (concepts.Count == 0)
-            return new([], []);
+            return new([], [], []);
 
         var conceptIds = concepts.Keys.ToList();
         var axes = RevenueBreakdownCore.AllAxes;
@@ -89,7 +90,7 @@ public class StoredRevenueEvidenceLoader
                 && f.PeriodType == FactPeriodType.Duration
                 && f.DimensionsKey != ""
                 && members.Count(d => d.DimensionSetKey == f.DimensionsKey && axes.Contains(d.Axis))
-                    <= 1
+                    <= 2
                 && members
                     .Where(d => d.DimensionSetKey == f.DimensionsKey)
                     .All(d =>
@@ -121,6 +122,7 @@ public class StoredRevenueEvidenceLoader
         ).GroupBy(d => d.DimensionSetKey).ToDictionary(g => g.Key, g => (IReadOnlyList<ParsedXbrlDimension>)g.OrderBy(d => d.Axis, StringComparer.Ordinal).Select(d => new ParsedXbrlDimension { Axis = d.Axis, Member = d.Member }).ToArray());
 
         var direct = new List<DimensionalRevenueEvidence>();
+        var crossCuts = new List<CrossCutRevenueEvidence>();
         var parents = consolidated
             .Select(f => new RevenueParentEvidence(
                 ToEvidence(f, concepts[f.FinancialConceptId].Name, []),
@@ -133,14 +135,20 @@ public class StoredRevenueEvidenceLoader
             var dimensions = dimensionsByKey.GetValueOrDefault(fact.DimensionsKey);
             var (name, rank) = concepts[fact.FinancialConceptId];
             var evidence = ToEvidence(fact, name, dimensions);
-            var index = dimensions?.Select(d => d.Axis).ToList().FindIndex(axes.Contains) ?? -1;
-            if (index >= 0)
-                direct.Add(new DimensionalRevenueEvidence(evidence, index, rank));
+            var indices = (dimensions ?? [])
+                .Select((d, i) => (d.Axis, Index: i))
+                .Where(d => axes.Contains(d.Axis))
+                .Select(d => d.Index)
+                .ToArray();
+            if (indices.Length == 2)
+                crossCuts.Add(new CrossCutRevenueEvidence(evidence, indices[0], indices[1], rank));
+            else if (indices.Length == 1)
+                direct.Add(new DimensionalRevenueEvidence(evidence, indices[0], rank));
             else
                 parents.Add(new RevenueParentEvidence(evidence, RevenueParentScope.ScopedSubtotal));
         }
 
-        return new(direct, parents);
+        return new(direct, crossCuts, parents);
     }
 
     private static RevenueFactEvidence ToEvidence(
