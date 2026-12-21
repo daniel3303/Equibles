@@ -301,6 +301,78 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
         resolution.DirectDiagnostics.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task ResolveSigned_StoredGrossProfitAndTotalAssets_ResolveAgainstTheirSubtotals()
+    {
+        var issuer = await SeedSigned(decimals: -6);
+
+        var assetEvidence = await Loader().Load(issuer.Id, RevenueBreakdownMeasure.TotalAssets);
+        var grossProfit = await Loader()
+            .ResolveSigned(issuer.Id, RevenueBreakdownMeasure.GrossProfit);
+        var assets = await Loader().ResolveSigned(issuer.Id, RevenueBreakdownMeasure.TotalAssets);
+
+        // Total assets come from the instant facts alone, each passed on without a start.
+        assetEvidence.Direct.Should().HaveCount(2);
+        assetEvidence.Parents.Should().HaveCount(2);
+        assetEvidence
+            .Direct.Select(d => d.Fact)
+            .Concat(assetEvidence.Parents.Select(p => p.Fact))
+            .Should()
+            .OnlyContain(f =>
+                f.PeriodStart == null
+                && f.PeriodEnd == YearEnd
+                && f.Measure == RevenueBreakdownMeasure.TotalAssets
+            );
+        var gross = grossProfit.Groups.Should().ContainSingle().Which;
+        gross
+            .Schemes.Should()
+            .ContainSingle()
+            .Which.Select(m => m.Fact.Value)
+            .Should()
+            .Equal(260_000_000m, -60_000_000m);
+        gross.UnallocatedAmount.Should().Be(-50_000_000m);
+        var asset = assets.Groups.Should().ContainSingle().Which;
+        asset
+            .Schemes.Should()
+            .ContainSingle()
+            .Which.Select(m => m.Fact.Value)
+            .Should()
+            .Equal(700_000_000m, 300_000_000m);
+        asset
+            .SubtotalEvidence.Should()
+            .ContainSingle()
+            .Which.Fact.Value.Should()
+            .Be(1_000_000_000m);
+        asset.UnallocatedAmount.Should().Be(100_000_000m);
+        grossProfit.DirectDiagnostics.Should().BeEmpty();
+        grossProfit.ParentDiagnostics.Should().BeEmpty();
+        assets.DirectDiagnostics.Should().BeEmpty();
+        assets.ParentDiagnostics.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ResolveSigned_StoredFactsWithoutPrecision_StayUnresolvedForMissingPrecision()
+    {
+        var issuer = await SeedSigned(decimals: null);
+
+        foreach (
+            var measure in new[]
+            {
+                RevenueBreakdownMeasure.GrossProfit,
+                RevenueBreakdownMeasure.TotalAssets,
+            }
+        )
+        {
+            var resolution = await Loader().ResolveSigned(issuer.Id, measure);
+
+            resolution.Groups.Should().BeEmpty();
+            resolution.DirectDiagnostics.Should().HaveCount(2);
+            resolution
+                .DirectDiagnostics.Should()
+                .OnlyContain(d => d.Reason == RevenueResolutionReason.MissingPrecision);
+        }
+    }
+
     private const string SegmentAxis = "us-gaap:StatementBusinessSegmentsAxis";
     private const string ConsolidationAxis = "srt:ConsolidationItemsAxis";
     private static readonly (string, string) Qualifier = (
@@ -350,6 +422,41 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
         await DbContext.SaveChangesAsync();
         DbContext.ChangeTracker.Clear();
         return (issuer, facts);
+    }
+
+    // Gross profit for the year: signed segments 260 and -60 prove the subtotal of 200 against a
+    // consolidated 150. Total assets at year end: segments 700 and 300 prove the subtotal of
+    // 1,000 against a consolidated 1,100.
+    private async Task<EquityIssuer> SeedSigned(int? decimals)
+    {
+        var issuer = EquityIssuerSeed.Create(Id: Guid.NewGuid(), Ticker: "ACME");
+        var gross = Concept("GrossProfit");
+        var assets = Concept("Assets");
+        var annual = Filing(issuer, DocumentType.TenK, AnnualAccession, new(2025, 2, 1));
+        DbContext.AddRange(issuer, gross, assets, annual);
+        await DbContext.SaveChangesAsync();
+
+        DbContext.AddRange(
+            Fact(annual, gross, YearStart, YearEnd, 150_000_000m, decimals),
+            Cut(annual, gross, 200_000_000m, decimals, Qualifier),
+            Cut(annual, gross, 260_000_000m, decimals, Segment("Alpha"), Qualifier),
+            Cut(annual, gross, -60_000_000m, decimals, Segment("Beta"), Qualifier),
+            AtYearEnd(Fact(annual, assets, YearStart, YearEnd, 1_100_000_000m, decimals)),
+            AtYearEnd(Cut(annual, assets, 1_000_000_000m, decimals, Qualifier)),
+            AtYearEnd(Cut(annual, assets, 700_000_000m, decimals, Segment("Alpha"), Qualifier)),
+            AtYearEnd(Cut(annual, assets, 300_000_000m, decimals, Segment("Beta"), Qualifier))
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        return issuer;
+    }
+
+    private static FinancialFact AtYearEnd(FinancialFact fact)
+    {
+        // Storage keeps an instant's start equal to its end.
+        fact.PeriodType = FactPeriodType.Instant;
+        fact.PeriodStart = fact.PeriodEnd;
+        return fact;
     }
 
     private FinancialFact Cut(

@@ -15,19 +15,35 @@ public static partial class RevenueBreakdownResolver
     public static OperatingIncomeBreakdownResolution ResolveOperatingIncome(
         IEnumerable<DimensionalRevenueEvidence?> observations,
         IEnumerable<RevenueParentEvidence?> parents
+    ) => ResolveSigned(observations, parents, RevenueBreakdownMeasure.OperatingIncome);
+
+    /// <summary>
+    /// Resolves reported operating-segment figures of one signed <paramref name="measure"/>
+    /// against an explicit compatible subtotal, keeping each reported sign. A consolidated
+    /// comparison is optional and its difference stays outside the schemes. A point-in-time
+    /// measure is compared on its end date alone. Evidence of another measure stays unused as
+    /// <see cref="RevenueResolutionReason.UnsupportedMeasure"/>. Revenue, which must be positive,
+    /// resolves through <see cref="Resolve"/> instead.
+    /// </summary>
+    public static OperatingIncomeBreakdownResolution ResolveSigned(
+        IEnumerable<DimensionalRevenueEvidence?> observations,
+        IEnumerable<RevenueParentEvidence?> parents,
+        RevenueBreakdownMeasure measure
     )
     {
         ArgumentNullException.ThrowIfNull(observations);
         ArgumentNullException.ThrowIfNull(parents);
+        if (measure == RevenueBreakdownMeasure.Revenue || !Enum.IsDefined(measure))
+            throw new ArgumentOutOfRangeException(nameof(measure));
 
         var direct = OrderDirect(observations);
         var totals = OrderParents(parents);
         var rows = direct
-            .Select(PrepareOperatingIncomeDirect)
+            .Select(input => PrepareSignedDirect(input, measure))
             .OfType<DirectObservation>()
             .ToArray();
         var preparedParents = totals
-            .Select(input => (Input: input, Key: PrepareOperatingIncomeParent(input)))
+            .Select(input => (Input: input, Key: PrepareSignedParent(input, measure)))
             .Where(parent => parent.Key.HasValue)
             .ToArray();
         var subtotals = preparedParents
@@ -154,11 +170,12 @@ public static partial class RevenueBreakdownResolver
         }
     }
 
-    private static DirectObservation? PrepareOperatingIncomeDirect(
-        Occurrence<DimensionalRevenueEvidence> input
+    private static DirectObservation? PrepareSignedDirect(
+        Occurrence<DimensionalRevenueEvidence> input,
+        RevenueBreakdownMeasure measure
     )
     {
-        if (!TryGetAnchor(input, null, RevenueBreakdownMeasure.OperatingIncome, out var key))
+        if (!TryGetAnchor(input, null, measure, out var key))
             return null;
 
         var raw = input.Fact!.Dimensions;
@@ -201,11 +218,12 @@ public static partial class RevenueBreakdownResolver
         );
     }
 
-    private static ComparisonKey? PrepareOperatingIncomeParent(
-        Occurrence<RevenueParentEvidence> input
+    private static ComparisonKey? PrepareSignedParent(
+        Occurrence<RevenueParentEvidence> input,
+        RevenueBreakdownMeasure measure
     )
     {
-        if (!TryGetAnchor(input, null, RevenueBreakdownMeasure.OperatingIncome, out var key))
+        if (!TryGetAnchor(input, null, measure, out var key))
             return null;
 
         var raw = input.Fact!.Dimensions;
