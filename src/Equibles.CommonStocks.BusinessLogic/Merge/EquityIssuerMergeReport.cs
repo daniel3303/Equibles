@@ -52,6 +52,10 @@ public sealed class EquityIssuerMergeReport
     public bool Executed { get; set; }
     public int WithdrawnFacts { get; set; }
     public List<string> Refusals { get; init; } = [];
+
+    // A listing fold guard refused the merge for now: its reasons are among the refusals, and the same merge may go
+    // through once they clear.
+    public bool Held { get; set; }
     public List<EquityReferenceChange> Changes { get; init; } = [];
     public List<EquityKeyRemap> Remaps { get; init; } = [];
 
