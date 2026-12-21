@@ -165,6 +165,206 @@ public class StoredRevenueEvidenceLoaderTests(ParadeDbFixture fixture)
         resolution.CrossCutDiagnostics.Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task ResolveOperatingIncome_SignedMembersWithPrecision_ResolveAndReportTheDifference()
+    {
+        var (issuer, _) = await SeedOperatingIncome(decimals: -6);
+
+        var resolution = await Loader().ResolveOperatingIncome(issuer.Id);
+
+        var group = resolution.Groups.Should().ContainSingle().Subject;
+        group.Axis.Should().Be(SegmentAxis);
+        group
+            .Schemes.Should()
+            .ContainSingle()
+            .Which.Select(m => (m.Fact.Dimensions![m.DimensionIndex].Member, m.Fact.Value))
+            .Should()
+            .Equal(("acme:AlphaMember", 260_000_000m), ("acme:BetaMember", -60_000_000m));
+        group.SubtotalEvidence.Should().ContainSingle().Which.Fact.Value.Should().Be(200_000_000m);
+        group
+            .ConsolidatedEvidence.Should()
+            .ContainSingle()
+            .Which.Fact.Value.Should()
+            .Be(150_000_000m);
+        group.UnallocatedAmount.Should().Be(-50_000_000m);
+        group.ComparisonDiagnostic.Should().BeNull();
+        resolution.DirectDiagnostics.Should().BeEmpty();
+        resolution.ParentDiagnostics.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task ResolveOperatingIncome_FactsWithoutPrecision_StayUnresolvedForMissingPrecision()
+    {
+        var (issuer, _) = await SeedOperatingIncome(decimals: null);
+
+        var resolution = await Loader().ResolveOperatingIncome(issuer.Id);
+
+        resolution.Groups.Should().BeEmpty();
+        resolution.DirectDiagnostics.Should().HaveCount(2);
+        resolution
+            .DirectDiagnostics.Should()
+            .OnlyContain(d => d.Reason == RevenueResolutionReason.MissingPrecision);
+    }
+
+    [Fact]
+    public async Task LoadOperatingIncome_CorporateAndEliminationLines_ReturnSignedAndOutsideEveryGroup()
+    {
+        var (issuer, facts) = await SeedOperatingIncome(decimals: -6);
+        var corporate = facts.Single(f => f.Value == -70_000_000m);
+        var elimination = facts.Single(f => f.Value == 20_000_000m);
+
+        var evidence = await Loader().Load(issuer.Id, RevenueBreakdownMeasure.OperatingIncome);
+        var resolution = await Loader().ResolveOperatingIncome(issuer.Id);
+
+        evidence
+            .ReconcilingLines.Select(l =>
+                (
+                    l.Axis,
+                    l.Member,
+                    l.Fact.Value,
+                    l.Fact.InputId,
+                    l.Fact.DocumentId,
+                    l.Fact.AccessionNumber,
+                    l.Fact.Unit,
+                    l.Fact.PeriodStart,
+                    l.Fact.PeriodEnd,
+                    l.Fact.Measure
+                )
+            )
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    (
+                        ConsolidationAxis,
+                        "us-gaap:CorporateNonSegmentMember",
+                        -70_000_000m,
+                        corporate.Id.ToString(),
+                        corporate.DocumentId.ToString(),
+                        AnnualAccession,
+                        "USD",
+                        (DateOnly?)YearStart,
+                        YearEnd,
+                        RevenueBreakdownMeasure.OperatingIncome
+                    ),
+                    (
+                        ConsolidationAxis,
+                        "us-gaap:IntersegmentEliminationMember",
+                        20_000_000m,
+                        elimination.Id.ToString(),
+                        elimination.DocumentId.ToString(),
+                        AnnualAccession,
+                        "USD",
+                        (DateOnly?)YearStart,
+                        YearEnd,
+                        RevenueBreakdownMeasure.OperatingIncome
+                    ),
+                }
+            );
+        var reconcilingIds = new[] { corporate.Id.ToString(), elimination.Id.ToString() };
+        evidence.Direct.Should().NotContain(d => reconcilingIds.Contains(d.Fact.InputId));
+        evidence.Parents.Should().NotContain(p => reconcilingIds.Contains(p.Fact.InputId));
+        resolution
+            .Groups.SelectMany(g => g.Schemes.SelectMany(s => s))
+            .Should()
+            .NotContain(m => reconcilingIds.Contains(m.Fact.InputId));
+    }
+
+    [Fact]
+    public async Task LoadOperatingIncome_CutsOfAWithheldTotal_NeverReachTheResolver()
+    {
+        var issuer = EquityIssuerSeed.Create(Id: Guid.NewGuid(), Ticker: "ACME");
+        var revenue = Concept("Revenues");
+        var expenses = Concept("OperatingExpenses");
+        var income = Concept("OperatingIncomeLoss");
+        var annual = Filing(issuer, DocumentType.TenK, AnnualAccession, new(2025, 2, 1));
+        DbContext.AddRange(issuer, revenue, expenses, income, annual);
+        await DbContext.SaveChangesAsync();
+        // The filing tagged its operating income with its own operating expense total.
+        DbContext.AddRange(
+            Fact(annual, revenue, YearStart, YearEnd, 1_000_000_000m, -6),
+            Fact(annual, expenses, YearStart, YearEnd, 300_000_000m, -6),
+            Fact(annual, income, YearStart, YearEnd, 300_000_000m, -6),
+            Cut(annual, income, 300_000_000m, -6, Qualifier),
+            Cut(annual, income, 200_000_000m, -6, Segment("Alpha"), Qualifier),
+            Cut(annual, income, 100_000_000m, -6, Segment("Beta"), Qualifier)
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var evidence = await Loader().Load(issuer.Id, RevenueBreakdownMeasure.OperatingIncome);
+        var resolution = await Loader().ResolveOperatingIncome(issuer.Id);
+
+        evidence.Direct.Should().BeEmpty();
+        evidence.Parents.Should().BeEmpty();
+        resolution.Groups.Should().BeEmpty();
+        resolution.DirectDiagnostics.Should().BeEmpty();
+    }
+
+    private const string SegmentAxis = "us-gaap:StatementBusinessSegmentsAxis";
+    private const string ConsolidationAxis = "srt:ConsolidationItemsAxis";
+    private static readonly (string, string) Qualifier = (
+        ConsolidationAxis,
+        "us-gaap:OperatingSegmentsMember"
+    );
+
+    private static (string, string) Segment(string name) => (SegmentAxis, $"acme:{name}Member");
+
+    private static FinancialConcept Concept(string tag) =>
+        new() { Taxonomy = FactTaxonomy.UsGaap, Tag = tag };
+
+    // Two signed segments (260 and -60) prove the reported segment subtotal of 200; the
+    // consolidated 150 differs by the corporate (-70) and elimination (+20) lines.
+    private async Task<(EquityIssuer Issuer, List<FinancialFact> Facts)> SeedOperatingIncome(
+        int? decimals
+    )
+    {
+        var issuer = EquityIssuerSeed.Create(Id: Guid.NewGuid(), Ticker: "ACME");
+        var income = Concept("OperatingIncomeLoss");
+        var annual = Filing(issuer, DocumentType.TenK, AnnualAccession, new(2025, 2, 1));
+        DbContext.AddRange(issuer, income, annual);
+        await DbContext.SaveChangesAsync();
+
+        var facts = new List<FinancialFact>
+        {
+            Fact(annual, income, YearStart, YearEnd, 150_000_000m, decimals),
+            Cut(annual, income, 200_000_000m, decimals, Qualifier),
+            Cut(annual, income, 260_000_000m, decimals, Segment("Alpha"), Qualifier),
+            Cut(annual, income, -60_000_000m, decimals, Segment("Beta"), Qualifier),
+            Cut(
+                annual,
+                income,
+                -70_000_000m,
+                decimals,
+                (ConsolidationAxis, "us-gaap:CorporateNonSegmentMember")
+            ),
+            Cut(
+                annual,
+                income,
+                20_000_000m,
+                decimals,
+                (ConsolidationAxis, "us-gaap:IntersegmentEliminationMember")
+            ),
+        };
+        DbContext.AddRange(facts);
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        return (issuer, facts);
+    }
+
+    private FinancialFact Cut(
+        Document filing,
+        FinancialConcept concept,
+        decimal value,
+        int? decimals,
+        params (string Axis, string Member)[] dimensions
+    )
+    {
+        var fact = Fact(filing, concept, YearStart, YearEnd, value, decimals);
+        fact.DimensionsKey = FinancialDimensionSeed.Key(DbContext, dimensions);
+        return fact;
+    }
+
     private StoredRevenueEvidenceLoader Loader() =>
         new(new FinancialFactRepository(DbContext), new FinancialConceptRepository(DbContext));
 
