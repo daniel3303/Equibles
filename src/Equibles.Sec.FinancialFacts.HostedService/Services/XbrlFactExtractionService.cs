@@ -1578,14 +1578,12 @@ public class XbrlFactExtractionService
                 .WhenMatched(
                     (existing, incoming) => new FinancialFact { Decimals = incoming.Decimals }
                 )
+                // In SQL a comparison with a missing precision is unknown, so the missing case is
+                // named on its own.
                 .UpdateIf(
                     (existing, incoming) =>
                         existing.Value == incoming.Value
-                        && (
-                            existing.Decimals != incoming.Decimals
-                            || (existing.Decimals == null && incoming.Decimals != null)
-                            || (existing.Decimals != null && incoming.Decimals == null)
-                        )
+                        && (existing.Decimals == null || existing.Decimals != incoming.Decimals)
                 )
                 .RunAsync();
             return;
