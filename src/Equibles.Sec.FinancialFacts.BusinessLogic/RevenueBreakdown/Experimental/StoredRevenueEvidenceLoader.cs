@@ -12,13 +12,14 @@ using Microsoft.Extensions.DependencyInjection;
 namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown.Experimental;
 
 /// <summary>
-/// Reads one company's stored revenue or segment operating-income facts as evidence for
+/// Reads one company's stored revenue or signed segment facts as evidence for
 /// <see cref="RevenueBreakdownResolver"/>. Revenue concepts come from the <c>revenue</c> alias on
-/// every breakdown axis of <see cref="RevenueBreakdownCore"/>, as for the served breakdown;
-/// operating income from the <c>operating-income</c> alias on the segment axes only. Every
-/// duration period is read with its exact span, not only annual ones. A fact's stored precision is
-/// passed through unchanged: a fact stored without one carries none, and the resolver's own
-/// <see cref="RevenueResolutionReason.MissingPrecision"/> outcome stands.
+/// every breakdown axis of <see cref="RevenueBreakdownCore"/>, as for the served breakdown; every
+/// other <see cref="RevenueBreakdownMeasure"/> from its own <see cref="FinancialConceptAliases"/>
+/// alias on the segment axes only. Every duration period is read with its exact span, not only
+/// annual ones; a measure whose alias is point-in-time is read from its instant facts. A fact's
+/// stored precision is passed through unchanged: a fact stored without one carries none, and the
+/// resolver's own <see cref="RevenueResolutionReason.MissingPrecision"/> outcome stands.
 /// </summary>
 [Service(ServiceLifetime.Scoped)]
 public class StoredRevenueEvidenceLoader
@@ -49,17 +50,24 @@ public class StoredRevenueEvidenceLoader
     /// Loads the company's segment operating-income evidence and resolves it in one call. The
     /// evidence's reconciling lines stay out of the resolution.
     /// </summary>
-    public async Task<OperatingIncomeBreakdownResolution> ResolveOperatingIncome(
+    public Task<OperatingIncomeBreakdownResolution> ResolveOperatingIncome(
         Guid issuerId,
+        CancellationToken cancellationToken = default
+    ) => ResolveSigned(issuerId, RevenueBreakdownMeasure.OperatingIncome, cancellationToken);
+
+    /// <summary>
+    /// Loads the company's segment evidence of one signed <paramref name="measure"/> and resolves
+    /// it in one call through <see cref="RevenueBreakdownResolver.ResolveSigned"/>. The evidence's
+    /// reconciling lines stay out of the resolution.
+    /// </summary>
+    public async Task<OperatingIncomeBreakdownResolution> ResolveSigned(
+        Guid issuerId,
+        RevenueBreakdownMeasure measure,
         CancellationToken cancellationToken = default
     )
     {
-        var evidence = await Load(
-            issuerId,
-            RevenueBreakdownMeasure.OperatingIncome,
-            cancellationToken
-        );
-        return RevenueBreakdownResolver.ResolveOperatingIncome(evidence.Direct, evidence.Parents);
+        var evidence = await Load(issuerId, measure, cancellationToken);
+        return RevenueBreakdownResolver.ResolveSigned(evidence.Direct, evidence.Parents, measure);
     }
 
     /// <summary>Loads the company's revenue evidence.</summary>
@@ -82,15 +90,12 @@ public class StoredRevenueEvidenceLoader
         CancellationToken cancellationToken = default
     )
     {
-        var (alias, axes) = measure switch
-        {
-            RevenueBreakdownMeasure.Revenue => ("revenue", RevenueBreakdownCore.AllAxes),
-            RevenueBreakdownMeasure.OperatingIncome => (
-                OperatingIncomeMistag.OperatingIncomeAlias,
-                RevenueBreakdownCore.SegmentAxes
-            ),
-            _ => throw new ArgumentOutOfRangeException(nameof(measure)),
-        };
+        var alias = measure.Alias();
+        var axes =
+            measure == RevenueBreakdownMeasure.Revenue
+                ? RevenueBreakdownCore.AllAxes
+                : RevenueBreakdownCore.SegmentAxes;
+        var periodType = measure.IsPointInTime() ? FactPeriodType.Instant : FactPeriodType.Duration;
         if (!FinancialConceptAliases.TryResolve(alias, out var conceptRefs))
             return new([], [], [], []);
 
@@ -123,7 +128,7 @@ public class StoredRevenueEvidenceLoader
             .AsNoTracking()
             .Where(f =>
                 conceptIds.Contains(f.FinancialConceptId)
-                && f.PeriodType == FactPeriodType.Duration
+                && f.PeriodType == periodType
                 && f.DimensionsKey != ""
                 && members.Count(d => d.DimensionSetKey == f.DimensionsKey && axes.Contains(d.Axis))
                     <= 2
@@ -153,9 +158,7 @@ public class StoredRevenueEvidenceLoader
         var consolidated = await _financialFactRepository
             .GetConsolidatedByIssuerId(issuerId)
             .AsNoTracking()
-            .Where(f =>
-                conceptIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
-            )
+            .Where(f => conceptIds.Contains(f.FinancialConceptId) && f.PeriodType == periodType)
             .ToListAsync(cancellationToken);
 
         var keys = dimensional.Select(f => f.DimensionsKey).Distinct().ToList();
@@ -228,7 +231,8 @@ public class StoredRevenueEvidenceLoader
             FiledDate: fact.FiledDate,
             AccessionNumber: fact.AccessionNumber,
             DocumentId: fact.DocumentId?.ToString(),
-            PeriodStart: fact.PeriodStart,
+            // Storage keeps an instant's start equal to its end; an instant has no start.
+            PeriodStart: fact.PeriodType == FactPeriodType.Instant ? null : fact.PeriodStart,
             FiscalYear: fact.FiscalYear,
             FiscalPeriod: fact.FiscalPeriod,
             // Never inferred: an unknown precision stays unknown.
