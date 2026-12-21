@@ -206,6 +206,7 @@ public class EquityMarketCatalogTests
     [InlineData("sgx", "XSES", "SG", "SGD", ".SI", "Asia/Singapore")]
     [InlineData("twse", "XTAI", "TW", "TWD", ".TW", "Asia/Taipei")]
     [InlineData("tpex", "ROCO", "TW", "TWD", ".TWO", "Asia/Taipei")]
+    [InlineData("hose", "XSTC", "VN", "VND", null, "Asia/Ho_Chi_Minh")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
         string mic,
@@ -490,6 +491,7 @@ public class EquityMarketCatalogTests
         codes.IndexOf("sgx").Should().BeLessThan(codes.IndexOf("lse"));
         codes.IndexOf("twse").Should().BeLessThan(codes.IndexOf("tpex"));
         codes.IndexOf("tpex").Should().BeLessThan(codes.IndexOf("lse"));
+        codes.IndexOf("hose").Should().BeLessThan(codes.IndexOf("lse"));
     }
 
     // ASX normal trading runs 10:00 to 16:00 Sydney time with no midday break, and the closing single price auction
@@ -567,13 +569,32 @@ public class EquityMarketCatalogTests
         EquityMarketCatalog.ByMarketIdentifierCode(mic).Should().BeSameAs(market);
     }
 
+    // HOSE opens with a call from 09:00, trades continuously to 11:30 and from 13:00 to 14:30 Ho Chi Minh City time, and its
+    // closing call uncrosses at 14:45. Hanoi's two codes name other venues and stay uncatalogued.
+    [Fact]
+    public void HoseSession_MatchesThePublishedTradingHours()
+    {
+        var market = EquityMarketCatalog.TryGet("hose");
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.MiddayBreakStart.Should().Be(new TimeOnly(11, 30));
+        market.MiddayBreakEnd.Should().Be(new TimeOnly(13, 0));
+        market.SessionClose.Should().Be(new TimeOnly(14, 30));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(14, 45));
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Equal("XSTC");
+        EquityMarketCatalog.ByMarketIdentifierCode("XSTC").Should().BeSameAs(market);
+        EquityMarketCatalog.ByMarketIdentifierCode("HSTC").Should().BeNull();
+        EquityMarketCatalog.ByMarketIdentifierCode("XHNX").Should().BeNull();
+    }
+
     // The registered markets already admit the lines that companies of these countries requested on them (a Zurich
     // company on Xetra, Oslo or Amsterdam), so cataloguing a market whose directory states ISINs must leave the
     // countries and venues their admission reads as they were.
     [Fact]
     public void MarketsWhoseDirectoryStatesIsins_ChangeNoAdmissionInputOfARegisteredMarket()
     {
-        string[] statingIsins = ["XSWX", "XSES", "XTAI", "ROCO"];
+        string[] statingIsins = ["XSWX", "XSES", "XTAI", "ROCO", "XSTC"];
         EquityMarketCatalog
             .IssuingCountriesHomedOutsideFirds.Should()
             .BeEquivalentTo("US", "CA", "JP", "CN", "HK", "IN", "BR", "KR", "AU");

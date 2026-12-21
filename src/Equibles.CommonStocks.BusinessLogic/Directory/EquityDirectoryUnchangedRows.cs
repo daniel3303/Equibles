@@ -138,7 +138,7 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
         && listing.IdentitySourceUrl == input.SourceUrl
         && (input.ListedOn == null || input.ListedOn == listing.ListedOn);
 
-    // A line is verified once it states both its currency and its unit.
+    // A line is verified once it states both its currency and its unit, on a market whose prices are proven.
     private static bool HoldsQuotation(EquityDirectoryListingInput input, EquityListing listing) =>
         (input.TradingCurrency == null || input.TradingCurrency == listing.TradingCurrency)
         && (
@@ -149,6 +149,7 @@ internal sealed class EquityDirectoryUnchangedRows(IServiceScopeFactory scopeFac
             listing.IdentityState == EquityIdentityState.Verified
             || listing.TradingCurrency == null
             || listing.QuoteUnitMultiplier == null
+            || EquityDirectoryIdentityImporter.AwaitsPrices(listing)
         );
 
     // Who else holds an identifier of these rows: the import refuses a row whose identifiers name two issuers, and only the
