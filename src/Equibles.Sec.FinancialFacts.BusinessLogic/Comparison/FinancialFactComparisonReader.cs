@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
+using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
@@ -22,19 +23,23 @@ public class FinancialFactComparisonReader
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
     private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
+    private readonly IAnnualFinancialFactsReader _annualFactsReader;
 
     // The net income reader is optional: a host without one reads every issuer's filed net income. The anchor
     // repository is optional too: without it, capital expenditures read only the lines the alias names. Without a host
-    // source, a stand-in that reads no anchors gives nothing.
+    // source, a stand-in that reads no anchors gives nothing. Without an annual facts reader, every issuer's annual
+    // figures are its facts'.
     public FinancialFactComparisonReader(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
         INetIncomeFactsReader netIncomeFactsReader = null,
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
         IEnumerable<IStandInFactSource> standInSources = null,
-        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
+        IAnnualFinancialFactsReader annualFactsReader = null
     )
     {
+        _annualFactsReader = annualFactsReader;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _financialConceptCalculationRepository = financialConceptCalculationRepository;
         _standInSources = [.. standInSources ?? []];
@@ -57,9 +62,23 @@ public class FinancialFactComparisonReader
     )
     {
         var (conceptPriority, conceptsById) = await _concepts.ResolveConcepts(conceptRefs);
-        if (conceptPriority.Count == 0)
-            return null;
         var stocks = issuers.DistinctBy(issuer => issuer.Id).ToList();
+        // A host that states an issuer's annual figures (IAnnualFinancialFactsReader) is the issuer's whole answer for
+        // a fiscal year, as GetFinancialFact shows it; quarters stay the facts'.
+        var annualMetric =
+            period == SecFiscalPeriod.FullYear ? AnnualFactsMetrics.Of(conceptRefs) : null;
+        var annual =
+            annualMetric == null
+                ? AnnualFactRows.Empty
+                : await AnnualFactRows.Read(_annualFactsReader, stocks);
+        // An issuer whose stated figures are its only ones still compares where no concept was ingested.
+        if (
+            conceptPriority.Count == 0
+            && !stocks.Any(stock =>
+                annual.Annual(stock.Id, annualMetric.GetValueOrDefault())?.Count > 0
+            )
+        )
+            return null;
 
         var stockIds = stocks.Select(s => s.Id).ToList();
         // The revenue alias also loads a bank's net interest and noninterest income,
@@ -331,6 +350,15 @@ public class FinancialFactComparisonReader
                 })
                 .Where(item => item.Fact != null)
                 .ToDictionary(item => item.StockId, item => item.Fact);
+            // The stated figure replaces the pick, also for an issuer the facts gave none; a year the host withholds
+            // leaves the issuer without one, never with the facts' pick.
+            if (annualMetric is { } metric)
+                foreach (var stock in stocks.Where(stock => annual.Overrides(stock.Id, metric)))
+                {
+                    best.Remove(stock.Id);
+                    if (annual.ComparableFor(stock.Id, metric, year) is { } stated)
+                        best[stock.Id] = stated;
+                }
             var mistagged =
                 grossProfitComponents.Count == 0
                     ? []
@@ -389,7 +417,10 @@ public class FinancialFactComparisonReader
                 .ToHashSet();
         }
 
-        return new FinancialFactComparison(bestByStock, mistaggedStockIds, conceptsById);
+        return new FinancialFactComparison(bestByStock, mistaggedStockIds, conceptsById)
+        {
+            Annual = annual,
+        };
     }
 
     private Task<NetIncomeReading> ReadHostNetIncome(EquityIssuer stock) =>
