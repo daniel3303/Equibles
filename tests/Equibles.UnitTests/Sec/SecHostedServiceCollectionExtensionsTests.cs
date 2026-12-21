@@ -442,12 +442,14 @@ public class SecHostedServiceCollectionExtensionsTests
         services.AutoWireServicesFrom<FileManager>();
         services.AddSecWorker();
 
+        // The generic host registers its own lifetime.
         var unregistered = typeof(XbrlDocumentSetRecaptureService)
             .GetConstructors()
             .Single()
             .GetParameters()
             .Select(parameter => parameter.ParameterType)
             .Where(type => !IsRepository(type) && !IsLogger(type))
+            .Where(type => type != typeof(IHostApplicationLifetime))
             .Where(type => services.All(descriptor => descriptor.ServiceType != type))
             .ToList();
 
