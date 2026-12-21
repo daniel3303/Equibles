@@ -109,6 +109,42 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     }
 
     [Theory]
+    [InlineData("decimals=\"-6\"", -6)]
+    [InlineData("decimals=\"INF\"", int.MaxValue)]
+    [InlineData("", null)]
+    public async Task Extract_ReportedDecimals_AreStoredAndRewrittenWithTheValue(
+        string attribute,
+        int? expected
+    )
+    {
+        var envelope = InlineEnvelope()
+            .Replace("scheme=\"cik\"", "scheme=\"http://www.sec.gov/CIK\"")
+            .Replace(
+                "contextRef=\"IPhone\" unitRef=\"usd\" decimals=\"-6\"",
+                $"contextRef=\"IPhone\" unitRef=\"usd\" {attribute}"
+            );
+        var document = await SeedDocument(envelope);
+        await SeedCompanyFactsCoverage(document);
+        var sut = BuildSut();
+
+        await sut.Extract(document, CancellationToken.None);
+
+        var fact = await DbContext
+            .Set<FinancialFact>()
+            .SingleAsync(f => f.DocumentId == document.Id && f.DimensionsKey != "");
+        fact.Decimals.Should().Be(expected);
+
+        // An update of the stored value writes the precision of the fact it came from.
+        fact.Value = 1m;
+        fact.Decimals = 2;
+        await DbContext.SaveChangesAsync();
+        await sut.Extract(document, CancellationToken.None);
+        await DbContext.Entry(fact).ReloadAsync();
+        fact.Value.Should().Be(46_222_000_000m);
+        fact.Decimals.Should().Be(expected);
+    }
+
+    [Theory]
     [InlineData(false)]
     [InlineData(true)]
     public async Task Extract_CalendarChange_RepairsLabelsUsingTheCapturedHistoricalCalendar(

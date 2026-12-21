@@ -79,6 +79,14 @@ public class FinancialFact
     [Column(TypeName = "numeric")]
     public decimal Value { get; set; }
 
+    /// <summary>
+    /// The reported XBRL <c>decimals</c> attribute of <see cref="Value"/>, written with it from the
+    /// same parsed fact: positive for fractional digits, negative for rounding magnitude, and
+    /// <see cref="int.MaxValue"/> for <c>INF</c>. Null when unknown: the source carries no
+    /// precision (the Company Facts API) or the row predates the column.
+    /// </summary>
+    public int? Decimals { get; set; }
+
     public int FiscalYear { get; set; }
 
     public SecFiscalPeriod FiscalPeriod { get; set; }

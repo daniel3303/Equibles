@@ -1,0 +1,183 @@
+#nullable enable
+
+using Equibles.Core.AutoWiring;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using Equibles.Sec.FinancialFacts.Repositories;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.RevenueBreakdown.Experimental;
+
+/// <summary>
+/// Reads one company's stored revenue facts as evidence for <see cref="RevenueBreakdownResolver"/>.
+/// Concepts come from the <c>revenue</c> alias and axes from <see cref="RevenueBreakdownCore"/>,
+/// as for the served breakdown, but every duration period is read with its exact span, not only
+/// annual ones. A fact's stored precision is passed through unchanged: a fact stored without one
+/// carries none, and the resolver's own <see cref="RevenueResolutionReason.MissingPrecision"/>
+/// outcome stands.
+/// </summary>
+[Service(ServiceLifetime.Scoped)]
+public class StoredRevenueEvidenceLoader
+{
+    private readonly FinancialFactRepository _financialFactRepository;
+    private readonly FinancialConceptRepository _financialConceptRepository;
+
+    public StoredRevenueEvidenceLoader(
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository
+    )
+    {
+        _financialFactRepository = financialFactRepository;
+        _financialConceptRepository = financialConceptRepository;
+    }
+
+    /// <summary>Loads the company's evidence and resolves it in one call.</summary>
+    public async Task<RevenueBreakdownResolution> Resolve(
+        Guid issuerId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var evidence = await Load(issuerId, cancellationToken);
+        return RevenueBreakdownResolver.Resolve(evidence.Direct, evidence.Parents);
+    }
+
+    /// <summary>
+    /// Each stored fact on exactly one breakdown axis (beside the operating-segments qualifier) as
+    /// direct evidence, and each consolidated or qualifier-only fact as a parent.
+    /// </summary>
+    public async Task<StoredRevenueEvidence> Load(
+        Guid issuerId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!FinancialConceptAliases.TryResolve("revenue", out var conceptRefs))
+            return new([], []);
+
+        var taxonomies = conceptRefs.Select(r => r.Taxonomy).Distinct().ToList();
+        var tags = conceptRefs.Select(r => r.Tag).ToList();
+        var rankByPair = new Dictionary<(FactTaxonomy, string), int>();
+        for (var i = 0; i < conceptRefs.Count; i++)
+            rankByPair.TryAdd((conceptRefs[i].Taxonomy, conceptRefs[i].Tag), i);
+        var concepts = (
+            await _financialConceptRepository
+                .GetMatching(taxonomies, tags)
+                .Select(c => new
+                {
+                    c.Id,
+                    c.Taxonomy,
+                    c.Tag,
+                })
+                .ToListAsync(cancellationToken)
+        ).Where(c => rankByPair.ContainsKey((c.Taxonomy, c.Tag))).ToDictionary(c => c.Id, c => (Name: QualifiedName(c.Taxonomy, c.Tag), Rank: rankByPair[(c.Taxonomy, c.Tag)]));
+        if (concepts.Count == 0)
+            return new([], []);
+
+        var conceptIds = concepts.Keys.ToList();
+        var axes = RevenueBreakdownCore.AllAxes;
+        var qualifierAxes = RevenueBreakdownCore.QualifierAxes;
+        var qualifierMembers = RevenueBreakdownCore.QualifierMembers;
+        var members = _financialFactRepository.GetDimensionMembers();
+
+        var dimensional = await _financialFactRepository
+            .GetByIssuerId(issuerId)
+            .AsNoTracking()
+            .Where(f =>
+                conceptIds.Contains(f.FinancialConceptId)
+                && f.PeriodType == FactPeriodType.Duration
+                && f.DimensionsKey != ""
+                && members.Count(d => d.DimensionSetKey == f.DimensionsKey && axes.Contains(d.Axis))
+                    <= 1
+                && members
+                    .Where(d => d.DimensionSetKey == f.DimensionsKey)
+                    .All(d =>
+                        axes.Contains(d.Axis)
+                        || (qualifierAxes.Contains(d.Axis) && qualifierMembers.Contains(d.Member))
+                    )
+            )
+            .ToListAsync(cancellationToken);
+        var consolidated = await _financialFactRepository
+            .GetConsolidatedByIssuerId(issuerId)
+            .AsNoTracking()
+            .Where(f =>
+                conceptIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
+            )
+            .ToListAsync(cancellationToken);
+
+        var keys = dimensional.Select(f => f.DimensionsKey).Distinct().ToList();
+        // A stored set keeps no source order, so pairs come in the axis order its key hashes.
+        var dimensionsByKey = (
+            await members
+                .Where(d => keys.Contains(d.DimensionSetKey))
+                .Select(d => new
+                {
+                    d.DimensionSetKey,
+                    d.Axis,
+                    d.Member,
+                })
+                .ToListAsync(cancellationToken)
+        ).GroupBy(d => d.DimensionSetKey).ToDictionary(g => g.Key, g => (IReadOnlyList<ParsedXbrlDimension>)g.OrderBy(d => d.Axis, StringComparer.Ordinal).Select(d => new ParsedXbrlDimension { Axis = d.Axis, Member = d.Member }).ToArray());
+
+        var direct = new List<DimensionalRevenueEvidence>();
+        var parents = consolidated
+            .Select(f => new RevenueParentEvidence(
+                ToEvidence(f, concepts[f.FinancialConceptId].Name, []),
+                RevenueParentScope.Consolidated
+            ))
+            .ToList();
+        foreach (var fact in dimensional)
+        {
+            // A set without its pairs is unknown context: the resolver refuses it as such.
+            var dimensions = dimensionsByKey.GetValueOrDefault(fact.DimensionsKey);
+            var (name, rank) = concepts[fact.FinancialConceptId];
+            var evidence = ToEvidence(fact, name, dimensions);
+            var index = dimensions?.Select(d => d.Axis).ToList().FindIndex(axes.Contains) ?? -1;
+            if (index >= 0)
+                direct.Add(new DimensionalRevenueEvidence(evidence, index, rank));
+            else
+                parents.Add(new RevenueParentEvidence(evidence, RevenueParentScope.ScopedSubtotal));
+        }
+
+        return new(direct, parents);
+    }
+
+    private static RevenueFactEvidence ToEvidence(
+        FinancialFact fact,
+        string? concept,
+        IReadOnlyList<ParsedXbrlDimension>? dimensions
+    ) =>
+        new(
+            InputId: fact.Id.ToString(),
+            IssuerId: fact.EquityIssuerId.ToString(),
+            Concept: concept,
+            Measure: RevenueBreakdownMeasure.Revenue,
+            Dimensions: dimensions,
+            Unit: fact.Unit,
+            Value: fact.Value,
+            PeriodEnd: fact.PeriodEnd,
+            FiledDate: fact.FiledDate,
+            AccessionNumber: fact.AccessionNumber,
+            DocumentId: fact.DocumentId?.ToString(),
+            PeriodStart: fact.PeriodStart,
+            FiscalYear: fact.FiscalYear,
+            FiscalPeriod: fact.FiscalPeriod,
+            // Never inferred: an unknown precision stays unknown.
+            Decimals: fact.Decimals
+        );
+
+    // The concept as a taxonomy-qualified name. A filer-extension tag is already one; a
+    // taxonomy with no known prefix yields null, which the resolver refuses as invalid evidence.
+    private static string? QualifiedName(FactTaxonomy taxonomy, string tag) =>
+        taxonomy switch
+        {
+            FactTaxonomy.UsGaap => "us-gaap:" + tag,
+            FactTaxonomy.IfrsFull => "ifrs-full:" + tag,
+            FactTaxonomy.Srt => "srt:" + tag,
+            FactTaxonomy.Dei => "dei:" + tag,
+            FactTaxonomy.Invest => "invest:" + tag,
+            FactTaxonomy.Custom => tag,
+            _ => null,
+        };
+}

@@ -8847,6 +8847,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<DateTime>("CreationTime")
                         .HasColumnType("timestamp with time zone");
 
+                    b.Property<int?>("Decimals")
+                        .HasColumnType("integer");
+
                     b.Property<string>("DimensionsKey")
                         .IsRequired()
                         .HasMaxLength(64)

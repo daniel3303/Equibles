@@ -78,6 +78,7 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
         {
             seed.AddRange(issuer, revenues, eps, extension);
             matched = Fill(issuer, revenues, EmittedAccession, DocumentType.TenQ, 1_168_613_000m);
+            matched.Decimals = -3;
             unstated = Fill(issuer, eps, EmittedAccession, DocumentType.TenQ, 0.76m, "USD/shares");
             extensionFill = Fill(issuer, extension, EmittedAccession, DocumentType.TenQ, 42m);
             dimensional = Fill(issuer, revenues, EmittedAccession, DocumentType.TenQ, 500m);
@@ -108,6 +109,9 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
         rows.Should().ContainKey(matched.Id, "the API re-emitted it, so it keeps its row");
         rows[matched.Id].Source.Should().Be(FinancialFactSource.CompanyFacts);
         rows[matched.Id].Frame.Should().Be("CY2026Q2");
+        rows[matched.Id]
+            .Decimals.Should()
+            .BeNull("the API wrote the value and carries no precision for it");
         rows.Should().NotContainKey(unstated.Id, "the API carries the accession but not this fact");
         rows.Should().ContainKey(extensionFill.Id);
         rows.Should().ContainKey(dimensional.Id);

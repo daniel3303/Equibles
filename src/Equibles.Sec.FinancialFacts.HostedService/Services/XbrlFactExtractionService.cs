@@ -910,6 +910,7 @@ public class XbrlFactExtractionService
             PeriodStart = fact.PeriodStart,
             PeriodEnd = fact.PeriodEnd,
             Value = fact.Value,
+            Decimals = fact.Decimals,
             FiscalYear = fiscalYear,
             FiscalPeriod = fiscalPeriod,
             Form = document.DocumentType,
@@ -1598,6 +1599,8 @@ public class XbrlFactExtractionService
                         FiscalYear = incoming.FiscalYear,
                         FiscalPeriod = incoming.FiscalPeriod,
                         Value = incoming.Value,
+                        // The precision travels with the value it describes.
+                        Decimals = incoming.Decimals,
                         FiledDate = incoming.FiledDate,
                         DocumentId = incoming.DocumentId,
                     }

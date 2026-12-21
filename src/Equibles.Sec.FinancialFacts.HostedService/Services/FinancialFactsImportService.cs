@@ -854,6 +854,9 @@ public class FinancialFactsImportService
                     new FinancialFact
                     {
                         Value = incoming.Value,
+                        // The API carries no precision, so a value it overwrites (for example a
+                        // filing fill under the same key) is left with unknown precision.
+                        Decimals = incoming.Decimals,
                         PeriodType = incoming.PeriodType,
                         FiscalYear = incoming.FiscalYear,
                         FiscalPeriod = incoming.FiscalPeriod,
