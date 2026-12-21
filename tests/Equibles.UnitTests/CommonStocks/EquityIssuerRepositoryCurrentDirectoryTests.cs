@@ -156,11 +156,13 @@ public class EquityIssuerRepositoryCurrentDirectoryTests
 
     // A market whose prices are unproven stays out of the live directory even where a line of it is stored verified; a
     // market that merely has no price provider (KONEX, Beijing, São Paulo) is in it.
-    [Fact]
-    public async Task CurrentDirectory_LeavesOutAMarketAwaitingPrices()
+    [Theory]
+    [InlineData("VN", "XSTC")]
+    [InlineData("ID", "XIDX")]
+    public async Task CurrentDirectory_LeavesOutAMarketAwaitingPrices(string country, string mic)
     {
         var options = NewDbOptions();
-        var waiting = Venue("AAA", EquityIdentityState.Verified, country: "VN", mic: "XSTC");
+        var waiting = Venue("AAA", EquityIdentityState.Verified, country: country, mic: mic);
         EquityIssuer[] served =
         [
             Venue("064850", EquityIdentityState.Verified, country: "KR", mic: "XKON"),

@@ -95,6 +95,21 @@ public sealed record EquityMarket(
 
     public TimeOnly? MiddayBreakEnd { get; init; }
 
+    // Weekdays whose break differs from the usual one above, which every other weekday keeps (Jakarta breaks longer on
+    // Fridays). Only a market with a usual break has any.
+    public IReadOnlyDictionary<
+        DayOfWeek,
+        (TimeOnly Start, TimeOnly End)
+    > MiddayBreakOverrides { get; init; } =
+        new Dictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)>();
+
+    // The midday break of one trading day on the market's own clock, start inclusive and end exclusive; null where
+    // trading runs through the day. Whether the day trades at all, or closes before the break, is the calendar's to say.
+    public (TimeOnly Start, TimeOnly End)? MiddayBreakOn(DateOnly day) =>
+        MiddayBreakOverrides.TryGetValue(day.DayOfWeek, out var own) ? own
+        : MiddayBreakStart is { } start && MiddayBreakEnd is { } end ? (start, end)
+        : null;
+
     // The last continuous print and the closing-auction end on the market's own clock for one trading day.
     public (TimeOnly SessionClose, TimeOnly ClosingAuctionEnd) CloseOn(DateOnly day)
     {

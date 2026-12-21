@@ -516,6 +516,41 @@ public static class EquityMarketCatalog
         // Both precede London, so a Taipei line holds the presentation over a London line of its share.
         Taiwanese("twse", "Taiwan Stock Exchange", "XTAI", ".TW"),
         Taiwanese("tpex", "Taipei Exchange", "ROCO", ".TWO"),
+        // Indonesia has no FIRDS register either; a host-owned directory states the Indonesia Stock Exchange's shares, and
+        // their ISINs come from the central depository's register. Continuous trading on the regular board runs 09:00 to
+        // 15:50 Jakarta time with a break from 12:00 to 13:30, or from 11:30 to 14:00 on Fridays; pre-closing order entry
+        // ends by 15:59:59 and its matching by 16:01:59, so the closing auction ends at 16:02. Trading at the closing price
+        // follows to 16:15 and moves nothing. Typed from the exchange's published trading hours (rule Kep-00158/BEI/10-2026),
+        // not read from its prints, so provisional until they confirm it:
+        // https://www.idx.co.id/id/produk-layanan/jam-dan-mekanisme-perdagangan/
+        // No suffix: no source read so far states the one people write after an Indonesian ticker.
+        // IDX lines precede London, so a Jakarta line holds the presentation over a London line of its share.
+        new(
+            "idx",
+            "Indonesia Stock Exchange",
+            "ID",
+            ["XIDX"],
+            "IDR",
+            SymbolSuffix: null,
+            "Asia/Jakarta",
+            new(9, 0),
+            new(15, 50),
+            new(16, 2),
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            FirdsAuthority: null
+        )
+        {
+            MiddayBreakStart = new(12, 0),
+            MiddayBreakEnd = new(13, 30),
+            MiddayBreakOverrides = new Dictionary<DayOfWeek, (TimeOnly Start, TimeOnly End)>
+            {
+                [DayOfWeek.Friday] = (new(11, 30), new(14, 0)),
+            },
+            AllowsRequestedLinesElsewhere = true,
+            AwaitsPrices = true,
+        },
         // Vietnam has no FIRDS register either; a host-owned directory states the Ho Chi Minh Stock Exchange's listings with
         // their ISINs. Only its own code XSTC is catalogued: the Hanoi exchange (HSTC) and its UPCoM market (XHNX) are other
         // venues. Continuous trading runs 09:15 to 11:30 and 13:00 to 14:30 Ho Chi Minh City time after an opening call from

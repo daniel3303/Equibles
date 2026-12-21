@@ -40,6 +40,17 @@ public class EquityMarketCatalogTests
                 breakEnd.Should().BeAfter(breakStart);
                 breakEnd.Should().BeBefore(market.SessionClose);
             }
+            if (market.MiddayBreakOverrides.Count > 0)
+                market
+                    .MiddayBreakStart.Should()
+                    .NotBeNull("only a market with a usual break has another on some weekday");
+            foreach (var (day, (start, end)) in market.MiddayBreakOverrides)
+            {
+                day.Should().NotBe(DayOfWeek.Saturday).And.NotBe(DayOfWeek.Sunday);
+                start.Should().BeAfter(market.SessionOpen);
+                end.Should().BeAfter(start);
+                end.Should().BeBefore(market.SessionClose);
+            }
             EquityQuotationUnits.TryResolve(market.Currency, out _, out _).Should().BeTrue();
         }
     }
@@ -206,6 +217,7 @@ public class EquityMarketCatalogTests
     [InlineData("sgx", "XSES", "SG", "SGD", ".SI", "Asia/Singapore")]
     [InlineData("twse", "XTAI", "TW", "TWD", ".TW", "Asia/Taipei")]
     [InlineData("tpex", "ROCO", "TW", "TWD", ".TWO", "Asia/Taipei")]
+    [InlineData("idx", "XIDX", "ID", "IDR", null, "Asia/Jakarta")]
     [InlineData("hose", "XSTC", "VN", "VND", null, "Asia/Ho_Chi_Minh")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
@@ -569,6 +581,78 @@ public class EquityMarketCatalogTests
         EquityMarketCatalog.ByMarketIdentifierCode(mic).Should().BeSameAs(market);
     }
 
+    // The regular board trades continuously from 09:00 to 15:50 Jakarta time with a break from 12:00 to 13:30, longer on
+    // Fridays, and the pre-closing match ends by 16:02.
+    [Fact]
+    public void IdxSession_MatchesThePublishedTradingHours()
+    {
+        var market = EquityMarketCatalog.TryGet("idx");
+        market.SessionOpen.Should().Be(new TimeOnly(9, 0));
+        market.SessionClose.Should().Be(new TimeOnly(15, 50));
+        market.ClosingAuctionEnd.Should().Be(new TimeOnly(16, 2));
+        market.NumericTickerWidth.Should().BeNull();
+        market.DelayedTradeSource.Should().BeNull();
+        market.AwaitsPrices.Should().BeTrue();
+        EquityMarketCatalog.ByMarketIdentifierCode("XIDX").Should().BeSameAs(market);
+    }
+
+    // Thursday 17 and Friday 18 December 2026: Jakarta's Friday break starts earlier and ends later.
+    [Theory]
+    [InlineData(2026, 12, 14, 12, 0, 13, 30)]
+    [InlineData(2026, 12, 17, 12, 0, 13, 30)]
+    [InlineData(2026, 12, 18, 11, 30, 14, 0)]
+    [InlineData(2026, 12, 19, 12, 0, 13, 30)]
+    public void IdxBreak_IsLongerOnFridays(
+        int year,
+        int month,
+        int day,
+        int startHour,
+        int startMinute,
+        int endHour,
+        int endMinute
+    )
+    {
+        EquityMarketCatalog
+            .TryGet("idx")
+            .MiddayBreakOn(new DateOnly(year, month, day))
+            .Should()
+            .Be((new TimeOnly(startHour, startMinute), new TimeOnly(endHour, endMinute)));
+    }
+
+    // Every other market keeps one break, or none, on every weekday.
+    [Fact]
+    public void MiddayBreakOn_IsTheUsualBreakOnEveryDayOfAMarketWithoutOverrides()
+    {
+        var week = Enumerable.Range(14, 7).Select(day => new DateOnly(2026, 12, day)).ToList();
+        foreach (
+            var market in EquityMarketCatalog.All.Where(market =>
+                market.MiddayBreakOverrides.Count == 0
+            )
+        )
+        {
+            (TimeOnly, TimeOnly)? usual =
+                market.MiddayBreakStart is { } start && market.MiddayBreakEnd is { } end
+                    ? (start, end)
+                    : null;
+            week.Select(market.MiddayBreakOn).Should().AllBeEquivalentTo(usual, market.Code);
+        }
+        EquityMarketCatalog
+            .TryGet("euronext-paris")
+            .MiddayBreakOn(new DateOnly(2026, 12, 18))
+            .Should()
+            .BeNull();
+        EquityMarketCatalog
+            .TryGet("sgx")
+            .MiddayBreakOn(new DateOnly(2026, 12, 18))
+            .Should()
+            .Be((new TimeOnly(12, 0), new TimeOnly(13, 0)));
+        EquityMarketCatalog
+            .All.Where(market => market.MiddayBreakOverrides.Count > 0)
+            .Select(market => market.Code)
+            .Should()
+            .Equal("idx");
+    }
+
     // HOSE opens with a call from 09:00, trades continuously to 11:30 and from 13:00 to 14:30 Ho Chi Minh City time, and its
     // closing call uncrosses at 14:45. Hanoi's two codes name other venues and stay uncatalogued.
     [Fact]
@@ -582,7 +666,7 @@ public class EquityMarketCatalogTests
         market.ClosingAuctionEnd.Should().Be(new TimeOnly(14, 45));
         market.NumericTickerWidth.Should().BeNull();
         market.DelayedTradeSource.Should().BeNull();
-        EquityMarketCatalog.CodesAwaitingPrices.Should().Equal("XSTC");
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Equal("XIDX", "XSTC");
         EquityMarketCatalog.ByMarketIdentifierCode("XSTC").Should().BeSameAs(market);
         EquityMarketCatalog.ByMarketIdentifierCode("HSTC").Should().BeNull();
         EquityMarketCatalog.ByMarketIdentifierCode("XHNX").Should().BeNull();
@@ -594,7 +678,7 @@ public class EquityMarketCatalogTests
     [Fact]
     public void MarketsWhoseDirectoryStatesIsins_ChangeNoAdmissionInputOfARegisteredMarket()
     {
-        string[] statingIsins = ["XSWX", "XSES", "XTAI", "ROCO", "XSTC"];
+        string[] statingIsins = ["XSWX", "XSES", "XTAI", "ROCO", "XIDX", "XSTC"];
         EquityMarketCatalog
             .IssuingCountriesHomedOutsideFirds.Should()
             .BeEquivalentTo("US", "CA", "JP", "CN", "HK", "IN", "BR", "KR", "AU");

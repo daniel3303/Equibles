@@ -28,6 +28,9 @@ public static class EquityQuotationUnits
         ["AUD"] = ("AUD", 1m),
         ["SGD"] = ("SGD", 1m),
         ["TWD"] = ("TWD", 1m),
+        // The Indonesia Stock Exchange quotes whole rupiah per share: every close of its 18 December 2026 summary is a
+        // whole number, and each traded line's value over its volume falls within its own low and high.
+        ["IDR"] = ("IDR", 1m),
         // Whole dong, the unit of the Ho Chi Minh Stock Exchange's tick table; screens that show thousands restate it.
         ["VND"] = ("VND", 1m),
         ["GBP"] = ("GBP", 1m),
