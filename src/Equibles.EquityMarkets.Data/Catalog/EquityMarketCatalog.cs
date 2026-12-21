@@ -549,6 +549,37 @@ public static class EquityMarketCatalog
                 [DayOfWeek.Friday] = (new(11, 30), new(14, 0)),
             },
             AllowsRequestedLinesElsewhere = true,
+            AwaitsPrices = true,
+        },
+        // Vietnam has no FIRDS register either; a host-owned directory states the Ho Chi Minh Stock Exchange's listings with
+        // their ISINs. Only its own code XSTC is catalogued: the Hanoi exchange (HSTC) and its UPCoM market (XHNX) are other
+        // venues. Continuous trading runs 09:15 to 11:30 and 13:00 to 14:30 Ho Chi Minh City time after an opening call from
+        // 09:00, and the closing call uncrosses at 14:45; put-through trades to 15:00 set no closing price. Typed from the
+        // exchange's investor guide of February 2026, not read from its prints, so provisional until they confirm it:
+        // https://staticfile.hsx.vn/Uploads/UploadDocuments/2453338/HTGD_Quy%20dinh%20can%20biet%20khi%20GDCK%20tren%20HOSE_T2.2026.pdf
+        // It carries no caller suffix: no provider's suffix and exchange code are both established for it.
+        // HOSE lines precede London, so a Ho Chi Minh City line holds the presentation over a London line of its share.
+        new(
+            "hose",
+            "Ho Chi Minh Stock Exchange",
+            "VN",
+            ["XSTC"],
+            "VND",
+            SymbolSuffix: null,
+            "Asia/Ho_Chi_Minh",
+            new(9, 0),
+            new(14, 30),
+            new(14, 45),
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            FirdsAuthority: null
+        )
+        {
+            MiddayBreakStart = new(11, 30),
+            MiddayBreakEnd = new(13, 0),
+            AllowsRequestedLinesElsewhere = true,
+            AwaitsPrices = true,
         },
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
@@ -600,6 +631,13 @@ public static class EquityMarketCatalog
     public static readonly IReadOnlyList<string> CodesAllowingRequestedLinesElsewhere =
     [
         .. All.Where(market => market.AllowsRequestedLinesElsewhere)
+            .SelectMany(market => market.MarketIdentifierCodes),
+    ];
+
+    // The venue codes of the markets whose lines stay unverified and out of every reader until a price source is proven.
+    public static readonly IReadOnlyList<string> CodesAwaitingPrices =
+    [
+        .. All.Where(market => market.AwaitsPrices)
             .SelectMany(market => market.MarketIdentifierCodes),
     ];
 

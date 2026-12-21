@@ -196,6 +196,31 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .Equal(new Dictionary<string, bool> { ["share"] = true, ["fund"] = false });
     }
 
+    // A market whose prices are unproven stores its directory with a stated unit and still never verifies a line, so no
+    // venue reader serves one; the same line read again is unchanged, not imported every pass.
+    [Fact]
+    public async Task LineOfAMarketAwaitingPrices_StaysUnverifiedAndReadsUnchanged()
+    {
+        await using var services = Services();
+        var factory = services.GetRequiredService<IServiceScopeFactory>();
+        var importer = new EquityDirectoryIdentityImporter(factory);
+        var line = SourceLine("share", "AAA", EquitySecurityKind.OrdinaryShare);
+        line.MarketCountryCode = "VN";
+        line.MarketIdentifierCode = "XSTC";
+        line.TradingCurrency = "VND";
+
+        var id = await importer.ImportListing(line);
+
+        var stored = await DbContext
+            .Set<EquityListing>()
+            .AsNoTracking()
+            .SingleAsync(row => row.Id == id);
+        stored.Active.Should().BeTrue();
+        stored.IdentityState.Should().Be(EquityIdentityState.Legacy);
+        (stored.TradingCurrency, stored.QuoteUnitMultiplier).Should().Be(("VND", 1m));
+        (await importer.ReadUnchanged([line])).Should().ContainKey(line);
+    }
+
     private static EquityDirectoryListingInput SourceLine(
         string id,
         string ticker,

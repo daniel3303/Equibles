@@ -154,6 +154,40 @@ public class EquityIssuerRepositoryCurrentDirectoryTests
             .BeNull("the US directory stays US-only");
     }
 
+    // A market whose prices are unproven stays out of the live directory even where a line of it is stored verified; a
+    // market that merely has no price provider (KONEX, Beijing, São Paulo) is in it.
+    [Theory]
+    [InlineData("VN", "XSTC")]
+    [InlineData("ID", "XIDX")]
+    public async Task CurrentDirectory_LeavesOutAMarketAwaitingPrices(string country, string mic)
+    {
+        var options = NewDbOptions();
+        var waiting = Venue("AAA", EquityIdentityState.Verified, country: country, mic: mic);
+        EquityIssuer[] served =
+        [
+            Venue("064850", EquityIdentityState.Verified, country: "KR", mic: "XKON"),
+            Venue("430047", EquityIdentityState.Verified, country: "CN", mic: "BJSE"),
+            Venue("VALE3", EquityIdentityState.Verified, country: "BR", mic: "BVMF"),
+        ];
+        using (var seed = NewContext(options))
+        {
+            seed.AddRange([waiting, .. served]);
+            await seed.SaveChangesAsync();
+        }
+        using var ctx = NewContext(options);
+
+        var current = await new EquityIssuerRepository(ctx)
+            .GetCurrentDirectory()
+            .Select(issuer => issuer.Id)
+            .ToListAsync();
+
+        current.Should().BeEquivalentTo(served.Select(issuer => issuer.Id));
+        EquityIssuerRepository.IsCurrentDirectoryIssuer(waiting).Should().BeFalse();
+        served
+            .Should()
+            .OnlyContain(issuer => EquityIssuerRepository.IsCurrentDirectoryIssuer(issuer));
+    }
+
     [Fact]
     public async Task InMemoryTwin_AgreesWithTheQuery()
     {

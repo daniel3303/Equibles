@@ -5,6 +5,7 @@ using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories.Models;
 using Equibles.Data;
+using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 
@@ -50,6 +51,9 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 && (
                     issuer.Presentation.Listing.MarketCountryCode == "US"
                     || issuer.Presentation.Listing.IdentityState == EquityIdentityState.Verified
+                        && !EquityMarketCatalog.CodesAwaitingPrices.Contains(
+                            issuer.Presentation.Listing.MarketIdentifierCode
+                        )
                 )
                 && issuer.Presentation.Listing.Security.SecurityType
                     != EquitySecurityKind.ExchangeTradedFund
@@ -105,6 +109,9 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                         && listing.Active
                         && listing.IsDirectoryListed
                         && listing.IdentityState == EquityIdentityState.Verified
+                        && !EquityMarketCatalog.CodesAwaitingPrices.Contains(
+                            listing.MarketIdentifierCode
+                        )
                     )
                     .Select(listing => new
                     {
@@ -371,6 +378,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
         && (
             listing.MarketCountryCode == "US"
             || listing.IdentityState == EquityIdentityState.Verified
+                && !EquityMarketCatalog.CodesAwaitingPrices.Contains(listing.MarketIdentifierCode)
         )
         && listing.Security
             is not {

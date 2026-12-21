@@ -32,6 +32,10 @@ public sealed record EquityMarket(
     // without a register keeps its country's shares off the registered markets (IssuingCountriesHomedOutsideFirds).
     public bool AllowsRequestedLinesElsewhere { get; init; }
 
+    // Set while no price source is proven for the market. Its directory is stored, but the identity writer never verifies a
+    // line of it and no reader names, finds or lists one; the change that adds the source clears it.
+    public bool AwaitsPrices { get; init; }
+
     // Venue codes that quote the market's own shares again in another session (Milan's after-hours MTAH);
     // such a line never prices the share, so it loses the presentation to its share's regular line.
     public IReadOnlyList<string> ExtendedSessionCodes { get; init; } = ExtendedSessionCodes ?? [];
@@ -85,8 +89,8 @@ public sealed record EquityMarket(
     public string CloseTimeZoneId { get; init; }
 
     // The midday break on the market's own clock, when continuous trading stops between a morning and an afternoon
-    // session (Tokyo, Hong Kong, Singapore, the Chinese exchanges); both null where trading runs through the day. A day
-    // that closes before the break starts, such as a Hong Kong half day, has no break.
+    // session (Tokyo, Hong Kong, Singapore, Ho Chi Minh City, the Chinese exchanges); both null where trading runs
+    // through the day. A day that closes before the break starts, such as a Hong Kong half day, has no break.
     public TimeOnly? MiddayBreakStart { get; init; }
 
     public TimeOnly? MiddayBreakEnd { get; init; }

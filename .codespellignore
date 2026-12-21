@@ -63,3 +63,7 @@ mone
 # "ZAR" — the ISO 4217 code for the South African rand, listed in the ESEF currency-code
 # guard (EsefInlineNamespaces). codespell suggests "CZAR".
 zar
+
+# "Portugues" — Banco Comercial Portugues, a company name in listing-resolution
+# tests.
+portugues

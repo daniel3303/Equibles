@@ -17,6 +17,7 @@ public class EquityQuotationUnitsTests
     [InlineData("SGD", "SGD", 1)]
     [InlineData("TWD", "TWD", 1)]
     [InlineData("IDR", "IDR", 1)]
+    [InlineData("VND", "VND", 1)]
     [InlineData("CZK", "CZK", 1)]
     [InlineData("HUF", "HUF", 1)]
     [InlineData("GBp", "GBP", 0.01)]

@@ -2,6 +2,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Identity;
+using Equibles.EquityMarkets.Data.Catalog;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -196,7 +197,11 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             listing.Active = true;
             listing.IsDirectoryListed = true;
             listing.IdentitySourceUrl = input.SourceUrl;
-            if (listing.TradingCurrency != null && listing.QuoteUnitMultiplier != null)
+            if (
+                listing.TradingCurrency != null
+                && listing.QuoteUnitMultiplier != null
+                && !AwaitsPrices(listing)
+            )
                 listing.IdentityState = EquityIdentityState.Verified;
         }
         // The first directory row seen sets the presentation; the rule moves it only off a line that cannot present. A
@@ -267,9 +272,14 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             listing.TradingCurrency != null
             && listing.QuoteUnitMultiplier != null
             && input.LegalEntityIdentifier != null
+            && !AwaitsPrices(listing)
         )
             listing.IdentityState = EquityIdentityState.Verified;
     }
+
+    // Every venue reader serves verified lines only, so a line left unverified here reaches none of them.
+    internal static bool AwaitsPrices(EquityListing listing) =>
+        EquityMarketCatalog.CodesAwaitingPrices.Contains(listing.MarketIdentifierCode);
 
     // Only the source that supplied the current name may replace it, and SEC names always govern.
     internal static string Name(EquityIssuer issuer, EquityDirectoryListingInput input) =>
