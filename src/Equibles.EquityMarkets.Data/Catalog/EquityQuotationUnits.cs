@@ -28,6 +28,8 @@ public static class EquityQuotationUnits
         ["AUD"] = ("AUD", 1m),
         ["SGD"] = ("SGD", 1m),
         ["TWD"] = ("TWD", 1m),
+        // Whole dong, the unit of the Ho Chi Minh Stock Exchange's tick table; screens that show thousands restate it.
+        ["VND"] = ("VND", 1m),
         ["GBP"] = ("GBP", 1m),
         ["GBp"] = ("GBP", 0.01m),
         ["GBX"] = ("GBP", 0.01m),
