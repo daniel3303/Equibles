@@ -13,6 +13,7 @@ using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
+using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
 using Equibles.Sec.FinancialFacts.BusinessLogic.ReleaseStatements;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Enums;
@@ -47,6 +48,9 @@ public class FinancialStatementTools
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
 
+    // Optional: without it, the revenue, net income and diluted EPS lines of a fiscal year are the facts'.
+    private readonly IAnnualFinancialFactsReader _annualFactsReader;
+
     public FinancialStatementTools(
         StatementFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
@@ -59,9 +63,11 @@ public class FinancialStatementTools
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
         IEnumerable<IStandInFactSource> standInSources = null,
         ReportedFinancialStatementRepository reportedStatementRepository = null,
-        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
+        IAnnualFinancialFactsReader annualFactsReader = null
     )
     {
+        _annualFactsReader = annualFactsReader;
         _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _financialConceptCalculationRepository = financialConceptCalculationRepository;
@@ -254,6 +260,14 @@ public class FinancialStatementTools
                     return periodError + releaseNote;
                 }
 
+                // A host that states the issuer's annual figures (IAnnualFinancialFactsReader) gives the fiscal-year
+                // lines it states, read once for every period tried. A statement read as of a past day shows what
+                // was filed by then, so it keeps the facts'.
+                var annual =
+                    knownOn == null && statementType != FinancialStatementType.BalanceSheet
+                        ? await AnnualFactRows.Read(_annualFactsReader, [stock])
+                        : AnnualFactRows.Empty;
+
                 // An exact year and period render as asked. Otherwise the newest period that renders
                 // wins: a half-year filer's Q2 bucket holds only six-month spans, which a quarterly
                 // statement cannot present, and offering it would hide the filer's latest year.
@@ -273,7 +287,8 @@ public class FinancialStatementTools
                         candidate.FiscalYear,
                         candidate.FiscalPeriod,
                         operatingCostsClaimant,
-                        requestedPeriod == SecFiscalPeriod.Q4
+                        requestedPeriod == SecFiscalPeriod.Q4,
+                        annual
                     );
                     if (table != null)
                     {
@@ -341,9 +356,11 @@ public class FinancialStatementTools
         int selectedYear,
         SecFiscalPeriod selectedPeriod,
         string operatingCostsClaimant,
-        bool explicitFourthQuarter = false
+        bool explicitFourthQuarter = false,
+        AnnualFactRows annual = null
     )
     {
+        annual ??= AnnualFactRows.Empty;
         // Only a caller who asks for Q4 gets a fourth quarter worked out from the year; the default
         // period never lands on one.
         var deriveFourthQuarter = explicitFourthQuarter && selectedPeriod == SecFiscalPeriod.Q4;
@@ -649,8 +666,12 @@ public class FinancialStatementTools
                 return (Line: line, Concept: concept, Fact: fact);
             })
             .ToList();
+        // A fiscal year's line a host states is its figure for the period the statement is anchored to, or no
+        // figure: a line it withholds stays empty, never refilled from another concept or a dimensional fact.
+        if (selectedPeriod == SecFiscalPeriod.FullYear && !annual.IsEmpty)
+            selected = StatedAnnualLines(stock.Id, selectedYear, selected, latestByConcept, annual);
         var splitSensitive = selected.Any(row =>
-            row.Fact != null && FactSplitBasis.Classify(row.Fact, row.Concept) != FactSplitKind.None
+            row.Fact != null && annual.SplitKind(row.Fact, row.Concept) != FactSplitKind.None
         );
         var splits = splitSensitive
             ? await _stockSplitRepository
@@ -670,7 +691,8 @@ public class FinancialStatementTools
             await FactDocuments.Load(_documentRepository, selected.Select(row => row.Fact)),
             derivedOperatingIncomeRounding,
             ownersProfitSign,
-            knownOn
+            knownOn,
+            annual
         );
         return (
             table,
@@ -786,9 +808,11 @@ public class FinancialStatementTools
         FactDocuments sources,
         decimal derivedOperatingIncomeRounding,
         OwnersProfitSign.Reading ownersProfitSign = null,
-        DateOnly? knownOn = null
+        DateOnly? knownOn = null,
+        AnnualFactRows annual = null
     )
     {
+        annual ??= AnnualFactRows.Empty;
         var result = MarkdownTable.Start(
             $"{statementType.NameForHumans()} for {EquityListingSymbol.Display(stock)} "
                 + $"({FactMarkdown.Cell(stock.Name)}) — "
@@ -822,8 +846,10 @@ public class FinancialStatementTools
                 // REIT top lines) most filers never report — dash-only rows
                 // are noise, so unreported lines are omitted and counted.
                 omitted++;
+                // A net income the host states is its own answer, so the facts' reason for leaving it out is not.
                 netIncomeWithheld |=
                     line.Alias == NetIncomeAlias
+                    && !annual.Overrides(stock.Id, AnnualFactsMetric.NetIncome)
                     && ownersProfitSign != null
                     && ownersProfitSign.WithheldPeriods.Any(period =>
                         latestByConcept.Values.Any(shown =>
@@ -835,7 +861,7 @@ public class FinancialStatementTools
 
             var restated = FactSplitBasis.Restate(
                 fact,
-                FactSplitBasis.Classify(fact, reportedConcept),
+                annual.SplitKind(fact, reportedConcept),
                 splits,
                 stock.Presentation.EquityListingId
             );
@@ -858,15 +884,22 @@ public class FinancialStatementTools
             var anchoredStandIn = AnchoredStandIns.LabelOf(fact);
             if (anchoredStandIn != null && !standInsShown.Contains(anchoredStandIn))
                 standInsShown.Add(anchoredStandIn);
+            // A figure a host states names no filing when none states it alone, which is how a worked-out quarter
+            // is told apart; it is never one.
+            var derivedQuarter =
+                annual.FigureOf(fact) == null && StatementQuarterDerivation.IsDerived(fact);
             // A quarter derived from a negated cumulative figure carries the proven sign too.
             netIncomeNegated |=
                 line.Alias == NetIncomeAlias
-                && ownersProfitSign != null
                 && (
-                    ownersProfitSign.Negated.Contains(fact)
-                    || StatementQuarterDerivation.IsDerived(fact)
-                        && ownersProfitSign.Negated.Any(n =>
-                            n.FiscalYear == fact.FiscalYear && n.Unit == fact.Unit
+                    annual.IsSignCorrected(fact)
+                    || ownersProfitSign != null
+                        && (
+                            ownersProfitSign.Negated.Contains(fact)
+                            || derivedQuarter
+                                && ownersProfitSign.Negated.Any(n =>
+                                    n.FiscalYear == fact.FiscalYear && n.Unit == fact.Unit
+                                )
                         )
                 );
             var basis =
@@ -875,7 +908,7 @@ public class FinancialStatementTools
                 : summed ? "Sum of reported parts"
                 : withImpairment ? "Includes impairment"
                 : anchoredStandIn != null ? anchoredStandIn.Basis
-                : StatementQuarterDerivation.IsDerived(fact) ? "Derived quarter"
+                : derivedQuarter ? "Derived quarter"
                 : "Reported";
             if (line.IsOffStatement)
             {
@@ -1203,6 +1236,47 @@ public class FinancialStatementTools
                 type = default;
                 return false;
         }
+    }
+
+    // The selected lines with each line a host states set to its figure for the fiscal year and the period end the
+    // statement is anchored to; a line the host withholds for that period is left empty. The anchor is read off the
+    // facts selected before, so the stated figure never moves the statement's period.
+    internal static List<(
+        StatementLine Line,
+        FinancialConceptAliases.ConceptRef Concept,
+        FinancialFact Fact
+    )> StatedAnnualLines(
+        Guid issuerId,
+        int selectedYear,
+        List<(
+            StatementLine Line,
+            FinancialConceptAliases.ConceptRef Concept,
+            FinancialFact Fact
+        )> selected,
+        IReadOnlyDictionary<Guid, FinancialFact> latestByConcept,
+        AnnualFactRows annual
+    )
+    {
+        // The anchor is the latest duration end (StatementLineFacts.AnchorToLatestPeriodEnd).
+        var anchor = latestByConcept
+            .Values.Where(f => f.PeriodType == FactPeriodType.Duration)
+            .Select(f => (DateOnly?)f.PeriodEnd)
+            .Max();
+        return selected
+            .Select(row =>
+            {
+                if (
+                    FilerStatementLines.IsFilerLine(row.Line)
+                    || AnnualFactsMetrics.OfAlias(row.Line.Alias) is not { } metric
+                    || !annual.Overrides(issuerId, metric)
+                )
+                    return row;
+                var stated = anchor is { } periodEnd
+                    ? annual.For(issuerId, metric, selectedYear, periodEnd)
+                    : null;
+                return (row.Line, Concept: (FinancialConceptAliases.ConceptRef)null, Fact: stated);
+            })
+            .ToList();
     }
 
     // An issuer with no consolidated facts at all; GetFinancialFact says it in the same words.

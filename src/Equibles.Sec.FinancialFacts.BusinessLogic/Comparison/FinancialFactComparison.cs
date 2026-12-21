@@ -1,3 +1,5 @@
+using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 
@@ -10,4 +12,14 @@ public sealed record FinancialFactComparison(
     IReadOnlyDictionary<Guid, FinancialFact> BestByIssuer,
     IReadOnlySet<Guid> MistaggedIssuerIds,
     IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> ConceptsById
-);
+)
+{
+    /// <summary>The annual figures a host stated for the compared issuers (IAnnualFinancialFactsReader).</summary>
+    public AnnualFactRows Annual { get; init; } = AnnualFactRows.Empty;
+
+    /// <summary>
+    /// How a split moves a compared fact: the host's classification for a figure it stated, else the concept's.
+    /// </summary>
+    public FactSplitKind SplitKindOf(FinancialFact fact) =>
+        Annual.SplitKind(fact, ConceptsById.GetValueOrDefault(fact.FinancialConceptId));
+}

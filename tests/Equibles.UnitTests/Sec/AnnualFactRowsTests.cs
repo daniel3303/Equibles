@@ -1,0 +1,271 @@
+using Equibles.CommonStocks.Data.Models;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.AnnualFacts;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Splits;
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Statements;
+using NSubstitute;
+
+namespace Equibles.UnitTests.Sec;
+
+// A host's annual figures replace the annual rows a tool reads and nothing else; a metric it leaves out reads as before.
+public class AnnualFactRowsTests
+{
+    private static readonly Guid Issuer = Guid.NewGuid();
+
+    private static AnnualFact Figure(
+        int year,
+        decimal value,
+        bool comparable = true,
+        DateOnly? end = null,
+        FactSplitKind split = FactSplitKind.None,
+        AnnualFactFlags flags = AnnualFactFlags.None
+    ) =>
+        new()
+        {
+            FiscalYear = year,
+            PeriodStart = new DateOnly(year, 1, 1),
+            PeriodEnd = end ?? new DateOnly(year, 12, 31),
+            Unit = "USD",
+            FiledValue = value,
+            FiledDate = new DateOnly(year + 1, 2, 15),
+            SplitKind = split,
+            IsComparable = comparable,
+            Flags = flags,
+        };
+
+    private static FinancialFact Filed(int year, SecFiscalPeriod period, decimal value) =>
+        new()
+        {
+            EquityIssuerId = Issuer,
+            FinancialConceptId = Guid.NewGuid(),
+            Unit = "USD",
+            PeriodType = FactPeriodType.Duration,
+            PeriodStart = new DateOnly(year, 1, 1),
+            PeriodEnd = new DateOnly(year, 12, 31),
+            Value = value,
+            FiscalYear = year,
+            FiscalPeriod = period,
+            Form = DocumentType.TenK,
+            FiledDate = new DateOnly(year + 1, 2, 1),
+            AccessionNumber = "0000000000-25-000001",
+        };
+
+    private static AnnualFactRows Rows(AnnualFactsMetric metric, params AnnualFact[] figures) =>
+        AnnualFactRows.From([
+            (
+                Issuer,
+                new AnnualFactsReading(
+                    new Dictionary<AnnualFactsMetric, IReadOnlyList<AnnualFact>>
+                    {
+                        [metric] = figures,
+                    }
+                )
+            ),
+        ]);
+
+    [Fact]
+    public void ReplaceAnnual_StatedFigures_ReplaceTheYearsAndKeepTheQuarters()
+    {
+        var quarter = Filed(2025, SecFiscalPeriod.Q1, 25m);
+        var rows = Rows(AnnualFactsMetric.Revenue, Figure(2025, 90m), Figure(2023, 70m));
+
+        var replaced = rows.ReplaceAnnual(
+            Issuer,
+            AnnualFactsMetric.Revenue,
+            [
+                Filed(2025, SecFiscalPeriod.FullYear, 100m),
+                Filed(2024, SecFiscalPeriod.FullYear, 80m),
+                quarter,
+            ]
+        );
+
+        replaced.Should().HaveCount(3);
+        replaced.Should().Contain(quarter);
+        replaced
+            .Where(row => row.FiscalPeriod == SecFiscalPeriod.FullYear)
+            .Select(row => (row.FiscalYear, row.Value))
+            .Should()
+            .BeEquivalentTo([(2025, 90m), (2023, 70m)], "2024 is withheld and 2023 is added");
+    }
+
+    [Fact]
+    public void ReplaceAnnual_EmptyHistory_WithholdsEveryYear()
+    {
+        var quarter = Filed(2025, SecFiscalPeriod.Q2, 25m);
+
+        var replaced = Rows(AnnualFactsMetric.NetIncome)
+            .ReplaceAnnual(
+                Issuer,
+                AnnualFactsMetric.NetIncome,
+                [Filed(2025, SecFiscalPeriod.FullYear, 100m), quarter]
+            );
+
+        replaced.Should().Equal(quarter);
+    }
+
+    [Fact]
+    public void ReplaceAnnual_MetricNotStated_ReturnsTheRowsUnchanged()
+    {
+        var filed = new[] { Filed(2025, SecFiscalPeriod.FullYear, 100m) };
+
+        var replaced = Rows(AnnualFactsMetric.Revenue, Figure(2025, 90m))
+            .ReplaceAnnual(Issuer, AnnualFactsMetric.DilutedEps, filed);
+
+        replaced.Should().Equal(filed);
+    }
+
+    [Fact]
+    public void Empty_StatesNothing()
+    {
+        AnnualFactRows.Empty.IsEmpty.Should().BeTrue();
+        AnnualFactRows.Empty.Overrides(Issuer, AnnualFactsMetric.Revenue).Should().BeFalse();
+        AnnualFactRows.Empty.Annual(Issuer, AnnualFactsMetric.Revenue).Should().BeNull();
+    }
+
+    [Fact]
+    public void From_NullReading_StatesNothing() =>
+        AnnualFactRows.From([(Issuer, null)]).IsEmpty.Should().BeTrue();
+
+    [Fact]
+    public void Row_FigureWithoutConceptOrFiling_CarriesNoneOfThem()
+    {
+        var row = Rows(AnnualFactsMetric.Revenue, Figure(2025, 90m))
+            .Annual(Issuer, AnnualFactsMetric.Revenue)
+            .Single();
+
+        row.FinancialConceptId.Should().Be(Guid.Empty);
+        row.Form.Should().BeNull();
+        row.AccessionNumber.Should().BeNull();
+        row.DocumentId.Should().BeNull();
+        row.FiscalPeriod.Should().Be(SecFiscalPeriod.FullYear);
+        row.PeriodType.Should().Be(FactPeriodType.Duration);
+        row.EquityIssuerId.Should().Be(Issuer);
+        row.FiledDate.Should().Be(new DateOnly(2026, 2, 15));
+    }
+
+    [Fact]
+    public void Row_FigureWithFiling_CarriesItsEvidence()
+    {
+        var document = Guid.NewGuid();
+        var concept = Guid.NewGuid();
+        var rows = Rows(
+            AnnualFactsMetric.Revenue,
+            Figure(2025, 90m) with
+            {
+                Form = DocumentType.TenK,
+                AccessionNumber = "0000000000-26-000001",
+                DocumentId = document,
+                FinancialConceptId = concept,
+            }
+        );
+
+        var row = rows.Annual(Issuer, AnnualFactsMetric.Revenue).Single();
+
+        row.Form.Should().Be(DocumentType.TenK);
+        row.AccessionNumber.Should().Be("0000000000-26-000001");
+        row.DocumentId.Should().Be(document);
+        row.FinancialConceptId.Should().Be(concept);
+        rows.FigureOf(row)!.FiledValue.Should().Be(90m);
+    }
+
+    [Fact]
+    public void ComparableFor_SkipsAPartYearAndTakesTheLatestEndOfTwo()
+    {
+        var rows = Rows(
+            AnnualFactsMetric.Revenue,
+            Figure(2025, 30m, comparable: false, end: new DateOnly(2025, 12, 31)),
+            Figure(2024, 80m, end: new DateOnly(2024, 6, 30)),
+            Figure(2024, 85m, end: new DateOnly(2024, 12, 31))
+        );
+
+        rows.ComparableFor(Issuer, AnnualFactsMetric.Revenue, 2025).Should().BeNull();
+        rows.ComparableFor(Issuer, AnnualFactsMetric.Revenue, 2024)!.Value.Should().Be(85m);
+    }
+
+    [Fact]
+    public void For_MatchesTheYearAndThePeriodEnd()
+    {
+        var rows = Rows(AnnualFactsMetric.Revenue, Figure(2025, 90m, comparable: false));
+
+        rows.For(Issuer, AnnualFactsMetric.Revenue, 2025, new DateOnly(2025, 12, 31))!
+            .Value.Should()
+            .Be(90m, "a statement shows a part year whose period it is anchored to");
+        rows.For(Issuer, AnnualFactsMetric.Revenue, 2025, new DateOnly(2025, 9, 30))
+            .Should()
+            .BeNull();
+        rows.For(Issuer, AnnualFactsMetric.Revenue, 2024, new DateOnly(2025, 12, 31))
+            .Should()
+            .BeNull();
+    }
+
+    [Fact]
+    public void SplitKind_StatedRowTakesTheHostsClassificationAndOtherFactsTheirConcepts()
+    {
+        var rows = Rows(
+            AnnualFactsMetric.DilutedEps,
+            Figure(2025, 4m, split: FactSplitKind.PerShare) with
+            {
+                Unit = "USD/shares",
+            }
+        );
+        var stated = rows.Annual(Issuer, AnnualFactsMetric.DilutedEps).Single();
+        var shares = Filed(2025, SecFiscalPeriod.FullYear, 1_000m);
+        shares.Unit = "shares";
+
+        rows.SplitKind(stated, null).Should().Be(FactSplitKind.PerShare);
+        rows.SplitKind(
+                shares,
+                new FinancialConceptAliases.ConceptRef(
+                    FactTaxonomy.UsGaap,
+                    "WeightedAverageNumberOfDilutedSharesOutstanding"
+                )
+            )
+            .Should()
+            .Be(FactSplitKind.StatedShareCount);
+    }
+
+    [Fact]
+    public void IsSignCorrected_ReadsTheFiguresFlag()
+    {
+        var rows = Rows(
+            AnnualFactsMetric.NetIncome,
+            Figure(2025, -5m, flags: AnnualFactFlags.SignCorrected),
+            Figure(2024, 7m)
+        );
+        var annual = rows.Annual(Issuer, AnnualFactsMetric.NetIncome);
+
+        rows.IsSignCorrected(annual.Single(row => row.FiscalYear == 2025)).Should().BeTrue();
+        rows.IsSignCorrected(annual.Single(row => row.FiscalYear == 2024)).Should().BeFalse();
+        rows.IsSignCorrected(Filed(2025, SecFiscalPeriod.FullYear, 1m)).Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Read_NoReader_IsEmpty() =>
+        (await AnnualFactRows.Read(null, [new EquityIssuer { Id = Issuer }]))
+            .IsEmpty.Should()
+            .BeTrue();
+
+    [Fact]
+    public async Task Read_SameIssuerTwice_ReadsItOnce()
+    {
+        var reader = Substitute.For<IAnnualFinancialFactsReader>();
+        var issuer = new EquityIssuer { Id = Issuer };
+        reader
+            .Read(issuer, Arg.Any<CancellationToken>())
+            .Returns(
+                new AnnualFactsReading(
+                    new Dictionary<AnnualFactsMetric, IReadOnlyList<AnnualFact>>
+                    {
+                        [AnnualFactsMetric.Revenue] = [Figure(2025, 90m)],
+                    }
+                )
+            );
+
+        var rows = await AnnualFactRows.Read(reader, [issuer, issuer]);
+
+        await reader.Received(1).Read(issuer, Arg.Any<CancellationToken>());
+        rows.Annual(Issuer, AnnualFactsMetric.Revenue).Should().ContainSingle();
+    }
+}
