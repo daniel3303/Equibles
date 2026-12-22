@@ -52,22 +52,20 @@ public class OffExchangeVolumeTools
         ReadOnly = true
     )]
     [Description(
-        "Get weekly off-exchange (dark pool / OTC) trading volume for an exact stock or ETF listing from the FINRA OTC/ATS Transparency data. "
-            + "Each week shows ATS (alternative trading system / dark pool) volume and trade count, non-ATS OTC volume and trade count, "
-            + "and the total off-exchange volume (ATS + non-ATS OTC). The FINRA file does not include consolidated tape volume, so the "
-            + "off-exchange share of total market volume is not reported here; compute that share elsewhere against a consolidated-volume source. "
-            + OffExchangeVolumeCoverage.HistoricalCaseFoldCaveat
-            + " "
-            + "A week appears once FINRA has published all of its tiers, about four weeks after the week ends, so the latest week lags today."
+        "Get weekly off-exchange (dark pool / OTC) trading volume for a stock or ETF listing from the FINRA OTC/ATS Transparency data: "
+            + "ATS (alternative trading system / dark pool) volume and trade count, non-ATS OTC volume and trade count, and their total. "
+            + "FINRA gives no consolidated volume, so the off-exchange share of total market volume is not reported; compute it against a "
+            + "consolidated-volume source. Weeks before "
+            + OffExchangeVolumeCoverage.CorrectedSymbolResolutionStartWeekIso
+            + " may include volume from a security whose symbol differs only by case. A week appears about four weeks after it ends, "
+            + "once FINRA has published all of its tiers."
     )]
     public Task<string> GetOffExchangeVolume(
-        [Description("Listed security ticker (e.g., AAPL, VOO, GME)")] string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 6 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("Stock or ETF ticker (AAPL, VOO, GME)")] string ticker,
+        [Description("First day, YYYY-MM-DD (default 6 months ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of weeks to return — keeps the most recent N weeks in the range, displayed oldest to newest (default: 26, max: 500)"
+            "Weeks to return (default 26, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 26
     )

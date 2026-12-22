@@ -48,26 +48,21 @@ public class CloneBacktestTools
         ReadOnly = true
     )]
     [Description(
-        "Backtest how cloning an institutional filer's reported 13F portfolio would have performed against a market benchmark, either over a trailing window (windowYears) or an explicit fromDate/toDate range. Reconstructs the filer's portfolio at each quarterly 13F snapshot, rebalances on the SEC filing lag, and values each exact listed security on raw closing prices. Returns price return (dividends excluded), CAGR, and max drawdown for the clone and benchmark, plus price-return alpha. Returns are unavailable when a held security or benchmark crosses a captured split without a certified price basis; the requested window is not shortened to hide it."
+        "Backtest how cloning an institution's reported 13F portfolio would have performed against a market benchmark, over a trailing window (windowYears) or a fromDate/toDate range. Rebalances into each quarterly 13F snapshot on the SEC filing lag, at raw closing prices. Returns price return (dividends excluded), CAGR and max drawdown for the clone and benchmark, plus price-return alpha. Returns are unavailable when a held security or the benchmark crosses a split without a certified price basis; the window is never shortened to hide it."
     )]
     public Task<string> GetInstitutionCloneBacktest(
         [Description(
-            "Institution name or SEC CIK (e.g., 'Berkshire Hathaway', '1067983', or zero-padded '0001067983'). Unique partials and verified aliases resolve; ambiguous partials return candidate CIKs."
+            "Institution name or SEC CIK ('Berkshire Hathaway', '1067983'). A unique partial name or verified alias resolves; an ambiguous one returns candidate CIKs"
         )]
             string institution,
-        [Description("Benchmark ticker to compare against (default: SPY)")]
-            string benchmark = "SPY",
+        [Description("Benchmark ticker (default SPY)")] string benchmark = "SPY",
         [Description(
-            "Trailing window length in years anchored at today (default: 3, clamped to 1-20; ignored when fromDate/toDate are supplied)"
+            "Years back from today (default 3; clamped to 1-20; ignored when fromDate or toDate is set)"
         )]
             int windowYears = DefaultWindowYears,
-        [Description(
-            "Optional window start in YYYY-MM-DD format for an anchored historical backtest (e.g. 2015-01-01); overrides windowYears"
-        )]
+        [Description("First day, YYYY-MM-DD, for a fixed historical window; overrides windowYears")]
             string fromDate = null,
-        [Description(
-            "Optional window end in YYYY-MM-DD format (defaults to today when only fromDate is given)"
-        )]
+        [Description("Last day, YYYY-MM-DD (default today when only fromDate is given)")]
             string toDate = null
     )
     {

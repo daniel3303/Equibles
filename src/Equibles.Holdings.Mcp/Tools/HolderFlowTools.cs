@@ -30,21 +30,21 @@ public class HolderFlowTools
 
     [McpServerTool(Name = "GetHolderTypeFlows", Title = "13F Holder Flows", ReadOnly = true)]
     [Description(
-        "Market-wide 13F money flows for a closed quarter by kind of filer: what each bucket bought and sold, net flow, net flow as % of its prior 13F book, and net buyers vs sellers. Buckets: holder type (regulatory records, never names), measured style, turnover, horizon, book size, client base, private funds or location. Optionally split by sector, with ETFs apart. Trades are priced at quarter-average prices; filers with no 13F the quarter before add no flow."
+        "Market-wide 13F money flows for a closed quarter by kind of filer: what each bucket bought and sold, net flow, net flow as % of its prior 13F book, and net buyers vs sellers. Buckets: holder type (regulatory records, never names), measured style, turnover, horizon, book size, client base, private funds or location, optionally split by sector, with ETFs apart. Trades are priced at quarter-average prices; filers with no 13F the quarter before add no flow."
     )]
     public Task<string> GetHolderTypeFlows(
         [Description(
-            "How to split the filers: type (holder type, default), style, turnover, horizon, aum (13F book size), client (client base), pf (private funds), country (filer location)"
+            "Split filers by: type (holder type, default), style, turnover, horizon, aum (13F book size), client (client base), pf (private funds) or country (filer location)"
         )]
             string dimension = "type",
         [Description(
-            "Closed quarter-end report date in YYYY-MM-DD format (defaults to the newest computed quarter; a later date reads the newest computed quarter, an earlier off-quarter date the computed quarter before it)"
+            "Closed quarter end, YYYY-MM-DD (default newest computed quarter; a later date reads that one too, an earlier off-quarter date the computed quarter before it)"
         )]
             string reportDate = null,
-        [Description("none (default) or sector: split each bucket's flow by sector")]
+        [Description("none (default) or sector, to split each bucket's flow by sector")]
             string groupBy = "none",
         [Description(
-            "One bucket token of the dimension (e.g. adv, idx, high) to list that bucket's flow by sector; implies groupBy=sector"
+            "One bucket token of the dimension (adv, idx, high), to list its flow by sector; implies groupBy=sector"
         )]
             string bucket = null
     )

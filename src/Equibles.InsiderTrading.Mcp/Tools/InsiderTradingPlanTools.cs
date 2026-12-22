@@ -45,24 +45,14 @@ public class InsiderTradingPlanTools
         ReadOnly = true
     )]
     [Description(
-        "Get the trading plans a company's directors and officers adopted or terminated, as the company discloses them each quarter in its 10-Q and 10-K (Regulation S-K Item 408(a), periods ending on or after April 1, 2023). Each row is one plan and one action: the insider and title as the report states them, adopted or terminated, Rule 10b5-1 plan or another written arrangement, the adoption, termination and expiration dates, the plan's length in days, the shares it covers, and the report's description of its terms (which says whether it sells or buys). A plan is disclosed once, in the quarter it changed; it is the pre-arranged schedule, not the trades made under it (GetInsiderTransactions has those). A value the report does not tag shows as '-'. When available, documentId identifies the source filing. Most recently filed first; a note flags when more exist than were returned."
+        "Get the trading plans a company's directors and officers adopted or terminated, as its 10-Q and 10-K disclose them (periods ending on or after April 1, 2023), most recently filed first. Each row is one plan and one action: insider and title, adopted or terminated, Rule 10b5-1 plan or another written arrangement, adoption, termination and expiration dates, length in days, shares covered, and the report's description of its terms (which says whether it sells or buys). A plan is disclosed once, in the quarter it changed; it is the pre-arranged schedule, not the trades made under it (GetInsiderTransactions has those). '-' = not tagged in the report. documentId, when available, identifies the source filing."
     )]
     public Task<string> GetInsiderTradingPlans(
-        [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
-        [Description(
-            "Maximum number of plan rows to return (default: 50, max: 500; values outside 1-500 are clamped)"
-        )]
-            int maxResults = 50,
-        [Description(
-            "Optional earliest filing date to include, ISO format yyyy-MM-dd (e.g., 2025-01-01)"
-        )]
-            string fromDate = null,
-        [Description(
-            "Optional latest filing date to include, ISO format yyyy-MM-dd (e.g., 2025-12-31)"
-        )]
-            string toDate = null,
-        [Description("Number of matching plan rows to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Plan rows to return (default 50; clamped to 1-500)")] int maxResults = 50,
+        [Description("Earliest filing date, YYYY-MM-DD")] string fromDate = null,
+        [Description("Latest filing date, YYYY-MM-DD")] string toDate = null,
+        [Description("Plan rows to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(

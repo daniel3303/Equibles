@@ -44,16 +44,14 @@ public class FundDirectoryTools
 
     [McpServerTool(Name = "SearchFunds", Title = "Search Funds and ETFs", ReadOnly = true)]
     [Description(
-        "Search the tracked SEC Form NPORT-P fund directory by fund name, ticker, SEC series ID, or registrant. Returns one canonical profile per series with ticker, registration type, latest report date, assets, and reported-versus-stored holding counts. Exact stored tickers outrank verified share-class aliases. Use the profile ID with GetFundProfile. The directory covers NPORT-P filers; a miss is a dataset-coverage result, not proof that a fund does not exist. Where funds registered outside the US are covered, their matches follow in a section of their own naming the regime, never ranked or totalled with US funds; pass the id that section gives to GetFundProfile."
+        "Search the tracked SEC Form NPORT-P fund directory by fund name, ticker, SEC series ID or registrant. Returns one profile per series with ticker, registration type, latest report date, assets, and reported-versus-stored holding counts; exact tickers outrank share-class aliases. Pass the profile ID to GetFundProfile. Covers NPORT-P filers; a miss is not proof that a fund does not exist. Where funds registered outside the US are covered, their matches follow in their own section naming the regime, never ranked or totalled with US funds; GetFundProfile takes those ids too."
     )]
     public Task<string> SearchFunds(
         [Description(
-            "Fund name, ticker, registrant, or verified share-class alias (e.g., 'Russell 2000', 'iShares', 'IWM', 'VOO')."
+            "Fund name, ticker, registrant or share-class alias ('Russell 2000', 'iShares', 'IWM', 'VOO')"
         )]
             string query,
-        [Description(
-            "Maximum number of funds to return, largest by net assets first (default: 20, max: 500)"
-        )]
+        [Description("Funds to return, largest net assets first (default 20, max 500)")]
             int maxResults = 20
     )
     {
@@ -112,17 +110,16 @@ public class FundDirectoryTools
         ReadOnly = true
     )]
     [Description(
-        "Get a registered fund's profile and largest stored holdings from its latest SEC Form NPORT-P report. Accepts a profile ID, SEC series ID, stored ticker, or verified alias from SearchFunds. Returns registrant, series, assets, reported and stored holding counts, and the largest stored positions. Some multi-series trusts store only tracked-stock positions; reported counts and asset totals still describe the full filing. A row the report marks as securities-lending cash collateral is labelled in its category, and one line totals those rows. Use GetFundsHoldingStock for the inverse lookup. Where funds registered outside the US are covered, an id SearchFunds gives for one reads that fund's profile and holdings, naming its regime."
+        "Get a registered fund's profile and largest stored holdings from its latest SEC Form NPORT-P report: registrant, series, assets, reported and stored holding counts, and largest positions. Some multi-series trusts store only tracked-stock positions; reported counts and asset totals still describe the full filing. Securities-lending cash collateral rows are labelled in their category and totalled on one line. For the inverse lookup use GetFundsHoldingStock. An id SearchFunds gives for a fund registered outside the US reads that fund's profile and holdings, naming its regime."
     )]
     public Task<string> GetFundProfile(
         [Description(
-            "Fund profile id, SEC series id, stored series ticker, or verified share-class alias from SearchFunds (e.g., 'ishares-russell-2000-etf-s000004344', 'S000004344', 'IWM', or 'VOO')."
+            "Fund profile ID, SEC series ID, ticker or share-class alias from SearchFunds ('ishares-russell-2000-etf-s000004344', 'S000004344', 'IWM', 'VOO')"
         )]
             string fund,
-        [Description("Maximum number of holdings to return, largest first (default: 20, max: 500)")]
+        [Description("Holdings to return, largest first (default 20, max 500)")]
             int maxResults = 20,
-        [Description("Number of ranked holdings to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description("Holdings to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(

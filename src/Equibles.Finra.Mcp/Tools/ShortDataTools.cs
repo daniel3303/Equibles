@@ -81,16 +81,14 @@ public class ShortDataTools
 
     [McpServerTool(Name = "GetShortVolume", Title = "Daily Short Sale Volume", ReadOnly = true)]
     [Description(
-        "Get daily short sale volume history for an exact stock or ETF listing from FINRA's short sale volume files. Shows short volume, short-exempt volume, total volume, and short volume percentage per trading day. Volumes cover trades reported to FINRA facilities (off-exchange/TRF) only — NOT consolidated tape volume — and a 40-50% Short % is the normal baseline from market-maker liquidity provision, so it must not be quoted as a share of the stock's total traded volume. This daily flow metric is distinct from bi-monthly short interest positions: use GetShortInterest for positions, GetLargestShortVolume for a market-wide single-day ranking, and GetShortSqueezeScores for squeeze candidates."
+        "Get daily short sale volume history for a stock or ETF listing from FINRA's files: short, short-exempt and total volume, and short % per trading day. Volumes cover trades reported to FINRA facilities (off-exchange/TRF) only, NOT consolidated tape volume, and 40-50% short is the normal market-making baseline, so never quote it as a share of the stock's total volume. This is daily flow, not short interest: use GetShortInterest for positions, GetLargestShortVolume for a market-wide single-day ranking, GetShortSqueezeScores for squeeze candidates."
     )]
     public Task<string> GetShortVolume(
-        [Description("Listed security ticker (e.g., AAPL, VOO, GME)")] string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 3 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("Stock or ETF ticker (AAPL, VOO, GME)")] string ticker,
+        [Description("First day, YYYY-MM-DD (default 3 months ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of records to return — keeps the most recent N trading days in the range, displayed oldest to newest (default: 90, max: 500)"
+            "Trading days to return (default 90, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 90
     )
@@ -202,23 +200,21 @@ public class ShortDataTools
 
     [McpServerTool(Name = "GetShortInterest", Title = "Short Interest History", ReadOnly = true)]
     [Description(
-        "Get bi-monthly short interest history for an exact stock or ETF listing. A US ticker reads FINRA: the reported short position, change from the previous settlement, average daily volume and days to cover per settlement date, share counts restated onto today's split basis, days to cover as reported (capped at 999.99). MIC:TICKER outside the US reads the regimes the server covers for that listing, each in its own section, never added together, and says so where none is. High days-to-cover (>5) suggests a potential short squeeze; for short interest as a % of shares outstanding and a squeeze ranking use GetShortSqueezeScores, for the market-wide latest settlement GetShortInterestSnapshot. For US primary operating-company stocks only, the answer may carry a model estimate of the settlement FINRA has not published yet, BELOW the table; never present it as a FINRA figure."
+        "Get bi-monthly short interest history for a stock or ETF listing. A US ticker reads FINRA: per settlement date, the short position, change from the previous settlement, average daily volume and days to cover; share counts are on today's split basis, days to cover as reported (capped at 999.99). MIC:TICKER outside the US reads the regimes covered for that listing, each in its own section, never added together, and says so where none is. High days to cover (>5) suggests a potential short squeeze; for % of shares outstanding and a squeeze ranking use GetShortSqueezeScores, for the market-wide latest settlement GetShortInterestSnapshot. For US primary operating-company stocks only, a model estimate of the settlement FINRA has not published yet may follow BELOW the table; never present it as a FINRA figure."
     )]
     public Task<string> GetShortInterest(
         [Description(
-            "Listed security ticker (e.g., AAPL, VOO, GME), or MIC:TICKER (e.g., XTSE:RY) for a listing outside the US"
+            "Stock or ETF ticker (AAPL, VOO, GME), or MIC:TICKER for a non-US listing (XTSE:RY)"
         )]
             string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 1 year ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of records to return — keeps the most recent N settlements in the range, displayed oldest to newest (default: 24, max: 500)"
+            "Settlements to return (default 24, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 24,
         [Description(
-            "Settlements to skip, newest first (default: 0). Pass the offset the previous answer states to read older ones"
+            "Settlements to skip, newest first; pass the offset the previous answer states to read older ones"
         )]
             int offset = 0
     )
@@ -451,22 +447,21 @@ public class ShortDataTools
         ReadOnly = true
     )]
     [Description(
-        "Market-wide snapshot of the latest FINRA bi-monthly short interest settlement — one row per exact listed security, sorted by days to cover (descending) by default. FINRA caps days to cover at 999.99: capped rows are a sentinel (almost always illiquid names with a tiny average-daily-volume denominator) and are ranked after real readings; pass minAvgDailyVolume (e.g. 100000) to drop illiquid names entirely. This is the raw FINRA snapshot — for genuine short-squeeze candidate ranking use GetShortSqueezeScores; for one stock or ETF's history use GetShortInterest; for daily short-sale flow use GetShortVolume/GetLargestShortVolume."
+        "Market-wide snapshot of the latest FINRA bi-monthly short interest settlement, one row per listed security, highest days to cover first by default. FINRA caps days to cover at 999.99: capped rows are a sentinel, almost always illiquid names, and rank after real readings; minAvgDailyVolume (e.g. 100000) drops them. Raw snapshot: for squeeze candidates use GetShortSqueezeScores, for one stock or ETF's history GetShortInterest, for daily short-sale flow GetShortVolume or GetLargestShortVolume."
     )]
     public Task<string> GetShortInterestSnapshot(
-        [Description("Minimum days to cover filter (default: 0)")] decimal minDaysToCover = 0,
-        [Description("Maximum number of results to return (default: 50, max: 500)")]
-            int maxResults = 50,
+        [Description("Minimum days to cover (default 0)")] decimal minDaysToCover = 0,
+        [Description("Rows to return (default 50, max 500)")] int maxResults = 50,
         [Description(
-            "Number of ranked results to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Rows to skip, for paging (max 100000, then narrow the filters). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0,
         [Description(
-            "Minimum average daily share volume — set a floor (e.g. 100000) to drop illiquid names whose days-to-cover is inflated by a tiny volume denominator (default: 0 = no floor)"
+            "Minimum average daily volume in shares, e.g. 100000 to drop illiquid names whose tiny volume inflates days to cover (default 0, no floor)"
         )]
             long minAvgDailyVolume = 0,
         [Description(
-            "Sort key: daysToCover (default; FINRA-capped 999.99 sentinel rows ranked last), shortPosition, or change (largest increase in short position first)"
+            "daysToCover (default; rows at the 999.99 cap last), shortPosition, or change (largest increase in short position first)"
         )]
             string sortBy = "daysToCover"
     )
@@ -628,25 +623,21 @@ public class ShortDataTools
         ReadOnly = true
     )]
     [Description(
-        "Get the exact listed securities, including ETFs, with the largest daily short sale volume for a single trading day (defaults to the latest available), from FINRA's daily short sale volume files, sorted by short volume descending. Short % is the share of that day's FINRA-facility (off-exchange/TRF) volume sold short — 40-50% is a normal market-making baseline — NOT short interest (the open short position; use GetShortInterest/GetShortInterestSnapshot for positions and GetShortSqueezeScores for operating-stock squeeze candidates; use GetShortVolume for one listed security's daily history). Pass sortBy=shortPercent with a minTotalVolume floor to rank by short intensity instead of raw size."
+        "Get the stocks and ETFs with the largest daily short sale volume on one trading day (default latest), from FINRA's files, largest first. Short % is the share of that day's FINRA-facility (off-exchange/TRF) volume sold short (40-50% is a normal market-making baseline), NOT short interest: use GetShortInterest or GetShortInterestSnapshot for open positions, GetShortSqueezeScores for squeeze candidates, GetShortVolume for one security's daily history. sortBy=shortPercent with a minTotalVolume floor ranks by short intensity instead of size."
     )]
     public Task<string> GetLargestShortVolume(
-        [Description("Trading day in YYYY-MM-DD format (defaults to the latest available day)")]
-            string date = null,
-        [Description("Minimum short volume filter (default: 0)")] long minShortVolume = 0,
-        [Description("Maximum number of results to return (default: 50, max: 500)")]
-            int maxResults = 50,
+        [Description("Trading day, YYYY-MM-DD (default latest)")] string date = null,
+        [Description("Minimum short volume in shares (default 0)")] long minShortVolume = 0,
+        [Description("Rows to return (default 50, max 500)")] int maxResults = 50,
         [Description(
-            "Number of ranked results to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Rows to skip, for paging (max 100000, then narrow the filters). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0,
         [Description(
-            "Sort key: shortVolume (default) or shortPercent — with shortPercent set a minTotalVolume floor, otherwise illiquid names dominate"
+            "shortVolume (default) or shortPercent; with shortPercent set minTotalVolume, or illiquid names dominate"
         )]
             string sortBy = "shortVolume",
-        [Description(
-            "Minimum total FINRA-reported volume filter, in shares (default: 0 = no floor)"
-        )]
+        [Description("Minimum total FINRA-reported volume in shares (default 0, no floor)")]
             long minTotalVolume = 0
     )
     {
@@ -968,27 +959,25 @@ public class ShortDataTools
 
     [McpServerTool(Name = "GetShortSqueezeScores", Title = "Short Squeeze Scores", ReadOnly = true)]
     [Description(
-        "Rank primary operating-company stocks by a peer-relative 0-100 short-squeeze score using short interest, capped days to cover, price versus trailing VWAP, short-volume trend, short-interest change, fails-to-deliver pressure, and bounded price/volume/earnings catalyst boosts. Optional liquidity floors filter the board without changing scores. Pass ticker for one stock's factor breakdown and universe rank. Exchange-traded products are excluded because issuer shares outstanding and earnings are not product-level facts; use GetShortInterest for an ETF's exact FINRA series."
+        "Rank primary operating-company stocks by a peer-relative 0-100 short-squeeze score using short interest, capped days to cover, price versus trailing VWAP, short-volume trend, short-interest change, fails-to-deliver pressure, and bounded price/volume/earnings catalyst boosts. Liquidity floors filter the board without changing scores. Pass ticker for one stock's factor breakdown and rank. ETFs and other exchange-traded products are excluded; use GetShortInterest for their FINRA series."
     )]
     public Task<string> GetShortSqueezeScores(
         [Description(
-            "Minimum market capitalization in US dollars (e.g. 300000000 = $300M; default 0 = no floor). Stocks with an unknown market cap are excluded when set."
+            "Minimum market cap in US dollars, e.g. 300000000 (default 0, no floor); when set, stocks with an unknown market cap are excluded"
         )]
             double minMarketCap = 0,
         [Description(
-            "Minimum average daily dollar volume in US dollars, approximated as the FINRA average daily share volume times the market-cap-implied share price (e.g. 5000000 = $5M/day; default 0 = no floor). Stocks with unknown volume or market cap are excluded when set."
+            "Minimum average daily dollar volume in US dollars, approximate, e.g. 5000000 (default 0, no floor); when set, stocks with unknown volume or market cap are excluded"
         )]
             double minDollarVolume = 0,
-        [Description(
-            "Maximum number of stocks to return (default: 25, highest score first; clamped to 1-200)."
-        )]
+        [Description("Stocks to return, highest score first (default 25; clamped to 1-200)")]
             int maxResults = 25,
         [Description(
-            "Optional stock ticker (e.g. GME): returns that one stock's score, factor breakdown, and rank within the scored universe instead of the board. The liquidity floors do not apply to a single-ticker lookup."
+            "One stock (GME): its score, factor breakdown and rank instead of the board; the liquidity floors do not apply"
         )]
             string ticker = null,
         [Description(
-            "Number of ranked results to skip before returning rows (default: 0, clamped to 0-100000; ignored for a single-ticker lookup). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-200) are returned, or the response's total has been reached."
+            "Rows to skip, for paging (max 100000, then narrow the filters; ignored with ticker). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 200)"
         )]
             int offset = 0
     )

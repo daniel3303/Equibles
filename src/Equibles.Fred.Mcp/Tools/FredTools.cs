@@ -43,23 +43,22 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get time series data for a FRED economic indicator. Returns observations for FEDFUNDS (fed funds rate), DFF (daily effective federal funds rate, EFFR), DFEDTARU and DFEDTARL (the Federal Reserve's FOMC policy rate target range, upper and lower bound), SOFR, IORB (interest rate on reserve balances), CPIAUCSL (CPI inflation), UNRATE (unemployment), GDP, T10Y2Y (yield spread), VIXCLS (VIX), SP500, MORTGAGE30US, M2SL (money supply), and more. Covers the curated set Equibles tracks, not all of FRED, including Canadian series from the Bank of Canada (BOC-V39079 policy rate, CORRA, 2- and 10-year bond yields) Statistics Canada (STATCAN-V41690973 CPI, CPI-trim and CPI-median, unemployment, employment, real GDP), the European Central Bank's daily euro reference rates (ECB-EXR.D.USD.EUR.SP00.A; units of the currency per euro), and the BCRP's daily gold and silver quotations (BCRP-PD04704XD, US$/troy oz) — use SearchEconomicIndicators to find series."
+        "Get time series data for an economic indicator: FEDFUNDS (fed funds rate), DFF (daily effective federal funds rate, EFFR), DFEDTARU and DFEDTARL (the Federal Reserve's FOMC policy rate target range, upper and lower bound), SOFR, IORB (interest rate on reserve balances), CPIAUCSL (CPI inflation), UNRATE (unemployment), GDP, T10Y2Y (yield spread), VIXCLS (VIX), SP500, MORTGAGE30US, M2SL (money supply) and more. A curated set, not all of FRED, plus Canada (BOC-V39079 policy rate, CORRA, 2- and 10-year bond yields; STATCAN-V41690973 CPI, CPI-trim and CPI-median, unemployment, employment, real GDP), the European Central Bank's daily euro reference rates (ECB-EXR.D.USD.EUR.SP00.A; units of the currency per euro) and the BCRP's daily gold and silver quotations (BCRP-PD04704XD, US$/troy oz). SearchEconomicIndicators finds series."
     )]
     public Task<string> GetEconomicIndicator(
         [Description(
-            "Series ID or standard indicator name (e.g., FEDFUNDS, BOC-V39079, ECB-EXR.D.PLN.EUR.SP00.A, fed funds rate, core CPI, jobless claims)"
+            "Series ID or indicator name (FEDFUNDS, BOC-V39079, ECB-EXR.D.PLN.EUR.SP00.A, fed funds rate, core CPI, jobless claims)"
         )]
             string seriesId,
-        [Description("Start date in YYYY-MM-DD format (defaults to 1 year before the end date)")]
+        [Description("First day, YYYY-MM-DD (default 1 year before the end date)")]
             string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of observations to return (default: 100, max: 500). When the range holds more, the newest maxResults are kept; rows are always listed in ascending date order."
+            "Observations to return (default 100, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 100,
         [Description(
-            "level (default): the values as published. yoy: also each observation's change from a year earlier, in percent, or in percentage points for a series already stated in percent (inflation from CPIAUCSL, say)."
+            "level (default): values as published. yoy: adds each observation's change from a year earlier, in percent, or in percentage points for a series already in percent (inflation from CPIAUCSL, say)"
         )]
             string transform = null
     )
@@ -257,16 +256,14 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the latest values for key economic indicators across categories: interest rates, yield spreads, inflation, employment, GDP, money supply, sentiment, housing, exchange rates, market indicators, and government debt and deficits. Each row shows a series' latest stored observation with its date, plus the previous observation with its own date and the change between them for direction — check the Latest Date column for freshness. Returns a snapshot of current macro conditions for one country: the United States by default, Canada with country=CA, or the euro area with country=EZ. Series their publisher no longer updates are left out."
+        "Get the latest values for key economic indicators in one country: the United States by default, Canada with country=CA, the euro area with country=EZ. Covers interest rates, yield spreads, inflation, employment, GDP, money supply, sentiment, housing, exchange rates, market indicators, and government debt and deficits. Each row shows the latest observation with its date (check it for freshness), the previous one with its own date, and the change. Series their publisher no longer updates are left out."
     )]
     public Task<string> GetLatestEconomicIndicators(
         [Description(
-            "Category filter: InterestRates, YieldSpreads, CorporateBondSpreads, Inflation, Employment, GdpAndOutput, MoneySupply, Sentiment, Housing, ExchangeRates, Market, GovernmentFinance (defaults to all)"
+            "InterestRates, YieldSpreads, CorporateBondSpreads, Inflation, Employment, GdpAndOutput, MoneySupply, Sentiment, Housing, ExchangeRates, Market or GovernmentFinance; omit for all"
         )]
             string category = null,
-        [Description(
-            "Country as an ISO code: US (default), CA, or EZ (euro area). A snapshot never mixes two countries' series."
-        )]
+        [Description("US (default), CA or EZ (euro area); one country per snapshot")]
             string country = "US"
     )
     {
@@ -405,15 +402,14 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Search the curated set of US macro series from FRED, Canadian series from FRED, the Bank of Canada and Statistics Canada, the European Central Bank's euro reference rates, and the Central Reserve Bank of Peru's gold and silver quotations that Equibles tracks (rates, inflation, employment, GDP, housing, exchange rates, commodities, market indicators) — not the full FRED catalog. Search first requires every punctuation-independent query word anywhere across the series ID, title, or category, then broadens to any word only when that strict search has no rows. Standard names such as fed funds rate, jobless claims, payrolls, yield curve, and core CPI are recognized; the tracked interest rates include the effective federal funds rate (EFFR), the FOMC target range bounds, SOFR and IORB. An empty query lists every tracked series. Results include seasonal adjustment, the latest observation date (marked when the publisher no longer updates the series), and the UTC time Equibles last synced it."
+        "Search the tracked economic series, not the full FRED catalog: US macro series from FRED, Canadian series from FRED, the Bank of Canada and Statistics Canada, the European Central Bank's euro reference rates, and the Central Reserve Bank of Peru's gold and silver quotations (rates, inflation, employment, GDP, housing, exchange rates, commodities, market indicators). Every word must match the series ID, title or category; any word when none does. Standard names such as fed funds rate, FOMC target range, jobless claims, payrolls, yield curve and core CPI are recognized. Results include seasonal adjustment, the latest observation date (marked when the series is no longer updated) and the UTC time it was last synced."
     )]
     public Task<string> SearchEconomicIndicators(
         [Description(
-            "Search query — series ID, title keyword, or category name (e.g., 'inflation', 'unemployment', 'GDP', 'FEDFUNDS'). Empty lists all tracked series."
+            "Series ID, title keyword or category ('inflation', 'unemployment', 'GDP', 'FEDFUNDS'); empty lists every series"
         )]
             string query,
-        [Description("Maximum number of results to return (default: 20, max: 500)")]
-            int maxResults = 20
+        [Description("Series to return (default 20, max 500)")] int maxResults = 20
     )
     {
         return _runner.Execute(
@@ -472,23 +468,19 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the economic release calendar — scheduled (upcoming) and recent publication dates of US and Canadian macro data releases, each row naming its market, with the FRED series each release updates and an importance tier per release (High = the tier-1 scheduled market movers: CPI, PPI, Employment Situation, GDP, PCE, retail sales; Medium = other genuine scheduled prints; Low = daily rate/market levels like SOFR or VIX). FOMC meetings are NOT included — FRED's release feed has no real FOMC meeting dates; use the Federal Reserve's published meeting calendar for those. Defaults to the next 30 days. When a window holds more rows than maxResults, the lower tiers are left out first (the answer says how many), so the scheduled prints are never cut for daily rows. A window past a market's stored schedule names the date it runs to. Use minImportance=high to see only the market movers, and GetEconomicIndicator to fetch a series' data after it prints."
+        "Get the economic release calendar: upcoming and recent publication dates of US and Canadian macro data releases (next 30 days by default), each with its market, the FRED series it updates and an importance tier (High = CPI, PPI, Employment Situation, GDP, PCE, retail sales; Medium = other scheduled prints; Low = daily rate/market levels like SOFR or VIX). FOMC meetings are NOT included; use the Federal Reserve's published meeting calendar. Over maxResults, the lower tiers are left out first, and the answer says how many. A window past a market's stored schedule names the date it runs to. minImportance=high shows only the market movers; GetEconomicIndicator reads a series after it prints."
     )]
     public Task<string> GetEconomicCalendar(
-        [Description("Start date in YYYY-MM-DD format (defaults to today, UTC)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to 30 days after the start date)")]
+        [Description("First day, YYYY-MM-DD (default today, UTC)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default 30 days after the start)")]
             string endDate = null,
-        [Description(
-            "Minimum importance tier to include: low, medium, or high (defaults to low = everything that fits maxResults, lower tiers left out first)"
-        )]
+        [Description("Lowest importance to include: low (default), medium or high")]
             string minImportance = null,
         [Description(
-            "Maximum number of release dates to return (default: 100, max: 500, chronological; over the cap, lower importance tiers are left out before any date is cut)"
+            "Release dates to return, in date order (default 100, max 500); over the cap, lower importance is left out first"
         )]
             int maxResults = 100,
-        [Description("Market country code, US or CA (defaults to every market)")]
-            string country = null
+        [Description("US or CA; omit for every market")] string country = null
     )
     {
         return _runner.Execute(

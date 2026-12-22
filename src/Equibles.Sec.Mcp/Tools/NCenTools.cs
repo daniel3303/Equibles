@@ -43,15 +43,14 @@ public class NCenTools
         ReadOnly = true
     )]
     [Description(
-        "Get operational data for a registered investment company from its SEC Form N-CEN annual reports. Accepts an exchange-listed ticker or an exact fund identifier from SearchFunds, including a profile id, SEC series id, stored series ticker, or verified share-class alias. Each N-CEN shows the registrant's classification, Investment Company Act file number, reporting period, first/last-filing flags, latest service providers, and an exact filed-name provider history. N-CEN is filed at registrant level; this dataset currently ingests it through tracked issuer feeds, so a series inside an untracked multi-series trust can resolve correctly but still have no N-CEN report on record. Only registered funds file N-CEN; operating companies return no data."
+        "Get operational data for a registered investment company from its SEC Form N-CEN annual reports: the registrant's classification, Investment Company Act file number, reporting period, first/last-filing flags, latest service providers, and provider history by exact filed name. N-CEN is filed at registrant level, and a series inside an untracked multi-series trust can resolve yet have no report on record here. Only registered funds file N-CEN; operating companies return no data."
     )]
     public Task<string> GetFundNcenReports(
         [Description(
-            "Fund or ETF ticker, profile id, SEC series id, or verified share-class alias (e.g., MXF, IVV, S000004344, VOO)"
+            "Fund or ETF ticker, profile ID, SEC series ID or share-class alias (MXF, IVV, S000004344, VOO)"
         )]
             string fund,
-        [Description("Maximum number of annual reports to return (default: 10, max: 500)")]
-            int maxResults = 10
+        [Description("Annual reports to return (default 10, max 500)")] int maxResults = 10
     )
     {
         return _runner.Execute(
