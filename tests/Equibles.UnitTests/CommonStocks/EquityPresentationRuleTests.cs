@@ -99,6 +99,23 @@ public class EquityPresentationRuleTests
         EquityPresentationRule.Replacement(issuer, MilanAfterHours).Should().BeNull();
     }
 
+    // Roche's US receipt is an eighth of a share quoted in dollars: with the Zurich line withdrawn the company stays without a
+    // live line rather than being priced and sized by it.
+    [Fact]
+    public void Replacement_UsOverTheCounterLine_IsNeverChosen()
+    {
+        var issuer = Issuer();
+        var home = Line(issuer, "CH0012032048", "CH", "XSWX", "ROP", active: false);
+        var receipt = Line(issuer, "US7711951043", "QY", "OTCM", "RHHBY");
+        Present(issuer, home);
+
+        EquityPresentationRule
+            .IsEligible(receipt.Security, receipt, MilanAfterHours)
+            .Should()
+            .BeFalse();
+        EquityPresentationRule.Replacement(issuer, MilanAfterHours, Currencies).Should().BeNull();
+    }
+
     [Fact]
     public void Replacement_ExchangeTradedProduct_IsNeverChosen()
     {

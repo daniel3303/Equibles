@@ -581,6 +581,32 @@ public static class EquityMarketCatalog
             AllowsRequestedLinesElsewhere = true,
             AwaitsPrices = true,
         },
+        // The lines US dealers trade over the counter in companies whose home line another market here holds, under OTC
+        // Markets' operating code (ISO 10383), never a tier's, since a line changes tier without ending. "US" on a stored
+        // listing means SEC's own directory, and its readers take the line's company for an SEC filer, so these lines store
+        // QY, a code ISO 3166 leaves to its users.
+        new(
+            "us-otc",
+            "US over-the-counter",
+            "QY",
+            ["OTCM"],
+            "USD",
+            SymbolSuffix: null,
+            "America/New_York",
+            new(9, 30),
+            new(16, 0),
+            new(16, 0),
+            DirectorySource: null,
+            DelayedTradeSource: null,
+            DelayedTradeLocationCode: null,
+            FirdsAuthority: null
+        )
+        {
+            ShownCountryCode = "US",
+            NeverPresents = true,
+            AnswersBareTickers = true,
+            AllowsRequestedLinesElsewhere = true,
+        },
         // Last on purpose: the FCA register homes the EEA issuers' London lines too, so their EEA directories
         // run first and hold the presentation before a London listing of the same share arrives. AIM is its own
         // venue code, so the growth market is a market identifier here rather than a segment of XLON. Trading runs
@@ -652,6 +678,20 @@ public static class EquityMarketCatalog
     public static readonly IReadOnlyList<string> OrdinaryPresentedCodes =
     [
         .. All.Where(market => market.OrdinarySharePresents)
+            .SelectMany(market => market.MarketIdentifierCodes),
+    ];
+
+    // The venue codes of the markets whose lines are never a company's main one.
+    public static readonly IReadOnlyList<string> NeverPresentingCodes =
+    [
+        .. All.Where(market => market.NeverPresents)
+            .SelectMany(market => market.MarketIdentifierCodes),
+    ];
+
+    // The venue codes of the markets a bare ticker names after the US.
+    public static readonly IReadOnlyList<string> BareTickerCodes =
+    [
+        .. All.Where(market => market.AnswersBareTickers)
             .SelectMany(market => market.MarketIdentifierCodes),
     ];
 

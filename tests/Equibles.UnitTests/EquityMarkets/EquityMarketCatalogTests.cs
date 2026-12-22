@@ -324,6 +324,22 @@ public class EquityMarketCatalogTests
         EquityMarketCatalog.TryGet(code).Should().BeSameAs(market);
     }
 
+    // "US" on a stored listing means SEC's directory, so the over-the-counter market stores a user-assigned code, shows the
+    // US, and never keeps a European regulator's market from admitting the same company's requested line.
+    [Fact]
+    public void UsOverTheCounter_StoresItsOwnCountryCodeAndShowsTheUs()
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode("OTCM");
+
+        market.CountryCode.Should().Be("QY");
+        market.ShownCountryCode.Should().Be("US");
+        EquityMarketCatalog.BareTickerCodes.Should().Equal("OTCM");
+        EquityMarketCatalog.NeverPresentingCodes.Should().Equal("OTCM");
+        EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Should().NotContain("QY");
+        EquityMarketCatalog.CodesAllowingRequestedLinesElsewhere.Should().Contain("OTCM");
+        EquityMarketCatalog.TryGet("xetra").ShownCountryCode.Should().Be("DE");
+    }
+
     [Fact]
     public void UnknownVenuesAndCodes_ResolveToNothing()
     {
@@ -682,7 +698,10 @@ public class EquityMarketCatalogTests
         EquityMarketCatalog
             .IssuingCountriesHomedOutsideFirds.Should()
             .BeEquivalentTo("US", "CA", "JP", "CN", "HK", "IN", "BR", "KR", "AU");
-        EquityMarketCatalog.CodesAllowingRequestedLinesElsewhere.Should().Equal(statingIsins);
+        // The over-the-counter market states ISINs too, and a receipt never stands for the company's own requested line.
+        EquityMarketCatalog
+            .CodesAllowingRequestedLinesElsewhere.Should()
+            .Equal([.. statingIsins, "OTCM"]);
         EquityMarketCatalog
             .All.Where(market => market.FirdsAuthority != null)
             .Should()
