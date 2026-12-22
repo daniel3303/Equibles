@@ -58,12 +58,14 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
 
     /// <summary>
     /// The companies <see cref="GetCurrentUsListedCompanies"/> adds to <see cref="GetCurrentUsDirectory"/>: their home
-    /// listing stands in for a live but silent US line. Apart, so a ticker lookup needs no OR over both listings.
+    /// listing stands in for a live but silent US line. Apart, and naming the
+    /// country, so a ticker lookup needs no OR over both listings.
     /// </summary>
     public virtual IQueryable<EquityIssuer> GetHomePresentedUsCompanies() =>
         GetAll()
             .Where(issuer =>
                 issuer.Presentation != null
+                && issuer.Presentation.Listing.MarketCountryCode != null
                 && issuer.Presentation.Listing.MarketCountryCode != "US"
                 && issuer.Presentation.PreviousListing.MarketCountryCode == "US"
                 && issuer.Presentation.PreviousListing.Active

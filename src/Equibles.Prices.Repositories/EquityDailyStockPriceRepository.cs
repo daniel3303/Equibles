@@ -74,11 +74,13 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
     /// </summary>
     public IQueryable<EquityDailyStockPrice> GetByStock(EquityIssuer stock)
     {
-        var listing = UsEquityDirectory.MainLine(stock);
+        if (UsEquityDirectory.StoodInFor(stock) is { Id: var silentId })
+            return GetUsSeries().Where(p => p.Listing.Id == silentId);
+        var listing = stock.Presentation?.Listing;
         if (listing == null)
             return GetPrimarySeries().Where(p => p.Listing.Security.EquityIssuerId == stock.Id);
         var listingId = listing.Id;
-        return GetUsSeries().Where(p => p.Listing.Id == listingId);
+        return GetPrimarySeries().Where(p => p.Listing.Id == listingId);
     }
 
     /// <summary>
