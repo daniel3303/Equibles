@@ -292,7 +292,7 @@ public class DividendTools
                 }
             }
             // After a plain US miss the retired US line is tried before a provider suffix, as prices are.
-            var retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+            var retired = await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.PriceHistory);
             if (retired?.Refusal != null)
                 return (null, null, null, false, retired.Refusal, null);
             if (retired?.Listing != null)
