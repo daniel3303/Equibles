@@ -35,16 +35,48 @@ public sealed partial class ReleaseTable
             var line = i < lines.Length ? lines[i] : string.Empty;
             if (line.TrimStart().StartsWith('|'))
             {
-                block.Add((i + 1, line.Trim().Trim('|').Split('|')));
+                var joint = JointBefore(line, i + 1 < lines.Length ? lines[i + 1] : string.Empty);
+                if (joint > 0)
+                {
+                    block.Add((i + 1, CellsOf(line[..joint])));
+                    Close();
+                    line = line[joint..];
+                }
+
+                block.Add((i + 1, CellsOf(line)));
                 continue;
             }
 
+            Close();
+        }
+
+        return tables;
+
+        void Close()
+        {
             if (block.Count >= MinTableLines)
                 tables.Add(FromBlock(block));
             block.Clear();
         }
+    }
 
-        return tables;
+    private static string[] CellsOf(string line) => line.Trim().Trim('|').Split('|');
+
+    // Stored text can run a table's last row into the next one's header ("| (unaudited) ||  | Three
+    // Months Ended |"). The separator under the header tells how many cells are its own. Returns where
+    // the header begins, or -1.
+    private static int JointBefore(string line, string below)
+    {
+        var separator = CellsOf(below);
+        if (!below.Contains("---") || !separator.All(IsSeparator))
+            return -1;
+        var joint = line.LastIndexOf("||", StringComparison.Ordinal);
+        return
+            joint > 0
+            && CellsOf(line).Length != separator.Length
+            && CellsOf(line[(joint + 1)..]).Length == separator.Length
+            ? joint + 1
+            : -1;
     }
 
     private static ReleaseTable FromBlock(List<(int Line, string[] Cells)> block)

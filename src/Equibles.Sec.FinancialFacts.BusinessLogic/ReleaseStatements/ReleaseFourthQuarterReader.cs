@@ -12,9 +12,9 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic.ReleaseStatements;
 /// <param name="SourceRow">The diluted row as the release prints it, else the basic one.</param>
 public sealed record ReleaseFourthQuarter(
     DateOnly PeriodEnd,
-    decimal? BasicEps,
+    decimal BasicEps,
     decimal? DilutedEps,
-    decimal? YearBasicEps,
+    decimal YearBasicEps,
     decimal? YearDilutedEps,
     decimal Income,
     decimal YearIncome,
