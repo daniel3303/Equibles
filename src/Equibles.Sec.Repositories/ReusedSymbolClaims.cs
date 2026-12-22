@@ -17,6 +17,11 @@ namespace Equibles.Sec.Repositories;
 /// claim's issuer number, other claims that also ended before their own listing traded aside, since
 /// an issuer number it shares means an earlier security of its own. A listing with no stored price,
 /// or a claim with no settlement dates, proves nothing.
+/// <para>
+/// A pair on offer needs less, because refusing it removes nothing: a new fund's own number is
+/// published weeks after the fund lists, so <see cref="QueryOffered"/> does not wait for one, and
+/// it also names a pair whose listing has no complete price history to judge it by yet.
+/// </para>
 /// </remarks>
 public static class ReusedSymbolClaims
 {
@@ -30,18 +35,22 @@ public static class ReusedSymbolClaims
     public static IQueryable<ReusedSymbolClaim> Query(
         DbContext dbContext,
         Guid? equityIssuerId = null
-    ) => Query(dbContext, equityIssuerId is { } id ? [id] : null, []);
+    ) =>
+        Query(dbContext, equityIssuerId is { } id ? [id] : null, [])
+            .Where(claim => claim.HasLaterOwnNumber);
 
     /// <summary>
-    /// The pairs the rule would name were they stored beside the claims that already are, each
-    /// dated from the archive's own spans. A pair with no span yet is not named.
+    /// The offered pairs a fund's issuer must not be given now, each dated from the archive's own
+    /// spans: an earlier user's, whether or not the fund's own number is known yet, and any pair
+    /// while <see cref="ReusedSymbolClaim.HasPriceHistory"/> is false. The caller offers only pairs
+    /// it is about to store, since each also counts as evidence for the others.
     /// </summary>
     public static IQueryable<ReusedSymbolClaim> QueryOffered(
         DbContext dbContext,
         IReadOnlyCollection<(Guid EquityIssuerId, string ListedTicker, string Cusip)> offered
     ) =>
         Query(dbContext, [.. offered.Select(pair => pair.EquityIssuerId).Distinct()], offered)
-            .Where(claim => claim.EvidenceId == null);
+            .Where(claim => claim.EvidenceId == null && claim.IsInvestmentCompany);
 
     private static IQueryable<ReusedSymbolClaim> Query(
         DbContext dbContext,
@@ -67,12 +76,13 @@ public static class ReusedSymbolClaims
                 LEFT JOIN "FailToDeliverCusipSpan" AS span
                   ON span."Cusip" = pair.cusip
                  AND span."Symbol" = regexp_replace(upper(pair.ticker), '[^A-Z0-9]', '', 'g')
-                WHERE NOT EXISTS (
-                    SELECT 1 FROM "EquityListingCusipEvidence" AS e
-                    WHERE upper(e."Cusip") = pair.cusip)
             ), dated AS MATERIALIZED (
                 SELECT held.*, listing."FirstTradedOn",
-                       coalesce(held."LastSettledOn" + {GraceDays} < listing."FirstTradedOn",
+                       listing."Backfilled" AND listing."FirstTradedOn" IS NOT NULL
+                           AS "HasPriceHistory",
+                       coalesce(listing."Backfilled"
+                                AND held."FirstSettledOn" <= held."LastSettledOn"
+                                AND held."LastSettledOn" + {GraceDays} < listing."FirstTradedOn",
                                 false) AS "Early"
                 FROM held
                 CROSS JOIN LATERAL (
@@ -86,43 +96,45 @@ public static class ReusedSymbolClaims
                     WHERE s."EquityIssuerId" = held."EquityIssuerId"
                       AND l."Ticker" = held."ListedTicker" AND l."MarketCountryCode" = 'US'
                 ) AS listing
-                WHERE listing."Reference" AND listing."Backfilled"
-                  AND held."FirstSettledOn" <= held."LastSettledOn"
+                WHERE listing."Reference"
             )
             SELECT claim."EvidenceId", claim."EquityIssuerId", issuer."Name" AS "IssuerName",
                    claim."ListedTicker", claim."Cusip", claim."LastSettledOn",
-                   claim."FirstTradedOn",
-                   coalesce(lower(issuer."EntityType") = 'investment', false) AS "IsInvestmentCompany"
+                   claim."FirstTradedOn", claim."HasPriceHistory",
+                   coalesce(lower(issuer."EntityType") = 'investment', false) AS "IsInvestmentCompany",
+                   EXISTS (
+                       SELECT 1 FROM dated AS own
+                       WHERE own."EquityIssuerId" = claim."EquityIssuerId"
+                         AND own."ListedTicker" = claim."ListedTicker"
+                         AND own."Cusip" <> claim."Cusip"
+                         AND own."FirstSettledOn" <= own."LastSettledOn"
+                         AND own."FirstSettledOn" > claim."LastSettledOn" + {GraceDays}
+                   ) AS "HasLaterOwnNumber"
             FROM dated AS claim
             JOIN "EquityIssuer" AS issuer ON issuer."Id" = claim."EquityIssuerId"
-            WHERE claim."Early"
-              AND EXISTS (
-                  SELECT 1 FROM dated AS own
-                  WHERE own."EquityIssuerId" = claim."EquityIssuerId"
-                    AND own."ListedTicker" = claim."ListedTicker"
-                    AND own."Cusip" <> claim."Cusip"
-                    AND own."FirstSettledOn" > claim."LastSettledOn" + {GraceDays})
-              AND NOT EXISTS (
-                  SELECT 1 FROM "EquityIssuerTickerEvidence" AS stated
-                  WHERE stated."EquityIssuerId" = claim."EquityIssuerId"
-                    AND regexp_replace(upper(stated."Ticker"), '[^A-Z0-9]', '', 'g')
-                        = regexp_replace(upper(claim."ListedTicker"), '[^A-Z0-9]', '', 'g')
-                    AND stated."FiledDate" <= claim."LastSettledOn" + {GraceDays})
-              AND NOT EXISTS (
-                  SELECT 1 FROM "EquitySecurity" AS s
-                  WHERE s."EquityIssuerId" = claim."EquityIssuerId"
-                    AND upper(left(s."Cusip", 6)) = left(claim."Cusip", 6))
-              AND NOT EXISTS (
-                  SELECT 1 FROM "EquityIssuerCusipAlias" AS a
-                  WHERE a."EquityIssuerId" = claim."EquityIssuerId"
-                    AND upper(left(a."Cusip", 6)) = left(claim."Cusip", 6))
-              AND NOT EXISTS (
-                  SELECT 1 FROM held AS other
-                  WHERE other."EquityIssuerId" = claim."EquityIssuerId"
-                    AND left(other."Cusip", 6) = left(claim."Cusip", 6)
-                    AND NOT EXISTS (
-                        SELECT 1 FROM dated AS early
-                        WHERE early."Early" AND early."Cusip" = other."Cusip"))
+            WHERE (claim."EvidenceId" IS NULL AND NOT claim."HasPriceHistory")
+               OR (claim."Early"
+                AND NOT EXISTS (
+                    SELECT 1 FROM "EquityIssuerTickerEvidence" AS stated
+                    WHERE stated."EquityIssuerId" = claim."EquityIssuerId"
+                      AND regexp_replace(upper(stated."Ticker"), '[^A-Z0-9]', '', 'g')
+                          = regexp_replace(upper(claim."ListedTicker"), '[^A-Z0-9]', '', 'g')
+                      AND stated."FiledDate" <= claim."LastSettledOn" + {GraceDays})
+                AND NOT EXISTS (
+                    SELECT 1 FROM "EquitySecurity" AS s
+                    WHERE s."EquityIssuerId" = claim."EquityIssuerId"
+                      AND upper(left(s."Cusip", 6)) = left(claim."Cusip", 6))
+                AND NOT EXISTS (
+                    SELECT 1 FROM "EquityIssuerCusipAlias" AS a
+                    WHERE a."EquityIssuerId" = claim."EquityIssuerId"
+                      AND upper(left(a."Cusip", 6)) = left(claim."Cusip", 6))
+                AND NOT EXISTS (
+                    SELECT 1 FROM held AS other
+                    WHERE other."EquityIssuerId" = claim."EquityIssuerId"
+                      AND left(other."Cusip", 6) = left(claim."Cusip", 6)
+                      AND NOT EXISTS (
+                          SELECT 1 FROM dated AS early
+                          WHERE early."Early" AND early."Cusip" = other."Cusip")))
             """
         );
     }

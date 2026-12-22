@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.IO.Compression;
 using Equibles.CommonStocks.BusinessLogic;
@@ -29,6 +30,12 @@ public class FtdImportService
     private const string BaseUrl = "https://www.sec.gov/files/data/fails-deliver-data";
     private const int InsertBatchSize = 1000;
     private const int LiveRecheckMonths = 1;
+
+    // Pairs already warned about, for the life of the process: the service itself is scoped.
+    private static readonly ConcurrentDictionary<
+        (Guid EquityIssuerId, string Cusip),
+        byte
+    > WarnedRefusals = new();
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISecEdgarClient _secEdgarClient;
@@ -526,6 +533,7 @@ public class FtdImportService
 
         var strippedAliases = BuildStrippedSecondaryAliases(secondaryMap, primaryMap);
         var byStock = new Dictionary<Guid, Dictionary<string, HashSet<string>>>();
+        var spans = new Dictionary<(string Cusip, string Symbol), FailToDeliverCusipSpan>();
         var (lastCompletedFile, _) = await ReadListedCusipFiles(
             fileNames,
             records =>
@@ -560,11 +568,15 @@ public class FtdImportService
                         byTicker[listing.Ticker] = cusips;
                     }
                     cusips.Add(record.Cusip);
+                    WidenSpan(spans, record);
                 }
             },
             cancellationToken
         );
 
+        // The settlement sweep reads these files later, and a pair is judged by when it last
+        // settled: without these rows a number still trading could look long gone.
+        await WidenSpans(spans.Values, cancellationToken);
         cancellationToken.ThrowIfCancellationRequested();
         var recorded = await RecordListedCusips(byStock, cancellationToken);
         if (lastCompletedFile != null)
@@ -819,13 +831,13 @@ public class FtdImportService
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         EquityIdentityManager stockManager =
             scope.ServiceProvider.GetRequiredService<EquityIdentityManager>();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
 
         var stocks = await stockRepo
             .GetCurrentUsDirectoryByIds(byStock.Keys)
             .ToListAsync(cancellationToken);
 
-        var admitted =
-            new List<(EquityIssuer Stock, List<(string ListedTicker, string Cusip)> Pairs)>();
+        var recorded = 0;
         foreach (EquityIssuer stock in stocks)
         {
             if (!byStock.TryGetValue(stock.Id, out var byTicker))
@@ -843,7 +855,7 @@ public class FtdImportService
             // (AAXJ 464288 vs IVV 464287). ReferenceTickers is the authoritative current
             // security-type feed, so its exact ticker can trust the SEC CNS pair directly.
             // Other secondary listings retain the issuer-prefix ticker-recycling guard; an earlier
-            // user of a reference ticker is told apart by dates below.
+            // user of a reference ticker is told apart by dates before the pair is stored.
             var candidates = byTicker
                 .SelectMany(kv =>
                     kv.Value.Where(c =>
@@ -859,56 +871,62 @@ public class FtdImportService
                         .Select(c => (ListedTicker: kv.Key, Cusip: c))
                 )
                 .ToList();
-            if (candidates.Count > 0)
-                admitted.Add((stock, candidates));
-        }
+            if (candidates.Count == 0)
+                continue;
 
-        var reused = await ReadReusedSymbolPairs(
-            scope,
-            [
-                .. admitted.SelectMany(entry =>
-                    entry.Pairs.Select(pair => (entry.Stock.Id, pair.ListedTicker, pair.Cusip))
-                ),
-            ],
-            cancellationToken
-        );
-        var recorded = 0;
-        foreach (var (stock, pairs) in admitted)
-        {
-            var own = pairs
-                .Where(pair => !reused.Contains((stock.Id, pair.Cusip.Trim().ToUpperInvariant())))
-                .ToList();
-            if (own.Count > 0)
-                recorded += await stockManager.RecordListedTickerCusips(stock, own);
+            recorded += await stockManager.RecordListedTickerCusips(
+                stock,
+                candidates,
+                refuse: pairs =>
+                    RefuseReusedSymbolPairs(dbContext, stock.Id, pairs, cancellationToken)
+            );
         }
 
         return recorded;
     }
 
     // The archive goes back years before a fund listed under its symbol, so a read of it offers the
-    // CUSIP of whoever used the symbol first. A pair whose dates are not known yet is recorded, and
-    // the holdings cycle withdraws it once they are.
-    private async Task<HashSet<(Guid EquityIssuerId, string Cusip)>> ReadReusedSymbolPairs(
-        IServiceScope scope,
-        List<(Guid EquityIssuerId, string ListedTicker, string Cusip)> offered,
+    // CUSIP of whoever used the symbol first. Nothing is stored for a fund whose price history is
+    // incomplete either: its first trading day is what tells the two apart, and a pair that keeps
+    // failing is offered again by the next file. Runs under the CUSIP identity lock.
+    private async Task<IReadOnlySet<string>> RefuseReusedSymbolPairs(
+        EquiblesFinancialDbContext dbContext,
+        Guid issuerId,
+        IReadOnlyCollection<(string ListedTicker, string Cusip)> pairs,
         CancellationToken cancellationToken
     )
     {
-        if (offered.Count == 0)
-            return [];
-        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
-        var reused = (
-            await ReusedSymbolClaims.QueryOffered(dbContext, offered).ToListAsync(cancellationToken)
-        )
-            .Where(pair => pair.IsInvestmentCompany)
-            .ToList();
-        if (reused.Count > 0)
-            _logger.LogInformation(
-                "Listed-CUSIP sweep: refused {Count} pair(s) of an earlier user of the symbol: {Pairs}",
-                reused.Count,
-                string.Join(", ", reused.Select(pair => $"{pair.ListedTicker} {pair.Cusip}"))
-            );
-        return reused.Select(pair => (pair.EquityIssuerId, pair.Cusip)).ToHashSet();
+        var refused = await ReusedSymbolClaims
+            .QueryOffered(
+                dbContext,
+                [.. pairs.Select(pair => (issuerId, pair.ListedTicker, pair.Cusip))]
+            )
+            .ToListAsync(cancellationToken);
+        foreach (var pair in refused)
+        {
+            if (!pair.HasPriceHistory)
+                _logger.LogInformation(
+                    "Listed-CUSIP sweep: left {ListedTicker} {Cusip} for a later file, {Issuer} has no complete price history for the symbol yet",
+                    pair.ListedTicker,
+                    pair.Cusip,
+                    pair.IssuerName
+                );
+            else
+                // Without the fund's own number the refusal rests on dates alone, so it is shown.
+                _logger.Log(
+                    !pair.HasLaterOwnNumber && WarnedRefusals.TryAdd((issuerId, pair.Cusip), 0)
+                        ? LogLevel.Warning
+                        : LogLevel.Information,
+                    "Listed-CUSIP sweep: refused {ListedTicker} {Cusip} for {Issuer}, it last settled on {LastSettledOn} and the listing first traded on {FirstTradedOn}; own later number known: {HasLaterOwnNumber}",
+                    pair.ListedTicker,
+                    pair.Cusip,
+                    pair.IssuerName,
+                    pair.LastSettledOn,
+                    pair.FirstTradedOn,
+                    pair.HasLaterOwnNumber
+                );
+        }
+        return refused.Select(pair => pair.Cusip).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     /// <summary>

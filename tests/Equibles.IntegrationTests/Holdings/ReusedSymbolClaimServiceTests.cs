@@ -191,34 +191,109 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Reconcile_FilingReportsBothNumbers_ReplayLeavesTheFundsSharesAlone()
+    public async Task Reconcile_InDoubtSet_WarnsOnlyWhenItChanges()
+    {
+        var q32 = await SeedIssuer("Q32 Bio Inc.", "operating", "FIXX", new(2026, 8, 19));
+        await SeedClaim(q32, "FIXX", "438083107", new(2018, 3, 29), new(2024, 3, 27));
+        await SeedClaim(q32, "FIXX", "88340G801", new(2026, 8, 20), OpenEnded);
+        var logger = Substitute.For<ILogger<ReusedSymbolClaimService>>();
+        var service = new ReusedSymbolClaimService(ScopeFactory(), logger);
+
+        await service.Reconcile(CancellationToken.None);
+        await service.Reconcile(CancellationToken.None);
+        await SeedClaim(q32, "FIXX", "438083206", new(2017, 6, 16), new(2018, 3, 28));
+        await service.Reconcile(CancellationToken.None);
+
+        logger
+            .ReceivedCalls()
+            .Where(call => call.GetMethodInfo().Name == nameof(ILogger.Log))
+            .Select(call => (LogLevel)call.GetArguments()[0]!)
+            .Should()
+            .Equal(LogLevel.Warning, LogLevel.Debug, LogLevel.Warning);
+    }
+
+    [Fact]
+    public async Task Reconcile_RollupCountsAnotherVariantOfTheFiling_LeavesTheRollupAlone()
+    {
+        // The filing's rows disagree on the amendment flag; its rollup counts the larger variant.
+        var pinc = await SeedPinc();
+        var quarter = new DateOnly(2025, 9, 30);
+        var accession = NextAccession();
+        await SeedHolding(pinc, "OTHR", "69344A107", quarter, accession: accession);
+        await SeedHolding(pinc, "OTHQ", "69344A206", quarter, accession: accession);
+        await SeedRollups();
+        await SeedHolding(
+            pinc,
+            "PINC",
+            "74051N102",
+            quarter,
+            accession: accession,
+            isAmendment: true
+        );
+        await using var before = FreshContext();
+        var expected = await before.Set<InstitutionalFiling>().AsNoTracking().SingleAsync();
+
+        var result = await CreateService().Reconcile(CancellationToken.None);
+
+        result.Positions.Should().Be(1);
+        await using var read = FreshContext();
+        var filing = await read.Set<InstitutionalFiling>().SingleAsync();
+        filing.PositionCount.Should().Be(2);
+        filing.TotalValue.Should().Be(expected.TotalValue);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Reconcile_FilingReportsBothNumbers_ReplayLeavesTheFundsSharesAlone(
+        bool earlierNumberFirst
+    )
     {
         // Recorded: one 13F reports 31 Sears Holdings shares and 664 of the fund now under SHLD.
+        // The merged position keeps the first line's number, so only one order has it removed.
         var globalX = await SeedShld();
         await CreateImporter(globalX)
-            .ImportDataSet(BothNumbersArchive(), new DateOnly(2025, 1, 1), CancellationToken.None);
+            .ImportDataSet(
+                BothNumbersArchive(earlierNumberFirst),
+                new DateOnly(2025, 1, 1),
+                CancellationToken.None
+            );
         await using (var before = FreshContext())
         {
             var merged = await before.Set<InstitutionalHolding>().SingleAsync();
             merged.Shares.Should().Be(695);
-            merged.Cusip.Should().Be("812350106");
+            merged.Cusip.Should().Be(earlierNumberFirst ? "812350106" : "37960A529");
         }
 
         var result = await CreateService().Reconcile(CancellationToken.None);
 
-        result.Should().Be(new ReusedSymbolClaimService.Result(1, 1, 1, Replays: 1, 0));
+        result
+            .Should()
+            .Be(
+                new ReusedSymbolClaimService.Result(1, 1, earlierNumberFirst ? 1 : 0, Replays: 1, 0)
+            );
         await using (var queued = FreshContext())
         {
             var failure = await queued.Set<HoldingsImportFailure>().SingleAsync();
             failure.AccessionNumber.Should().Be("ACC-301");
             failure.Cik.Should().Be(_holder.Cik);
             failure.ResolvedAt.Should().BeNull();
-            // Nothing of the filing is left, so it withholds a position until it is read again.
-            failure.Reason.Should().Be(HoldingsImportFailureReason.PendingRecovery);
+            // With nothing of the filing left, it withholds a position until it is read again.
+            failure
+                .Reason.Should()
+                .Be(
+                    earlierNumberFirst
+                        ? HoldingsImportFailureReason.PendingRecovery
+                        : HoldingsImportFailureReason.StoredReplay
+                );
         }
 
         await CreateImporter(globalX)
-            .ImportDataSet(BothNumbersArchive(), new DateOnly(2025, 1, 1), CancellationToken.None);
+            .ImportDataSet(
+                BothNumbersArchive(earlierNumberFirst),
+                new DateOnly(2025, 1, 1),
+                CancellationToken.None
+            );
         await using var after = FreshContext();
         var own = await after.Set<InstitutionalHolding>().SingleAsync();
         own.Shares.Should().Be(664);
@@ -227,10 +302,9 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
     }
 
     [Fact]
-    public async Task Reconcile_LateFilersOwnPositionOfSeveralLines_IsReadAgain()
+    public async Task Reconcile_KeptPositionOfSeveralLines_IsReadAgainWhoeverFiledIt()
     {
         var globalX = await SeedShld();
-        await SeedHolding(globalX, "SHLD", "812350106", new DateOnly(2025, 6, 30));
         var merged = await SeedHolding(
             globalX,
             "SHLD",
@@ -242,7 +316,7 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
 
         var result = await CreateService().Reconcile(CancellationToken.None);
 
-        result.Should().Be(new ReusedSymbolClaimService.Result(1, 1, 1, Replays: 1, 0));
+        result.Should().Be(new ReusedSymbolClaimService.Result(1, 1, 0, Replays: 1, 0));
         await using var read = FreshContext();
         (await read.Set<InstitutionalHolding>().CountAsync()).Should().Be(2);
         var failure = await read.Set<HoldingsImportFailure>().SingleAsync();
@@ -409,7 +483,8 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
         DateOnly reportDate,
         FilingType filingType = FilingType.Form13F,
         int lines = 1,
-        string accession = null
+        string accession = null,
+        bool isAmendment = false
     )
     {
         var holding = new InstitutionalHolding
@@ -422,6 +497,7 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
             Value = 2_500 + ++_filings,
             ShareType = ShareType.Shares,
             FilingType = filingType,
+            IsAmendment = isAmendment,
             Cusip = cusip,
             ListedTicker = ticker,
             AccessionNumber = accession ?? NextAccession(),
@@ -536,8 +612,10 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
         );
     }
 
-    private static ZipArchive BothNumbersArchive()
+    private static ZipArchive BothNumbersArchive(bool earlierNumberFirst)
     {
+        const string earlier = "ACC-301\t812350106\t31\tSH\t\tSOLE\t31\t0\t0\tCOM\t\n";
+        const string own = "ACC-301\t37960A529\t664\tSH\t\tSOLE\t664\t0\t0\tDEFENSE TECH ETF\t\n";
         (string Name, string Body)[] entries =
         [
             (
@@ -553,8 +631,7 @@ public class ReusedSymbolClaimServiceTests : IAsyncLifetime
             (
                 "INFOTABLE.tsv",
                 "ACCESSION_NUMBER\tCUSIP\tSSHPRNAMT\tSSHPRNAMTTYPE\tPUTCALL\tINVESTMENTDISCRETION\tVOTING_AUTH_SOLE\tVOTING_AUTH_SHARED\tVOTING_AUTH_NONE\tTITLEOFCLASS\tOTHERMANAGER\n"
-                    + "ACC-301\t812350106\t31\tSH\t\tSOLE\t31\t0\t0\tCOM\t\n"
-                    + "ACC-301\t37960A529\t664\tSH\t\tSOLE\t664\t0\t0\tDEFENSE TECH ETF\t\n"
+                    + (earlierNumberFirst ? earlier + own : own + earlier)
             ),
         ];
         var buffer = new MemoryStream();

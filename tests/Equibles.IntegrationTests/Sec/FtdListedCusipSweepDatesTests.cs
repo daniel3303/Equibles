@@ -11,6 +11,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Messaging.Contracts.CommonStocks;
+using Equibles.Prices.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -183,6 +184,70 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
                 Arg.Is<StockCusipChanged>(change => change.ChangedCusips.Contains(currentCusip)),
                 Arg.Any<CancellationToken>()
             );
+    }
+
+    [Fact]
+    public async Task ListedSweep_FileShowsTheNumberStillTrading_JudgesItByThatFile()
+    {
+        // The stored span stops well before the fund's first price; the file being read does not.
+        var unread = await PlaceFrontierBefore(olderFiles: 1);
+        var trust = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "PAAA",
+            Name: "PGIM ETF Trust",
+            Cik: "1727074",
+            EntityType: "investment",
+            SecondaryTickers: ["PINC"],
+            ReferenceTickers: ["PINC"],
+            PriceHistoryBackfilledTickers: ["PINC"]
+        );
+        await using (var seed = FreshContext())
+        {
+            seed.Add(trust);
+            seed.Add(
+                new BackfillState
+                {
+                    Name = FtdImportService.ListedCusipSweepCursorName,
+                    Floor = FtdImportService.FrontierOf(unread[0]).AddMonths(-1),
+                }
+            );
+            seed.Add(
+                new FailToDeliverCusipSpan
+                {
+                    Cusip = "69344A719",
+                    Symbol = "PINC",
+                    FirstSettledOn = new DateOnly(2026, 4, 1),
+                    LastSettledOn = new DateOnly(2026, 4, 2),
+                }
+            );
+            seed.Add(
+                new EquityDailyStockPrice
+                {
+                    EquityListingId = trust
+                        .Securities.SelectMany(security => security.Listings)
+                        .Single(listing => listing.Ticker == "PINC")
+                        .Id,
+                    SourceTicker = "PINC",
+                    Date = new DateOnly(2026, 6, 11),
+                    Open = 25,
+                    High = 25,
+                    Low = 25,
+                    Close = 25,
+                    AdjustedClose = 25,
+                }
+            );
+            await seed.SaveChangesAsync();
+        }
+
+        await CreateSweep(
+                Archive(unread[0], ["20260901|69344A719|PINC|100|PGIM ETF|25.10"]),
+                new CapturingLogger()
+            )
+            .BackfillListedTickerCusips(CancellationToken.None);
+
+        await using var verify = FreshContext();
+        (await verify.Set<EquityListingCusipEvidence>().SingleAsync())
+            .Cusip.Should()
+            .Be("69344A719");
     }
 
     private async Task Seed()

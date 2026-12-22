@@ -15,16 +15,19 @@ namespace Equibles.Holdings.HostedService.Services;
 /// never shows the holders of a company that used the symbol before the fund existed.
 /// </summary>
 /// <remarks>
-/// The recorder refuses such a pair once its settlement dates are known; this pass withdraws the
-/// ones recorded before that. Removing a claim announces no CUSIP change: the rescan it would queue
-/// re-reads every archive for a number nothing resolves any more.
+/// The recorder refuses such a pair when its settlement dates and the fund's first trading day say
+/// so; this pass withdraws the ones already stored. Removing a claim announces no CUSIP change: the
+/// rescan it would queue re-reads every archive for a number nothing resolves any more.
 /// </remarks>
-[Service]
+[Service(ServiceLifetime.Singleton)]
 public class ReusedSymbolClaimService(
     IServiceScopeFactory scopeFactory,
     ILogger<ReusedSymbolClaimService> logger
 )
 {
+    // Kept for the life of the process: the worker opens a scope per cycle.
+    private string _loggedInDoubt = "";
+
     /// <summary>What one pass withdrew, and the filings it queued for another import.</summary>
     public sealed record Result(
         int Symbols,
@@ -46,17 +49,7 @@ public class ReusedSymbolClaimService(
         }
 
         var inDoubt = named.Where(claim => !claim.IsInvestmentCompany).ToList();
-        if (inDoubt.Count > 0)
-            logger.LogWarning(
-                "Reused-symbol claims: {Count} claim(s) of issuers that are not funds stay in doubt, each can be the issuer's own former symbol: {Claims}",
-                inDoubt.Count,
-                string.Join(
-                    ", ",
-                    inDoubt
-                        .OrderBy(claim => claim.ListedTicker, StringComparer.Ordinal)
-                        .Select(claim => $"{claim.IssuerName} {claim.ListedTicker} {claim.Cusip}")
-                )
-            );
+        LogInDoubt(inDoubt);
 
         var symbols = 0;
         var claims = 0;
@@ -96,6 +89,25 @@ public class ReusedSymbolClaimService(
             }
         }
         return new Result(symbols, claims, positions, replays, inDoubt.Count, failed);
+    }
+
+    // The set hardly ever changes, so only a change is worth a warning.
+    private void LogInDoubt(List<ReusedSymbolClaim> inDoubt)
+    {
+        var claims = string.Join(
+            ", ",
+            inDoubt
+                .Select(claim => $"{claim.IssuerName} {claim.ListedTicker} {claim.Cusip}")
+                .Order(StringComparer.Ordinal)
+        );
+        var changed = Interlocked.Exchange(ref _loggedInDoubt, claims) != claims;
+        if (inDoubt.Count > 0)
+            logger.Log(
+                changed ? LogLevel.Warning : LogLevel.Debug,
+                "Reused-symbol claims: {Count} claim(s) of issuers that are not funds stay in doubt, each can be the issuer's own former symbol: {Claims}",
+                inDoubt.Count,
+                claims
+            );
     }
 
     // Null when the proof, read again under the locks, no longer names a claim of the symbol.
@@ -147,12 +159,15 @@ public class ReusedSymbolClaimService(
         await HoldingsRollupRefresher.WithdrawFromFilings(
             dbContext,
             [
-                .. removed
-                    .Where(position => position.AccessionNumber != null)
-                    .GroupBy(position => position.AccessionNumber, StringComparer.Ordinal)
-                    .Select(filing =>
-                        (filing.Key, filing.Count(), filing.Sum(position => position.Value))
-                    ),
+                .. removed.Select(position => new HoldingsRollupRefresher.WithdrawnPosition(
+                    position.AccessionNumber,
+                    position.InstitutionalHolderId,
+                    position.FilingDate,
+                    position.ReportDate,
+                    position.IsAmendment,
+                    position.FilingType,
+                    position.Value
+                )),
             ],
             cancellationToken
         );
@@ -215,10 +230,10 @@ public class ReusedSymbolClaimService(
                         holding.InstitutionalHolder.Cik,
                         holding.FilingDate,
                         holding.ReportDate,
+                        holding.IsAmendment,
                         holding.FilingType,
                         holding.Value,
                         holding.ManagerEntries.Count,
-                        holding.ReportDate > claim.LastSettledOn,
                         holding.ReportDate >= claim.FirstTradedOn
                     ))
                     .ToListAsync(cancellationToken)
@@ -229,8 +244,8 @@ public class ReusedSymbolClaimService(
     // Some filers go on reporting the earlier number beside the fund's own, and an import stores
     // the two as one position under whichever came first, with one manager entry per filed line.
     // So a removed position of several lines, from a quarter the fund traded in, can hold the
-    // fund's shares, and a surviving one of a filer that reported the earlier number after it
-    // stopped settling can hold the earlier security's. Only the filing says; it is read again.
+    // fund's shares, and any surviving one of several lines the earlier security's. Only the filing
+    // says; it is read again.
     private static async Task<int> QueueMergedFilings(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
@@ -239,40 +254,34 @@ public class ReusedSymbolClaimService(
         CancellationToken cancellationToken
     )
     {
-        var removed13F = removed
-            .Where(position => position.FilingType == FilingType.Form13F)
-            .ToList();
-        var filings = removed13F
-            .Where(position => position.FundTraded && position.Lines != 1)
+        var filings = removed
+            .Where(position =>
+                position.FilingType == FilingType.Form13F
+                && position.FundTraded
+                && position.Lines != 1
+            )
             .Select(position => new MergedFiling(
                 position.AccessionNumber,
                 position.Cik,
                 position.FilingDate
             ))
             .ToList();
-        var lateFilers = removed13F
-            .Where(position => position.AfterLastSettlement)
-            .Select(position => position.InstitutionalHolderId)
-            .Distinct()
-            .ToList();
-        if (lateFilers.Count > 0)
-            filings.AddRange(
-                await dbContext
-                    .Set<InstitutionalHolding>()
-                    .Where(holding =>
-                        holding.EquityIssuerId == issuerId
-                        && holding.ListedTicker == listedTicker
-                        && holding.FilingType == FilingType.Form13F
-                        && lateFilers.Contains(holding.InstitutionalHolderId)
-                        && holding.ManagerEntries.Count > 1
-                    )
-                    .Select(holding => new MergedFiling(
-                        holding.AccessionNumber,
-                        holding.InstitutionalHolder.Cik,
-                        holding.FilingDate
-                    ))
-                    .ToListAsync(cancellationToken)
-            );
+        filings.AddRange(
+            await dbContext
+                .Set<InstitutionalHolding>()
+                .Where(holding =>
+                    holding.EquityIssuerId == issuerId
+                    && holding.ListedTicker == listedTicker
+                    && holding.FilingType == FilingType.Form13F
+                    && holding.ManagerEntries.Count > 1
+                )
+                .Select(holding => new MergedFiling(
+                    holding.AccessionNumber,
+                    holding.InstitutionalHolder.Cik,
+                    holding.FilingDate
+                ))
+                .ToListAsync(cancellationToken)
+        );
         var due = filings
             .Where(filing =>
                 !string.IsNullOrWhiteSpace(filing.AccessionNumber)
@@ -313,10 +322,10 @@ public class ReusedSymbolClaimService(
         string Cik,
         DateOnly FilingDate,
         DateOnly ReportDate,
+        bool IsAmendment,
         FilingType FilingType,
         long Value,
         int Lines,
-        bool AfterLastSettlement,
         bool FundTraded
     );
 
