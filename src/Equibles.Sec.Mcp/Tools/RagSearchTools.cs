@@ -37,7 +37,7 @@ public class RagSearchTools
     // to round-trip through ParseDocumentType in THIS build, and EarningsCallTranscript
     // is registered by the commercial host only.
     private const string DocumentTypeDescription =
-        "Document type: 'TenK', 'TenQa', 'EightK', 'TwentyF', 'Def14A', 'Defa14A', 'SThree', 'TenderOfferThirdParty', a deployment's own such as EarningsCallTranscript, or an SEC form name ('10-K', '20-F/A', 'DEFA14A', 'S-3ASR', 'SC TO-T', 'NT 10-Q'). An unknown value lists every accepted one";
+        "Document type: 'TenK', 'TenQa', 'EightK', 'TwentyF', 'Def14A', 'Defa14A', 'SThree', 'TenderOfferThirdParty', a deployment-registered type such as EarningsCallTranscript, or an SEC form name ('10-K', '20-F/A', 'DEFA14A', 'S-3ASR', 'SC TO-T', 'NT 10-Q'). An unknown value lists every accepted one";
 
     private const string DocumentTypesDescription =
         "Document types: TenK, TenQ, EightK, TwentyF, SixK, FortyF, Def14A, SOne, a deployment's own such as EarningsCallTranscript, or SEC form names (10-K, DEFA14A, S-3, SC TO-T, NT 10-K). An invalid value returns the full list";
