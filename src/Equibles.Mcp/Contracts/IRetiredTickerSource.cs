@@ -31,7 +31,7 @@ public interface IRetiredTickerSource
 /// <summary>What a read takes from a retired ticker.</summary>
 public enum RetiredTickerRead
 {
-    /// <summary>History kept per symbol (prices, dividends, short data, fails-to-deliver, congressional trades): the retired line's own.</summary>
+    /// <summary>History kept per symbol (short data, fails-to-deliver, congressional trades): the retired line's own.</summary>
     Listing,
 
     /// <summary>The company's data (holdings, ownership, holder signals): the company the ticker stood for.</summary>
@@ -45,11 +45,24 @@ public enum RetiredTickerRead
 
     /// <summary>A company's filing search, scoped by its ticker string under the same rule as the list.</summary>
     FilingSearch,
+
+    /// <summary>
+    /// Stored daily bars and dividends. A ticker change keeps one series on the line the company trades today, so the
+    /// host names that line for a former ticker it proves was the same security, and the retired line's own otherwise.
+    /// </summary>
+    PriceHistory,
+
+    /// <summary>
+    /// A current close, which only a trading line has: the line the company trades today for a former ticker proven to be
+    /// the same security, else <c>null</c>, and the tool's own miss stands.
+    /// </summary>
+    LatestPrice,
 }
 
 /// <summary>
-/// A retired ticker's answer. <see cref="Listing"/> is the retired US line; <see cref="ReadTicker"/> is the ticker the
-/// read takes (the line's own for a <see cref="RetiredTickerRead.Listing"/> read, the company's for the others);
+/// A retired ticker's answer. <see cref="Listing"/> is the US line the read takes: the retired one, or for a price read the
+/// line the company trades today. <see cref="ReadTicker"/> is the ticker the read takes (that line's own for a
+/// <see cref="RetiredTickerRead.Listing"/> or price read, the company's for the others);
 /// <see cref="Note"/> is the line the answer leads with. A non-null <see cref="Refusal"/> is the whole answer.
 /// </summary>
 public sealed record RetiredTickerMatch(
