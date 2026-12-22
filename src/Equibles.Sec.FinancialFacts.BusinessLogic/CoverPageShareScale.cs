@@ -31,6 +31,9 @@ public sealed class CoverPageShareScale
     private readonly IReadOnlyList<FiledShareStatement> _covers;
     private readonly IReadOnlyCollection<StockSplit> _splits;
 
+    /// <summary>
+    /// The share counts one issuer's filings state, by which each of its cover pages is judged.
+    /// </summary>
     /// <param name="covers">The entity's cover-page count of every filing, one statement a filing.</param>
     /// <param name="weightedAverages">
     /// The weighted averages each filing states for its own latest period. Needed only where
@@ -105,21 +108,22 @@ public sealed class CoverPageShareScale
                     <= NeighbourWindowDays
             )
             .ToList();
-        var nearest = new List<decimal>();
-        var beyond = new List<decimal>();
-        foreach (var side in new[] { others.Where(IsEarlier), others.Where(o => !IsEarlier(o)) })
-        {
-            var differing = side.OrderBy(other =>
-                    Math.Abs(other.FiledDate.DayNumber - cover.FiledDate.DayNumber)
-                )
-                .ThenBy(other => other.AccessionNumber, StringComparer.Ordinal)
-                .Select(other => OnOneBasis(other.Shares, other.AsOf))
-                .SkipWhile(shares => IsNear(count, shares))
-                .ToList();
-            nearest.AddRange(differing.Take(1));
-            beyond.AddRange(differing.Skip(1));
-        }
-        return new CoverNeighbours(count, nearest, beyond);
+        var differing = new[] { others.Where(IsEarlier), others.Where(o => !IsEarlier(o)) }
+            .Select(side =>
+                side.OrderBy(other =>
+                        Math.Abs(other.FiledDate.DayNumber - cover.FiledDate.DayNumber)
+                    )
+                    .ThenBy(other => other.AccessionNumber, StringComparer.Ordinal)
+                    .Select(other => OnOneBasis(other.Shares, other.AsOf))
+                    .SkipWhile(shares => IsNear(count, shares))
+                    .ToList()
+            )
+            .ToList();
+        return new CoverNeighbours(
+            count,
+            differing.SelectMany(side => side.Take(1)).ToList(),
+            differing.SelectMany(side => side.Skip(1)).ToList()
+        );
 
         bool IsEarlier(FiledShareStatement other) =>
             other.FiledDate < cover.FiledDate
