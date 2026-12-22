@@ -7,6 +7,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Configuration;
+using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Integrations.Sec.Contracts;
@@ -823,7 +824,8 @@ public class FtdImportService
             .GetCurrentUsDirectoryByIds(byStock.Keys)
             .ToListAsync(cancellationToken);
 
-        var recorded = 0;
+        var admitted =
+            new List<(EquityIssuer Stock, List<(string ListedTicker, string Cusip)> Pairs)>();
         foreach (EquityIssuer stock in stocks)
         {
             if (!byStock.TryGetValue(stock.Id, out var byTicker))
@@ -840,7 +842,8 @@ public class FtdImportService
             // A fund filer's product series can carry unrelated six-digit CUSIP prefixes
             // (AAXJ 464288 vs IVV 464287). ReferenceTickers is the authoritative current
             // security-type feed, so its exact ticker can trust the SEC CNS pair directly.
-            // Other secondary listings retain the issuer-prefix ticker-recycling guard.
+            // Other secondary listings retain the issuer-prefix ticker-recycling guard; an earlier
+            // user of a reference ticker is told apart by dates below.
             var candidates = byTicker
                 .SelectMany(kv =>
                     kv.Value.Where(c =>
@@ -856,13 +859,56 @@ public class FtdImportService
                         .Select(c => (ListedTicker: kv.Key, Cusip: c))
                 )
                 .ToList();
-            if (candidates.Count == 0)
-                continue;
+            if (candidates.Count > 0)
+                admitted.Add((stock, candidates));
+        }
 
-            recorded += await stockManager.RecordListedTickerCusips(stock, candidates);
+        var reused = await ReadReusedSymbolPairs(
+            scope,
+            [
+                .. admitted.SelectMany(entry =>
+                    entry.Pairs.Select(pair => (entry.Stock.Id, pair.ListedTicker, pair.Cusip))
+                ),
+            ],
+            cancellationToken
+        );
+        var recorded = 0;
+        foreach (var (stock, pairs) in admitted)
+        {
+            var own = pairs
+                .Where(pair => !reused.Contains((stock.Id, pair.Cusip.Trim().ToUpperInvariant())))
+                .ToList();
+            if (own.Count > 0)
+                recorded += await stockManager.RecordListedTickerCusips(stock, own);
         }
 
         return recorded;
+    }
+
+    // The archive goes back years before a fund listed under its symbol, so a read of it offers the
+    // CUSIP of whoever used the symbol first. A pair whose dates are not known yet is recorded, and
+    // the holdings cycle withdraws it once they are.
+    private async Task<HashSet<(Guid EquityIssuerId, string Cusip)>> ReadReusedSymbolPairs(
+        IServiceScope scope,
+        List<(Guid EquityIssuerId, string ListedTicker, string Cusip)> offered,
+        CancellationToken cancellationToken
+    )
+    {
+        if (offered.Count == 0)
+            return [];
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        var reused = (
+            await ReusedSymbolClaims.QueryOffered(dbContext, offered).ToListAsync(cancellationToken)
+        )
+            .Where(pair => pair.IsInvestmentCompany)
+            .ToList();
+        if (reused.Count > 0)
+            _logger.LogInformation(
+                "Listed-CUSIP sweep: refused {Count} pair(s) of an earlier user of the symbol: {Pairs}",
+                reused.Count,
+                string.Join(", ", reused.Select(pair => $"{pair.ListedTicker} {pair.Cusip}"))
+            );
+        return reused.Select(pair => (pair.EquityIssuerId, pair.Cusip)).ToHashSet();
     }
 
     /// <summary>

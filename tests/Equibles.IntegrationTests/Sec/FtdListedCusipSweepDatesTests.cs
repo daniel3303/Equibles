@@ -296,6 +296,7 @@ public class FtdListedCusipSweepDatesTests : IAsyncLifetime
             (typeof(EquityListingRepository), new EquityListingRepository(context))
         );
         var scopes = ServiceScopeSubstitute.Create(
+            (typeof(EquiblesFinancialDbContext), context),
             (typeof(BackfillStateRepository), new BackfillStateRepository(context)),
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(context)),
             (

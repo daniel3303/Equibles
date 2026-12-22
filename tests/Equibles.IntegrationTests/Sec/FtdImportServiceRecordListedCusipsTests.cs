@@ -7,6 +7,8 @@ using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Prices.Data.Models;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Services;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -257,4 +259,68 @@ public class FtdImportServiceRecordListedCusipsTests : IAsyncLifetime
         using var verify = FreshContext();
         (await verify.Set<EquityListingCusipEvidence>().AnyAsync()).Should().BeFalse();
     }
+
+    [Theory]
+    [InlineData(true, new[] { "69344A719" })]
+    [InlineData(false, new[] { "69344A719", "74051N102" })]
+    public async Task RecordListedCusips_EarlierUserOfAFundsSymbol_RefusedOnceItsSpanIsKnown(
+        bool earlierSpanKnown,
+        string[] expected
+    )
+    {
+        // Premier, Inc. traded as PINC until 2025-11-26; the fund first traded on 2026-06-11.
+        EquityIssuer pgim = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "PAAA",
+            Name: "PGIM ETF Trust",
+            Cik: "1727074",
+            EntityType: "investment",
+            SecondaryTickers: ["PINC"],
+            ReferenceTickers: ["PINC"],
+            PriceHistoryBackfilledTickers: ["PINC"]
+        );
+        await using (var seed = _fixture.CreateDbContext())
+        {
+            seed.Add(pgim);
+            seed.Add(
+                new EquityDailyStockPrice
+                {
+                    EquityListingId = pgim
+                        .Securities.SelectMany(security => security.Listings)
+                        .Single(listing => listing.Ticker == "PINC")
+                        .Id,
+                    SourceTicker = "PINC",
+                    Date = new DateOnly(2026, 6, 11),
+                    Open = 25,
+                    High = 25,
+                    Low = 25,
+                    Close = 25,
+                    AdjustedClose = 25,
+                }
+            );
+            seed.Add(Span("69344A719", new(2026, 6, 12), new(2026, 11, 30)));
+            if (earlierSpanKnown)
+                seed.Add(Span("74051N102", new(2017, 6, 26), new(2025, 11, 26)));
+            await seed.SaveChangesAsync();
+        }
+
+        await InvokeRecordListedCusips(
+            BuildService(),
+            Candidates(pgim.Id, "PINC", "74051N102", "69344A719")
+        );
+
+        using var verify = FreshContext();
+        (await verify.Set<EquityListingCusipEvidence>().Select(claim => claim.Cusip).ToListAsync())
+            .Should()
+            .BeEquivalentTo(expected);
+    }
+
+    private static FailToDeliverCusipSpan Span(string cusip, DateOnly first, DateOnly last) =>
+        new()
+        {
+            Cusip = cusip,
+            Symbol = "PINC",
+            FirstSettledOn = first,
+            LastSettledOn = last,
+        };
 }

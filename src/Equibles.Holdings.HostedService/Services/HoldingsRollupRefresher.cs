@@ -103,6 +103,54 @@ internal static class HoldingsRollupRefresher
         return realigned;
     }
 
+    /// <summary>
+    /// Takes removed positions out of their filings' rollups, and removes a rollup whose filing has
+    /// no position left, as an import does. Subtracted in place rather than re-summed: the caller
+    /// holds issuer locks, and re-reading thousands of whole filings would hold them for minutes.
+    /// </summary>
+    internal static async Task WithdrawFromFilings(
+        EquiblesFinancialDbContext dbContext,
+        IReadOnlyCollection<(string AccessionNumber, int Positions, long Value)> removed,
+        CancellationToken cancellationToken
+    )
+    {
+        if (removed.Count == 0)
+            return;
+        // In accession order, the order an import's flush locks the same rows in.
+        var ordered = removed.OrderBy(row => row.AccessionNumber, StringComparer.Ordinal).ToList();
+        var accessions = ordered.Select(row => row.AccessionNumber).ToArray();
+        var positions = ordered.Select(row => row.Positions).ToArray();
+        var values = ordered.Select(row => row.Value).ToArray();
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            SELECT "Id" FROM "InstitutionalFiling" WHERE "AccessionNumber" = ANY ({accessions})
+            ORDER BY "AccessionNumber" COLLATE "C" FOR UPDATE
+            """,
+            cancellationToken
+        );
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            UPDATE "InstitutionalFiling" AS f
+            SET "PositionCount" = greatest(f."PositionCount" - gone.positions, 0),
+                "TotalValue" = greatest(f."TotalValue" - gone.value, 0)
+            FROM unnest({accessions}::text[], {positions}::int[], {values}::bigint[])
+                 AS gone(accession, positions, value)
+            WHERE f."AccessionNumber" = gone.accession
+            """,
+            cancellationToken
+        );
+        await dbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""
+            DELETE FROM "InstitutionalFiling" AS f
+            WHERE f."AccessionNumber" = ANY ({accessions})
+              AND NOT EXISTS (
+                  SELECT 1 FROM "InstitutionalHolding" AS h
+                  WHERE h."AccessionNumber" = f."AccessionNumber")
+            """,
+            cancellationToken
+        );
+    }
+
     // The dates among the given ones that are Form 13F quarters: a quarter has 13F positions
     // or an empty 13F restatement. Positions are probed per date (one index seek each); the
     // small filing table answers the restatement side in one query.
