@@ -20,12 +20,14 @@ public class NordicNoticeTimelineTests
         string id,
         DateTime publishedAt,
         NasdaqNordicNoticeEvent stated,
-        string language = "en"
+        string language = "en",
+        string disclosureId = null
     ) =>
         new(
             NasdaqNordicNoticeAddress.TryParse(
                 $"https://view.news.eu.nasdaq.com/view?id={id}&lang={language}"
             ),
+            disclosureId ?? id,
             publishedAt,
             stated
         );
@@ -50,6 +52,27 @@ public class NordicNoticeTimelineTests
 
     private static NasdaqNordicNoticeEvent Unread(string isin = Isin) =>
         new() { Reason = "it states no admission or removal", StatedIsins = [isin] };
+
+    private static NasdaqNordicNoticeEvent Unrelated() =>
+        new() { Kind = NasdaqNordicNoticeKind.Unrelated, StatedIsins = [Isin] };
+
+    private static NasdaqNordicNoticeEvent Change(
+        NasdaqNordicNoticeKind kind,
+        int day,
+        string formerIsin = null
+    ) =>
+        new()
+        {
+            Kind = kind,
+            Market = Nasdaq,
+            Isin = Isin,
+            FormerIsin = formerIsin,
+            StatedIsins = formerIsin == null ? [Isin] : [Isin, formerIsin],
+            Symbol = "FASTAT",
+            FormerSymbol = "FAST",
+            ToBoard = NasdaqNordicCategory.MainMarket,
+            FirstTradingDay = new DateOnly(2026, 12, day),
+        };
 
     private static List<NordicNoticeClaim> Standing(params NordicStoredNotice[] notices) =>
         NordicNoticeTimeline.Standing(Market, Nasdaq, notices, LastList);
@@ -76,18 +99,18 @@ public class NordicNoticeTimelineTests
         );
 
         standing
-            .Select(claim => (claim.Notice.Address.Id, claim.Board, claim.Arrives))
+            .Select(claim => (claim.Notice.Address.Id, claim.Board, claim.Step))
             .Should()
             .BeEquivalentTo([
-                ("b2", NasdaqNordicCategory.FirstNorth, true),
-                ("b2", NasdaqNordicCategory.MainMarket, false),
+                ("b2", NasdaqNordicCategory.FirstNorth, NordicNoticeStep.Arrival),
+                ("b2", NasdaqNordicCategory.MainMarket, NordicNoticeStep.Departure),
             ]);
         NordicNoticeTimeline.Due(standing, Utc(12, 29, 22)).Should().BeEmpty();
         NordicNoticeTimeline
             .Due(standing, Utc(12, 29, 23))
-            .Select(claim => claim.Arrives)
+            .Select(claim => claim.Step)
             .Should()
-            .Equal(true, false);
+            .Equal(NordicNoticeStep.Arrival, NordicNoticeStep.Departure);
     }
 
     [Fact]
@@ -119,11 +142,11 @@ public class NordicNoticeTimelineTests
 
         NordicNoticeTimeline
             .Due(standing, Utc(12, 23))
-            .Select(claim => (claim.Notice.Address.Id, claim.Board, claim.Arrives))
+            .Select(claim => (claim.Notice.Address.Id, claim.Board, claim.Step))
             .Should()
             .Equal(
-                ("b2", NasdaqNordicCategory.MainMarket, true),
-                ("b2", NasdaqNordicCategory.FirstNorth, false)
+                ("b2", NasdaqNordicCategory.MainMarket, NordicNoticeStep.Arrival),
+                ("b2", NasdaqNordicCategory.FirstNorth, NordicNoticeStep.Departure)
             );
     }
 
@@ -147,11 +170,73 @@ public class NordicNoticeTimelineTests
                 Notice("b1", Utc(12, 22, 14), Move(29)),
                 Notice("b0", Utc(12, 21), Unread()),
                 Notice("b2", Utc(12, 23), Unread("DK0061536828")),
-                Notice("b1", Utc(12, 23), Unread(), "sv")
+                Notice("b1", Utc(12, 23), Unread(), "sv"),
+                Notice("1484562", Utc(12, 23), Unread(), disclosureId: "b1"),
+                Notice("b3", Utc(12, 23), Unrelated())
             )
             .Should()
             .HaveCount(2)
             .And.OnlyContain(claim => claim.Held == null);
+    }
+
+    // As Netel's: the notice of 8 December named that day, and its correction of an hour later the next.
+    [Fact]
+    public void AChangeOfSymbolForADayAlreadyTrading_HoldsFromTheNextUnlessCorrected()
+    {
+        var late = Notice(
+            "b1",
+            Utc(12, 21, 8),
+            Change(NasdaqNordicNoticeKind.SymbolChange, day: 21)
+        );
+        var correction = Notice(
+            "b2",
+            Utc(12, 21, 9),
+            Change(NasdaqNordicNoticeKind.SymbolChange, day: 23)
+        );
+
+        Standing(late).Should().ContainSingle().Which.EffectiveAt.Should().Be(Utc(12, 21, 23));
+        var corrected = Standing(late, correction).Should().ContainSingle().Subject;
+        (corrected.Notice.Address.Id, corrected.EffectiveAt).Should().Be(("b2", Utc(12, 22, 23)));
+    }
+
+    [Fact]
+    public void AChangeOfIsin_EndsWhatWasSaidOfTheFormerOneAndIsHeldByANoticeOfEither()
+    {
+        const string former = "SE0000115446";
+        var arrived = new NasdaqNordicNoticeEvent
+        {
+            Kind = NasdaqNordicNoticeKind.Admission,
+            Market = Nasdaq,
+            Isin = former,
+            StatedIsins = [former],
+            Symbol = "FASTAT",
+            ToBoard = NasdaqNordicCategory.MainMarket,
+            FirstTradingDay = new DateOnly(2026, 12, 18),
+        };
+        var change = Change(NasdaqNordicNoticeKind.IsinChange, day: 22, former);
+
+        var standing = Standing(
+            Notice("b1", Utc(12, 17), arrived),
+            Notice("b2", Utc(12, 20), change)
+        );
+
+        NordicNoticeTimeline
+            .Due(standing, Utc(12, 21))
+            .Should()
+            .ContainSingle()
+            .Which.Isin.Should()
+            .Be(former);
+        NordicNoticeTimeline
+            .Due(standing, Utc(12, 23))
+            .Should()
+            .ContainSingle("the former ISIN is not brought back")
+            .Which.Step.Should()
+            .Be(NordicNoticeStep.IsinChange);
+        Standing(Notice("b2", Utc(12, 20), change), Notice("b3", Utc(12, 21), Unread(former)))
+            .Should()
+            .ContainSingle()
+            .Which.Held.Should()
+            .NotBeNull();
     }
 
     [Fact]

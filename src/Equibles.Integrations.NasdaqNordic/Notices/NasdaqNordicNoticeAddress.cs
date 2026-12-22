@@ -1,7 +1,7 @@
 namespace Equibles.Integrations.NasdaqNordic.Notices;
 
-// One notice in one language. Its address is rebuilt from the two parts that name it, so a feed's tracking parameter
-// never makes one notice two and only the publisher's own host is ever asked.
+// One notice in one language. Its address is rebuilt from the two parts that name it, so a tracking parameter never makes
+// one notice two and only the publisher's own host is ever asked.
 public sealed record NasdaqNordicNoticeAddress
 {
     public static readonly Uri Origin = new("https://view.news.eu.nasdaq.com");
@@ -19,6 +19,10 @@ public sealed record NasdaqNordicNoticeAddress
     public Uri Uri => new(Origin, $"{ViewPath}?id={Id}&lang={Language}");
 
     public override string ToString() => Uri.AbsoluteUri;
+
+    // The page of the notice the search numbers; null when either part could not name one.
+    public static NasdaqNordicNoticeAddress For(long disclosureId, string language) =>
+        TryParse($"{Origin}view?id={disclosureId}&lang={language}");
 
     // Null for anything but a notice page on the publisher's own host.
     public static NasdaqNordicNoticeAddress TryParse(string address)

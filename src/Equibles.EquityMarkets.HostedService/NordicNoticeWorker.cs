@@ -12,26 +12,26 @@ public class NordicNoticeWorker(
     ILogger<NordicNoticeWorker> logger
 ) : BackgroundService
 {
-    // The two feeds take turns, so each is read about every two minutes.
-    private static readonly TimeSpan Tick = TimeSpan.FromMinutes(1);
-
-    // A waiting event asks the register and GLEIF again on every pass, and both change by the day.
-    private static readonly TimeSpan ApplyInterval = TimeSpan.FromMinutes(10);
+    // Events are announced days or hours ahead, and the register and GLEIF, asked again for one that waits, change by the
+    // day.
+    private static readonly TimeSpan Interval = TimeSpan.FromMinutes(15);
 
     private readonly Dictionary<string, DateOnly> _reportedOn = new(StringComparer.Ordinal);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        var applyAt = DateTimeOffset.MinValue;
-        using var timer = new PeriodicTimer(Tick, clock);
+        using var timer = new PeriodicTimer(Interval, clock);
         try
         {
             do
             {
-                await Isolate("collection", collector.Collect, stoppingToken);
-                if (clock.GetUtcNow() < applyAt)
-                    continue;
-                foreach (var nasdaq in NasdaqNordicMarket.All)
+                IReadOnlyList<NasdaqNordicMarket> read = [];
+                await Isolate(
+                    "collection",
+                    async token => read = await collector.Collect(token),
+                    stoppingToken
+                );
+                foreach (var nasdaq in read)
                 {
                     await Isolate(
                         nasdaq.Slug,
@@ -39,7 +39,6 @@ public class NordicNoticeWorker(
                         stoppingToken
                     );
                 }
-                applyAt = clock.GetUtcNow() + ApplyInterval;
             } while (await timer.WaitForNextTickAsync(stoppingToken));
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

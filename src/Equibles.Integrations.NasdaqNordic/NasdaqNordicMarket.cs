@@ -21,9 +21,16 @@ public sealed record NasdaqNordicMarket(
     // How the exchange's notices write its First North board; they write the main market as MainMarketExchange.
     public string FirstNorthNoticeName { get; init; }
 
-    // The label that marks a notice feed's item as this exchange's own. Stockholm's market label is shared with the
-    // group's derivatives and clearing notices, so Stockholm is told by its publisher.
-    public string NoticeOrigin { get; init; }
+    // The market the exchange's notices are filed under in the publisher's search. Stockholm's is the whole group's, so a
+    // notice is told to be the exchange's own by its publisher.
+    public string NoticeMarket { get; init; }
+
+    // The publisher's names for the exchange: the search and the page can spell it differently.
+    public IReadOnlyList<string> NoticePublishers { get; init; }
+
+    // The search's category of the main market's share notices; First North's is the same on every exchange.
+    public string MainMarketNoticeCategory { get; init; }
+    public const string FirstNorthNoticeCategory = "First North Growth Market - Equities";
 
     public static readonly NasdaqNordicMarket Stockholm = new(
         "stockholm",
@@ -37,7 +44,9 @@ public sealed record NasdaqNordicMarket(
         MainMarketRegisterCodes = ["XSTO", "DSTO", "MSTO"],
         FirstNorthRegisterCodes = ["FNSE", "DNSE", "MNSE", "SSME"],
         FirstNorthNoticeName = "Nasdaq First North Growth Market Sweden",
-        NoticeOrigin = "Nasdaq Stockholm AB",
+        NoticeMarket = "NASDAQ OMX Nordic",
+        NoticePublishers = ["Nasdaq Stockholm AB"],
+        MainMarketNoticeCategory = "Equity Market information",
     };
     public static readonly NasdaqNordicMarket Helsinki = new(
         "helsinki",
@@ -51,7 +60,9 @@ public sealed record NasdaqNordicMarket(
         MainMarketRegisterCodes = ["XHEL", "DHEL", "MHEL"],
         FirstNorthRegisterCodes = ["FNFI", "DNFI", "MNFI", "FSME"],
         FirstNorthNoticeName = "Nasdaq First North Growth Market Finland",
-        NoticeOrigin = "NASDAQ OMX Helsinki Oy",
+        NoticeMarket = "NASDAQ OMX Helsinki Oy",
+        NoticePublishers = ["Nasdaq Helsinki Oy", "Nasdaq Helsinki Ltd"],
+        MainMarketNoticeCategory = "Announcement from the exchange",
     };
     public static readonly NasdaqNordicMarket Copenhagen = new(
         "copenhagen",
@@ -65,7 +76,9 @@ public sealed record NasdaqNordicMarket(
         MainMarketRegisterCodes = ["XCSE", "DCSE", "MCSE"],
         FirstNorthRegisterCodes = ["FNDK", "DNDK", "MNDK", "DSME"],
         FirstNorthNoticeName = "Nasdaq First North Growth Market Denmark",
-        NoticeOrigin = "NASDAQ OMX Copenhagen A/S",
+        NoticeMarket = "NASDAQ OMX Copenhagen A/S",
+        NoticePublishers = ["Nasdaq Copenhagen A/S", "First North Denmark"],
+        MainMarketNoticeCategory = "Equity Market information",
     };
 
     public static readonly IReadOnlyList<NasdaqNordicMarket> All =
@@ -104,6 +117,22 @@ public sealed record NasdaqNordicMarket(
 
     public string NoticeName(NasdaqNordicCategory category) =>
         category == NasdaqNordicCategory.MainMarket ? MainMarketExchange : FirstNorthNoticeName;
+
+    public string NoticeCategory(NasdaqNordicCategory category) =>
+        category == NasdaqNordicCategory.MainMarket
+            ? MainMarketNoticeCategory
+            : FirstNorthNoticeCategory;
+
+    // The exchange and board a share notice is filed under; null when it is filed anywhere else.
+    public static (NasdaqNordicMarket Market, NasdaqNordicCategory Board)? NoticeBoard(
+        string publisher,
+        string noticeCategory
+    ) =>
+        All.Where(market => market.NoticePublishers.Contains(publisher, StringComparer.Ordinal))
+            .SelectMany(market => Categories.Select(board => (Market: market, Board: board)))
+            .Where(filed => filed.Market.NoticeCategory(filed.Board) == noticeCategory)
+            .Select(filed => ((NasdaqNordicMarket, NasdaqNordicCategory)?)filed)
+            .FirstOrDefault();
 
     public NasdaqNordicCategory? CategoryOf(string marketIdentifierCode) =>
         marketIdentifierCode == MainMarketIdentifierCode ? NasdaqNordicCategory.MainMarket

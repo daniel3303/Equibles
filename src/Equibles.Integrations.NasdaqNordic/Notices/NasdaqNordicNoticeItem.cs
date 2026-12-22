@@ -1,15 +1,8 @@
 namespace Equibles.Integrations.NasdaqNordic.Notices;
 
-// One line of a notice feed: what the exchange published and where; the listing facts are only on the page.
+// One item of a notice search: what the exchange published and where; the listing facts are only on the page.
 public sealed class NasdaqNordicNoticeItem
 {
-    // The two categories that carry share listings; every other one is bonds, derivatives, funds or clearing.
-    private static readonly string[] EquityCategories =
-    [
-        "Equity Market information",
-        "First North Growth Market - Equities",
-    ];
-
     public NasdaqNordicNoticeAddress Address { get; init; }
     public string Title { get; init; }
     public string Market { get; init; }
@@ -17,12 +10,7 @@ public sealed class NasdaqNordicNoticeItem
     public string Category { get; init; }
     public DateTime PublishedAt { get; init; }
 
-    public bool IsEquityNotice =>
-        IsEquityCategory(Category)
-        && NasdaqNordicMarket.All.Any(market =>
-            market.NoticeOrigin == Market || market.NoticeOrigin == Publisher
-        );
-
-    public static bool IsEquityCategory(string category) =>
-        EquityCategories.Contains(category, StringComparer.Ordinal);
+    // Whether one of the three exchanges filed it as a share notice: a search also answers with the group's statistics
+    // and with Iceland's notices.
+    public bool IsEquityNotice => NasdaqNordicMarket.NoticeBoard(Publisher, Category) != null;
 }

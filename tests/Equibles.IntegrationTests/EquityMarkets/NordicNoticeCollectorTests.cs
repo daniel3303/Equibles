@@ -1,143 +1,169 @@
+using System.Globalization;
 using System.Net;
-using System.Text.RegularExpressions;
+using System.Text.Json;
+using System.Web;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
-using Equibles.EquityMarkets.HostedService.Configuration;
+using Equibles.EquityMarkets.Data.Models;
 using Equibles.EquityMarkets.HostedService.Services.NordicNotices;
+using Equibles.EquityMarkets.Repositories;
 using Equibles.Integrations.Common.RateLimiter;
+using Equibles.Integrations.NasdaqNordic;
 using Equibles.Integrations.NasdaqNordic.Notices;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Options;
 
 namespace Equibles.IntegrationTests.EquityMarkets;
 
 [Collection(ParadeDbCollection.Name)]
 public class NordicNoticeCollectorTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
 {
-    private const string Ovaro = "b2b2926568cd757ed5bb8a131ec8dc0e0";
-    private const string Fastator = "b792dbfc382b1ae8446f184a353cd8460";
-    private const string FastatorInTheMainFeed = "b0597a844c6194f1e8d8386ed72ef1402";
-    private const string Impero = "bef400fd3a74370622d2c1a78fecfaed8";
+    private static readonly DateTime LastList = new(2026, 12, 16, 9, 0, 0, DateTimeKind.Utc);
+    private const string Bahnhof = "notice.removal.STO.html";
 
     private readonly Clock _clock = new();
     private readonly Publisher _publisher = new();
-    private readonly Warnings _warnings = new();
 
-    private ServiceProvider Services(params string[] extraAddresses) =>
+    private ServiceProvider Services() =>
         new ServiceCollection()
+            .AddLogging()
             .AddSingleton<TimeProvider>(_clock)
-            .AddSingleton<ILogger<NordicNoticeCollector>>(_warnings)
-            .AddSingleton(
-                Options.Create(
-                    new EquityMarketsScraperOptions { NordicNoticeAddresses = [.. extraAddresses] }
-                )
-            )
             .AddScoped<EquiblesFinancialDbContext>(_ => Fixture.CreateDbContext())
             .AddScoped<EquityDirectorySourceRecordRepository>()
+            .AddScoped<EquityMarketRegistrationRepository>()
             .AddScoped(_ => new NasdaqNordicNoticeClient(new HttpClient(_publisher))
             {
-                FeedPace = new NoWait(),
-                PagePace = new NoWait(),
+                Pace = new NoWait(),
             })
             .AddSingleton<NordicNoticeArchive>()
             .AddSingleton<NordicNoticeCollector>()
             .BuildServiceProvider();
 
+    // The last good list is of 16 December, so notices count from sixty days before it: 17 October.
     [Fact]
-    public async Task EveryShareNotice_IsKeptAndItsPageAskedForUntilItAnswers()
+    public async Task TheFirstPass_PagesBackPastTheLastGoodListAndLaterOnesOnlyToTheNewestNotice()
     {
+        await RefreshedAt(LastList);
+        int[] days = [90, 70, 59, 40, 30, 8, 4];
+        foreach (var (ago, id) in days.Select((ago, order) => (ago, 1483001 + order)))
+            _publisher.File(id, LastList.AddDays(-ago));
         await using var services = Services();
         var collector = services.GetRequiredService<NordicNoticeCollector>();
 
-        await collector.Collect(CancellationToken.None);
-        await collector.Collect(CancellationToken.None);
+        var read = await collector.Collect(CancellationToken.None);
 
-        // Ten of the feeds' forty items are share notices; the publisher answers for four of their pages.
-        (await Keys(NordicNoticeArchive.ItemSource))
-            .Should()
-            .HaveCount(10);
-        _publisher.Pages.Should().HaveCount(10).And.OnlyHaveUniqueItems();
+        read.Should().BeEquivalentTo(NasdaqNordicMarket.All);
+        // Two notices a page here: the third page reaches one older than needed, and the fourth is not asked for.
+        Asked("stockholm").Should().Equal(0, 200, 400);
         (await Keys(NordicNoticeArchive.PageSource))
             .Should()
-            .BeEquivalentTo(
-                new[] { Ovaro, Fastator, FastatorInTheMainFeed, Impero }.Select(Address)
-            );
+            .BeEquivalentTo(Enumerable.Range(1483003, 5).Select(Address));
 
-        // The feeds move on, and a page that failed is still owed: not at once, but once its wait is over.
-        _publisher.FeedChange = feed => Regex.Replace(feed, "view\\?id=b", "view?id=c");
-        _publisher.Pages.Clear();
+        _publisher.File(1483999, _clock.Now.UtcDateTime);
+        _publisher.Forget();
         await collector.Collect(CancellationToken.None);
-        _publisher.Pages.Should().OnlyContain(id => id.StartsWith('c'));
-        _publisher.Pages.Clear();
-        _publisher.AnswersEveryPage = true;
+
+        // The second page reaches the notice before the newest one seen last time.
+        Asked("stockholm").Should().Equal(0, 200);
+        _publisher.Pages.Should().Equal(1483999);
+        var stored = await services
+            .GetRequiredService<NordicNoticeArchive>()
+            .Read(LastList, CancellationToken.None);
+        stored
+            .Should()
+            .HaveCount(6)
+            .And.OnlyContain(notice =>
+                notice.DisclosureId == "1483716"
+                && notice.Event.Kind == NasdaqNordicNoticeKind.Removal
+            );
+    }
+
+    // Stockholm's search answers for the whole group, and another exchange's notice is never opened.
+    [Fact]
+    public async Task ANoticeOfAnotherExchange_IsNotKept()
+    {
+        _publisher.File(1483380, _clock.Now.UtcDateTime, publisher: "NASDAQ Iceland hf.");
+        await using var services = Services();
+
+        await services.GetRequiredService<NordicNoticeCollector>().Collect(CancellationToken.None);
+
+        (await Keys(NordicNoticeArchive.ItemSource)).Should().BeEmpty();
+        _publisher.Pages.Should().BeEmpty();
+    }
+
+    [Fact]
+    public async Task APageThatFails_StaysOwedAndHoldsTheMarketsBackUntilItHasFailedOften()
+    {
+        _publisher.File(1483716, _clock.Now.UtcDateTime);
+        _publisher.File(1483717, _clock.Now.UtcDateTime, page: null);
+        await using var services = Services();
+        var collector = services.GetRequiredService<NordicNoticeCollector>();
+
+        (await collector.Collect(CancellationToken.None)).Should().BeEmpty();
+        // Not asked for again before its wait is over.
+        (await collector.Collect(CancellationToken.None))
+            .Should()
+            .BeEmpty();
+        _publisher.Pages.Should().BeEquivalentTo([1483716L, 1483717L]);
+        _clock.Now = _clock.Now.AddHours(1);
+        (await collector.Collect(CancellationToken.None)).Should().BeEmpty();
+        _clock.Now = _clock.Now.AddHours(1);
+        (await collector.Collect(CancellationToken.None)).Should().HaveCount(3);
+
+        _publisher.File(1483717, _clock.Now.UtcDateTime);
         _clock.Now = _clock.Now.AddHours(1);
         await collector.Collect(CancellationToken.None);
-        await collector.Collect(CancellationToken.None);
-
-        _publisher.Pages.Should().Contain(id => id.StartsWith('b')).And.NotContain(Ovaro);
         (await services.GetRequiredService<NordicNoticeArchive>().GetUnread(CancellationToken.None))
             .Should()
             .BeEmpty();
-        var stored = await services
-            .GetRequiredService<NordicNoticeArchive>()
-            .Read(_clock.Now.UtcDateTime.AddYears(-1), CancellationToken.None);
-        stored
-            .Single(notice => notice.Address.Id == Ovaro)
-            .Event.Should()
-            .BeEquivalentTo(
-                new
-                {
-                    Kind = NasdaqNordicNoticeKind.Move,
-                    Isin = "FI4000349113",
-                    Symbol = "OVARO",
-                }
-            );
     }
 
+    // One market's search says nothing about another's, and what is here is followed again once a search that was read
+    // back keeps failing.
     [Fact]
-    public async Task AFeedThatSharesNothingWithItsLastRead_IsReportedAsAGap()
+    public async Task AMarketWhoseSearchFails_IsNotFollowedUntilItIsReadBack()
     {
         await using var services = Services();
         var collector = services.GetRequiredService<NordicNoticeCollector>();
-        for (var read = 0; read < 4; read++)
-            await collector.Collect(CancellationToken.None);
-        _warnings.Messages.Should().NotContain(message => message.Contains("were missed"));
+        var others = new[] { NasdaqNordicMarket.Stockholm, NasdaqNordicMarket.Copenhagen };
 
-        _publisher.FeedChange = feed => Regex.Replace(feed, "view\\?id=b", "view?id=c");
-        await collector.Collect(CancellationToken.None);
+        _publisher.Refuses = NasdaqNordicMarket.Helsinki;
+        for (var pass = 0; pass < 4; pass++)
+            (await collector.Collect(CancellationToken.None)).Should().BeEquivalentTo(others);
+        _publisher.Refuses = null;
+        (await collector.Collect(CancellationToken.None)).Should().HaveCount(3);
+        _publisher.Refuses = NasdaqNordicMarket.Helsinki;
+        for (var pass = 0; pass < 2; pass++)
+            (await collector.Collect(CancellationToken.None)).Should().BeEquivalentTo(others);
 
-        _warnings
-            .Messages.Should()
-            .ContainSingle(message => message.Contains("were missed"))
-            .Which.Should()
-            .Contain("MainMarket");
+        (await collector.Collect(CancellationToken.None)).Should().HaveCount(3);
     }
 
-    [Fact]
-    public async Task AnExtraAddress_IsReadOnceAndOnlyFromThePublishersHost()
-    {
-        const string elsewhere = "https://example.com/view?id=b1&lang=en";
-        await using var services = Services(Address(Impero) + "&src=rss", elsewhere);
-        _publisher.FeedChange = feed => feed.Replace(Impero, "c" + Impero[1..]);
-        var collector = services.GetRequiredService<NordicNoticeCollector>();
-
-        for (var read = 0; read < 4; read++)
-            await collector.Collect(CancellationToken.None);
-
-        _publisher.Pages.Should().ContainSingle(id => id == Impero);
+    private List<int> Asked(string slug) =>
         _publisher
-            .Hosts.Should()
-            .BeEquivalentTo("api.news.eu.nasdaq.com", "view.news.eu.nasdaq.com");
-        _warnings.Messages.Should().ContainSingle(message => message.Contains(elsewhere));
-        (await Keys(NordicNoticeArchive.PageSource)).Should().Contain(Address(Impero));
-    }
+            .Searches.Where(search =>
+                search.Market.Slug == slug && search.Board == NasdaqNordicCategory.MainMarket
+            )
+            .Select(search => search.Start)
+            .ToList();
 
-    private static string Address(string id) =>
+    private static string Address(int id) =>
         $"https://view.news.eu.nasdaq.com/view?id={id}&lang=en";
+
+    private async Task RefreshedAt(DateTime at)
+    {
+        DbContext.AddRange(
+            NasdaqNordicMarket.All.Select(nasdaq => new EquityMarketRegistration
+            {
+                Code = NordicNoticeApplier.Market(nasdaq).Code,
+                DirectoryRefreshedAt = at,
+                UpdatedAt = at,
+            })
+        );
+        await DbContext.SaveChangesAsync();
+    }
 
     private Task<List<string>> Keys(string source) =>
         DbContext
@@ -162,56 +188,43 @@ public class NordicNoticeCollectorTests(ParadeDbFixture fixture) : ParadeDbMcpTe
         public void PauseFor(TimeSpan duration) { }
     }
 
-    private sealed class Warnings : ILogger<NordicNoticeCollector>
-    {
-        public List<string> Messages { get; } = [];
-
-        public IDisposable BeginScope<TState>(TState state) => null;
-
-        public bool IsEnabled(LogLevel logLevel) => true;
-
-        public void Log<TState>(
-            LogLevel logLevel,
-            EventId eventId,
-            TState state,
-            Exception exception,
-            Func<TState, Exception, string> formatter
-        ) => Messages.Add(formatter(state, exception));
-    }
-
-    // The recorded feeds and the recorded pages; a page nobody recorded is not found until the test says otherwise.
+    // Answers Stockholm's main-market search with the notices filed here, newest first and two a page, every other search
+    // with nothing, and each notice with a recorded page.
     private sealed class Publisher : HttpMessageHandler
     {
-        private static readonly Dictionary<string, string> Recorded = new()
-        {
-            [Ovaro] = "notice.move-to-first-north.HEL.html",
-            [Fastator] = "notice.move-to-first-north.STO.html",
-            [FastatorInTheMainFeed] = "notice.move-to-first-north.STO.html",
-            [Impero] = "notice.removal.CPH.html",
-        };
+        private readonly Dictionary<long, (DateTime At, string Publisher, string Page)> _filed = [];
 
-        public Func<string, string> FeedChange { get; set; } = feed => feed;
-        public bool AnswersEveryPage { get; set; }
-        public List<string> Pages { get; } = [];
-        public HashSet<string> Hosts { get; } = [];
+        public NasdaqNordicMarket Refuses { get; set; }
+        public List<long> Pages { get; } = [];
+        public List<(
+            NasdaqNordicMarket Market,
+            NasdaqNordicCategory Board,
+            int Start
+        )> Searches { get; } = [];
+
+        public void File(
+            long id,
+            DateTime publishedAt,
+            string page = Bahnhof,
+            string publisher = "Nasdaq Stockholm AB"
+        ) => _filed[id] = (publishedAt, publisher, page);
+
+        public void Forget()
+        {
+            Pages.Clear();
+            Searches.Clear();
+        }
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
             CancellationToken cancellationToken
         )
         {
-            Hosts.Add(request.RequestUri.Host);
-            var path = request.RequestUri.AbsolutePath;
-            string body = null;
-            if (path.StartsWith("/news/rss/", StringComparison.Ordinal))
-                body = FeedChange(await Asset($"rss.{path["/news/rss/".Length..]}.xml"));
-            else
-            {
-                var id = NasdaqNordicNoticeAddress.TryParse(request.RequestUri.AbsoluteUri).Id;
-                Pages.Add(id);
-                if (Recorded.TryGetValue(id, out var page) || AnswersEveryPage)
-                    body = await Asset(page ?? Recorded[Impero]);
-            }
+            var asked = HttpUtility.ParseQueryString(request.RequestUri.Query);
+            var body =
+                request.RequestUri.Host == "api.news.eu.nasdaq.com"
+                    ? Search(asked["market"], asked["cnscategory"], int.Parse(asked["start"]))
+                    : await Page(long.Parse(asked["id"]));
             return new HttpResponseMessage(
                 body == null ? HttpStatusCode.NotFound : HttpStatusCode.OK
             )
@@ -221,15 +234,56 @@ public class NordicNoticeCollectorTests(ParadeDbFixture fixture) : ParadeDbMcpTe
             };
         }
 
-        private static Task<string> Asset(string name) =>
-            File.ReadAllTextAsync(
-                Path.Combine(
-                    AppContext.BaseDirectory,
-                    "TestAssets",
-                    "EquityMarkets",
-                    "NasdaqNordic",
-                    name
-                )
+        private string Search(string filedUnder, string category, int start)
+        {
+            var market = NasdaqNordicMarket.All.Single(known => known.NoticeMarket == filedUnder);
+            var board = NasdaqNordicMarket.Categories.Single(known =>
+                market.NoticeCategory(known) == category
             );
+            Searches.Add((market, board, start));
+            if (market == Refuses)
+                return null;
+            var answers =
+                market == NasdaqNordicMarket.Stockholm && board == NasdaqNordicCategory.MainMarket;
+            var items = _filed
+                .Where(_ => answers)
+                .OrderByDescending(notice => notice.Value.At)
+                .Skip(start / NasdaqNordicNoticeClient.SearchPageSize * 2)
+                .Take(2)
+                .Select(notice => new
+                {
+                    disclosureId = notice.Key,
+                    headline = "Notice",
+                    language = "en",
+                    languages = new[] { "en" },
+                    cnsCategory = category,
+                    company = notice.Value.Publisher,
+                    market = filedUnder,
+                    // Central European winter and summer time.
+                    published = TimeZoneInfo
+                        .ConvertTimeFromUtc(
+                            notice.Value.At,
+                            TimeZoneInfo.FindSystemTimeZoneById("Europe/Stockholm")
+                        )
+                        .ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture),
+                });
+            return JsonSerializer.Serialize(new { results = new { item = items }, count = 10000 });
+        }
+
+        private async Task<string> Page(long id)
+        {
+            Pages.Add(id);
+            return _filed[id].Page is not { } name
+                ? null
+                : await System.IO.File.ReadAllTextAsync(
+                    Path.Combine(
+                        AppContext.BaseDirectory,
+                        "TestAssets",
+                        "EquityMarkets",
+                        "NasdaqNordic",
+                        name
+                    )
+                );
+        }
     }
 }

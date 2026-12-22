@@ -6,8 +6,8 @@ using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.EquityMarkets.HostedService.Services.NordicNotices;
 
-// The exchange's notices as source evidence, one record per feed item and one per page, both keyed by the notice's
-// address. An item is kept before its page is read, so a page that fails is still owed once the feed has moved on.
+// The exchange's notices as source evidence, one record per item a search named and one per page, both keyed by the
+// notice's address. An item is kept before its page is read, so a page that fails stays owed after the search moved on.
 public class NordicNoticeArchive(IServiceScopeFactory scopeFactory)
 {
     public const string ItemSource = "nasdaq-nordic-notice-items";
@@ -58,7 +58,7 @@ public class NordicNoticeArchive(IServiceScopeFactory scopeFactory)
         await transaction.CommitAsync(cancellationToken);
     }
 
-    // Notices the feeds named whose page is not stored, oldest first.
+    // Notices a search named whose page is not stored, oldest first.
     public async Task<List<NasdaqNordicNoticeAddress>> GetUnread(
         CancellationToken cancellationToken
     )
@@ -83,22 +83,6 @@ public class NordicNoticeArchive(IServiceScopeFactory scopeFactory)
             .ToList();
     }
 
-    public async Task<bool> HasPage(
-        NasdaqNordicNoticeAddress address,
-        CancellationToken cancellationToken
-    )
-    {
-        var key = address.ToString();
-        await using var scope = scopeFactory.CreateAsyncScope();
-        return await scope
-            .ServiceProvider.GetRequiredService<EquityDirectorySourceRecordRepository>()
-            .GetAll()
-            .AnyAsync(
-                record => record.Source == PageSource && record.SourceRecordKey == key,
-                cancellationToken
-            );
-    }
-
     public async Task StorePage(
         NasdaqNordicNoticeAddress address,
         NasdaqNordicNoticePage page,
@@ -116,15 +100,19 @@ public class NordicNoticeArchive(IServiceScopeFactory scopeFactory)
             PageSource,
             address.ToString(),
             JsonSerializer.Serialize(
-                new { Page = page, Facts = Facts(NasdaqNordicNoticeReader.Read(page)) }
+                new
+                {
+                    Page = page,
+                    Facts = NasdaqNordicNoticeReader.Read(page).Select(Facts).ToList(),
+                }
             ),
             cancellationToken
         );
         await transaction.CommitAsync(cancellationToken);
     }
 
-    // The notices stored since a day, each read again from its text: the stored facts record what was understood then,
-    // and a later release that recognises one more statement applies to the notices already here.
+    // The events of the notices stored since a day, each read again from its text: the stored facts record what was
+    // understood then, and a later release that recognises one more statement applies to the notices already here.
     public async Task<List<NordicStoredNotice>> Read(
         DateTime storedSince,
         CancellationToken cancellationToken
@@ -143,14 +131,17 @@ public class NordicNoticeArchive(IServiceScopeFactory scopeFactory)
             })
             .ToListAsync(cancellationToken);
         return records
-            .Select(record =>
+            .SelectMany(record =>
             {
                 var page = JsonSerializer.Deserialize<StoredPage>(record.PayloadJson).Page;
-                return new NordicStoredNotice(
-                    NasdaqNordicNoticeAddress.TryParse(record.SourceRecordKey),
-                    page.PublishedAt ?? record.CapturedAt,
-                    NasdaqNordicNoticeReader.Read(page)
-                );
+                return NasdaqNordicNoticeReader
+                    .Read(page)
+                    .Select(stated => new NordicStoredNotice(
+                        NasdaqNordicNoticeAddress.TryParse(record.SourceRecordKey),
+                        page.DisclosureId,
+                        page.PublishedAt ?? record.CapturedAt,
+                        stated
+                    ));
             })
             .ToList();
     }
@@ -164,9 +155,12 @@ public class NordicNoticeArchive(IServiceScopeFactory scopeFactory)
             Market = stated.Market?.Slug,
             stated.Isin,
             stated.Symbol,
+            stated.FormerIsin,
+            stated.FormerSymbol,
             stated.OrderBookId,
             stated.MarketIdentifierCode,
             stated.TradingCurrency,
+            stated.SegmentCurrency,
             FromBoard = stated.FromBoard?.ToString(),
             stated.LastTradingDay,
             ToBoard = stated.ToBoard?.ToString(),
