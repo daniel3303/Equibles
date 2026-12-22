@@ -1446,11 +1446,19 @@ public class InstitutionalHoldingRepository : BaseRepository<InstitutionalHoldin
             .OrderByDescending(h => h.ReportDate)
             .Select(h => (DateOnly?)h.ReportDate)
             .FirstOrDefaultAsync(cancellationToken);
-        if (latestLiveDate is not { } latest)
-        {
-            return [];
-        }
+        return latestLiveDate is { } latest
+            ? await GetStockActivitySnapshotsByStockSnapshotBacked(stock, latest, cancellationToken)
+            : [];
+    }
 
+    // The same trend for a caller that already read the stock's dates: latest is the first of
+    // Get13FReportDatesByStockSnapshotBacked, which is always the newest live row's.
+    public async Task<List<StockQuarterlyActivity>> GetStockActivitySnapshotsByStockSnapshotBacked(
+        EquityIssuer stock,
+        DateOnly latest,
+        CancellationToken cancellationToken = default
+    )
+    {
         var snapshots = await GetStockActivitySnapshotsByStock(stock)
             .Where(s => s.ReportDate <= latest)
             .AsNoTracking()
