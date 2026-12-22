@@ -218,7 +218,8 @@ public class RagSearchTools
                 outcome.Chunks,
                 includeDocumentIds: true,
                 maxExcerptChars: maxExcerptChars,
-                includeExcerptLinks: true
+                includeExcerptLinks: true,
+                query: query
             );
             return AppendShortfallNote(
                 context,
@@ -309,7 +310,8 @@ public class RagSearchTools
                     chunks,
                     includeDocumentIds: true,
                     maxExcerptChars: maxExcerptChars,
-                    includeExcerptLinks: true
+                    includeExcerptLinks: true,
+                    query: query
                 );
                 return context
                     + $"_{chunks.Count} excerpt(s) returned (maxResults {maxResults}); excerpts are in document order — pass an excerpt's line number to ReadDocumentLines for surrounding context._"
@@ -356,7 +358,8 @@ public class RagSearchTools
             fallback.Chunks,
             includeDocumentIds: true,
             maxExcerptChars: maxExcerptChars,
-            includeExcerptLinks: true
+            includeExcerptLinks: true,
+            query: query
         );
         return "\n\nRelated passages from semantic search (use searchMode 'semantic' for multi-word or conceptual queries, or ReadDocumentLines for exact wording):\n\n"
             + context;
