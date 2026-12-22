@@ -45,6 +45,10 @@ public class EquityDirectoryListingInput
     public string MarketIdentifierCode { get; set; }
     public string MarketCountryCode { get; set; }
 
+    // The venue itself states the share is admitted again: the row takes back the line of the share a directory withdrew
+    // there without a date, as a directory snapshot's row does, instead of opening a second line beside it.
+    public bool RejoinsWithdrawnLine { get; set; }
+
     // The source's market homes the share: in the pass that makes the line presentable, and when the market is in the
     // share's issuing country, it takes its company's presentation from a line of the same share in another country
     // (EquityPresentationRule.PresentHomeLine).

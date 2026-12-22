@@ -7,6 +7,7 @@ using Equibles.Integrations.Gleif;
 using Equibles.Integrations.Gpw;
 using Equibles.Integrations.Lse;
 using Equibles.Integrations.NasdaqNordic;
+using Equibles.Integrations.NasdaqNordic.Notices;
 using Equibles.Integrations.Xetra;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -21,6 +22,7 @@ public class EquityMarketsWorkerRegistrationTests
     [InlineData(typeof(EuronextDirectoryClient))]
     [InlineData(typeof(XetraInstrumentListClient))]
     [InlineData(typeof(NasdaqNordicClient))]
+    [InlineData(typeof(NasdaqNordicNoticeClient))]
     [InlineData(typeof(BmeClient))]
     [InlineData(typeof(GpwClient))]
     [InlineData(typeof(LseInstrumentListClient))]
@@ -91,6 +93,24 @@ public class EquityMarketsWorkerRegistrationTests
             .GetRequiredService<Equibles.EquityMarkets.BusinessLogic.Directory.IsinLegalEntityLookupImporter>()
             .Should()
             .NotBeNull();
+    }
+
+    [Theory]
+    [InlineData(typeof(Equibles.EquityMarkets.HostedService.EquityMarketDirectoryWorker))]
+    [InlineData(typeof(Equibles.EquityMarkets.HostedService.NordicNoticeWorker))]
+    public async Task TheDirectoryWorkers_AreHostedAndResolve(Type worker)
+    {
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddEquityMarketsWorker();
+        services
+            .Should()
+            .Contain(descriptor =>
+                descriptor.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService)
+                && descriptor.ImplementationType == worker
+            );
+        await using var provider = services.BuildServiceProvider();
+        ActivatorUtilities.CreateInstance(provider, worker).Should().BeOfType(worker);
     }
 
     [Fact]

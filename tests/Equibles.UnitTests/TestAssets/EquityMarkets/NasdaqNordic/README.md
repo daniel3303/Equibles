@@ -6,3 +6,9 @@
 - `instrument-info.VOLV-B.json`, `instrument-info.4C.json`, `instrument-info.MAERSK-A.json` and `instrument-info.AALLON.json` are unchanged replies of `/api/nordic/instruments/{orderbookId}/info?assetClass=SHARES` for a Stockholm main-market line (`exchange` "Nasdaq Stockholm"), a First North Sweden line ("First North GM Sweden"), a Copenhagen main-market line ("Nasdaq Copenhagen") and a First North Finland line ("First North GM Finland"); the Helsinki main-market label "Nasdaq Helsinki" and the Copenhagen First North label "First North GM Denmark" were read the same day.
 - `instrument-info.AINO.json` is the unchanged reply for a First North Sweden line too illiquid for continuous trading; its `exchange` is "First North GM Sweden Auction", the same venue named with its trading model. A census of all 27 Copenhagen First North lines the same day answered with exactly two labels, "First North GM Denmark" (24) and "First North GM Denmark Auction" (3), so a whole list holds the pair and no third spelling.
 - Neither reply states a venue code: the list a line comes from (market plus category) names its MIC, and the instrument reply's exchange label must agree.
+
+## Exchange notices
+
+- Captured on 2026-12-22 with plain GETs and no cookies.
+- `rss.mainMarketNotices.xml` and `rss.firstNorthNotices.xml` are unchanged replies of `https://api.news.eu.nasdaq.com/news/rss/{mainMarketNotices|firstNorthNotices}`: the newest 20 notices, each with a title, categories, a date and a link, and no ISIN.
+- `notice.*.html` are the linked `https://view.news.eu.nasdaq.com/view?id=...&lang=en` pages with script tags and session identifiers removed; the notice text is unchanged. Stockholm states its facts in a table under conditional wording, Helsinki in one paragraph per fact, Copenhagen in a bordered table.
