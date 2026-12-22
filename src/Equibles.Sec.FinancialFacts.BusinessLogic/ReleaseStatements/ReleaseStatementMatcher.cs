@@ -181,7 +181,8 @@ public static partial class ReleaseStatementMatcher
                 var named = matches.Where(m => lines.Contains((m.Taxonomy, m.Tag, label))).ToList();
                 foreach (var fact in named.Count > 0 ? named : matches)
                 {
-                    var flipped = fact.Value == -row.Values[pair.Anchor] * scale;
+                    var printed = ScaleOf(fact, scale);
+                    var flipped = fact.Value == -row.Values[pair.Anchor] * printed;
                     // A release prints an expense or a payment as a negative; that convention
                     // exists only for a line the taxonomy gives a debit or credit side. A
                     // per-share figure or a count printed with the other sign is a different
@@ -192,7 +193,7 @@ public static partial class ReleaseStatementMatcher
                         fact,
                         pair.Start,
                         pair.End,
-                        flipped ? -cell * scale : cell * scale,
+                        flipped ? -cell * printed : cell * printed,
                         row.Line,
                         row.Label,
                         Proven: line == (fact.Taxonomy, fact.Tag)
@@ -226,8 +227,8 @@ public static partial class ReleaseStatementMatcher
                     >();
                 foreach (var rowIndex in rows)
                 {
-                    var value = table.Rows[rowIndex].Values[column] * scale;
-                    foreach (var fact in onFile.Stating(value).Concat(onFile.Stating(-value)))
+                    var cell = table.Rows[rowIndex].Values[column];
+                    foreach (var fact in onFile.StatedBy(cell, scale))
                     {
                         var period = (fact.PeriodStart, fact.PeriodEnd);
                         if (!byPeriod.TryGetValue(period, out var matched))
@@ -297,6 +298,10 @@ public static partial class ReleaseStatementMatcher
         var tag = tags.Single();
         return AliasesByTag.Contains(tag) ? tag : null;
     }
+
+    // "In thousands, except per share data": a per-share figure is printed in full in any table.
+    private static decimal ScaleOf(OnFileFact fact, decimal tableScale) =>
+        fact.Unit.Contains('/') ? 1m : tableScale;
 
     private static bool IsStandardLine(OnFileFact fact) =>
         AliasesByTag.Contains((fact.Taxonomy, fact.Tag));
@@ -519,7 +524,17 @@ public static partial class ReleaseStatementMatcher
 
         public DateOnly? LatestFlowEnd => _flowEnds.Count > 0 ? _flowEnds[^1] : null;
 
-        public IEnumerable<OnFileFact> Stating(decimal value) =>
+        /// <summary>The facts a cell states in a table of this scale, with either sign.</summary>
+        public IEnumerable<OnFileFact> StatedBy(decimal cell, decimal tableScale) =>
+            new[] { tableScale, 1m }
+                .Distinct()
+                .SelectMany(scale =>
+                    Stating(cell * scale)
+                        .Concat(Stating(-cell * scale))
+                        .Where(fact => ScaleOf(fact, tableScale) == scale)
+                );
+
+        private IEnumerable<OnFileFact> Stating(decimal value) =>
             _byValue.TryGetValue(value, out var facts) ? facts : [];
 
         public bool HasPeriod(DateOnly start, DateOnly end) => _periods.Contains((start, end));
