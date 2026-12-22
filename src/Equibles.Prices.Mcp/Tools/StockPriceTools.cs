@@ -58,7 +58,7 @@ public class StockPriceTools
     // Markets besides stocks the indicator tool reads; empty unless a deployment registers one.
     private readonly IReadOnlyList<ITechnicalIndicatorMarket> _markets;
 
-    // Optional: a host that resolves a retired US ticker reads its retired line's stored bars, led by its note.
+    // Optional: a host that resolves a retired US ticker names the line whose stored bars answer it, led by its note.
     private readonly IRetiredTickerSource _retiredTickers;
 
     // Optional as-traded closes; with none registered the daily table keeps its columns.
@@ -264,7 +264,7 @@ public class StockPriceTools
         ReadOnly = true
     )]
     [Description(
-        "Get each ticker's newest traded, settled daily close (USD for US listings; a MIC:TICKER listing on another exchange in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Rows can have different dates while a session settles; use the Date column. Change is omitted when the immediately prior trading session is absent; for a MIC:TICKER row it compares with the previous traded close, omitted when that close is more than 12 days older or a stored session in between shows no trades. Split-limited or partial 52-week ranges are marked in the response. 52W High Date and 52W Low Date give the latest session closing at each extreme. This is settled history, not an intraday quote."
+        "Get each ticker's newest traded, settled daily close (USD for US listings; a MIC:TICKER listing on another exchange in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Rows can have different dates while a session settles; use the Date column. A former ticker answers under the ticker its company trades as now, named in a note. Change is omitted when the immediately prior trading session is absent; for a MIC:TICKER row it compares with the previous traded close, omitted when that close is more than 12 days older or a stored session in between shows no trades. Split-limited or partial 52-week ranges are marked in the response. 52W High Date and 52W Low Date give the latest session closing at each extreme. This is settled history, not an intraday quote."
     )]
     public Task<string> GetLatestClosingPrices(
         [Description(
@@ -367,6 +367,10 @@ public class StockPriceTools
                 // A bare ticker answered by its sole listing outside the US, and one a retired US listing held.
                 var autoResolved = new List<string>();
                 var retiredUs = new List<string>();
+                // A former ticker answered by the line its company trades today, and the symbols already in a row, since
+                // a batch can name both tickers of that line.
+                var renamedUs = new List<string>();
+                var renamedRows = new HashSet<string>(StringComparer.Ordinal);
                 // A MIC:TICKER naming a withdrawn line has no current close; its stored history is read elsewhere.
                 var retiredVenues = new List<string>();
                 var hold = await GetHold();
@@ -375,7 +379,25 @@ public class StockPriceTools
                 {
                     var lookup = dottedSpelling.GetValueOrDefault(ticker) ?? ticker;
                     var (listing, usError, usMiss) = await ResolveTickerOrUsMiss(lookup);
-                    var abroad = usMiss ? await ResolveBareTickerAbroad(lookup, usError) : null;
+                    var renamed = usMiss
+                        ? await _retiredTickers.AfterMiss(lookup, RetiredTickerRead.LatestPrice)
+                        : null;
+                    if (renamed?.Listing != null)
+                    {
+                        listing = new PricedListing(
+                            renamed.Stock,
+                            renamed.Listing.Ticker,
+                            null,
+                            Retired: renamed
+                        );
+                        renamedUs.Add(
+                            $"{MarkdownTable.EscapeCell(ticker)} → {listing.PriceTicker} ({MarkdownTable.EscapeCell(listing.Stock.Name)})"
+                        );
+                    }
+                    var abroad =
+                        usMiss && listing == null
+                            ? await ResolveBareTickerAbroad(lookup, usError)
+                            : null;
                     if (abroad?.Listing != null)
                     {
                         listing = abroad.Listing;
@@ -467,6 +489,14 @@ public class StockPriceTools
                     var listing = selection.Listing;
                     if (listing.Venue != null && !answeredVenueListings.Add(listing.Venue.Id))
                         continue;
+                    if (
+                        listing.Retired != null
+                        && (
+                            tickerList.Contains(listing.PriceTicker)
+                            || !renamedRows.Add(listing.PriceTicker)
+                        )
+                    )
+                        continue;
                     EquityDailyStockPrice price = selection.Price;
                     EquityDailyStockPrice previous = selection.Previous;
 
@@ -487,7 +517,8 @@ public class StockPriceTools
                                 splitsByIssuer.For(listing.Stock.Id),
                                 listing.Venue.Id
                             );
-                    var rowSymbol = listing.Venue == null ? ticker : listing.Symbol;
+                    var rowSymbol =
+                        listing.Venue == null && listing.Retired == null ? ticker : listing.Symbol;
                     if (listing.Venue != null)
                         venueUnits[rowSymbol] = QuoteUnit(listing.Venue);
                     var comparableWindow = ComparablePriceWindow.Resolve(
@@ -704,6 +735,15 @@ public class StockPriceTools
                         "Note: bare ticker(s) with no US listing resolved to their sole covered listing outside the US: "
                             + string.Join("; ", autoResolved)
                             + ". Pass the MIC:TICKER spelling to target that exchange directly."
+                    );
+                }
+                if (renamedUs.Count > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        "Note: former ticker(s) answered by the ticker the company trades under now: "
+                            + string.Join("; ", renamedUs)
+                            + "."
                     );
                 }
                 if (retiredUs.Count > 0)
@@ -1444,8 +1484,7 @@ public class StockPriceTools
     // never falls through to the filer's primary bars; MIC:TICKER, or MC.PA after a US miss, names a venue.
     // A bare ticker no US issuer owns reads its one listing abroad, or is refused naming the candidates.
     // includeRetired is set only by readers of stored daily bars alone: a MIC:TICKER no active line claims may then
-    // read its one readable withdrawn venue line, and a bare ticker no US issuer trades the retired US line a host
-    // resolves.
+    // read its one readable withdrawn venue line, and a bare ticker no US issuer trades the US line a host names for it.
     private async Task<(PricedListing Listing, string Error)> ResolveTicker(
         string ticker,
         bool includeRetired = false
@@ -1562,10 +1601,11 @@ public class StockPriceTools
             if (resolved.Stock != null)
                 return (new PricedListing(resolved.Stock, resolved.PriceTicker, null), null, false);
             var usMiss = resolved.UsError == CommonStockRepositoryExtensions.NotFound(ticker);
-            // A stored-bar reader takes a retired US line after a plain US miss, before a provider suffix.
+            // A stored-bar reader takes the line a host names for a retired US ticker after a plain US miss, before a
+            // provider suffix.
             var retired =
                 includeRetired && usMiss
-                    ? await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing)
+                    ? await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.PriceHistory)
                     : null;
             if (retired?.Refusal != null)
                 return (null, retired.Refusal, false);
