@@ -98,39 +98,31 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes the server covers for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Pages hold whole trade days; continue at the offset each answer states."
+        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Continue at the offset each answer states."
     )]
     public Task<string> GetInsiderTransactions(
-        [Description(
-            "Company ticker symbol (e.g., AAPL, MSFT), or MIC:TICKER (e.g., XTSE:RY) for a listing outside the US"
-        )]
+        [Description("Stock ticker, e.g. AAPL, or MIC:TICKER for a non-US listing (XTSE:RY)")]
             string ticker,
         [Description(
-            "Transactions per page (default: 50, max: 500; values outside 1-500 are clamped). A page ends on a whole trade day, so it can run up to 200 rows past this to finish its last day"
+            "Transactions per page (default 50; clamped to 1-500). A page ends on a whole trade day, so it can run up to 200 rows over"
         )]
             int maxResults = 50,
+        [Description("First transaction date, YYYY-MM-DD")] string fromDate = null,
+        [Description("Last transaction date, YYYY-MM-DD")] string toDate = null,
         [Description(
-            "Only include transactions on or after this date, format yyyy-MM-dd (optional)"
-        )]
-            string fromDate = null,
-        [Description(
-            "Only include transactions on or before this date, format yyyy-MM-dd (optional)"
-        )]
-            string toDate = null,
-        [Description(
-            "Only include one transaction type: Buy, Sell, Award, Conversion (SEC code M, option exercises included), Exercise (code X), TaxPayment, Expiration, Gift, Inheritance, Discretionary or Other (optional)"
+            "One type: Buy, Sell, Award, Conversion (SEC code M, option exercises included), Exercise (code X), TaxPayment, Expiration, Gift, Inheritance, Discretionary or Other; omit for all"
         )]
             string transactionType = null,
         [Description(
-            "Only include transactions by insiders whose SEC-filed name contains every word of this value, case-insensitive (e.g. 'Huang') (optional)"
+            "Only insiders whose SEC-filed name contains every word given, any case ('Huang')"
         )]
             string insiderName = null,
         [Description(
-            "Matching transactions to skip (default: 0). Pass the offset the previous answer states; a page asked inside a trade day an earlier page finished starts after that day"
+            "Transactions to skip; pass the offset the previous answer states. A page asked inside a trade day already finished starts after that day"
         )]
             int offset = 0,
         [Description(
-            "Outside the US, read the monthly totals per reporting body that the listing's regime states instead of its transactions, paged by maxResults and offset (default: false)"
+            "Outside the US: read the regime's monthly totals per reporting body instead of transactions, paged by maxResults and offset (default false)"
         )]
             bool monthlyTotals = false
     )
@@ -468,16 +460,13 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get a summary of insider ownership for a stock, ranked by total shares held. Shares come from each insider's most recent SEC Form 3/4/5 filing: the filing's closing balance per security, held directly or through each indirect vehicle the filing names (a trust, partnership or LLC, told apart by its stated nature of ownership and by which balance each trade continues), actual shares only (options and other derivative holdings are excluded), summed into Direct and Indirect columns and restated onto today's split basis, so they can differ from the raw figures in older filings. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares. Returns at most maxResults insiders (default 30). Use this to understand the insider ownership structure of a company; use GetInsiderTransactions for the underlying trades."
+        "Get a summary of insider ownership for a stock, ranked by total shares held, from each insider's most recent SEC Form 3/4/5: closing balances summed into Direct and Indirect columns (each trust, partnership or LLC the filing names), actual shares only (options and other derivatives excluded), on today's split basis, so they can differ from older filings' raw figures. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares. For the underlying trades use GetInsiderTransactions."
     )]
     public Task<string> GetInsiderOwnership(
-        [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
+        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Insiders to return (default 30; clamped to 1-500)")] int maxResults = 30,
         [Description(
-            "Maximum number of insiders to return (default: 30, max: 500; values outside 1-500 are clamped)"
-        )]
-            int maxResults = 30,
-        [Description(
-            "Number of ranked insiders to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Insiders to skip, for paging (max 100000). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0
     )
@@ -576,24 +565,14 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get recent proposed insider sales for a stock from SEC Form 144 notices. Each Form 144 is an affiliate's declaration of intent to sell restricted or control securities, showing the seller, their relationship to the company, the number of shares and aggregate market value to be sold, the proposed sale as a share of the issuer's current shares outstanding, the approximate sale date, the broker, and the filer's remarks (including any stated 10b5-1 plan). Results are the most recent notices first and a note flags when more exist than were returned; use fromDate/toDate to scope a period (heavy 10b5-1 filers can flood the recency window with small daily notices). A proposal may never execute; a completed sale may later appear on Form 4 or 5 only when it is reportable there."
+        "Get recent proposed insider sales for a stock from SEC Form 144 notices, newest first: an affiliate's declared intent to sell restricted or control securities, with the seller, relationship to the company, shares and aggregate market value to be sold, the sale as a share of current shares outstanding, approximate sale date, broker, and remarks (including any stated 10b5-1 plan). Use fromDate/toDate to scope a period: heavy 10b5-1 filers can crowd the newest rows with small daily notices. A proposal may never execute; a completed sale may later appear on Form 4 or 5 only when it is reportable there."
     )]
     public Task<string> GetForm144ProposedSales(
-        [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
-        [Description(
-            "Maximum number of notices to return (default: 50, max: 500; values outside 1-500 are clamped)"
-        )]
-            int maxResults = 50,
-        [Description(
-            "Optional earliest filing date to include, ISO format yyyy-MM-dd (e.g., 2025-01-01)"
-        )]
-            string fromDate = null,
-        [Description(
-            "Optional latest filing date to include, ISO format yyyy-MM-dd (e.g., 2025-12-31)"
-        )]
-            string toDate = null,
-        [Description("Number of matching notices to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Notices to return (default 50; clamped to 1-500)")] int maxResults = 50,
+        [Description("Earliest filing date, YYYY-MM-DD")] string fromDate = null,
+        [Description("Latest filing date, YYYY-MM-DD")] string toDate = null,
+        [Description("Notices to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(
@@ -819,16 +798,13 @@ public class InsiderTradingTools
 
     [McpServerTool(Name = "SearchInsiders", Title = "Search Corporate Insiders", ReadOnly = true)]
     [Description(
-        "Search the tracked SEC corporate-insider set (directors, officers, 10% owners) by name. Search first requires every punctuation-independent whole query word in the filed legal name, then broadens to any whole word only when no strict row matches; a token inside a different word is not a match. Verified public-name aliases such as Jensen Huang resolve to the SEC owner identity. Returns CIK, role, latest filing company, and location, ordered by recent filing activity."
+        "Search SEC corporate insiders (directors, officers, 10% owners) by name; public-name aliases such as Jensen Huang resolve. Every whole word must match the filed legal name, or any word when none does. Returns CIK, role, latest filing company and location, most recent filers first."
     )]
     public Task<string> SearchInsiders(
-        [Description("Search query for insider name")] string query,
+        [Description("Insider name")] string query,
+        [Description("Insiders to return (default 10; clamped to 1-500)")] int maxResults = 10,
         [Description(
-            "Maximum number of results (default: 10, max: 500; values outside 1-500 are clamped)"
-        )]
-            int maxResults = 10,
-        [Description(
-            "Number of matches to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Matches to skip, for paging (max 100000, then narrow the query). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0
     )

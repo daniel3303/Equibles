@@ -37,13 +37,13 @@ public class RagSearchTools
     // to round-trip through ParseDocumentType in THIS build, and EarningsCallTranscript
     // is registered by the commercial host only.
     private const string DocumentTypeDescription =
-        "Document type filter: a registered value such as 'TenK', 'TenQa', 'EightK', 'TwentyF', 'Def14A', 'Defa14A', 'SThree' or 'TenderOfferThirdParty', or its SEC form name ('10-K', '20-F/A', 'DEFA14A', 'S-3ASR', 'SC TO-T', 'NT 10-Q'), plus deployment-registered types such as EarningsCallTranscript. An unrecognized value returns an error listing every accepted value.";
+        "Document type: 'TenK', 'TenQa', 'EightK', 'TwentyF', 'Def14A', 'Defa14A', 'SThree', 'TenderOfferThirdParty', a deployment-registered type such as EarningsCallTranscript, or an SEC form name ('10-K', '20-F/A', 'DEFA14A', 'S-3ASR', 'SC TO-T', 'NT 10-Q'). An unknown value lists every accepted one";
 
     private const string DocumentTypesDescription =
-        "Optional document types. Accepts registered values such as TenK, TenQ, EightK, TwentyF, SixK, FortyF, Def14A, SOne, or deployment-registered types such as EarningsCallTranscript. SEC form names such as 10-K, DEFA14A, S-3, SC TO-T or NT 10-K are also accepted; an invalid value returns the full accepted list.";
+        "Document types: TenK, TenQ, EightK, TwentyF, SixK, FortyF, Def14A, SOne, a deployment's own such as EarningsCallTranscript, or SEC form names (10-K, DEFA14A, S-3, SC TO-T, NT 10-K). An invalid value returns the full list";
 
     private const string MaxExcerptCharsDescription =
-        "Maximum characters per excerpt (default: 0 = full excerpt). Set a small value (e.g. 400) for a compact scan across many results; truncated excerpts end with an explicit note.";
+        "Characters per excerpt (default 0, full excerpt); e.g. 400 for a compact scan. A cut excerpt says so";
 
     private readonly IRagManager _ragManager;
     private readonly ISecDocumentService _secDocumentService;
@@ -88,33 +88,30 @@ public class RagSearchTools
 
     [McpServerTool(Name = "SearchDocuments", Title = "Search SEC Filings", ReadOnly = true)]
     [Description(
-        "Search SEC filings and earnings-call transcripts with hybrid keyword and semantic retrieval, or with match 'phrase' for only the excerpts containing an exact phrase. Omit ticker to search every company, or provide one ticker to search only that company. Returns excerpts with document IDs for SearchDocument or ReadDocumentLines. Use excludeTickers and maxResultsPerCompany only for market-wide discovery; use ListFilings to browse filings newest first without a text query."
+        "Search SEC filings and earnings-call transcripts with hybrid keyword and semantic retrieval, or with match 'phrase' for only the excerpts containing an exact phrase. Omit ticker to search every company. Returns excerpts with document IDs for SearchDocument or ReadDocumentLines. Use excludeTickers and maxResultsPerCompany only for market-wide discovery; to browse filings newest first without a text query use ListFilings."
     )]
     public Task<string> SearchDocuments(
         [Description(
-            "Search query — plain keywords or a short natural-language phrase. In ranked mode, when too few excerpts match every word, the search automatically broadens to match any of the words; concise, filing-phrased terms (e.g. 'Data Center revenue') still rank best. In phrase mode, the exact phrase to find."
+            "Keywords or a short phrase in filing terms ('Data Center revenue'); when too few excerpts match every word, any word matches. With match 'phrase', the exact phrase"
         )]
             string query,
         [Description(
-            "Optional company ticker; a listing outside the US is MIC:TICKER (e.g. XPAR:AIR). Omit to search across all companies."
+            "Stock ticker, or MIC:TICKER for a non-US listing (XPAR:AIR); omit to search every company"
         )]
             string ticker = null,
-        [Description("Maximum number of results to return (default: 5, max: 500)")]
-            int maxResults = 5,
+        [Description("Excerpts to return (default 5, max 500)")] int maxResults = 5,
         [Description(DocumentTypesDescription)] string[] documentTypes = null,
-        [Description("Optional start date filter in YYYY-MM-DD format")] DateTime? startDate = null,
-        [Description("Optional end date filter in YYYY-MM-DD format")] DateTime? endDate = null,
-        [Description(
-            "Optional tickers to exclude from a market-wide search (max 25). Cannot be combined with ticker."
-        )]
+        [Description("First day, YYYY-MM-DD")] DateTime? startDate = null,
+        [Description("Last day, YYYY-MM-DD")] DateTime? endDate = null,
+        [Description("Up to 25 tickers to leave out of a market-wide search; not with ticker")]
             string[] excludeTickers = null,
         [Description(
-            "Maximum results from any single company (default: 0 = unlimited). Set a small value (e.g. 2) to spread results across more companies for discovery-style queries."
+            "Results per company (default 0, unlimited); a small value such as 2 spreads results across companies"
         )]
             int maxResultsPerCompany = 0,
         [Description(MaxExcerptCharsDescription)] int maxExcerptChars = 0,
         [Description(
-            "How the query matches: 'ranked' (default — relevance-ranked keyword and semantic retrieval that broadens to any of the words when results are sparse) or 'phrase' (only excerpts containing the query's words consecutively and in order; case and punctuation are ignored)."
+            "'ranked' (default): relevance-ranked keyword and semantic search. 'phrase': only excerpts holding the query's words consecutively and in order, ignoring case and punctuation"
         )]
             string match = "ranked"
     )
@@ -235,19 +232,18 @@ public class RagSearchTools
 
     [McpServerTool(Name = "SearchDocument", Title = "Search Within One Filing", ReadOnly = true)]
     [Description(
-        "Search one SEC filing or earnings-call transcript by document ID. semantic mode (default) uses hybrid relevance for multi-word concepts, phrases whose words may be separated, or natural-language questions, and returns excerpts in document order with approximate line numbers. exact mode matches ONE short literal substring (case-insensitive) within a single line and returns precise matching lines: no keyword bags, no '|' OR syntax, and normalized tables omit '$'. Get document IDs from SearchDocuments or ListFilings; use ReadDocumentLines for surrounding text."
+        "Search one SEC filing or earnings-call transcript by document ID. semantic mode (default) suits multi-word concepts, phrases whose words may be separated, or questions, and returns excerpts in document order with approximate line numbers. exact mode matches ONE short literal substring (case-insensitive) within a single line and returns precise lines: no keyword bags, no '|' OR syntax, and tables omit '$'. Get document IDs from SearchDocuments or ListFilings; use ReadDocumentLines for surrounding text."
     )]
     public Task<string> SearchDocument(
         [Description(
-            "Search query — plain keywords or a short natural-language phrase. When too few excerpts match every word, the search automatically broadens to match any of the words. In searchMode 'exact', one short literal term (1–2 words) matched as a case-insensitive substring of a single line; '|' is not OR, and table figures appear without '$'."
+            "Keywords or a short phrase; when too few excerpts match every word, any word matches. In 'exact' mode, one literal term of 1-2 words"
         )]
             string query,
-        [Description("Document ID obtained from ListFilings or a SearchDocuments result header")]
-            Guid documentId,
-        [Description("Maximum number of results to return (default: 5)")] int maxResults = 5,
+        [Description("Document ID from ListFilings or a SearchDocuments result")] Guid documentId,
+        [Description("Excerpts to return (default 5)")] int maxResults = 5,
         [Description(MaxExcerptCharsDescription)] int maxExcerptChars = 0,
         [Description(
-            "How to match: 'semantic' (default — hybrid keyword and semantic relevance; use it for multi-word concepts, phrases with possible middle words, or questions) or 'exact' (one short literal case-insensitive substring on a single line, with precise line numbers; no keyword bags or '|' OR syntax)."
+            "'semantic' (default) for concepts, phrases with words between, or questions; 'exact' for one short literal term on a single line, with precise line numbers"
         )]
             string searchMode = "semantic"
     )
@@ -394,26 +390,24 @@ public class RagSearchTools
 
     [McpServerTool(Name = "ListFilings", Title = "List Filings", ReadOnly = true)]
     [Description(
-        "List stored SEC filings, transcripts, and — for a listing outside the US (MIC:TICKER) — any filing register the server covers for that listing, newest first. Omit ticker for a market-wide feed or pass one ticker for a company list. Stored rows carry company identity, document IDs, types, filing and reporting dates, SEC item numbers, line counts, EDGAR accession numbers and acceptance times (UTC), summaries when available, and page links; pass a stored document ID to SearchDocument or ReadDocumentLines. Register-catalogue rows outside the US (narrowable with query or regime) carry filing dates, categories, titles and page links without searchable text. Supports date, document-type and exact SEC item-number filters; hidden document types stay excluded unless requested."
+        "List stored SEC filings, transcripts, and, for a listing outside the US (MIC:TICKER), any filing register covered for it, newest first. Omit ticker for a market-wide feed. Stored rows carry company identity, document IDs, types, filing and reporting dates, SEC item numbers, line counts, EDGAR accession numbers and acceptance times (UTC), summaries when available, and page links; pass a stored document ID to SearchDocument or ReadDocumentLines. Register rows outside the US (narrowed by query or regime) carry filing dates, categories, titles and page links without searchable text. Hidden document types stay excluded unless requested."
     )]
     public Task<string> ListFilings(
         [Description(
-            "Optional company ticker symbol (e.g., AAPL, MSFT); a listing outside the US is MIC:TICKER (e.g. XPAR:AIR, XTSE:SHOP), whose list includes its ESEF reports and any covered filing register. Omit for all companies."
+            "Stock ticker, e.g. AAPL, or MIC:TICKER for a non-US listing (XPAR:AIR, XTSE:SHOP), which adds its ESEF reports and any covered filing register; omit for all companies"
         )]
             string ticker = null,
-        [Description("Page number for pagination (default: 1)")] int page = 1,
-        [Description("Maximum number of documents per page (default: 10)")] int maxItems = 10,
-        [Description("Optional start date filter in YYYY-MM-DD format")] DateTime? startDate = null,
-        [Description("Optional end date filter in YYYY-MM-DD format")] DateTime? endDate = null,
+        [Description("Page number (default 1)")] int page = 1,
+        [Description("Documents per page (default 10)")] int maxItems = 10,
+        [Description("First day, YYYY-MM-DD")] DateTime? startDate = null,
+        [Description("Last day, YYYY-MM-DD")] DateTime? endDate = null,
         [Description(DocumentTypeDescription)] string documentType = null,
-        [Description("Optional exact SEC current-report item number, e.g. 2.02, 5.02, or 1.01.")]
+        [Description("Exact SEC current-report item number, e.g. 2.02, 5.02 or 1.01")]
             string itemNumber = null,
-        [Description(
-            "Optional title or category filter (up to 6 words) for filing registers outside the US, when covered."
-        )]
+        [Description("Title or category words (up to 6), for filing registers outside the US")]
             string query = null,
         [Description(
-            "Optional filing regime key to read when a listing outside the US is covered by more than one filing source."
+            "Filing regime key, when a non-US listing is covered by more than one filing source"
         )]
             string regime = null
     )

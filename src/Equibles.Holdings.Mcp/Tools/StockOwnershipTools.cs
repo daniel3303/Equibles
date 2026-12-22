@@ -38,7 +38,7 @@ public class StockOwnershipTools
     private static readonly string[] SummaryViews = ["default", "ultimate"];
 
     private const string HolderTypesParameter =
-        "Holder types to keep, as an array of tokens: adv, era, ia, bank, ins, bd, fund, plan, nonus, hc, unk (insiders and holders without a deciding record read unk), e.g. [\"bank\"]. Types come from regulatory records, never names. Omit for all.";
+        "Holder types to keep, as an array: adv, era, ia, bank, ins, bd, fund, plan, nonus, hc, unk (also insiders and holders without a deciding record), e.g. [\"bank\"]. Types come from regulatory records, never names. Omit for all";
 
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly StockOwnershipReader _ownershipReader;
@@ -74,12 +74,12 @@ public class StockOwnershipTools
 
     [McpServerTool(Name = "GetAllHolders", Title = "All Holders of a Stock", ReadOnly = true)]
     [Description(
-        "Get every disclosed holder of a stock or ETF listing in one table: 13F institutions, Schedule 13D and 13G filers, insiders (Forms 3, 4, 5) and registered funds (N-PORT). The default view shows one row per holder from its freshest filing, with its other filings and the 13D/G, insider and fund disclosures its 13F report contains nested under it, matched by CIK and SEC reporting links, never by name. Shares are restated onto today's split basis, change is against the same holder's previous filing in the same source, and % Out is of shares outstanding. Funds are never summed: their shares sit inside their advisers' 13F reports. view=all lists every row flat, stale ones included; view=ultimate groups the summed holders under their ultimate parent and lists each parent's members with the link that put them there. Use GetOwnershipSummary for the totals."
+        "Get every disclosed holder of a stock or ETF listing in one table: 13F institutions, Schedule 13D and 13G filers, insiders (Forms 3, 4, 5) and registered funds (N-PORT). By default one row per holder from its freshest filing, with its other filings and the 13D/G, insider and fund disclosures its 13F report contains nested under it, matched by CIK and SEC reporting links, never by name. Shares are on today's split basis, change is against the same holder's previous filing in the same source, and % Out is of shares outstanding. Funds are never summed: their shares sit inside their advisers' 13F reports. view=ultimate shows the link that put each member under its parent. For the totals use GetOwnershipSummary."
     )]
     public Task<string> GetAllHolders(
-        [Description("Listed security ticker (e.g., NVDA, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (NVDA, VOO)")] string ticker,
         [Description(
-            "Source to list: all (default), 13f, 13dg (13D and 13G), 13d, 13g, insider, fund or nonus (non-US disclosures a deployment adds). A single source lists its rows flat, stale ones flagged."
+            "all (default), 13f, 13dg (13D and 13G), 13d, 13g, insider, fund or nonus (non-US disclosures, where covered). A single source lists its rows flat, stale ones flagged"
         )]
             string source = "all",
         [Description(
@@ -88,11 +88,10 @@ public class StockOwnershipTools
             string view = "default",
         [Description(HolderTypesParameter)] string[] holderTypes = null,
         [Description(
-            "Maximum number of rows (holders, or parents for view=ultimate) to return (default: 25, clamped to 1-500)"
+            "Holders to return, or parents for view=ultimate (default 25; clamped to 1-500)"
         )]
             int maxResults = DefaultMaxResults,
-        [Description("Number of ranked rows to skip before returning results (default: 0)")]
-            int offset = 0
+        [Description("Rows to skip, for paging")] int offset = 0
     )
     {
         RetiredTickerMatch retired = null;
@@ -186,10 +185,10 @@ public class StockOwnershipTools
         ReadOnly = true
     )]
     [Description(
-        "Get who owns a stock, as shares and % of shares outstanding: 13F institutions, insiders (Forms 3, 4, 5, single-class issuers only), 13D/13G blocks no 13F report already holds, and the remaining float, flagged rather than clipped when negative. Registered funds are shown but never summed, since their shares sit inside their advisers' 13F reports. Each holder counts once: insiders who file 13Fs, holders a 13F filer reports, and the filers and persons of any 13D or 13G that names a 13F filer, directly or through filings naming one another, are left out of the other lines, by CIK and SEC reporting links, never by name. A foreign private issuer's count is in ordinary shares, a different unit, so it gets no % or remainder. Also splits the 13F shares by holder type, style and location. view=ultimate adds the largest ultimate parents."
+        "Get who owns a stock, as shares and % of shares outstanding: 13F institutions, insiders (Forms 3, 4, 5, single-class issuers only), 13D/13G blocks no 13F report already holds, and the remaining float, flagged rather than clipped when negative. Registered funds are shown but never summed: their shares sit inside their advisers' 13F reports. Each holder counts once: insiders who file 13Fs, holders a 13F filer reports, and 13D or 13G filers and persons tied to a 13F filer are left out of the other lines, by CIK and SEC reporting links, never by name. A foreign private issuer's count is in ordinary shares, a different unit, so it gets no % or remainder. Also splits the 13F shares by holder type, style and location."
     )]
     public Task<string> GetOwnershipSummary(
-        [Description("Listed security ticker (e.g., NVDA, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (NVDA, VOO)")] string ticker,
         [Description("default, or ultimate to add the largest ultimate parents")]
             string view = "default"
     )
@@ -240,21 +239,18 @@ public class StockOwnershipTools
         ReadOnly = true
     )]
     [Description(
-        "Get the large holders of a stock or ETF listing. A US ticker reads the Schedule 13D and 13G beneficial-ownership record: each filer's latest 13D or 13G, its event date, the block's shares (restated onto today's split basis) and percent of class, the change since the filer's previous 13D or 13G, and every reporting person on the cover pages with their own amount, percent and sole or shared voting and dispositive power. Reporting persons on one filing each claim the same block, so never add them together. Largest block first. MIC:TICKER outside the US reads the major-holding notifications the server covers for that listing (who crossed a threshold of the voting rights or capital, when, and the resulting holding), each regime in its own section, newest first, never added together or merged with 13D or 13G data, and says so where none is."
+        "Get the large holders of a stock or ETF listing, largest block first. A US ticker reads Schedule 13D and 13G: each filer's latest 13D or 13G, its event date, the block's shares (on today's split basis) and percent of class, the change since its previous one, and every reporting person with their own amount, percent and sole or shared voting and dispositive power. Reporting persons on one filing each claim the same block, so never add them together. MIC:TICKER outside the US reads the major-holding notifications covered for that listing (who crossed a threshold of the voting rights or capital, when, and the resulting holding), each regime in its own section, newest first, never added together or merged with 13D or 13G data, and says so where none is."
     )]
     public Task<string> GetBeneficialOwnership(
         [Description(
-            "Listed security ticker (e.g., NVDA, BRK-B), or MIC:TICKER (e.g., XLON:BARC) for a listing outside the US"
+            "Stock or ETF ticker (NVDA, BRK-B), or MIC:TICKER for a non-US listing (XLON:BARC)"
         )]
             string ticker,
         [Description(
-            "Maximum number of filers or notifications to return (default: 20, clamped to 1-500; a server may hold a listing outside the US to fewer and says so)"
+            "Filers or notifications to return (default 20; clamped to 1-500; a non-US listing may be held to fewer, and the answer says so)"
         )]
             int maxResults = 20,
-        [Description(
-            "Number of filers or notifications to skip before returning results (default: 0)"
-        )]
-            int offset = 0
+        [Description("Filers or notifications to skip, for paging")] int offset = 0
     )
     {
         RetiredTickerMatch retired = null;

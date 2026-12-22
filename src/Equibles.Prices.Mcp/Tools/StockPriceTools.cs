@@ -88,37 +88,23 @@ public class StockPriceTools
 
     [McpServerTool(Name = "GetStockPrices", Title = "Price History", ReadOnly = true)]
     [Description(
-        "Get daily, weekly or monthly OHLCV (Open, High, Low, Close, Volume) price history for a "
-            + "stock. Useful for technical analysis, charting, and price trend analysis. Weekly "
-            + "(ISO week) and monthly bars roll up the daily rows: first open, highest high, lowest "
-            + "low, last close, summed volume, dated by their last session; a week or month the "
-            + "date range cuts is marked partial. A US listing is quoted in "
-            + "USD; a listing on another exchange (MIC:TICKER) is quoted in its own trading "
-            + "currency, which the output names. Adj Close (shown when it differs from Close) is "
-            + "the closing price adjusted for splits and cash dividends. Captured corporate-action changes trigger a full-history "
-            + "refresh of the exact listed series, but the stored rows do not certify which split "
-            + "basis the provider returned. Do not treat reconciliation status alone as proof that "
-            + "a window is a consistent total-return series. Zero-volume carry-forward candles are "
-            + "excluded because they do not establish a traded market price."
+        "Get daily, weekly or monthly OHLCV (Open, High, Low, Close, Volume) price history for a stock. Useful for technical analysis, charting, and price trend analysis. Weekly (ISO week) and monthly bars roll up the daily rows, dated by their last session; one the date range cuts is marked partial. A US listing is quoted in USD; a listing on another exchange (MIC:TICKER) in its own trading currency, which the output names. Adj Close (shown when it differs from Close) is adjusted for splits and cash dividends. Captured corporate-action changes trigger a full-history refresh of the exact listed series, but the stored rows do not certify which split basis the provider returned. Do not treat reconciliation status alone as proof that a window is a consistent total-return series. Zero-volume carry-forward candles are excluded because they do not establish a traded market price."
     )]
     public Task<string> GetStockPrices(
         [Description(
-            "Stock ticker symbol (e.g., AAPL, MSFT, TSLA). Class shares use a dash (BRK-B); the dot form (BRK.B) is also accepted. "
-                + "A listing on another exchange is MIC:TICKER (XPAR:AIR, XLON:BP, XHKG:00005)."
+            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), or MIC:TICKER for a non-US listing (XPAR:AIR, XLON:BP, XHKG:00005)"
         )]
             string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 1 year ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of records to return (default: 260, max: 500). When the range holds more rows the newest are kept; rows are always listed oldest to newest."
+            "Bars to return (default 260, max 500); the newest are kept, listed oldest to newest"
         )]
         // 260 covers the default 1-year window: a year holds ~251 trading sessions, so the
         // old default of 250 silently dropped the oldest day(s) of its own default range.
         int maxResults = 260,
         [Description(
-            "Bar interval: daily (default), weekly or monthly. Use weekly or monthly with a wider startDate for long histories in one call."
+            "daily (default), weekly or monthly; weekly or monthly fits a long history in one call"
         )]
             string interval = "daily"
     )
@@ -264,11 +250,11 @@ public class StockPriceTools
         ReadOnly = true
     )]
     [Description(
-        "Get each ticker's newest traded, settled daily close (USD for US listings; a MIC:TICKER listing on another exchange in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Rows can have different dates while a session settles; use the Date column. A former ticker answers under the ticker its company trades as now, named in a note. Change is omitted when the immediately prior trading session is absent; for a MIC:TICKER row it compares with the previous traded close, omitted when that close is more than 12 days older or a stored session in between shows no trades. Split-limited or partial 52-week ranges are marked in the response. 52W High Date and 52W Low Date give the latest session closing at each extreme. This is settled history, not an intraday quote."
+        "Get each ticker's newest settled daily close (USD for US listings; MIC:TICKER in its own trading currency, named in a note), with one-session change, volume, and trailing 52-week closing range. Settled history, not an intraday quote. Rows can have different dates while a session settles; use the Date column. A former ticker answers under the company's current one, named in a note. Change is omitted when the prior trading session is absent; for a MIC:TICKER row it compares with the previous traded close, omitted when that close is more than 12 days older or a session in between shows no trades. Split-limited or partial 52-week ranges are marked. 52W High Date and 52W Low Date give the latest session closing at each extreme."
     )]
     public Task<string> GetLatestClosingPrices(
         [Description(
-            "Ticker symbols (max 25). Class shares may use BRK-B or BRK.B; a listing on another exchange is MIC:TICKER (XPAR:AIR)."
+            "Up to 25 tickers (AAPL, MSFT; class shares BRK-B or BRK.B), or MIC:TICKER for a non-US listing (XPAR:AIR)"
         )]
             string[] tickers
     )
@@ -794,37 +780,22 @@ public class StockPriceTools
         ReadOnly = true
     )]
     [Description(
-        "Technical indicators for one stock or ETF, several per call, in one table by date, newest first. "
-            + "Pass ids with optional parameters in parentheses, positional or named, such as rsi, sma(50), macd(12,26,9). "
-            + "Trend: sma ema wma hma vwma dema tema trima kama t3 smma mcginley linreg macd ppo apo adx aroon vortex "
-            + "ichimoku psar supertrend chandelier pivots fibpivots camarilla. Momentum: rsi stoch stochrsi willr cci mom "
-            + "roc ao uo bbp trix cmo dpo coppock kst crsi bop tsi fisher. Volatility: bbands keltner donchian envelopes atr "
-            + "natr tr stddev hv chop mass. Volume: obv adl pvt cho mfi cmf rvol force eom vo. "
-            + "ListTechnicalIndicators gives each id's parameters, bounds and columns. At most 10 indicators and 16 columns "
-            + "a call. Each warms up on history before startDate, so a value never depends on the other indicators; "
-            + "running totals (obv, adl, pvt) start on the range's first day. A value whose look-back crosses a stock "
-            + "split is left out. maxResults=1 gives the latest values."
+        "Technical indicators for one stock or ETF, several per call, in one table by date, newest first. Pass ids with optional parameters in parentheses, positional or named, such as rsi, sma(50), macd(12,26,9). Trend: sma ema wma hma vwma dema tema trima kama t3 smma mcginley linreg macd ppo apo adx aroon vortex ichimoku psar supertrend chandelier pivots fibpivots camarilla. Momentum: rsi stoch stochrsi willr cci mom roc ao uo bbp trix cmo dpo coppock kst crsi bop tsi fisher. Volatility: bbands keltner donchian envelopes atr natr tr stddev hv chop mass. Volume: obv adl pvt cho mfi cmf rvol force eom vo. ListTechnicalIndicators gives each id's parameters, bounds and columns. At most 10 indicators and 16 columns a call. Each warms up on history before startDate, so a value never depends on the other indicators; running totals (obv, adl, pvt) start on the range's first day. A value whose look-back crosses a stock split is left out. maxResults=1 gives the latest values."
     )]
     public Task<string> GetTechnicalIndicators(
         [Description(
-            "Stock ticker symbol (e.g., AAPL, MSFT). Class shares use a dash (BRK-B); the dot form (BRK.B) is also accepted. "
-                + "A listing on another exchange is MIC:TICKER (XPAR:AIR)."
+            "Stock ticker (AAPL, MSFT; class shares BRK-B or BRK.B), or MIC:TICKER for a non-US listing (XPAR:AIR)."
         )]
             string ticker,
         [Description(
-            "The indicators, as a list such as [\"rsi\", \"sma(50)\", \"sma(200)\", \"macd\"] or one comma-separated string such as \"rsi, sma(50), bbands(period=20,stdDev=2)\"."
+            "A list such as [\"rsi\", \"sma(50)\", \"sma(200)\", \"macd\"], or one string such as \"rsi, sma(50), bbands(period=20,stdDev=2)\""
         )]
             JsonElement indicators,
-        [Description("Start date in YYYY-MM-DD format (defaults to 6 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("First day, YYYY-MM-DD (default 6 months ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
+        [Description("Days to return, newest first (default 60, max 500)")] int maxResults = 60,
         [Description(
-            "Maximum number of days to return (default: 60, max: 500); the newest days are kept and listed newest first."
-        )]
-            int maxResults = 60,
-        [Description(
-            "stock (default; also ETFs). ListTechnicalIndicators names any other market this server reads."
+            "stock (default; also ETFs); ListTechnicalIndicators names any other market served"
         )]
             string market = null
     ) =>

@@ -50,21 +50,17 @@ public class DividendTools
 
     [McpServerTool(Name = "GetDividendHistory", Title = "Dividend History", ReadOnly = true)]
     [Description(
-        "Get the stored cash dividends of an exact stock or ETF listing, newest first. Each row gives the ex-dividend date and cash amount per share: in USD for a US listing, and in the listing's trading currency for a listing on another exchange (MIC:TICKER). Amounts are as the data source states them today: a dividend paid before a later split is normally restated to the post-split share count, so it can differ from the amount declared at the time. Date filters apply to the ex-dividend date. Future ex-dates can appear after a dividend is declared. Where the exchange classifies its payments, a row also names its kinds (such as dividend, interest on equity, amortization or capital reduction) and the part that returns capital: cash paid but no income, so leave it out of a yield or a yearly total. Each listing reports its own payments: a share class (BRK-A beside BRK-B) or a fund series sharing its trust's filer (SCHD beside FNDA) never inherits another listing's dividends."
+        "Get the stored cash dividends of a stock or ETF listing, newest first: ex-dividend date and cash amount per share, in USD for a US listing, in the listing's trading currency for MIC:TICKER on another exchange. A dividend paid before a later split is normally restated to the post-split share count, so it can differ from the amount declared at the time. Declared future ex-dates can appear. Where the exchange classifies its payments, a row also names its kinds (such as dividend, interest on equity, amortization or capital reduction) and the part that returns capital: cash paid but no income, so leave it out of a yield or a yearly total. Each listing reports its own payments: a share class (BRK-A beside BRK-B) or a fund series sharing its trust's filer (SCHD beside FNDA) never inherits another's."
     )]
     public Task<string> GetDividendHistory(
         [Description(
-            "Listed stock or ETF ticker (e.g., AAPL, BRK-A, SCHD); a listing on another exchange is MIC:TICKER (XPAR:AIR)."
+            "Stock or ETF ticker (AAPL, BRK-A, SCHD), or MIC:TICKER for a non-US listing (XPAR:AIR)"
         )]
             string ticker,
-        [Description("Optional earliest ex-dividend date in YYYY-MM-DD format.")]
-            DateTime? startDate = null,
-        [Description("Optional latest ex-dividend date in YYYY-MM-DD format.")]
-            DateTime? endDate = null,
-        [Description("Maximum number of records to return (default: 20, max: 500).")]
-            int maxResults = 20,
-        [Description("Number of newest matching records to skip for pagination (default: 0).")]
-            int offset = 0
+        [Description("Earliest ex-dividend date, YYYY-MM-DD")] DateTime? startDate = null,
+        [Description("Latest ex-dividend date, YYYY-MM-DD")] DateTime? endDate = null,
+        [Description("Dividends to return (default 20, max 500)")] int maxResults = 20,
+        [Description("Dividends to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(
