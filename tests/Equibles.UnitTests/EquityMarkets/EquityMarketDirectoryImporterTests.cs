@@ -1264,22 +1264,48 @@ public class EquityMarketDirectoryImporterTests
         harness.Source.Resolved.Should().BeEmpty();
     }
 
-    [Fact]
-    public async Task ARequestedLineOfAnIsinHeldOnAnotherMarket_IsRefused()
+    // The share joins as one more listing and never as the home, whether its other market is a catalog one or the US
+    // directory, which states no venue code.
+    [Theory]
+    [InlineData("XWBO", "AT")]
+    [InlineData(null, "US")]
+    public async Task ARequestedLineOfAShareHeldOnAnotherMarket_IsAdmittedBesideIt(
+        string mic,
+        string country
+    )
     {
         var options = NewDbOptions();
         await SeedAustrianLines(options);
-        await SeedListing(options, AustrianIsin, "XWBO", "AT", lei: "5299004XJ28ZAOD6NF39");
+        await SeedListing(options, AustrianIsin, mic, country);
         var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
 
         var result = await harness.Importer.Import(Xetra, CancellationToken.None);
 
-        result.Skipped.Should().Be(1);
-        result.Requested.Should().Be(0);
-        harness.Source.Resolved.Should().BeEmpty();
+        (result.Imported, result.Requested, result.Skipped).Should().Be((1, 1, 0));
         await harness
-            .Gleif.DidNotReceive()
-            .GetIssuerForIsin(Arg.Any<string>(), Arg.Any<CancellationToken>());
+            .Identity.Received(1)
+            .ImportListing(
+                Arg.Is<EquityDirectoryListingInput>(input =>
+                    input.Isin == AustrianIsin
+                    && input.MarketIdentifierCode == "XETR"
+                    && !input.HomeListing
+                ),
+                Arg.Any<CancellationToken>()
+            );
+    }
+
+    [Fact]
+    public async Task ALineTheCompanyNeverRequestedOfAShareHeldOnAnotherMarket_StaysRefused()
+    {
+        var options = NewDbOptions();
+        await SeedAustrianLines(options, requestedOnXetra: false);
+        await SeedListing(options, AustrianIsin, "XWBO", "AT");
+        var harness = Build(options, "xetra", "xetra", [AustrianRow()]);
+
+        var result = await harness.Importer.Import(Xetra, CancellationToken.None);
+
+        (result.Imported, result.Requested, result.Skipped).Should().Be((0, 0, 1));
+        harness.Source.Resolved.Should().BeEmpty();
     }
 
     [Fact]
@@ -1335,7 +1361,7 @@ public class EquityMarketDirectoryImporterTests
     }
 
     [Fact]
-    public async Task TwoMarketsWithARequestedLineOfOneUnheldCompany_TheFirstKeepsIt()
+    public async Task TwoMarketsWithARequestedLineOfOneUnheldCompany_BothListTheShare()
     {
         var options = NewDbOptions();
         await SeedAustrianLines(options, requestedOnXetra: true, requestedInParis: true);
@@ -1359,15 +1385,14 @@ public class EquityMarketDirectoryImporterTests
 
         first.Requested.Should().Be(1);
         first.Imported.Should().Be(1);
-        second.Requested.Should().Be(0);
-        second.Skipped.Should().Be(1, "Xetra admitted the company first");
-        paris.Source.Resolved.Should().BeEmpty();
+        second.Requested.Should().Be(1, "Xetra holds the same share by now");
+        second.Imported.Should().Be(1);
         again.Requested.Should().Be(1, "the first market's own listing never refuses its row");
         again.Skipped.Should().Be(0);
     }
 
     [Fact]
-    public async Task AHomeMarketListingTheShareLater_TakesTheHomeRowAndRefusesTheRequestedOne()
+    public async Task AHomeMarketListingTheShareLater_TakesTheHomeRowAndTheRequestedOneWaitsForIt()
     {
         var options = NewDbOptions();
         await SeedFullImport(options);
@@ -1393,7 +1418,9 @@ public class EquityMarketDirectoryImporterTests
                 Arg.Any<CancellationToken>()
             );
         secondary.Requested.Should().Be(0);
-        secondary.Skipped.Should().Be(1, "another catalog market now homes the share");
+        secondary
+            .Skipped.Should()
+            .Be(1, "another catalog market homes the share and its line is not held yet");
         // The stored Xetra line stays: only the directory dropping the row withdraws it.
         await xetra
             .Snapshots.Received(1)

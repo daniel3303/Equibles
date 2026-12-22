@@ -496,6 +496,30 @@ public class EquityMarketDirectoryGateTests
             .BeFalse("no lines were read");
     }
 
+    // STMicroelectronics applied for its line in Paris, while Milan is the register's relevant venue.
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(null, false)]
+    [InlineData(false, false)]
+    public void IsRequestedLine_TakesTheCompanysOwnRequestWhereverTheShareIsHomed(
+        bool? issuerRequested,
+        bool expected
+    )
+    {
+        var paris = EquityMarketCatalog.TryGet("euronext-paris");
+        var firds = Line("XPAR", "MTAA", issuerRequested, "IT");
+        List<FirdsInstrumentRecord> lines = [firds, Line("MTAA", "MTAA", true, "IT")];
+
+        EquityMarketDirectoryGate
+            .IsRequestedLine(paris, Row("XPAR", null), firds, lines)
+            .Should()
+            .Be(expected);
+        EquityMarketDirectoryGate
+            .IsUnhomedRequestedLine(paris, Row("XPAR", null), firds, lines)
+            .Should()
+            .BeFalse("Milan homes the share");
+    }
+
     [Theory]
     [InlineData("US0378331005")]
     [InlineData("JP3633400001")]

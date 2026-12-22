@@ -7,9 +7,10 @@ using Equibles.Integrations.Gleif.Models;
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 // Decides whether a directory row is the market's own listing of a share rather than a secondary quotation of one
-// whose home is elsewhere, so every issuer gets one primary listing. One secondary quotation is admitted as well: a line
-// the company itself requested on the market, for a share no catalog market homes (IsUnhomedRequestedLine), while the
-// store holds the company on no other market; the importer checks the store, since this class never reads it.
+// whose home is elsewhere, so every issuer gets one primary listing. A secondary quotation is admitted only when the
+// company itself requested the line on the market (IsRequestedLine): beside a line of the same share the store holds on
+// another market, or, for a share no catalog market homes (IsUnhomedRequestedLine), while the store holds the company on
+// no other market. The importer checks the store, since this class never reads it.
 public static class EquityMarketDirectoryGate
 {
     // FIRDS must record the ISIN as a live share on one of the market's venues. A directory that states the primary
@@ -44,13 +45,10 @@ public static class EquityMarketDirectoryGate
             );
     }
 
-    // A share line the home rule refuses, which the company itself requested on this market, of a share whose issuing
-    // country the register can home and that no other catalog market homes: a Swiss company's line on Xetra, say. A
-    // null flag is no request, so a line admitted without the issuer's consent (open-market inclusion) never passes,
-    // and neither does a share the directory states another catalog market's venue as primary market of, unless that
-    // market allows requested lines elsewhere. The caller admits it only while the store holds the company on no other
-    // market that refuses it.
-    public static bool IsUnhomedRequestedLine(
+    // A share line the company itself requested on this market, wherever the share's home is: STMicroelectronics in Paris
+    // beside Milan, say. Only the market's own register speaks for the request, and a null flag is no request, so a line
+    // admitted without the issuer's consent (open-market inclusion) never passes.
+    public static bool IsRequestedLine(
         EquityMarket market,
         EquityMarketDirectoryRow row,
         FirdsInstrumentRecord firds,
@@ -59,24 +57,39 @@ public static class EquityMarketDirectoryGate
     {
         ArgumentNullException.ThrowIfNull(market);
         ArgumentNullException.ThrowIfNull(row);
-        if (
-            lines == null
-            || firds?.Isin is not { Length: >= 2 } isin
-            || isin != row.Isin
-            || !market.IsFirdsVenue(firds.Mic)
-            || !market.Contains(row.MarketIdentifierCode)
-            || EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Contains(
-                isin[..2],
-                StringComparer.Ordinal
-            )
-            || !lines.Any(line =>
+        return lines != null
+            && firds?.Isin is { Length: >= 2 } isin
+            && isin == row.Isin
+            && market.IsFirdsVenue(firds.Mic)
+            && market.Contains(row.MarketIdentifierCode)
+            && lines.Any(line =>
                 line.Isin == isin
                 && line.Authority == market.FirdsAuthority
                 && market.IsFirdsVenue(line.Mic)
                 && line.IssuerRequested == true
+            );
+    }
+
+    // A requested line of a share whose issuing country the register can home and that no other catalog market homes: a
+    // Swiss company's line on Xetra, say. A share the directory states another catalog market's venue as primary market of
+    // never passes, unless that market allows requested lines elsewhere. The caller admits it only while the store holds
+    // the company on no other market that refuses it.
+    public static bool IsUnhomedRequestedLine(
+        EquityMarket market,
+        EquityMarketDirectoryRow row,
+        FirdsInstrumentRecord firds,
+        IReadOnlyCollection<FirdsInstrumentRecord> lines
+    )
+    {
+        if (
+            !IsRequestedLine(market, row, firds, lines)
+            || EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Contains(
+                row.Isin[..2],
+                StringComparer.Ordinal
             )
         )
             return false;
+        var isin = row.Isin;
         var others = EquityMarketCatalog.All.Where(other => other.Code != market.Code).ToList();
         var homedByRegister = others.Any(other =>
             other.FirdsAuthority != null && IsHomedByRelevantVenue(other, isin, lines)
