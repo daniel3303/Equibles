@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -194,7 +193,8 @@ public class RagManager : IRagManager
         List<Chunk> chunks,
         bool includeDocumentIds = false,
         int maxExcerptChars = 0,
-        bool includeExcerptLinks = false
+        bool includeExcerptLinks = false,
+        string query = null
     )
     {
         if (!chunks.Any())
@@ -239,12 +239,13 @@ public class RagManager : IRagManager
 
             foreach (var chunk in group.OrderBy(c => c.StartPosition))
             {
-                var content = RenderExcerptContent(chunk.Content, maxExcerptChars);
+                var excerpt = PassageExcerpt.Around(chunk.Content, query, maxExcerptChars);
+                var content = RenderExcerptContent(excerpt);
                 if (!string.IsNullOrWhiteSpace(content))
                 {
                     context.AppendLine(
                         chunk.StartLineNumber > 0
-                            ? $"**Excerpt {chunk.Index + 1} (line ~{chunk.StartLineNumber.ToString("N0", CultureInfo.InvariantCulture)}):**"
+                            ? $"**Excerpt {chunk.Index + 1} (line ~{(chunk.StartLineNumber + excerpt.LinesAbove).ToString("N0", CultureInfo.InvariantCulture)}):**"
                             : $"**Excerpt {chunk.Index + 1}:**"
                     );
                     context.AppendLine(content);
@@ -280,41 +281,20 @@ public class RagManager : IRagManager
         return _excerptLinkBuilder.BuildExcerptUrl(chunk.Document, fromLine, toLine, chunk.Content);
     }
 
-    // Markdown image references in chunk content (slide-deck captures embed one per slide)
-    // add tokens without information for a text consumer — the file name is meaningless
-    // outside the original filing. Stripped at render time only; the stored chunk content
-    // is untouched.
-    private static readonly Regex ImageMarkdown = new(
-        @"!\[[^\]]*\]\([^)]*\)",
-        RegexOptions.Compiled
-    );
-
-    private static string RenderExcerptContent(string content, int maxExcerptChars)
+    // Says each cut happened — a silently shortened excerpt would read as the chunk's full text.
+    private static string RenderExcerptContent(PassageExcerpt excerpt)
     {
-        if (string.IsNullOrWhiteSpace(content))
+        var content = excerpt.CutAbove ? $"[…] {excerpt.Text}" : excerpt.Text;
+        if (excerpt.CutBelow)
         {
-            return content;
+            return $"{content} […truncated — {FullTextAdvice}]";
         }
 
-        content = ImageMarkdown.Replace(content, string.Empty).Trim();
-
-        if (maxExcerptChars <= 0 || content.Length <= maxExcerptChars)
-        {
-            return content;
-        }
-
-        // Cut at the last whitespace inside the budget so the excerpt never ends mid-word,
-        // and say the cut happened — a silently shortened excerpt would read as the chunk's
-        // full text.
-        var cut = content.LastIndexOf(' ', maxExcerptChars - 1);
-        if (cut <= 0)
-        {
-            cut = maxExcerptChars;
-        }
-
-        return content[..cut].TrimEnd()
-            + " […truncated — raise maxExcerptChars or use ReadDocumentLines for the full text]";
+        return excerpt.CutAbove ? $"{content} [start truncated — {FullTextAdvice}]" : content;
     }
+
+    private const string FullTextAdvice =
+        "raise maxExcerptChars or use ReadDocumentLines for the full text";
 
     // A venue symbol already names one listing; the repositories scope it by its issuer's documents.
     private async Task<string> ResolvePrimaryTicker(string ticker)
