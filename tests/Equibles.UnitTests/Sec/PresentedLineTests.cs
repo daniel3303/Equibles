@@ -538,6 +538,30 @@ public class PresentedLineTests
             .Be(expected);
     }
 
+    // A receipt for property is no second payment: FIX states its proceeds from sales of property and equipment beside
+    // its purchases.
+    [Fact]
+    public void PresenceOf_CapitalImprovementsBesideProceedsFromPropertySales_IsPresented()
+    {
+        var statement = Statement("it-10k-2025-cashflow");
+        var capex = statement.Rows.FindIndex(row => row.Concept == CapitalImprovements);
+        statement.Rows.Insert(
+            capex + 1,
+            new ReportedStatementRow
+            {
+                Taxonomy = "us-gaap",
+                Concept = "ProceedsFromSaleOfPropertyPlantAndEquipment",
+                Label = "Proceeds from sales of property and equipment",
+                Values = [3_695m, 5_538m, 5_951m],
+            }
+        );
+
+        AnchoredStandIns
+            .CapitalImprovements.Presented.PresenceOf(statement, CapitalImprovements)
+            .Should()
+            .Be(PresentedLine.Presence.Presented);
+    }
+
     // A property company's recurring improvements are never all it spends, even alone on the statement.
     [Fact]
     public void PresenceOf_CapitalImprovementsUnderANarrowerName_IsRefused()

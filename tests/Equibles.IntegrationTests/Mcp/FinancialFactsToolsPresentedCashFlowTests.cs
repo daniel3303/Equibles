@@ -30,14 +30,22 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
     private static readonly DateOnly YearEnd = new(2025, 12, 31);
     private static readonly DateOnly Filed = new(2026, 2, 19);
 
-    private FinancialFactsTools FactsSut() =>
+    // A host with the anchor tables, and one with the calculation arcs too, reads the depreciation sums another way
+    // (DepreciationTotalFacts.LoadReportedSums).
+    private FinancialFactsTools FactsSut(bool anchors = false, bool calculations = false) =>
         new(
             new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialFactsTools>()
+            NullLogger<FinancialFactsTools>(),
+            financialConceptAnchorRepository: anchors
+                ? new FinancialConceptAnchorRepository(DbContext)
+                : null,
+            financialConceptCalculationRepository: calculations
+                ? new FinancialConceptCalculationRepository(DbContext)
+                : null
         );
 
     private FinancialStatementTools StatementSut() =>
@@ -164,12 +172,19 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
             ("NetCashProvidedByUsedInOperatingActivities", 1_290.365m)
         );
 
-    [Fact]
-    public async Task GetFinancialFact_ATotalThatRepeatsTheDepreciationLine_ReadsBothLines()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task GetFinancialFact_ATotalThatRepeatsTheDepreciationLine_ReadsBothLines(
+        bool anchors,
+        bool calculations
+    )
     {
         await SeedFix();
 
-        var result = await FactsSut().GetFinancialFact("FIX", "depreciation-and-amortization");
+        var result = await FactsSut(anchors, calculations)
+            .GetFinancialFact("FIX", "depreciation-and-amortization");
 
         result.Should().Contain("141,959,000 " + DepreciationTotal.SumMarker);
         result.Should().NotContain("62,400,000");

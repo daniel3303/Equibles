@@ -232,6 +232,33 @@ public class PresentedDepreciationPartsTests
         Fold([annual, nineMonths], [], Sums(annual)).Should().Equal(45m, 62.4m);
     }
 
+    // After a year with its own total, the next year's sums wait for its annual report, so a first quarter's total that
+    // repeats its depreciation line stays rather than leave the quarter empty.
+    [Fact]
+    public void Fold_AQuarterAfterAStatedYear_KeepsItsTotalUntilTheAnnualReport()
+    {
+        var priorYear = Fix("DepreciationAndAmortization", 150m, Constructed);
+        var quarter = Fact(
+            "DepreciationAndAmortization",
+            14.01m,
+            "2026-01-01",
+            "2026-03-31",
+            FixFirstQuarter,
+            2026
+        );
+        var presentedQuarter = Fact(
+            "Depreciation",
+            34.125m,
+            "2026-01-01",
+            "2026-03-31",
+            FixFirstQuarter,
+            2026
+        );
+        presentedQuarter.FinancialConceptId = PresentedDepreciationParts.ConceptId;
+
+        Fold([priorYear, quarter], [], [presentedQuarter]).Should().Equal(150m, 14.01m);
+    }
+
     // A single quarter's total derives from the year-to-date sums, so it leaves with the year.
     [Fact]
     public void Fold_AQuarterTotalInsideAReplacedYear_LeavesWithIt()
