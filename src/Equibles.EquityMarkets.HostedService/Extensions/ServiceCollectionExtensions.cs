@@ -2,6 +2,7 @@ using System.Net;
 using Equibles.Core.AutoWiring;
 using Equibles.EquityMarkets.BusinessLogic.Directory;
 using Equibles.EquityMarkets.HostedService.Services;
+using Equibles.EquityMarkets.HostedService.Services.NordicNotices;
 using Equibles.Integrations.Bme;
 using Equibles.Integrations.Esma;
 using Equibles.Integrations.Euronext;
@@ -9,8 +10,10 @@ using Equibles.Integrations.Gleif;
 using Equibles.Integrations.Gpw;
 using Equibles.Integrations.Lse;
 using Equibles.Integrations.NasdaqNordic;
+using Equibles.Integrations.NasdaqNordic.Notices;
 using Equibles.Integrations.OpenFigi;
 using Equibles.Integrations.Xetra;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace Equibles.EquityMarkets.HostedService.Extensions;
 
@@ -26,6 +29,7 @@ public static class ServiceCollectionExtensions
         AddSourceClient<XetraInstrumentListClient>(services);
         // The host accepts an HTTP/1.1 request and never answers it.
         AddSourceClient<NasdaqNordicClient>(services, version: HttpVersion.Version20);
+        AddSourceClient<NasdaqNordicNoticeClient>(services);
         AddSourceClient<BmeClient>(services);
         AddSourceClient<GpwClient>(services);
         AddSourceClient<LseInstrumentListClient>(services);
@@ -58,8 +62,15 @@ public static class ServiceCollectionExtensions
             LseExchangeTradedCommodityAndNoteSource
         >();
 
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<EquityMarketPassGate>();
+        services.AddSingleton<NordicNoticeArchive>();
+        services.AddSingleton<NordicNoticeCollector>();
+        services.AddSingleton<NordicNoticeApplier>();
+
         services.AddHostedService<FirdsUniverseWorker>();
         services.AddHostedService<EquityMarketDirectoryWorker>();
+        services.AddHostedService<NordicNoticeWorker>();
         services.AddHostedService<IsinLegalEntityLookupWorker>();
         services.AddHostedService<IsinShareClassLookupWorker>();
         return services;

@@ -7,6 +7,8 @@ using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Repositories;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.HostedService;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
@@ -166,8 +168,7 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
 
         pdf.XbrlStatus.Should().Be(XbrlCaptureStatus.NotPresent);
         pdf.XbrlContentId.Should().BeNull();
-        pdf.XbrlCaptureAttempts.Should()
-            .Be(XbrlDocumentSetRecaptureService.WrappedMisreadAttemptCeiling);
+        pdf.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
         (await _service.Recapture(batchSize: 10)).Processed.Should().Be(0);
     }
 
@@ -212,6 +213,129 @@ public class XbrlDocumentSetRecapturePostgresTests(ParadeDbFixture fixture)
         await _edgar
             .Received(1)
             .GetDocumentContent(document.AccessionNumber, Cik, Arg.Any<CancellationToken>());
+    }
+
+    private static readonly DateTime Refused = XbrlDocumentSetRecaptureService.RefusedFrom.AddHours(
+        1
+    );
+    private static readonly DateTime LongStored = new(2026, 4, 1, 0, 0, 0, DateTimeKind.Utc);
+    private const string WrappedInline =
+        "<XBRL>\n<?xml version='1.0'?>\n<html xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\"><ix:nonFraction>1</ix:nonFraction></html>\n</XBRL>";
+
+    [Fact]
+    public async Task RefusedPending_SelectsWhatTheRefusingParserRecordedAndNothingElse()
+    {
+        var beforeRelease = XbrlDocumentSetRecaptureService.RefusedFrom.AddSeconds(-1);
+        var fresh = await SeedAbsent(1, Refused);
+        var emptiedCover = await SeedAbsent(2, LongStored, Document.MaxXbrlCaptureAttempts);
+        var emptiedFirstRelease = await SeedAbsent(3, LongStored, attempts: 11);
+        var emptiedSecondRelease = await SeedAbsent(4, LongStored, attempts: 13);
+        var standalone = await Seed(5, "instance.xml", attempts: 0);
+        standalone.XbrlType = XbrlType.StandaloneXbrl;
+        standalone.CreationTime = Refused;
+
+        await SeedAbsent(6, beforeRelease);
+        await SeedAbsent(7, XbrlDocumentSetRecaptureService.RefusedUntil);
+        await SeedAbsent(8, LongStored, XbrlDocumentSetRecaptureService.MisreadAttemptCeiling);
+        await SeedAbsent(9, Refused, XbrlDocumentSetRecaptureService.FinishedAttempts);
+        var foreign = await SeedAbsent(10, Refused);
+        foreign.SourceUrl = "https://issuer.example/report.pdf";
+        await DbContext.SaveChangesAsync();
+
+        (await _service.RefusedPending().Select(d => d.Id).ToListAsync())
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    fresh.Id,
+                    emptiedCover.Id,
+                    emptiedFirstRelease.Id,
+                    emptiedSecondRelease.Id,
+                    standalone.Id,
+                }
+            );
+    }
+
+    [Fact]
+    public async Task Recapture_RefusedFilings_ReadsTheNewestFirstAndQueuesFactExtraction()
+    {
+        var older = await SeedAbsent(1, Refused, filed: new DateOnly(2020, 2, 3));
+        var newest = await SeedAbsent(2, Refused, filed: new DateOnly(2026, 12, 21));
+        var misread = await Seed(3, PdfName);
+        Read(newest).Returns(Submission(Block("report.htm", WrappedInline, "10-Q")));
+        Read(older).Returns(Submission(Block("report.htm", "<html>Untagged</html>", "10-Q")));
+        Read(misread).Returns(Submission(Block(PdfName, PdfBody, "6-K")));
+
+        (await _service.Recapture(batchSize: 1)).Grown.Should().Be(1);
+
+        newest.XbrlStatus.Should().Be(XbrlCaptureStatus.Captured);
+        newest.XbrlType.Should().Be(XbrlType.InlineIxbrl);
+        newest.XbrlContent.Name.Should().Be("report.htm");
+        newest.XbrlUncompressedSize.Should().Be(WrappedInline.Length);
+        (
+            await XbrlFactsExtractionWorker
+                .SelectDueDocuments(
+                    new DocumentRepository(DbContext),
+                    DbContext.Set<FinancialFactsSyncStatus>()
+                )
+                .Select(d => d.Id)
+                .ToListAsync()
+        )
+            .Should()
+            .Contain(newest.Id);
+
+        var rest = await _service.Recapture(batchSize: 10);
+
+        rest.Processed.Should().Be(2);
+        rest.Absent.Should().Be(2);
+        older.XbrlStatus.Should().Be(XbrlCaptureStatus.NotPresent);
+        (await _service.Recapture(batchSize: 10)).Processed.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Recapture_RefusedFilingWithFailedReads_StopsAtItsCeiling()
+    {
+        var document = await SeedAbsent(1, Refused);
+        Read(document)
+            .Returns<Task<string>>(_ => throw new HttpRequestException("Filing unavailable"));
+        var tries =
+            XbrlDocumentSetRecaptureService.RefusedAttemptCeiling
+            - XbrlDocumentSetRecaptureService.WrappedMisreadAttemptCeiling;
+
+        for (var i = 0; i < tries; i++)
+            (await _service.Recapture(batchSize: 10)).Failed.Should().Be(1);
+
+        (await _service.Recapture(batchSize: 10)).Processed.Should().Be(0);
+    }
+
+    private async Task<Document> SeedAbsent(
+        int number,
+        DateTime stored,
+        int attempts = 0,
+        DateOnly? filed = null
+    )
+    {
+        var accession = $"0001061574-26-{number:D6}";
+        var document = new Document
+        {
+            Issuer = _issuer,
+            Content = new File
+            {
+                Name = "filing",
+                Extension = "txt",
+                ContentType = "text/plain",
+            },
+            DocumentType = DocumentType.TenQ,
+            ReportingDate = filed ?? new DateOnly(2026, 12, 21),
+            AccessionNumber = accession,
+            SourceUrl = $"https://www.sec.gov/Archives/edgar/data/{Cik}/{accession}.txt",
+            CreationTime = stored,
+            XbrlStatus = XbrlCaptureStatus.NotPresent,
+            XbrlCaptureAttempts = attempts,
+        };
+        DbContext.Add(document);
+        await DbContext.SaveChangesAsync();
+        return document;
     }
 
     private async Task<Document> Seed(

@@ -170,7 +170,7 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
             .Be(Encoding.UTF8.GetByteCount(Cover + "\n" + Statements));
         document.XbrlFactsVersion.Should().Be(0);
         document.XbrlFactsAttempts.Should().Be(0);
-        document.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
+        document.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
         (await _dbContext.Set<File>().AnyAsync(f => f.Id == previousFileId)).Should().BeFalse();
         (await _service.Pending().AnyAsync()).Should().BeFalse();
     }
@@ -217,8 +217,8 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
         var result = await _service.Recapture(batchSize: 2);
 
         result.Processed.Should().Be(2);
-        annual.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
-        newer.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
+        annual.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
+        newer.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
         (await _service.Pending().Select(d => d.Id).ToListAsync()).Should().Equal(older.Id);
     }
 
@@ -235,8 +235,8 @@ public class XbrlDocumentSetRecaptureServiceTests : IDisposable
 
         await _service.Recapture(batchSize: 2);
 
-        newest.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
-        newer.XbrlCaptureAttempts.Should().Be(Document.MaxXbrlCaptureAttempts);
+        newest.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
+        newer.XbrlCaptureAttempts.Should().Be(XbrlDocumentSetRecaptureService.FinishedAttempts);
         (await _service.Pending().Select(d => d.Id).ToListAsync())
             .Should()
             .BeEquivalentTo([older.Id, oldest.Id]);

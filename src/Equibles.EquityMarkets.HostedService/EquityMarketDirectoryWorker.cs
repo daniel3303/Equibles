@@ -12,6 +12,7 @@ namespace Equibles.EquityMarkets.HostedService;
 public class EquityMarketDirectoryWorker(
     IServiceScopeFactory scopeFactory,
     IOptions<EquityMarketsScraperOptions> options,
+    EquityMarketPassGate gate,
     ILogger<EquityMarketDirectoryWorker> logger
 ) : BackgroundService
 {
@@ -223,6 +224,8 @@ public class EquityMarketDirectoryWorker(
         CancellationToken stoppingToken
     )
     {
+        // Held until the outcome is on the row, which is what tells a pass standing in for the list whether it may write.
+        using var turn = await gate.Enter(market.Code, stoppingToken);
         _lastAttempt[market.Code] = DateTime.UtcNow;
         EquityMarketDirectoryImportResult result;
         try

@@ -32,21 +32,16 @@ public static class OwnersProfitSignFacts
             return unchanged;
 
         var pairs = OwnersProfitSign.EvidencePairs.Concat(OwnersProfitSign.OwnersPairs).ToHashSet();
-        // GetMatching returns the taxonomy x tag cross product; narrow to the exact pairs.
+        // Resolve returns the taxonomy x tag cross product; narrow to the exact pairs.
         var concepts = (
-            await financialConceptRepository
-                .GetMatching(
-                    pairs.Select(p => p.Taxonomy).Distinct().ToList(),
-                    pairs.Select(p => p.Tag).Distinct().ToList()
-                )
-                .Select(c => new
-                {
-                    c.Id,
-                    c.Taxonomy,
-                    c.Tag,
-                })
-                .ToListAsync(cancellationToken)
-        ).Where(c => pairs.Contains((c.Taxonomy, c.Tag))).ToList();
+            await financialConceptRepository.Resolve(
+                pairs.Select(p => p.Taxonomy).Distinct().ToList(),
+                pairs.Select(p => p.Tag).Distinct().ToList(),
+                cancellationToken
+            )
+        )
+            .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
+            .ToList();
         var ownersIds = concepts
             .Where(c => OwnersProfitSign.IsOwnersProfit(c.Taxonomy, c.Tag))
             .Select(c => c.Id)
