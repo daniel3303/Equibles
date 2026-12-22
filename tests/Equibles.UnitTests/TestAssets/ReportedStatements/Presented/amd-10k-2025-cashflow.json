@@ -1,0 +1,519 @@
+{
+ "Rows": [
+  {
+   "Label": "Cash flows from operating activities:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInOperatingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Net income",
+   "Values": [
+    4335.0,
+    1641.0,
+    854.0,
+    null
+   ],
+   "Concept": "NetIncomeLoss",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Income from discontinued operations, net of tax",
+   "Values": [
+    -66.0,
+    0.0,
+    0.0,
+    null
+   ],
+   "Concept": "OtherAdjustmentsToIncomeDiscontinuedOperations",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Adjustments to reconcile net income to net cash provided by operating activities:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "AdjustmentsToReconcileNetIncomeLossToCashProvidedByUsedInOperatingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Depreciation and amortization",
+   "Values": [
+    750.0,
+    671.0,
+    642.0,
+    null
+   ],
+   "Concept": "OtherDepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Amortization",
+   "Values": [
+    2254.0,
+    2393.0,
+    2811.0,
+    null
+   ],
+   "Concept": "AdjustmentForAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Stock-based compensation",
+   "Values": [
+    1638.0,
+    1407.0,
+    1384.0,
+    null
+   ],
+   "Concept": "ShareBasedCompensation",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "(Gains) losses on long-term investments, net",
+   "Values": [
+    -341.0,
+    0.0,
+    -1.0,
+    null
+   ],
+   "Concept": "GainLossOnSaleOfInvestments",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Deferred income taxes",
+   "Values": [
+    248.0,
+    -1163.0,
+    -1019.0,
+    null
+   ],
+   "Concept": "DeferredIncomeTaxesAndTaxCredits",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Inventory loss at (recovery from) contract manufacturer",
+   "Values": [
+    -67.0,
+    65.0,
+    0.0,
+    null
+   ],
+   "Concept": "InventoryLossAtRecoveryFromContractManufacturer",
+   "IsTotal": false,
+   "Taxonomy": "amd",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Other",
+   "Values": [
+    120.0,
+    125.0,
+    45.0,
+    null
+   ],
+   "Concept": "OtherNoncashIncomeExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Changes in operating assets and liabilities:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "IncreaseDecreaseInOperatingCapitalAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Accounts receivable, net",
+   "Values": [
+    -121.0,
+    -1865.0,
+    -1339.0,
+    null
+   ],
+   "Concept": "IncreaseDecreaseInAccountsReceivable",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Inventories",
+   "Values": [
+    -2189.0,
+    -1458.0,
+    -580.0,
+    null
+   ],
+   "Concept": "IncreaseDecreaseInInventories",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Prepaid expenses and other assets",
+   "Values": [
+    -11.0,
+    339.0,
+    -390.0,
+    null
+   ],
+   "Concept": "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Accounts payable",
+   "Values": [
+    410.0,
+    3.0,
+    -519.0,
+    null
+   ],
+   "Concept": "IncreaseDecreaseInAccountsPayable",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Accrued and other liabilities",
+   "Values": [
+    -467.0,
+    883.0,
+    -221.0,
+    null
+   ],
+   "Concept": "IncreaseDecreaseInAccruedLiabilitiesAndOtherOperatingLiabilities",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Cash Provided by (Used in) Operating Activity, Continuing Operation",
+   "Values": [
+    6493.0,
+    3041.0,
+    1667.0,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInOperatingActivitiesContinuingOperations",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Cash Provided by (Used in) Operating Activity, Discontinued Operation",
+   "Values": [
+    1216.0,
+    0.0,
+    0.0,
+    null
+   ],
+   "Concept": "CashProvidedByUsedInOperatingActivitiesDiscontinuedOperations",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Cash Provided by (Used in) Operating Activity, Including Discontinued Operation, Total",
+   "Values": [
+    7709.0,
+    3041.0,
+    1667.0,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInOperatingActivities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Cash flows from investing activities:",
+   "Values": [
+    null,
+    null,
+    null,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInInvestingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Purchases of property and equipment",
+   "Values": [
+    -974.0,
+    -636.0,
+    -546.0,
+    null
+   ],
+   "Concept": "PaymentsToAcquirePropertyPlantAndEquipment",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Purchases of short-term investments",
+   "Values": [
+    -5470.0,
+    -1493.0,
+    -3722.0,
+    null
+   ],
+   "Concept": "PaymentsToAcquireShortTermInvestments",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Proceeds from Maturities, Prepayments and Calls of Short-Term Investments",
+   "Values": [
+    1765.0,
+    1416.0,
+    2687.0,
+    null
+   ],
+   "Concept": "ProceedsFromMaturitiesPrepaymentsAndCallsOfShorttermInvestments",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Proceeds from Sale of Short-Term Investments",
+   "Values": [
+    80.0,
+    616.0,
+    300.0,
+    null
+   ],
+   "Concept": "ProceedsFromSaleOfShortTermInvestments",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Acquisitions, net of cash acquired, all others",
+   "Values": [
+    -1760.0,
+    -548.0,
+    -131.0,
+    null
+   ],
+   "Concept": "AcquisitionsNetOfCashAcquiredAllOthers",
+   "IsTotal": false,
+   "Taxonomy": "amd",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Related party loan and equity method investment",
+   "Values": [
+    0.0,
+    -117.0,
+    0.0,
+    null
+   ],
+   "Concept": "PaymentsToAcquireInterestInSubsidiariesAndAffiliates",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Purchases of long-term investments",
+   "Values": [
+    -502.0,
+    -341.0,
+    -11.0,
+    null
+   ],
+   "Concept": "PaymentsToAcquireOtherInvestments",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Other",
+   "Values": [
+    10.0,
+    2.0,
+    0.0,
+    null
+   ],
+   "Concept": "PaymentsForProceedsFromOtherInvestingActivities",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Cash Provided by (Used in) Investing Activity, Continuing Operation",
+   "Values": [
+    -6851.0,
+    -1101.0,
+    -1423.0,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInInvestingActivitiesContinuingOperations",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Proceeds from Divestiture of Businesses, Net of Cash Divested",
+   "Values": [
+    1356.0,
+    0.0,
+    0.0,
+    null
+   ],
+   "Concept": "ProceedsFromDivestitureOfBusinessesNetOfCashDivested",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Payments for (Proceeds from) Productive Assets",
+   "Values": [
+    -38.0,
+    0.0,
+    0.0,
+    null
+   ],
+   "Concept": "PaymentsForProceedsFromProductiveAssets",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Cash Provided by (Used in) Investing Activity, Discontinued Operation",
+   "Values": [
+    1318.0,
+    0.0,
+    0.0,
+    null
+   ],
+   "Concept": "CashProvidedByUsedInInvestingActivitiesDiscontinuedOperations",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Net cash used in investing activities",
+   "Values": [
+    -5533.0,
+    -1101.0,
+    -1423.0,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInInvestingActivities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Dec. 27, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-12-27",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 28, 2024",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2024-12-28",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 30, 2023",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2023-12-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2022",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "",
+   "IsInstant": false,
+   "PeriodEnd": "2022-12-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": null
+}

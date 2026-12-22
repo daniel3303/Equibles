@@ -31,6 +31,37 @@ public static class AnchoredStandIns
     );
 
     /// <summary>
+    /// Capital expenditures a company tags as payments for capital improvements, where the filing's cash-flow statement
+    /// presents them as its one line of capital expenditures: Gartner's "Additions to property, equipment and leasehold
+    /// improvements" (FY2025: 115.142M). The tag alone is often a part, as a property company states its recurring
+    /// improvements beside what it buys and builds, so any other such line refuses it
+    /// (<see cref="PresentedLineMeasure.CapitalExpenditures"/>).
+    /// </summary>
+    public static readonly AnchoredStandIn CapitalImprovements = new(
+        Alias: "capital-expenditures",
+        ConceptId: new Guid("4e7b0d93-c1a6-4825-9f3e-0b6a8d25c71f"),
+        PeriodType: FactPeriodType.Duration,
+        WiderIfrsTag: null,
+        NarrowerIfrsTag: null,
+        CombinedIfrsTag: null,
+        // A purchases line states payments, and companies tag their outflows with either sign.
+        ReadsSize: true,
+        Note: "Capital expenditures are the company's own cash-flow line, which it tags as payments for capital "
+            + "improvements, where it reports no line tagged as property, plant and equipment purchases.",
+        Marker: "(capital improvements)",
+        Basis: "Tagged as capital improvements",
+        Describes: "capital expenditures tagged as payments for capital improvements",
+        Symbol: "m"
+    )
+    {
+        Presented = new PresentedLine(
+            ReportedStatementKind.CashFlow,
+            ["PaymentsForCapitalImprovements"],
+            PresentedLineMeasure.CapitalExpenditures
+        ),
+    };
+
+    /// <summary>
     /// Shares outstanding that the company stated on a fiscal period end outside its tagged figures, in its own share
     /// capital notice or the text of its report for that period, net of treasury shares, for a company whose reports
     /// tag no outstanding count. It reads no anchors: a host supplies the figures through its own source.
@@ -380,6 +411,7 @@ public static class AnchoredStandIns
         PropertyPlantAndEquipment,
         LongTermDebtWithLeases,
         ShortTermDebtWithLeases,
+        CapitalImprovements,
     ];
 
     /// <summary>

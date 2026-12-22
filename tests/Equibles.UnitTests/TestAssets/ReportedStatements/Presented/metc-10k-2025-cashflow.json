@@ -1,0 +1,385 @@
+{
+ "Rows": [
+  {
+   "Label": "Cash flows from (used in) operating activities:",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInOperatingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Net (loss) income",
+   "Values": [
+    -51446.0,
+    11192.0,
+    82313.0
+   ],
+   "Concept": "NetIncomeLoss",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Adjustments to reconcile net income to net cash from operating activities:",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "AdjustmentsToReconcileNetIncomeLossToCashProvidedByUsedInOperatingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Accretion of asset retirement obligations",
+   "Values": [
+    1667.0,
+    1465.0,
+    1403.0
+   ],
+   "Concept": "AssetRetirementObligationAccretionExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Depreciation, depletion, and amortization",
+   "Values": [
+    68155.0,
+    65615.0,
+    54252.0
+   ],
+   "Concept": "DepreciationDepletionAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Amortization of debt issuance costs",
+   "Values": [
+    2711.0,
+    934.0,
+    776.0
+   ],
+   "Concept": "AmortizationOfFinancingCosts",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Stock-based compensation",
+   "Values": [
+    17569.0,
+    17466.0,
+    12905.0
+   ],
+   "Concept": "ShareBasedCompensation",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "(Gain)/loss on disposal of assets",
+   "Values": [
+    38.0,
+    -18.0,
+    null
+   ],
+   "Concept": "GainLossOnSaleOfPropertyPlantEquipment",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Other income - gain on insurance recoveries",
+   "Values": [
+    null,
+    null,
+    -10192.0
+   ],
+   "Concept": "OtherNoncashIncomeExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Deferred income taxes",
+   "Values": [
+    -11718.0,
+    1675.0,
+    18714.0
+   ],
+   "Concept": "DeferredIncomeTaxExpenseBenefit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Changes in operating assets and liabilities:",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "IncreaseDecreaseInOperatingCapitalAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Accounts receivable",
+   "Values": [
+    19228.0,
+    23284.0,
+    -55692.0
+   ],
+   "Concept": "IncreaseDecreaseInAccountsAndNotesReceivable",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Prepaid expenses and other current assets",
+   "Values": [
+    12059.0,
+    1869.0,
+    14361.0
+   ],
+   "Concept": "IncreaseDecreaseInPrepaidExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Inventories",
+   "Values": [
+    -43797.0,
+    -6195.0,
+    7810.0
+   ],
+   "Concept": "IncreaseDecreaseInInventories",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Other assets and liabilities",
+   "Values": [
+    -3169.0,
+    -2982.0,
+    -430.0
+   ],
+   "Concept": "IncreaseDecreaseInOtherOperatingCapitalNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Accounts payable",
+   "Values": [
+    -10042.0,
+    -4834.0,
+    24549.0
+   ],
+   "Concept": "IncreaseDecreaseInAccountsPayable",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Accrued liabilities",
+   "Values": [
+    714.0,
+    3194.0,
+    10267.0
+   ],
+   "Concept": "IncreaseDecreaseInAccruedLiabilities",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Net cash from operating activities",
+   "Values": [
+    1969.0,
+    112665.0,
+    161036.0
+   ],
+   "Concept": "NetCashProvidedByUsedInOperatingActivities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Cash flows from (used in) investing activities:",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInInvestingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Capital expenditures",
+   "Values": [
+    -62781.0,
+    -55236.0,
+    -82904.0
+   ],
+   "Concept": "PaymentsForCapitalImprovements",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Land and mineral acquisition",
+   "Values": [
+    -18544.0,
+    null,
+    null
+   ],
+   "Concept": "PaymentsToAcquireMiningAssetsAndMiningRights",
+   "IsTotal": false,
+   "Taxonomy": "metc",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Acquisition of Maben assets (bond recovery in 2023)",
+   "Values": [
+    null,
+    null,
+    1182.0
+   ],
+   "Concept": "AcquisitionBondRecovery",
+   "IsTotal": false,
+   "Taxonomy": "metc",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Insurance proceeds related to property, plant, and equipment",
+   "Values": [
+    2.0,
+    null,
+    11256.0
+   ],
+   "Concept": "ProceedsFromSaleOfPropertyPlantAndEquipment",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Maben preparation plant capital expenditures",
+   "Values": [
+    -1717.0,
+    -13606.0,
+    null
+   ],
+   "Concept": "PaymentsForPlantCapitalExpenditures",
+   "IsTotal": false,
+   "Taxonomy": "metc",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Capitalized interest",
+   "Values": [
+    -1209.0,
+    -1498.0,
+    -1137.0
+   ],
+   "Concept": "InterestPaidCapitalized",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Other",
+   "Values": [
+    584.0,
+    -495.0,
+    -608.0
+   ],
+   "Concept": "PaymentsForProceedsFromOtherInvestingActivities",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Net cash used in investing activities",
+   "Values": [
+    -83665.0,
+    -70835.0,
+    -72211.0
+   ],
+   "Concept": "NetCashProvidedByUsedInInvestingActivities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Dec. 31, 2025",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-12-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2024",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2024-12-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2023",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2023-12-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": null
+}
