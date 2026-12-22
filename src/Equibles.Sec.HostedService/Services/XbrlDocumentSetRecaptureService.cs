@@ -23,8 +23,10 @@ namespace Equibles.Sec.HostedService.Services;
 /// again. It also re-reads every filing whose inline capture is a binary document
 /// (<see cref="MisreadPending"/>): the parser once took a uuencoded image or PDF that spelled
 /// "&lt;IX:" for inline XBRL, so the filing kept the binary as its capture and was never marked as
-/// carrying none. Retire it when <see cref="Pending"/> and <see cref="MisreadPending"/> are empty
-/// in production.
+/// carrying none. It also re-reads every filing examined while the parser refused each document in
+/// EDGAR's XBRL wrapper (<see cref="RefusedPending"/>), which recorded ordinary inline filings as
+/// carrying none. Retire it when <see cref="Pending"/>, <see cref="MisreadPending"/> and
+/// <see cref="RefusedPending"/> are empty in production.
 /// </summary>
 public partial class XbrlDocumentSetRecaptureService
 {
@@ -42,6 +44,21 @@ public partial class XbrlDocumentSetRecaptureService
     // Those filenames reopen for a few tries, so one failed read cannot park a binary as inline
     // XBRL, while parked failures from images stay parked.
     internal const int WrappedMisreadAttemptCeiling = MisreadAttemptCeiling + 3;
+
+    // The parser that refused wrapped inline documents was released inside this interval. It ends
+    // late enough to cover any worker still running that release; a filing the corrected parser
+    // recorded in it is only read once more.
+    internal static readonly DateTime RefusedFrom = new(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+    internal static readonly DateTime RefusedUntil = new(2026, 12, 25, 0, 0, 0, DateTimeKind.Utc);
+
+    // The refused filings count their tries in a band above every ceiling that parser stamped.
+    internal const int RefusedAttemptCeiling = WrappedMisreadAttemptCeiling + 5;
+
+    // A finished re-read leaves every queue, whichever one asked for it.
+    internal const int FinishedAttempts = RefusedAttemptCeiling;
+
+    // The ceiling of wrapped misreads until they were given their extra tries.
+    private const int FirstWrappedMisreadCeiling = MisreadAttemptCeiling + 1;
     private const string PdfExtension = ".pdf";
     private const string XmlExtension = ".xml";
 
@@ -156,6 +173,41 @@ public partial class XbrlDocumentSetRecaptureService
                 && !d.XbrlContent.Name.ToLower().EndsWith(".xhtml")
             );
 
+    /// <summary>
+    /// EDGAR filings of any form last examined by the parser that refused every document in
+    /// EDGAR's XBRL wrapper: those stored in its interval with no XBRL, or with only a standalone
+    /// instance (an inline document would have been preferred), and those this repair itself then
+    /// marked as carrying none, which the attempt ceilings it stamped identify.
+    /// </summary>
+    public IQueryable<Document> RefusedPending() =>
+        _documentRepository
+            .GetLiveDocuments()
+            .Where(d =>
+                d.XbrlCaptureAttempts < RefusedAttemptCeiling
+                && d.SourceUrl.StartsWith(EdgarArchivePrefix)
+                && (
+                    (
+                        (
+                            d.XbrlStatus == XbrlCaptureStatus.NotPresent
+                            || (
+                                d.XbrlStatus == XbrlCaptureStatus.Captured
+                                && d.XbrlType == XbrlType.StandaloneXbrl
+                            )
+                        )
+                        && d.CreationTime >= RefusedFrom
+                        && d.CreationTime < RefusedUntil
+                    )
+                    || (
+                        d.XbrlStatus == XbrlCaptureStatus.NotPresent
+                        && (
+                            d.XbrlCaptureAttempts == Document.MaxXbrlCaptureAttempts
+                            || d.XbrlCaptureAttempts == FirstWrappedMisreadCeiling
+                            || d.XbrlCaptureAttempts >= WrappedMisreadAttemptCeiling
+                        )
+                    )
+                )
+            );
+
     public async Task<XbrlDocumentSetRecaptureResult> Recapture(
         int batchSize,
         CancellationToken cancellationToken = default
@@ -165,16 +217,30 @@ public partial class XbrlDocumentSetRecaptureService
         if (batchSize <= 0)
             return result;
 
-        // Misread periodic reports first, since they keep a foreign filer's statements unpublished.
-        var batchIds = await MisreadPending()
-            .OrderBy(d => PeriodicTypes.Contains(d.DocumentType) ? 0 : 1)
-            .ThenByDescending(d => d.ReportingDate)
+        // Refused filings first, strictly newest first: they hold the latest reports of every form.
+        var batchIds = await RefusedPending()
+            .OrderByDescending(d => d.ReportingDate)
+            .ThenBy(d => PeriodicTypes.Contains(d.DocumentType) ? 0 : 1)
             .Take(batchSize)
             .Select(d => d.Id)
             .ToListAsync(cancellationToken);
-        var misread = batchIds.ToHashSet();
+        var refused = batchIds.ToHashSet();
 
-        // Annual reports next: a cover-only 40-F or 20-F leaves its issuer without statements
+        // Misread periodic reports next, since they keep a foreign filer's statements unpublished.
+        var misread = new HashSet<Guid>();
+        if (batchIds.Count < batchSize)
+        {
+            var misreadIds = await MisreadPending()
+                .OrderBy(d => PeriodicTypes.Contains(d.DocumentType) ? 0 : 1)
+                .ThenByDescending(d => d.ReportingDate)
+                .Take(batchSize - batchIds.Count)
+                .Select(d => d.Id)
+                .ToListAsync(cancellationToken);
+            batchIds.AddRange(misreadIds);
+            misread.UnionWith(misreadIds);
+        }
+
+        // Then annual reports: a cover-only 40-F or 20-F leaves its issuer without statements
         // until re-read, while the queue is mostly 6-Ks. Each query walks the date index and stops
         // at the batch instead of sorting the whole cohort.
         if (batchIds.Count < batchSize)
@@ -222,9 +288,12 @@ public partial class XbrlDocumentSetRecaptureService
                 continue;
 
             result.Processed++;
+            var isRefused = refused.Contains(documentId);
             var isMisread = misread.Contains(documentId);
             var ceiling = Document.MaxXbrlCaptureAttempts;
-            if (isMisread)
+            if (isRefused)
+                ceiling = RefusedAttemptCeiling;
+            else if (isMisread)
             {
                 var name = document.XbrlContent.Name;
                 var couldBeWrapped =
@@ -232,10 +301,15 @@ public partial class XbrlDocumentSetRecaptureService
                     || name.EndsWith(XmlExtension, StringComparison.OrdinalIgnoreCase);
                 ceiling = couldBeWrapped ? WrappedMisreadAttemptCeiling : MisreadAttemptCeiling;
             }
-            var failedAttempts = document.XbrlCaptureAttempts + 1;
+            var failedAttempts =
+                (
+                    isRefused
+                        ? Math.Max(document.XbrlCaptureAttempts, WrappedMisreadAttemptCeiling)
+                        : document.XbrlCaptureAttempts
+                ) + 1;
             try
             {
-                switch (await Recapture(document, ceiling, isMisread, cancellationToken))
+                switch (await Recapture(document, isRefused || isMisread, cancellationToken))
                 {
                     case RecaptureOutcome.Replaced:
                         result.Grown++;
@@ -286,8 +360,7 @@ public partial class XbrlDocumentSetRecaptureService
 
     private async Task<RecaptureOutcome> Recapture(
         Document document,
-        int ceiling,
-        bool isMisread,
+        bool findPrimary,
         CancellationToken cancellationToken
     )
     {
@@ -318,15 +391,16 @@ public partial class XbrlDocumentSetRecaptureService
         if (
             !SecDocumentEnvelopeParser.TryExtractXbrlEnvelope(
                 submission,
-                // A misread exhibit's stored name cannot identify the original primary.
-                isMisread ? null : document.XbrlContent.Name,
+                // A misread exhibit's stored name cannot identify the original primary, and a
+                // refused filing has none; the submission's first document is the primary.
+                findPrimary ? null : document.XbrlContent.Name,
                 out var type,
                 out var sourceFileName,
                 out var body
             )
         )
         {
-            var binary = document.XbrlContent;
+            var previousCapture = document.XbrlContent;
             document.XbrlStatus = XbrlCaptureStatus.NotPresent;
             document.XbrlType = null;
             document.XbrlContent = null;
@@ -334,8 +408,9 @@ public partial class XbrlDocumentSetRecaptureService
             document.XbrlUncompressedSize = null;
             document.XbrlFactsVersion = 0;
             document.XbrlFactsAttempts = 0;
-            document.XbrlCaptureAttempts = ceiling;
-            _fileManager.DeleteFile(binary);
+            document.XbrlCaptureAttempts = FinishedAttempts;
+            if (previousCapture != null)
+                _fileManager.DeleteFile(previousCapture);
             return RecaptureOutcome.Absent;
         }
 
@@ -343,10 +418,10 @@ public partial class XbrlDocumentSetRecaptureService
         if (
             type == document.XbrlType
             && raw.LongLength == document.XbrlUncompressedSize
-            && (!isMisread || sourceFileName == document.XbrlContent.Name)
+            && (!findPrimary || sourceFileName == document.XbrlContent.Name)
         )
         {
-            document.XbrlCaptureAttempts = ceiling;
+            document.XbrlCaptureAttempts = FinishedAttempts;
             return RecaptureOutcome.Unchanged;
         }
 
@@ -357,14 +432,16 @@ public partial class XbrlDocumentSetRecaptureService
             "gz",
             "application/gzip"
         );
+        document.XbrlStatus = XbrlCaptureStatus.Captured;
         document.XbrlType = type;
         document.XbrlUncompressedSize = raw.LongLength;
         document.XbrlFactsVersion = 0;
         document.XbrlFactsAttempts = 0;
-        document.XbrlCaptureAttempts = ceiling;
+        document.XbrlCaptureAttempts = FinishedAttempts;
         // Fact extraction keys the replacement's facts by the filing's accession.
         document.AccessionNumber ??= accession;
-        _fileManager.DeleteFile(previous);
+        if (previous != null)
+            _fileManager.DeleteFile(previous);
         return RecaptureOutcome.Replaced;
     }
 
