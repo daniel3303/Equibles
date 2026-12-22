@@ -1,29 +1,46 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
-using System.Xml;
-using System.Xml.Linq;
 using AngleSharp.Dom;
 using AngleSharp.Html.Parser;
 
 namespace Equibles.Integrations.NasdaqNordic.Notices;
 
-// Reads the two documents the publisher serves. A document without the parts that make it a feed or a notice is refused
-// whole, so an error page is asked for again instead of being kept as a notice that states nothing.
+// Reads the two documents the publisher serves. A document without the parts that make it a search reply or a notice is
+// refused whole, so an error page is asked for again instead of being kept as a notice that states nothing.
 public static partial class NasdaqNordicNoticeParser
 {
-    private const string MarketDomain = "/rss/market";
-    private const string PublisherDomain = "/rss/company";
-    private const string CategoryDomain = "/rss/category";
+    private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    // An item that names no notice is counted, not refused: refusing the feed over it would lose the items beside it.
-    public static NasdaqNordicNoticeFeedReply ReadFeed(string xml)
+    // The search and the page both state the publisher's clock, always Central European.
+    private static readonly TimeZoneInfo Clock = TimeZoneInfo.FindSystemTimeZoneById(
+        "Europe/Stockholm"
+    );
+    private const string TimeFormat = "yyyy-MM-dd HH:mm:ss";
+
+    // An item that names no notice is counted, not refused: refusing the reply over it would lose the items beside it.
+    // Every search asked here has thousands of notices, so a reply that counts none is refused as well.
+    public static NasdaqNordicNoticeSearchReply ReadSearch(string json)
     {
-        var read = Load(xml).Root?.Element("channel")?.Elements("item").Select(Item).ToList() ?? [];
-        var items = read.Where(item => item != null).ToList();
-        if (items.Count == 0)
-            throw new InvalidDataException("Nasdaq notice feed has changed shape.");
-        return new NasdaqNordicNoticeFeedReply(items, read.Count - items.Count);
+        NasdaqNordicNoticeSearchDocument document;
+        try
+        {
+            document = JsonSerializer.Deserialize<NasdaqNordicNoticeSearchDocument>(
+                json ?? "",
+                Json
+            );
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("Nasdaq notice search is not JSON.", exception);
+        }
+        if (document?.Results?.Item is not { } entries || document.Count is not > 0)
+            throw new InvalidDataException("Nasdaq notice search has changed shape.");
+        var items = entries.Select(Item).Where(item => item != null).ToList();
+        if (items.Count == 0 && entries.Count > 0)
+            throw new InvalidDataException("Nasdaq notice search has changed shape.");
+        return new NasdaqNordicNoticeSearchReply(items, entries.Count - items.Count);
     }
 
     public static NasdaqNordicNoticePage ReadPage(string html)
@@ -55,57 +72,34 @@ public static partial class NasdaqNordicNoticeParser
         };
     }
 
-    private static XDocument Load(string xml)
+    // English is asked for wherever the notice has it: only its recorded English statements are read.
+    private static NasdaqNordicNoticeItem Item(NasdaqNordicNoticeSearchDocument.Entry entry)
     {
-        try
-        {
-            using var text = new StringReader(xml ?? "");
-            using var reader = XmlReader.Create(
-                text,
-                new XmlReaderSettings { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null }
-            );
-            return XDocument.Load(reader);
-        }
-        catch (XmlException exception)
-        {
-            throw new InvalidDataException("Nasdaq notice feed is not XML.", exception);
-        }
-    }
-
-    private static NasdaqNordicNoticeItem Item(XElement item)
-    {
-        var address = NasdaqNordicNoticeAddress.TryParse(item.Element("link")?.Value);
         if (
-            address == null
-            || !DateTimeOffset.TryParseExact(
-                item.Element("pubDate")?.Value.Trim(),
-                "r",
+            entry?.DisclosureId is not { } id
+            || !DateTime.TryParseExact(
+                entry.Published,
+                TimeFormat,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.None,
-                out var publishedAt
+                out var published
             )
+            || Clock.IsInvalidTime(published)
         )
             return null;
-        return new NasdaqNordicNoticeItem
-        {
-            Address = address,
-            Title = Line(item.Element("title")?.Value),
-            Market = Category(item, MarketDomain),
-            Publisher = Category(item, PublisherDomain),
-            Category = Category(item, CategoryDomain),
-            PublishedAt = publishedAt.UtcDateTime,
-        };
+        var language = entry.Languages?.Contains("en") == true ? "en" : entry.Language;
+        return NasdaqNordicNoticeAddress.For(id, language) is not { } address
+            ? null
+            : new NasdaqNordicNoticeItem
+            {
+                Address = address,
+                Title = Line(entry.Headline),
+                Market = Line(entry.Market),
+                Publisher = Line(entry.Company),
+                Category = Line(entry.CnsCategory),
+                PublishedAt = TimeZoneInfo.ConvertTimeToUtc(published, Clock),
+            };
     }
-
-    private static string Category(XElement item, string domain) =>
-        Line(
-            item.Elements("category")
-                .FirstOrDefault(category =>
-                    category.Attribute("domain")?.Value.EndsWith(domain, StringComparison.Ordinal)
-                    == true
-                )
-                ?.Value
-        );
 
     // A cell's own paragraphs join into one value, so a label and its fact stay on one line whichever way the notice
     // lays its table out.
@@ -169,7 +163,11 @@ public static partial class NasdaqNordicNoticeParser
     private static string Line(string text) =>
         text == null ? null : Whitespace().Replace(Invisible().Replace(text, ""), " ").Trim();
 
-    // The page states its own clock, always Central European ("2026-12-22 10:44:18 CET").
+    // The publisher's calendar day of a moment.
+    internal static DateOnly PublishersDay(DateTime utc) =>
+        DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(utc, Clock));
+
+    // The page states its zone beside the time ("2026-12-22 10:44:18 CET").
     private static DateTime? PublishedAt(string text)
     {
         var match = Published().Match(text ?? "");
@@ -177,7 +175,7 @@ public static partial class NasdaqNordicNoticeParser
             match.Success
             && DateTime.TryParseExact(
                 match.Groups["at"].Value,
-                "yyyy-MM-dd HH:mm:ss",
+                TimeFormat,
                 CultureInfo.InvariantCulture,
                 DateTimeStyles.None,
                 out var at

@@ -42,6 +42,16 @@ internal static class EquityDirectoryListingInputValidator
             && (input.Isin == null || input.SourceSecurityIdentifier == null)
         )
             return false;
+        if (
+            input.ReplacesIsin != null
+            && (
+                input.Isin == null
+                || input.ReplacesIsin == input.Isin
+                || input.DelistedOn != null
+                || !InternationalSecurityIdentifiers.IsValidIsin(input.ReplacesIsin)
+            )
+        )
+            return false;
         if ((input.SourceSecurityIdentifier == null) != (input.SourceListingIdentifier == null))
             return false;
         return input.SourceSecurityIdentifier == null

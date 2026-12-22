@@ -58,18 +58,24 @@ public class NordicNoticeApplier(
             stoppingToken.ThrowIfCancellationRequested();
             await Isolate(
                 pass,
-                $"{claim.Isin} {(claim.Arrives ? "joining" : "leaving")} {nasdaq.NoticeName(claim.Board)}",
+                $"{claim.Isin} {Doing(claim.Step)} {nasdaq.NoticeName(claim.Board)}",
                 claim.Notice.Address.ToString(),
                 claim.Held != null
                     ? _ => Task.FromResult(claim.Held)
                     : token =>
-                        claim.Arrives ? Admit(pass, claim, token) : Leave(pass, claim, token),
+                        claim.Step switch
+                        {
+                            NordicNoticeStep.Arrival => Admit(pass, claim, token),
+                            NordicNoticeStep.IsinChange => Renumber(pass, claim, token),
+                            NordicNoticeStep.SymbolChange => Rename(pass, claim, token),
+                            _ => Leave(pass, claim, token),
+                        },
                 stoppingToken
             );
         }
         pass.Result.Pending.AddRange(
             coming.Select(claim =>
-                $"{claim.Isin} {(claim.Arrives ? "joins" : "leaves")} {nasdaq.NoticeName(claim.Board)} at {claim.EffectiveAt:u}"
+                $"{claim.Isin} {Doing(claim.Step)} {nasdaq.NoticeName(claim.Board)} at {claim.EffectiveAt:u}"
                 + (claim.Held == null ? "" : $", but {claim.Held}")
             )
         );
@@ -152,9 +158,102 @@ public class NordicNoticeApplier(
         CancellationToken cancellationToken
     )
     {
+        await using (var scope = scopeFactory.CreateAsyncScope())
+        {
+            var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
+            var mic = pass.Nasdaq.MarketIdentifierCode(claim.Board);
+            if (await Stands(listings, claim.Isin, mic, cancellationToken))
+                return null;
+        }
+        var waits = await Import(pass, claim, claim.Event.Symbol, null, cancellationToken);
+        if (waits == null)
+            pass.Result.Admitted++;
+        return waits;
+    }
+
+    // The line keeps its record and its history and takes the new symbol.
+    private async Task<string> Rename(
+        Pass pass,
+        NordicNoticeClaim claim,
+        CancellationToken cancellationToken
+    )
+    {
+        var stated = claim.Event;
+        if (await Held(pass, claim.Board, stated.Isin, cancellationToken) is not { } line)
+            return "the share has no verified line on that board";
+        if (line.Ticker == EquityMarketDirectorySymbol.Normalize(stated.Symbol))
+            return null;
+        if (line.Ticker != EquityMarketDirectorySymbol.Normalize(stated.FormerSymbol))
+            return $"the notice names {stated.FormerSymbol} where the line is {line.Ticker}";
+        if (stated.Conditional)
+            return "its wording is conditional and the register never states a symbol";
+        var waits = await Import(pass, claim, stated.Symbol, line, cancellationToken);
+        if (waits == null)
+            pass.Result.Renamed++;
+        return waits;
+    }
+
+    // The line under the new ISIN is prepared in full before the write that ends the old one, and until it can be the old
+    // line stays: a company never vanishes because its share was renumbered.
+    private async Task<string> Renumber(
+        Pass pass,
+        NordicNoticeClaim claim,
+        CancellationToken cancellationToken
+    )
+    {
+        var stated = claim.Event;
+        var mic = pass.Nasdaq.MarketIdentifierCode(claim.Board);
+        var line = await Held(pass, claim.Board, stated.FormerIsin, cancellationToken);
+        await using (var scope = scopeFactory.CreateAsyncScope())
+        {
+            var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
+            if (await Stands(listings, stated.Isin, mic, cancellationToken))
+            {
+                if (line != null)
+                    await Withdraw(
+                        pass,
+                        stated.FormerIsin,
+                        mic,
+                        line.Ticker,
+                        claim.Notice.Address.ToString(),
+                        Evidence(claim),
+                        cancellationToken
+                    );
+                return null;
+            }
+        }
+        if (line == null)
+            return $"{stated.FormerIsin}, which it replaces, has no verified line on that board";
+        if (
+            stated.FormerSymbol != null
+            && line.Ticker != EquityMarketDirectorySymbol.Normalize(stated.FormerSymbol)
+        )
+            return $"the notice names {stated.FormerSymbol} where the line is {line.Ticker}";
+        var waits = await Import(
+            pass,
+            claim,
+            stated.Symbol ?? line.Ticker,
+            line,
+            cancellationToken
+        );
+        if (waits == null)
+            pass.Result.Renumbered++;
+        return waits;
+    }
+
+    // Takes a stated line through the checks and the writer a row of the exchange's own list goes through. The held line is
+    // the one a change speaks of; null for an arrival.
+    private async Task<string> Import(
+        Pass pass,
+        NordicNoticeClaim claim,
+        string statedSymbol,
+        HeldLine held,
+        CancellationToken cancellationToken
+    )
+    {
         var (market, stated, now) = (pass.Market, claim.Event, pass.Now);
         var mic = pass.Nasdaq.MarketIdentifierCode(claim.Board);
-        var symbol = EquityMarketDirectorySymbol.Normalize(stated.Symbol);
+        var symbol = EquityMarketDirectorySymbol.Normalize(statedSymbol);
         if (symbol == null)
             return "its symbol is outside the listing contract";
         EquityMarketDirectoryRow row;
@@ -162,11 +261,6 @@ public class NordicNoticeApplier(
         await using (var scope = scopeFactory.CreateAsyncScope())
         {
             var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
-            if (await Stands(listings, stated.Isin, mic, cancellationToken))
-                return null;
-            var currency = stated.TradingCurrency ?? await LeftUnit(pass, claim, cancellationToken);
-            if (!EquityQuotationUnits.TryResolve(currency, out _, out _))
-                return "neither the notice nor a verified line it leaves states its quotation unit";
             var lines = await BoardShares(scope.ServiceProvider, pass, claim.Board)
                 .Where(line => line.Isin == stated.Isin && line.FirstTradeDate <= now)
                 .ToListAsync(cancellationToken);
@@ -180,7 +274,28 @@ public class NordicNoticeApplier(
                 .First();
             if (firds.Lei == null)
                 return "the register names no issuer for it";
-            if (await SecondShare(listings, market, stated.Isin, firds.Lei, [], cancellationToken))
+            if (
+                stated.FormerIsin != null
+                && !await IssuedBy(
+                    scope.ServiceProvider,
+                    pass,
+                    claim.Board,
+                    stated.FormerIsin,
+                    firds.Lei,
+                    cancellationToken
+                )
+            )
+                return "the register names another issuer than for the ISIN it replaces";
+            var currency =
+                held != null
+                    ? held.Unit
+                    : await Unit(scope.ServiceProvider, pass, claim, firds, cancellationToken);
+            if (!EquityQuotationUnits.TryResolve(currency, out _, out _))
+                return "neither the notice nor a verified line it leaves states its quotation unit";
+            if (
+                held == null
+                && await SecondShare(listings, market, stated, firds.Lei, [], cancellationToken)
+            )
                 return "its issuer already has another share on the market";
             row = new EquityMarketDirectoryRow
             {
@@ -224,10 +339,11 @@ public class NordicNoticeApplier(
             var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
             // GLEIF can place the share under a company the register's own issuer code did not lead to.
             if (
-                await SecondShare(
+                held == null
+                && await SecondShare(
                     listings,
                     market,
-                    stated.Isin,
+                    stated,
                     input.LegalEntityIdentifier,
                     input.RelatedIsins,
                     cancellationToken
@@ -235,13 +351,13 @@ public class NordicNoticeApplier(
             )
                 return "its issuer already has another share on the market";
             input.RejoinsWithdrawnLine = true;
+            input.ReplacesIsin = stated.FormerIsin;
             await scope
                 .ServiceProvider.GetRequiredService<EquityDirectoryIdentityImporter>()
                 .ImportListing(input, cancellationToken);
             if (!await Stands(listings, stated.Isin, mic, cancellationToken))
                 return "its line is stored but not verified";
         }
-        pass.Result.Admitted++;
         logger.LogInformation(
             "{Market}: {Isin} listed as {Symbol} on {Mic} from notice {Notice}",
             market.Code,
@@ -327,6 +443,21 @@ public class NordicNoticeApplier(
         var other = Other(board);
         await using (var scope = scopeFactory.CreateAsyncScope())
         {
+            var successors = await Successors(
+                scope.ServiceProvider,
+                pass,
+                board,
+                ended,
+                cancellationToken
+            );
+            if (successors.Count > 0)
+            {
+                // The share may trade on under one of them, and no notice said so in words that were understood.
+                pass.Result.UnexplainedEnds.Add(
+                    $"{ended.Isin} on {pass.Nasdaq.NoticeName(board)}, whose issuer has {string.Join(", ", successors)} live there without a line"
+                );
+                return null;
+            }
             var movedOn = await BoardShares(scope.ServiceProvider, pass, other)
                 .AnyAsync(line => line.Isin == ended.Isin, cancellationToken);
             var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
@@ -412,8 +543,32 @@ public class NordicNoticeApplier(
         );
     }
 
+    // Other shares of the ended line's issuer that the register shows on its board and the directory does not list there.
+    private static async Task<List<string>> Successors(
+        IServiceProvider services,
+        Pass pass,
+        NasdaqNordicCategory board,
+        EndedLine ended,
+        CancellationToken cancellationToken
+    )
+    {
+        var issuers = ended.Issuers.ToArray();
+        var live = await BoardShares(services, pass, board)
+            .Where(line => line.Isin != ended.Isin && issuers.Contains(line.Lei))
+            .ToListAsync(cancellationToken);
+        var isins = live.Where(line => !IsTemporary(line)).Select(line => line.Isin).ToHashSet();
+        var listed = await Listed(services.GetRequiredService<EquityListingRepository>())
+            .Where(line =>
+                line.MarketIdentifierCode == ended.Mic && isins.Contains(line.Security.Isin)
+            )
+            .Select(line => line.Security.Isin)
+            .ToListAsync(cancellationToken);
+        return isins.Except(listed).Order(StringComparer.Ordinal).ToList();
+    }
+
     // The board's listed lines whose every register row there ended since the last good list. A row can end months after its
-    // share moved, so the other board's rows never count. A share a notice still brings to the other board is the move's.
+    // share moved, so the other board's rows never count. A share a notice still brings to the other board is the move's,
+    // and one a notice renumbers is the change's.
     private async Task<List<EndedLine>> EndedLines(
         Pass pass,
         NasdaqNordicCategory board,
@@ -428,15 +583,21 @@ public class NordicNoticeApplier(
             .Where(line => line.MarketIdentifierCode == mic && line.Security.Isin != null)
             .Select(line => new { line.Security.Isin, line.Ticker })
             .ToListAsync(cancellationToken);
-        var moving = pass
-            .Open.Where(claim => claim.Arrives && claim.Board != board)
+        var followed = pass
+            .Open.Where(claim => claim.Step == NordicNoticeStep.Arrival && claim.Board != board)
             .Select(claim => claim.Isin)
+            .Concat(
+                pass.Open.Where(claim =>
+                        claim.Step == NordicNoticeStep.IsinChange && claim.Board == board
+                    )
+                    .Select(claim => claim.Event.FormerIsin)
+            )
             .ToHashSet(StringComparer.Ordinal);
         var ended = await Ended(
             scope.ServiceProvider,
             pass,
             board,
-            lines.Select(line => line.Isin).Where(isin => !moving.Contains(isin)).ToList(),
+            lines.Select(line => line.Isin).Where(isin => !followed.Contains(isin)).ToList(),
             cancellationToken
         );
         if (ended.Count == 0)
@@ -471,6 +632,7 @@ public class NordicNoticeApplier(
                 mic,
                 line.Ticker,
                 $"firds:{pass.Market.FirdsAuthority}:{line.Isin}:{mic}",
+                rows[line.Isin].Select(row => row.Lei).Where(lei => lei != null).ToHashSet(),
                 rows[line.Isin]
                     .Select(row =>
                         (object)
@@ -510,7 +672,10 @@ public class NordicNoticeApplier(
                 .Where(lines => lines.Min(line => line.FirstTradeDate) > pass.RefreshedAt)
                 .Select(lines => lines.Key)
                 .Except(
-                    pass.Standing.Where(claim => claim.Arrives && claim.Board == board)
+                    pass.Standing.Where(claim =>
+                            claim.Step is NordicNoticeStep.Arrival or NordicNoticeStep.IsinChange
+                            && claim.Board == board
+                        )
                         .Select(claim => claim.Isin),
                     StringComparer.Ordinal
                 )
@@ -586,48 +751,137 @@ public class NordicNoticeApplier(
                 cancellationToken
             );
 
-    // The unit of the verified line a move leaves, written as the token that states it; null when no such line exists or
-    // its unit is not one a venue states by its currency code.
-    private async Task<string> LeftUnit(
+    private async Task<HeldLine> Held(
         Pass pass,
-        NordicNoticeClaim claim,
+        NasdaqNordicCategory board,
+        string isin,
         CancellationToken cancellationToken
     )
     {
-        if (claim.Event.FromBoard is not { } left)
-            return null;
-        var mic = pass.Nasdaq.MarketIdentifierCode(left);
+        var mic = pass.Nasdaq.MarketIdentifierCode(board);
         await using var scope = scopeFactory.CreateAsyncScope();
-        // Withdrawn lines count: the register can end the old line before the new one is admitted.
-        var units = await scope
-            .ServiceProvider.GetRequiredService<EquityListingRepository>()
-            .GetAll()
+        var lines = await Listed(
+                scope.ServiceProvider.GetRequiredService<EquityListingRepository>()
+            )
             .Where(line =>
                 line.IdentityState == EquityIdentityState.Verified
-                && line.DelistedOn == null
                 && line.MarketIdentifierCode == mic
-                && line.Security.Isin == claim.Isin
+                && line.Security.Isin == isin
+            )
+            .Select(line => new
+            {
+                line.Ticker,
+                line.TradingCurrency,
+                line.QuoteUnitMultiplier,
+            })
+            .ToListAsync(cancellationToken);
+        return lines is [var held]
+            ? new HeldLine(held.Ticker, UnitOf(held.TradingCurrency, held.QuoteUnitMultiplier))
+            : null;
+    }
+
+    // Whether the register, now or before, names the issuer for an ISIN on the board.
+    private static Task<bool> IssuedBy(
+        IServiceProvider services,
+        Pass pass,
+        NasdaqNordicCategory board,
+        string isin,
+        string lei,
+        CancellationToken cancellationToken
+    )
+    {
+        var codes = pass.Nasdaq.RegisterCodes(board).ToArray();
+        return services
+            .GetRequiredService<FirdsInstrumentRecordRepository>()
+            .GetAll()
+            .AnyAsync(
+                row =>
+                    row.Authority == pass.Market.FirdsAuthority
+                    && row.Isin == isin
+                    && codes.Contains(row.Mic)
+                    && row.Lei == lei,
+                cancellationToken
+            );
+    }
+
+    // The unit an arriving share is quoted in: the notice's own word, or its segment's name where the register agrees. A
+    // move keeps the unit of the line it leaves. An admission that states neither takes the market's currency only where
+    // the register agrees and the board quotes nothing else.
+    private static async Task<string> Unit(
+        IServiceProvider services,
+        Pass pass,
+        NordicNoticeClaim claim,
+        FirdsInstrumentRecord firds,
+        CancellationToken cancellationToken
+    )
+    {
+        var stated = claim.Event;
+        if (stated.TradingCurrency != null)
+            return stated.TradingCurrency;
+        if (stated.SegmentCurrency != null && stated.SegmentCurrency == firds.Currency)
+            return stated.SegmentCurrency;
+        var listings = services.GetRequiredService<EquityListingRepository>();
+        if (stated.FromBoard is { } left)
+            return await LeftUnit(
+                listings,
+                pass.Nasdaq.MarketIdentifierCode(left),
+                stated.Isin,
+                cancellationToken
+            );
+        if (firds.Currency != pass.Market.Currency)
+            return null;
+        var mic = pass.Nasdaq.MarketIdentifierCode(claim.Board);
+        var units = await listings
+            .GetAll()
+            .Where(line =>
+                line.Active
+                && line.IdentityState == EquityIdentityState.Verified
+                && line.MarketIdentifierCode == mic
             )
             .Select(line => new { line.TradingCurrency, line.QuoteUnitMultiplier })
             .Distinct()
             .ToListAsync(cancellationToken);
         return
             units is [var unit]
-            && EquityQuotationUnits.Matches(
-                unit.TradingCurrency,
-                unit.TradingCurrency,
-                unit.QuoteUnitMultiplier
-            )
-            ? unit.TradingCurrency
+            && unit.TradingCurrency == pass.Market.Currency
+            && unit.QuoteUnitMultiplier == 1m
+            ? pass.Market.Currency
             : null;
     }
 
-    // Whether a share the market never listed would stand beside another active share of its issuer there. Which of the two
-    // presents the company, and whether one replaces the other, is the list's to say.
+    // The unit of the verified line a move leaves; null when no such line exists. Withdrawn lines count: the register can
+    // end the old line before the new one is admitted.
+    private static async Task<string> LeftUnit(
+        EquityListingRepository listings,
+        string mic,
+        string isin,
+        CancellationToken cancellationToken
+    )
+    {
+        var units = await listings
+            .GetAll()
+            .Where(line =>
+                line.IdentityState == EquityIdentityState.Verified
+                && line.DelistedOn == null
+                && line.MarketIdentifierCode == mic
+                && line.Security.Isin == isin
+            )
+            .Select(line => new { line.TradingCurrency, line.QuoteUnitMultiplier })
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        return units is [var unit] ? UnitOf(unit.TradingCurrency, unit.QuoteUnitMultiplier) : null;
+    }
+
+    // A line's unit as the token that states it; null when a venue does not state it by its currency code.
+    private static string UnitOf(string currency, decimal? multiplier) =>
+        EquityQuotationUnits.Matches(currency, currency, multiplier) ? currency : null;
+
+    // Whether a share the market never listed would stand beside another active share of its issuer there that its notice
+    // does not name too. Which of the two presents the company, and whether one replaces the other, is the list's to say.
     private static async Task<bool> SecondShare(
         EquityListingRepository listings,
         EquityMarket market,
-        string isin,
+        NasdaqNordicNoticeEvent stated,
         string lei,
         IReadOnlyCollection<string> relatedIsins,
         CancellationToken cancellationToken
@@ -635,12 +889,14 @@ public class NordicNoticeApplier(
     {
         var codes = market.MarketIdentifierCodes.ToArray();
         var onMarket = listings.GetAll().Where(line => codes.Contains(line.MarketIdentifierCode));
-        if (await onMarket.AnyAsync(line => line.Security.Isin == isin, cancellationToken))
+        if (await onMarket.AnyAsync(line => line.Security.Isin == stated.Isin, cancellationToken))
             return false;
+        var together = stated.StatedIsins.ToArray();
         var byLei = InternationalSecurityIdentifiers.IsValidLei(lei);
         return await onMarket.AnyAsync(
             line =>
                 line.Active
+                && !together.Contains(line.Security.Isin)
                 && (
                     byLei && line.Security.Issuer.LegalEntityIdentifier == lei
                     || relatedIsins.Contains(line.Security.Isin)
@@ -661,6 +917,15 @@ public class NordicNoticeApplier(
             ({ } terminated, null) => terminated,
             (null, { } removed) => removed,
             _ => DateTime.MaxValue,
+        };
+
+    private static string Doing(NordicNoticeStep step) =>
+        step switch
+        {
+            NordicNoticeStep.Arrival => "joining",
+            NordicNoticeStep.IsinChange => "taking its ISIN on",
+            NordicNoticeStep.SymbolChange => "taking its symbol on",
+            _ => "leaving",
         };
 
     private static NasdaqNordicCategory Other(NasdaqNordicCategory board) =>
@@ -694,6 +959,10 @@ public class NordicNoticeApplier(
         string Mic,
         string Ticker,
         string Key,
+        IReadOnlyCollection<string> Issuers,
         IReadOnlyList<object> Rows
     );
+
+    // A verified line a change speaks of; its unit is null when it is not one a venue states by a currency code.
+    private sealed record HeldLine(string Ticker, string Unit);
 }

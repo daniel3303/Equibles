@@ -64,6 +64,58 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         null
     );
 
+    private static readonly Company Rainmaker = new(
+        NasdaqNordicMarket.Helsinki,
+        "FI4000620141",
+        "RAINMKR",
+        "743700RAINMAKERTES87",
+        "EUR",
+        "notice.admission.HEL.html",
+        "1484250"
+    );
+    private static readonly Company VertevoA = new(
+        NasdaqNordicMarket.Stockholm,
+        "SE0030336236",
+        "SKFVER-A",
+        "636700IK9V7O68VGRA55",
+        "SEK",
+        "notice.admission-two-classes.STO.html",
+        "1480180"
+    );
+    private static readonly Company VertevoB = VertevoA with
+    {
+        Isin = "SE0030336244",
+        Symbol = "SKFVER-B",
+    };
+    private static readonly Company Donkey = new(
+        NasdaqNordicMarket.Copenhagen,
+        "DK0061540770",
+        "DONKEY",
+        "9845003RD8BES01DF148",
+        "DKK",
+        "notice.move-to-main-market.CPH.html",
+        "1482486"
+    );
+    private static readonly Company Netel = new(
+        NasdaqNordicMarket.Stockholm,
+        "SE0016798417",
+        "NETEL",
+        "8945008LXPHO95822B45",
+        "SEK",
+        "notice.symbol-change-correction.STO.html",
+        "1481760"
+    );
+    private static readonly Company Alligator = new(
+        NasdaqNordicMarket.Stockholm,
+        "SE0024173637",
+        "ATORX",
+        "549300E15VI0MB7LXV19",
+        "SEK",
+        "notice.isin-change.STO.html",
+        "1481012"
+    );
+    private static readonly Company AlligatorAfter = Alligator with { Isin = "SE0031315098" };
+
     private readonly Clock _clock = new();
     private readonly Gleif _gleif = new();
     private readonly ShareList _list = new();
@@ -161,7 +213,7 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
     }
 
     [Fact]
-    public async Task OneNoticeInBothFeeds_IsOneMoveAndASecondRunChangesNothing()
+    public async Task OneNoticeOnBothBoards_IsOneMoveAndASecondRunChangesNothing()
     {
         await using var services = Services();
         await Listed(services, Fastator, "main");
@@ -367,6 +419,7 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
             Fastator,
             html =>
                 html.Replace("December 30, 2026", "a later day")
+                    .Replace("content=\"1484583\"", "content=\"1484999\"")
                     .Replace("2026-12-22 15:11", "2026-12-23 15:11"),
             id: "b0000000000000000000000000000001"
         );
@@ -475,6 +528,281 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         Line(lines, Fastator, "FNSE").Active.Should().BeFalse();
     }
 
+    [Fact]
+    public async Task ANoticeThatLeavesTheLineAsItIs_HoldsNoEarlierMove()
+    {
+        await using var services = Services();
+        await Listed(services, Fastator, "main");
+        await Register(Fastator, "SSME", first: "2026-12-30T00:00:00Z");
+        await Store(services, Fastator);
+        await Store(
+            services,
+            Fastator with
+            {
+                Notice = "notice.observation-status.STO.html",
+            },
+            html =>
+                html.Replace("SE0030690368", Fastator.Isin)
+                    .Replace("2026-12-18 16:36", "2026-12-23 16:36"),
+            id: "1484009"
+        );
+
+        var result = await Apply(services, Fastator, Utc("2026-12-30T09:00:00Z"));
+
+        (result.Admitted, result.Withdrawn, result.Pending.Count).Should().Be((1, 1, 0));
+    }
+
+    // Copenhagen writes one notice for each board; only the one of the board left states its last day, and neither the
+    // unit, which the line left keeps.
+    [Fact]
+    public async Task TwoNoticesOfOneMove_AreAppliedAsOne()
+    {
+        await using var services = Services();
+        await Listed(services, Donkey, "first");
+        await Register(Donkey, "XCSE", first: "2026-12-16T07:00:00Z");
+        await RefreshedAt("2026-12-14T09:00:00Z");
+        await Store(services, Donkey);
+        await Store(
+            services,
+            Donkey with
+            {
+                Notice = "notice.move-to-main-market-admission.CPH.html",
+            },
+            id: "1482491"
+        );
+
+        var result = await Apply(services, Donkey, Utc("2026-12-16T12:00:00Z"));
+
+        (result.Admitted, result.Withdrawn, result.Pending.Count).Should().Be((1, 1, 0));
+        var joined = Line(await Lines(), Donkey, "XCSE");
+        (joined.Active, joined.TradingCurrency, joined.Ticker).Should().Be((true, "DKK", "DONKEY"));
+    }
+
+    // Helsinki states no currency. The market's own is taken only where the register agrees and every verified line of the
+    // board is quoted in it.
+    [Theory]
+    [InlineData("EUR", "EUR", 1)]
+    [InlineData("EUR", null, 0)]
+    [InlineData("EUR", "SEK", 0)]
+    [InlineData("SEK", "EUR", 0)]
+    public async Task AnAdmissionWithoutACurrency_TakesTheMarketsOnlyWhereTheBoardQuotesNothingElse(
+        string registered,
+        string board,
+        int admitted
+    )
+    {
+        await using var services = Services();
+        await Failing(Rainmaker);
+        if (board != null)
+        {
+            await Listed(services, Sibling with { Market = Rainmaker.Market }, "first");
+            if (board != "EUR")
+                await DbContext
+                    .Set<EquityListing>()
+                    .ExecuteUpdateAsync(set =>
+                        set.SetProperty(line => line.TradingCurrency, board)
+                    );
+        }
+        await Register(
+            Rainmaker with
+            {
+                Currency = registered,
+            },
+            "FSME",
+            first: "2026-12-22T00:00:00Z"
+        );
+        await Store(services, Rainmaker);
+
+        var result = await Apply(services, Rainmaker, Utc("2026-12-23T12:00:00Z"));
+
+        result.Admitted.Should().Be(admitted);
+        if (admitted == 1)
+            Line(await Lines(), Rainmaker, "FNFI").TradingCurrency.Should().Be("EUR");
+        else
+            result
+                .Pending.Should()
+                .ContainSingle(line => line.Contains("states its quotation unit"));
+    }
+
+    [Fact]
+    public async Task AnAdmissionOfTwoClasses_ListsBothUnderTheirCompany()
+    {
+        await using var services = Services();
+        await Failing(VertevoA);
+        await RefreshedAt("2026-11-30T17:00:00Z");
+        await Register(VertevoA, "XSTO", first: "2026-12-01T07:00:00Z");
+        await Register(VertevoB, "XSTO", first: "2026-12-01T07:00:00Z");
+        await Store(services, VertevoA);
+
+        var result = await Apply(services, VertevoA, Utc("2026-12-02T12:00:00Z"));
+
+        (result.Admitted, result.Pending.Count).Should().Be((2, 0));
+        var lines = await Lines();
+        var (a, b) = (Line(lines, VertevoA, "XSTO"), Line(lines, VertevoB, "XSTO"));
+        (a.Ticker, b.Ticker).Should().Be(("SKFVER-A", "SKFVER-B"));
+        new[] { a, b }
+            .Should()
+            .OnlyContain(line =>
+                line.IdentityState == EquityIdentityState.Verified && line.TradingCurrency == "SEK"
+            );
+        a.Security.EquityIssuerId.Should().Be(b.Security.EquityIssuerId);
+    }
+
+    [Fact]
+    public async Task AChangeOfSymbol_RenamesTheLineInPlaceOnItsDay()
+    {
+        await using var services = Services();
+        await Listed(services, Netel, "main");
+        await RefreshedAt("2026-12-07T21:00:00Z");
+        await Store(
+            services,
+            Netel with
+            {
+                Notice = "notice.symbol-change.STO.html",
+            },
+            id: "1481747"
+        );
+        await Store(services, Netel);
+        var before = Line(await Lines(), Netel, "XSTO");
+
+        // The first notice named the 8th; its correction of an hour later names the 9th.
+        var early = await Apply(services, Netel, Utc("2026-12-08T22:59:00Z"));
+        var due = await Apply(services, Netel, Utc("2026-12-08T23:01:00Z"));
+        var again = await Apply(services, Netel, Utc("2026-12-09T12:00:00Z"));
+
+        (early.Renamed, due.Renamed, again.Renamed).Should().Be((0, 1, 0));
+        (due.Pending.Count, again.Pending.Count).Should().Be((0, 0));
+        var after = (await Lines()).Should().ContainSingle().Subject;
+        (after.Id, after.Ticker, after.Active, after.IdentityState, after.TradingCurrency)
+            .Should()
+            .Be((before.Id, "NINFRA", true, EquityIdentityState.Verified, "SEK"));
+        after.Security.Issuer.Presentation.EquityListingId.Should().Be(before.Id);
+    }
+
+    [Fact]
+    public async Task AChangeOfSymbol_LeavesALineThatNeverHadTheOldOne()
+    {
+        await using var services = Services();
+        await Listed(services, Netel with { Symbol = "NET" }, "main");
+        await RefreshedAt("2026-12-07T21:00:00Z");
+        await Store(services, Netel);
+
+        var result = await Apply(services, Netel, Utc("2026-12-09T12:00:00Z"));
+
+        result.Renamed.Should().Be(0);
+        result
+            .Pending.Should()
+            .ContainSingle(line => line.Contains("the notice names NETEL where the line is NET"));
+        (await Lines()).Should().ContainSingle().Which.Ticker.Should().Be("NET");
+    }
+
+    // The register ends the old ISIN a day before it shows the new one; in between the company keeps its line.
+    [Fact]
+    public async Task AChangeOfIsin_SwapsTheLinesInOnePassOnceTheRegisterShowsTheNewOne()
+    {
+        await using var services = Services();
+        await Listed(services, Alligator, "main");
+        await RefreshedAt("2026-12-07T09:00:00Z");
+        await End(Alligator, "XSTO", "2026-12-07T23:59:59Z");
+        await Store(services, Alligator);
+
+        var waiting = await Apply(services, Alligator, Utc("2026-12-08T12:00:00Z"));
+
+        (waiting.Renumbered, waiting.Withdrawn, waiting.UnexplainedEnds.Count)
+            .Should()
+            .Be((0, 0, 0));
+        waiting
+            .Pending.Should()
+            .ContainSingle(line =>
+                line.StartsWith(AlligatorAfter.Isin)
+                && line.Contains("the register shows no share trading on that board yet")
+            );
+        Line(await Lines(), Alligator, "XSTO").Active.Should().BeTrue();
+
+        await Register(AlligatorAfter, "XSTO", first: "2026-12-08T07:00:00Z");
+        var swapped = await Apply(services, Alligator, Utc("2026-12-09T12:00:00Z"));
+        var again = await Apply(services, Alligator, Utc("2026-12-09T12:15:00Z"));
+
+        (swapped.Renumbered, swapped.Admitted, swapped.Withdrawn, swapped.Pending.Count)
+            .Should()
+            .Be((1, 0, 0, 0));
+        (again.Renumbered, again.Withdrawn, again.Pending.Count).Should().Be((0, 0, 0));
+        again.UnexplainedStarts.Should().BeEmpty();
+        var lines = await Lines();
+        var (old, now) = (Line(lines, Alligator, "XSTO"), Line(lines, AlligatorAfter, "XSTO"));
+        (old.Active, old.IsDirectoryListed, old.DelistedOn).Should().Be((false, false, null));
+        (now.Active, now.Ticker, now.TradingCurrency, now.IdentityState)
+            .Should()
+            .Be((true, "ATORX", "SEK", EquityIdentityState.Verified));
+        now.Security.EquityIssuerId.Should().Be(old.Security.EquityIssuerId);
+        now.Security.Issuer.Presentation.EquityListingId.Should().Be(now.Id);
+    }
+
+    [Theory]
+    [InlineData("the register names another issuer")]
+    [InlineData("already owned by another listing")]
+    public async Task AChangeOfIsinThatCannotBeFinished_KeepsTheOldLine(string reason)
+    {
+        await using var services = Services();
+        await Listed(services, Alligator, "main");
+        var takesASymbolThatIsHeld = reason.StartsWith("already", StringComparison.Ordinal);
+        if (takesASymbolThatIsHeld)
+            await Listed(services, Sibling with { Market = Alligator.Market }, "main");
+        await RefreshedAt("2026-12-07T09:00:00Z");
+        await End(Alligator, "XSTO", "2026-12-07T23:59:59Z");
+        await Register(
+            takesASymbolThatIsHeld ? AlligatorAfter : AlligatorAfter with { Lei = Fastator.Lei },
+            "XSTO",
+            first: "2026-12-08T07:00:00Z"
+        );
+        await Store(
+            services,
+            Alligator with
+            {
+                Notice = "notice.isin-and-symbol-change.STO.html",
+            },
+            html =>
+                html.Replace("SE0022243812", Alligator.Isin)
+                    .Replace("SE0029856053", AlligatorAfter.Isin)
+                    .Replace("New symbol: SVEAF B", $"New symbol: {Sibling.Symbol}")
+                    .Replace("Old symbol: SVEAF", $"Old symbol: {Alligator.Symbol}")
+                    .Replace("September 18, 2026", "December 08, 2026")
+                    .Replace("2026-09-17 16:43:18 CEST", "2026-12-07 16:43:18 CET")
+        );
+
+        var result = await Apply(services, Alligator, Utc("2026-12-09T12:00:00Z"));
+
+        (result.Renumbered, result.Withdrawn).Should().Be((0, 0));
+        result.Pending.Should().ContainSingle(line => line.Contains(reason));
+        var kept = Line(await Lines(), Alligator, "XSTO");
+        (kept.Active, kept.IsDirectoryListed).Should().Be((true, true));
+        kept.Security.Issuer.Presentation.EquityListingId.Should().Be(kept.Id);
+    }
+
+    // No notice was understood, but the register shows another share of the issuer where the ended line was.
+    [Fact]
+    public async Task ALineThatEndsWhileItsIssuersOtherShareStarts_IsKeptAndNamed()
+    {
+        await using var services = Services();
+        await Listed(services, Alligator, "main");
+        await RefreshedAt("2026-12-07T09:00:00Z");
+        await End(Alligator, "XSTO", "2026-12-07T23:59:59Z");
+        await Register(AlligatorAfter, "XSTO", first: "2026-12-08T07:00:00Z");
+
+        var result = await Apply(services, Alligator, Utc("2026-12-09T12:00:00Z"));
+
+        result.Withdrawn.Should().Be(0);
+        result
+            .UnexplainedEnds.Should()
+            .ContainSingle(line =>
+                line.StartsWith(Alligator.Isin) && line.Contains(AlligatorAfter.Isin)
+            );
+        result
+            .UnexplainedStarts.Should()
+            .ContainSingle(line => line.StartsWith(AlligatorAfter.Isin));
+        Line(await Lines(), Alligator, "XSTO").Active.Should().BeTrue();
+    }
+
     private static DateTime Utc(string time) => DateTimeOffset.Parse(time).UtcDateTime;
 
     private static string Main(Company company) => company.Market.MainMarketIdentifierCode;
@@ -545,6 +873,13 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         );
         await DbContext.SaveChangesAsync();
     }
+
+    private Task RefreshedAt(string at) =>
+        DbContext
+            .Set<EquityMarketRegistration>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(row => row.DirectoryRefreshedAt, (DateTime?)Utc(at))
+            );
 
     private async Task Register(
         Company company,
@@ -694,7 +1029,20 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
     private sealed class Gleif()
         : GleifIdentityClient(new HttpClient(), NullLogger<GleifIdentityClient>())
     {
-        private static readonly Company[] Known = [Ovaro, Fastator, Impero, Sibling];
+        private static readonly Company[] Known =
+        [
+            Ovaro,
+            Fastator,
+            Impero,
+            Sibling,
+            Rainmaker,
+            VertevoA,
+            VertevoB,
+            Donkey,
+            Netel,
+            Alligator,
+            AlligatorAfter,
+        ];
 
         public int Asked { get; private set; }
         public Dictionary<string, List<string>> Related { get; } = [];
@@ -723,7 +1071,7 @@ public class NordicNoticeApplierTests(ParadeDbFixture fixture) : ParadeDbMcpTest
         )
         {
             Asked++;
-            var identity = Entity(Known.Single(known => known.Lei == lei));
+            var identity = Entity(Known.First(known => known.Lei == lei));
             identity.RequestedLei = lei;
             return Task.FromResult(identity);
         }

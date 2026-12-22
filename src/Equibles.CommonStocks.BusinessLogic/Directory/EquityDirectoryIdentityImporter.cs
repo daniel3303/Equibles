@@ -118,6 +118,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 listing,
                 input.ExtendedSessionMarketIdentifierCodes
             );
+        var replaced = await EndReplacedLine(issuers, listings, issuer, input, cancellationToken);
         var existingListingId = listing?.Id ?? Guid.Empty;
         // A withdrawn line claims no symbol, so it never contends with the venue's live lines for one.
         var owners = retired
@@ -212,6 +213,15 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 Issuer = issuer,
                 Listing = listing,
             };
+        if (replaced != null)
+        {
+            if (listing.IdentityState != EquityIdentityState.Verified)
+                throw new InvalidDataException(
+                    "The line that replaces a renumbered share's cannot be verified."
+                );
+            if (ReferenceEquals(issuer.Presentation.Listing, replaced))
+                issuer.Presentation.Listing = listing;
+        }
         if (!retired)
         {
             if (input.HomeListing && !presentable)
@@ -246,6 +256,38 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         await issuers.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
         return listing.Id;
+    }
+
+    // The line the share had on the venue under its former ISIN, ended without a date, as a directory withdraws one; null
+    // where it has none. The ending is saved before the symbol is taken again, because one active line owns it there.
+    private static async Task<EquityListing> EndReplacedLine(
+        EquityIssuerRepository issuers,
+        EquityListingRepository listings,
+        EquityIssuer issuer,
+        EquityDirectoryListingInput input,
+        CancellationToken cancellationToken
+    )
+    {
+        if (input.ReplacesIsin == null)
+            return null;
+        var replaced = await listings
+            .GetAll()
+            .Where(row =>
+                row.Active
+                && row.MarketIdentifierCode == input.MarketIdentifierCode
+                && row.Security.Isin == input.ReplacesIsin
+            )
+            .ToListAsync(cancellationToken);
+        if (replaced.Count == 0)
+            return null;
+        if (replaced.Count > 1 || replaced[0].Security.EquityIssuerId != issuer.Id)
+            throw new InvalidDataException(
+                "The renumbered share's line is not one line of this issuer on the venue."
+            );
+        replaced[0].Active = false;
+        replaced[0].IsDirectoryListed = false;
+        await issuers.SaveChanges();
+        return replaced[0];
     }
 
     // A retired line is stored withdrawn on its last session. A line of the share the directory withdrew keeps its ticker,
@@ -351,6 +393,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 .GetSecurities()
                 .Where(row =>
                     input.Isin != null && row.Isin == input.Isin
+                    || input.ReplacesIsin != null && row.Isin == input.ReplacesIsin
                     || input.LegalEntityIdentifier != null
                         && (
                             row.Isin != null && related.Contains(row.Isin)
