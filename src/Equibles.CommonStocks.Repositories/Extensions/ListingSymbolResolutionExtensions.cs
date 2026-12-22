@@ -9,7 +9,7 @@ namespace Equibles.CommonStocks.Repositories.Extensions;
 /// <summary>
 /// Turns the symbol a caller typed into an issuer and, for a listing outside the US, the exact venue
 /// listing it names. A bare ticker keeps its US meaning, so AIR stays the US filer and only XPAR:AIR
-/// reaches Euronext Paris. <see cref="ResolveListing"/> names active lines only; a venue line its exchange
+/// reaches Euronext Paris; one no US listing holds may name a US over-the-counter line (RHHBY). <see cref="ResolveListing"/> names active lines only; a venue line its exchange
 /// directory withdrew is read only through <see cref="ResolveListingIncludingRetired"/>, by readers of its
 /// stored history, under the rule <see cref="GetReadableRetiredVenueListings"/> states.
 /// </summary>
@@ -175,8 +175,10 @@ public static class ListingSymbolResolutionExtensions
     }
 
     /// <summary>
-    /// Reads a provider suffix (<c>MC.PA</c>) for a caller whose own US lookup of <paramref name="symbol"/>
-    /// returned <paramref name="usError"/>; only a plain miss tries it, so an ambiguous US claim stays an error.
+    /// Reads a provider suffix (<c>MC.PA</c>), else a bare ticker of a market whose tickers are written bare
+    /// (<see cref="EquityMarketCatalog.BareTickerCodes"/>), for a caller whose own US lookup of
+    /// <paramref name="symbol"/> returned <paramref name="usError"/>; only a plain miss tries either, so an
+    /// ambiguous US claim stays an error.
     /// </summary>
     public static async Task<(
         EquityIssuer Stock,
@@ -188,12 +190,16 @@ public static class ListingSymbolResolutionExtensions
         string usError
     )
     {
-        if (
-            usError != CommonStockRepositoryExtensions.NotFound(symbol)
-            || !TrySplitSuffix(symbol, out var codes, out var suffixed)
-        )
+        if (usError != CommonStockRepositoryExtensions.NotFound(symbol))
             return (null, null, usError);
-        var venue = await repository.ResolveVenueListing(symbol.Trim(), codes, suffixed);
+        if (!TrySplitSuffix(symbol, out var codes, out var ticker))
+        {
+            codes = [.. EquityMarketCatalog.BareTickerCodes];
+            ticker = TickerNormalizer.NormalizeListed(symbol);
+            if (ticker == null)
+                return (null, null, usError);
+        }
+        var venue = await repository.ResolveVenueListing(symbol.Trim(), codes, ticker);
         return venue.Stock != null ? venue : (null, null, usError);
     }
 
@@ -380,10 +386,13 @@ public static class ListingSymbolResolutionExtensions
     ) =>
         venues.Count == 0
             ? reply
-            : $"{reply} A bare ticker reads US listings; outside the US '{symbol.Trim()}' is listed as "
+            : $"{reply} A bare ticker reads US listings; {(venues.All(TradesOverTheCounterInUs) ? "over the counter in the US" : "outside the US")} '{symbol.Trim()}' is listed as "
                 + string.Join(", ", venues.Select(venue => $"{venue.Symbol} ({venue.IssuerName})"))
                 + (more ? ", among others" : "")
                 + ". Pass the MIC:TICKER spelling of the one you mean.";
+
+    private static bool TradesOverTheCounterInUs(BareTickerVenue venue) =>
+        EquityMarketCatalog.BareTickerCodes.Contains(venue.Listing.MarketIdentifierCode);
 
     // A MIC:TICKER nobody holds on that exchange often names a listing on another one (XMIL:SAP for Xetra's SAP)
     // or a US share; the reply keeps its "not found" opening and adds where the bare ticker is listed.
