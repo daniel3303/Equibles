@@ -214,6 +214,7 @@ public class NportFilingRepository : BaseRepository<NportFiling>
             .OrderBy(cusip => cusip)
             .ToListAsync(cancellationToken);
         var isins = await GetIsinIdentity(stock, listedTicker)
+            .OrderBy(isin => isin)
             .Take(2)
             .ToListAsync(cancellationToken);
         return new NportListingIdentity(cusips, isins.Count == 1 ? isins[0] : null);

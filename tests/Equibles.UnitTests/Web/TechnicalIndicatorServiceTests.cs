@@ -144,6 +144,34 @@ public class TechnicalIndicatorServiceTests
         result[3].Should().Be(1.3333m);
     }
 
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(20)]
+    [InlineData(200)]
+    public void ComputeSma_LongHistory_AveragesEachWindowsOwnPrices(int period)
+    {
+        // The early prices are converted at a rate, so their sums round. The later ones hold four
+        // decimals, where an average often falls midway between two roundings: anything left over from
+        // the early prices would turn it.
+        const int converted = 500;
+        var prices = Enumerable
+            .Range(0, 1_500)
+            .Select(i => i < converted ? (100m + i % 37) / 3 : 100m + i * 17 % 1_000 * 0.0001m)
+            .ToList();
+
+        var result = TechnicalIndicatorService.ComputeSma(prices, period);
+
+        for (var i = period - 1; i < prices.Count; i++)
+        {
+            var average = prices.GetRange(i - period + 1, period).Sum() / period;
+            if (i - period + 1 >= converted)
+                result[i].Should().Be(Math.Round(average, 4));
+            else
+                result[i].Should().BeApproximately(average, 0.0001m);
+        }
+    }
+
     #endregion
 
     #region ComputeEma

@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.EquityMarkets.Data.Catalog;
 
 namespace Equibles.CommonStocks.BusinessLogic.Directory;
 
@@ -31,7 +32,7 @@ public static class EquityPresentationRule
 
     /// <summary>
     /// A line that can present a company: active, still in its directory, verified, a company share rather than an
-    /// exchange-traded product, and on a regular session.
+    /// exchange-traded product, on a regular session and on a market whose lines may present one.
     /// </summary>
     public static bool IsEligible(
         EquitySecurity security,
@@ -41,7 +42,11 @@ public static class EquityPresentationRule
         IsHealthy(listing)
         && security.SecurityType
             is not (EquitySecurityKind.ExchangeTradedFund or EquitySecurityKind.ExchangeTradedNote)
-        && !extendedSessionCodes.Contains(listing.MarketIdentifierCode, StringComparer.Ordinal);
+        && !extendedSessionCodes.Contains(listing.MarketIdentifierCode, StringComparer.Ordinal)
+        && !EquityMarketCatalog.NeverPresentingCodes.Contains(
+            listing.MarketIdentifierCode,
+            StringComparer.Ordinal
+        );
 
     /// <summary>Active, directory-listed and verified: the live directory shows a company presented by it.</summary>
     public static bool IsHealthy(EquityListing listing) =>

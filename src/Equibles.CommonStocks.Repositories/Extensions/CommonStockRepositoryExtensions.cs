@@ -212,6 +212,7 @@ public static class CommonStockRepositoryExtensions
                 return (null, NotFound(ticker));
             var ownerIds = await repository
                 .GetRetiredUsTickerOwnerIds(spelling)
+                .OrderBy(id => id)
                 .Take(2)
                 .ToListAsync();
             if (ownerIds.Count > 1)
@@ -340,7 +341,7 @@ public static class CommonStockRepositoryExtensions
         // same statement. A second round trip both cost latency and raced a presentation change.
         Task<List<EquityIssuer>> FindOwners(string listedTicker)
         {
-            var ownerIds = repository.GetUsTickerOwnerIds(listedTicker).Take(2);
+            var ownerIds = repository.GetUsTickerOwnerIds(listedTicker).OrderBy(id => id).Take(2);
             return repository
                 .GetCurrentUsDirectory()
                 .Where(candidate => ownerIds.Contains(candidate.Id))
