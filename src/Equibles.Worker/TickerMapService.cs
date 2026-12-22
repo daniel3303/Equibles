@@ -37,17 +37,28 @@ public class TickerMapService
         var query =
             tickersToSync?.Count > 0
                 ? stockRepo.GetUsByTickers(tickersToSync)
-                : stockRepo.GetCurrentUsDirectory();
+                : stockRepo.GetCurrentUsListedCompanies();
         var delistedListings = stockRepo.GetDelistedListings();
         query = query.Where(stock =>
             !delistedListings.Any(listing =>
                 listing.EquityIssuerId == stock.Id
-                && listing.ListedTicker == stock.Presentation.Listing.Ticker
+                && listing.ListedTicker
+                    == (
+                        stock.Presentation.Listing.MarketCountryCode == "US"
+                            ? stock.Presentation.Listing.Ticker
+                            : stock.Presentation.PreviousListing.Ticker
+                    )
             )
         );
 
         var rows = await query
-            .Select(s => new { Ticker = s.Presentation.Listing.Ticker, s.Id })
+            .Select(s => new
+            {
+                Ticker = s.Presentation.Listing.MarketCountryCode == "US"
+                    ? s.Presentation.Listing.Ticker
+                    : s.Presentation.PreviousListing.Ticker,
+                s.Id,
+            })
             .ToListAsync(cancellationToken);
         // Two active issuers claiming one ticker fail closed, as in BuildListed: materialising
         // straight into a dictionary threw on the duplicate key and halted every lane that maps.
@@ -74,12 +85,13 @@ public class TickerMapService
         EquityIssuerRepository stockRepo =
             scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
         var stocks = await stockRepo
-            .GetCurrentUsDirectory()
-            .Where(stock => stock.Presentation.Listing.Active)
+            .GetCurrentUsListedCompanies()
             .Select(stock => new
             {
                 stock.Id,
-                Ticker = stock.Presentation.Listing.Ticker,
+                Ticker = stock.Presentation.Listing.MarketCountryCode == "US"
+                    ? stock.Presentation.Listing.Ticker
+                    : stock.Presentation.PreviousListing.Ticker,
                 ReferenceTickers = stock
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>

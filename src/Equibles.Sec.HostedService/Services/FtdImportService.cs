@@ -820,7 +820,8 @@ public class FtdImportService
             scope.ServiceProvider.GetRequiredService<EquityIdentityManager>();
 
         var stocks = await stockRepo
-            .GetCurrentUsDirectoryByIds(byStock.Keys)
+            .GetCurrentUsListedCompanies()
+            .Where(stock => byStock.Keys.Contains(stock.Id))
             .ToListAsync(cancellationToken);
 
         var recorded = 0;
@@ -846,10 +847,10 @@ public class FtdImportService
                     kv.Value.Where(c =>
                             referenceTickers.Contains(kv.Key)
                             || (
-                                stock.Presentation.Listing.Security.Cusip != null
+                                UsEquityDirectory.MainLine(stock).Security.Cusip != null
                                 && CusipIdentity.SameIssuer(
                                     c,
-                                    stock.Presentation.Listing.Security.Cusip
+                                    UsEquityDirectory.MainLine(stock).Security.Cusip
                                 )
                             )
                         )
@@ -882,7 +883,7 @@ public class FtdImportService
         var query =
             _workerOptions.TickersToSync?.Count > 0
                 ? stockRepo.GetUsByTickers(_workerOptions.TickersToSync)
-                : stockRepo.GetCurrentUsDirectory();
+                : stockRepo.GetCurrentUsListedCompanies();
         var stocks = await query
             .Where(cs =>
                 cs.Securities.Any(security =>
@@ -890,6 +891,7 @@ public class FtdImportService
                         listing.MarketCountryCode == "US"
                         && listing.IsDirectoryListed
                         && listing.Id != cs.Presentation.EquityListingId
+                        && listing.Id != cs.Presentation.PreviousEquityListingId
                     )
                 )
             )
@@ -903,6 +905,7 @@ public class FtdImportService
                         && (
                             nativeListing.IsDirectoryListed
                             && nativeListing.Id != cs.Presentation.EquityListingId
+                            && nativeListing.Id != cs.Presentation.PreviousEquityListingId
                         )
                     )
                     .Select(nativeListing => nativeListing.Ticker)
@@ -1011,13 +1014,16 @@ public class FtdImportService
             // different security sharing this filer's row, and its CUSIP is not this
             // security's retired identity.
             if (
-                stock.Presentation.Listing.Security.Cusip == null
-                || !cusipsByTicker.TryGetValue(stock.Presentation.Listing.Ticker, out var seen)
+                UsEquityDirectory.MainLine(stock).Security.Cusip == null
+                || !cusipsByTicker.TryGetValue(
+                    UsEquityDirectory.MainLine(stock).Ticker,
+                    out var seen
+                )
             )
                 continue;
 
             var retired = seen.Where(c =>
-                    CusipIdentity.SameIssuer(c, stock.Presentation.Listing.Security.Cusip)
+                    CusipIdentity.SameIssuer(c, UsEquityDirectory.MainLine(stock).Security.Cusip)
                 )
                 .ToList();
             if (retired.Count == 0)
@@ -1736,7 +1742,12 @@ public class FtdImportService
         var seeded = 0;
         foreach (EquityIssuer stock in stocks)
         {
-            if (!tickerToCusip.TryGetValue(stock.Presentation.Listing.Ticker, out var resolved))
+            if (
+                !tickerToCusip.TryGetValue(
+                    UsEquityDirectory.MainLine(stock).Ticker,
+                    out var resolved
+                )
+            )
                 continue;
             // A row settled before SEC handed a successor registrant the ticker identifies the
             // predecessor's share, whose CUSIP adoption retired to an alias; only a later row re-proves it.
@@ -1748,7 +1759,7 @@ public class FtdImportService
                 continue;
             if (
                 string.Equals(
-                    stock.Presentation.Listing.Security.Cusip,
+                    UsEquityDirectory.MainLine(stock).Security.Cusip,
                     resolved.Cusip,
                     StringComparison.OrdinalIgnoreCase
                 )
@@ -1761,11 +1772,11 @@ public class FtdImportService
                 listedClaim?.EquityIssuerId == stock.Id
                 && string.Equals(
                     listedClaim.ListedTicker,
-                    stock.Presentation.Listing.Ticker,
+                    UsEquityDirectory.MainLine(stock).Ticker,
                     StringComparison.OrdinalIgnoreCase
                 );
             // A security holding no CUSIP (released by a successor adoption) displaces no sibling.
-            var displaces = stock.Presentation.Listing.Security.Cusip != null;
+            var displaces = UsEquityDirectory.MainLine(stock).Security.Cusip != null;
             var displacedTicker =
                 promotesExactListing && displaces
                     ? ResolveDisplacedListedTicker(stock, secondaryCusips)
@@ -1781,7 +1792,7 @@ public class FtdImportService
             {
                 _logger.LogWarning(
                     "FTD maps {Ticker} to CUSIP {Cusip}, but that CUSIP already identifies another tracked stock — skipping (possible ticker reuse)",
-                    stock.Presentation.Listing.Ticker,
+                    UsEquityDirectory.MainLine(stock).Ticker,
                     resolved.Cusip
                 );
                 continue;
@@ -1927,7 +1938,7 @@ public class FtdImportService
     {
         var holders = stock
             .Securities.Where(security =>
-                security.Id != stock.Presentation.Listing.EquitySecurityId
+                security.Id != UsEquityDirectory.MainLine(stock).EquitySecurityId
                 && string.Equals(security.Cusip, cusip, StringComparison.OrdinalIgnoreCase)
             )
             .ToList();
@@ -1942,7 +1953,7 @@ public class FtdImportService
             tickers.Count == 1
             && CoverPageRegistration.RegisteredTogether(
                 registrations,
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 tickers[0]
             )
             ? tickers[0]
@@ -1958,11 +1969,11 @@ public class FtdImportService
         IReadOnlyCollection<(string Symbol, string Accession)> registrations
     )
     {
-        if (stock.Presentation.Listing.Security.Cusip != null)
+        if (UsEquityDirectory.MainLine(stock).Security.Cusip != null)
             return null;
         var holders = stock
             .Securities.Where(security =>
-                security.Id != stock.Presentation.Listing.EquitySecurityId
+                security.Id != UsEquityDirectory.MainLine(stock).EquitySecurityId
                 && string.Equals(security.Cusip, cusip, StringComparison.OrdinalIgnoreCase)
             )
             .ToList();
@@ -1977,12 +1988,12 @@ public class FtdImportService
             tickers.Count == 1
             && !string.Equals(
                 tickers[0],
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 StringComparison.OrdinalIgnoreCase
             )
             && !CoverPageRegistration.RegisteredTogether(
                 registrations,
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 tickers[0]
             )
             ? tickers[0]
@@ -2185,7 +2196,7 @@ public class FtdImportService
             .GetAll()
             .SingleAsync(issuer => issuer.Id == handover.EquityIssuerId);
         // The plan was made on the candidate snapshot; a presentation that moved since abstains.
-        var presentation = stock.Presentation?.Listing;
+        var presentation = UsEquityDirectory.MainLine(stock);
         if (
             presentation == null
             || presentation.Ticker != handover.PresentationTicker
@@ -2621,7 +2632,7 @@ public class FtdImportService
             .GetAll()
             .SingleAsync(issuer => issuer.Id == candidate.EquityIssuerId, cancellationToken);
         // The decision was made on the candidate snapshot; a presentation that moved since abstains.
-        var presentation = stock.Presentation?.Listing;
+        var presentation = UsEquityDirectory.MainLine(stock);
         if (
             presentation?.Ticker != candidate.Ticker
             || !string.Equals(
@@ -2705,7 +2716,7 @@ public class FtdImportService
     )
     {
         if (
-            stock.Presentation.Listing.Security.Cusip == null
+            UsEquityDirectory.MainLine(stock).Security.Cusip == null
             || !secondaryCusips.TryGetValue(stock.Id, out var candidates)
         )
             return null;
@@ -2714,7 +2725,7 @@ public class FtdImportService
             .Where(candidate =>
                 string.Equals(
                     candidate.Cusip,
-                    stock.Presentation.Listing.Security.Cusip,
+                    UsEquityDirectory.MainLine(stock).Security.Cusip,
                     StringComparison.OrdinalIgnoreCase
                 )
             )

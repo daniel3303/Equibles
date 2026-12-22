@@ -69,16 +69,16 @@ public class EquityDailyStockPriceRepository : BaseRepository<EquityDailyStockPr
             );
 
     /// <summary>
-    /// The issuer's US presentation series, filtered by the listing id the loaded graph names so
+    /// The series of the issuer's main US line, filtered by the listing id the loaded graph names so
     /// a newest-bars read walks the (listing, date) index.
     /// </summary>
     public IQueryable<EquityDailyStockPrice> GetByStock(EquityIssuer stock)
     {
-        var listing = stock.Presentation?.Listing;
+        var listing = UsEquityDirectory.MainLine(stock);
         if (listing == null)
             return GetPrimarySeries().Where(p => p.Listing.Security.EquityIssuerId == stock.Id);
         var listingId = listing.Id;
-        return GetPrimarySeries().Where(p => p.Listing.Id == listingId);
+        return GetUsSeries().Where(p => p.Listing.Id == listingId);
     }
 
     /// <summary>

@@ -249,7 +249,7 @@ public class StocksController : BaseController
 
         var listedTicker =
             SecondaryTickerPolicy.ResolveListedTicker(stock, ticker)
-            ?? stock.Presentation.Listing.Ticker;
+            ?? UsEquityDirectory.MainLine(stock).Ticker;
         var viewModel = BuildStockViewModel(stock, activeTab, listedTicker);
 
         var since = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-FilingActivityDays);

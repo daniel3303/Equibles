@@ -1162,7 +1162,7 @@ public class XbrlFactExtractionService
         }
 
         // Apply a filed classification only to the explicitly selected native security.
-        var primaryListing = issuer.Presentation?.Listing;
+        var primaryListing = UsEquityDirectory.MainLine(issuer);
         var tickerSymbol = NormalizeTradingSymbol(primaryListing?.Ticker);
         if (tickerSymbol != null && existingBySymbol.TryGetValue(tickerSymbol, out var tickerRow))
         {

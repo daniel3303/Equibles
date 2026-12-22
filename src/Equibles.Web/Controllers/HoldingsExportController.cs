@@ -82,7 +82,7 @@ public class HoldingsExportController : BaseController
         var rows = allHolders.Select(h =>
             new[]
             {
-                CsvExportService.FormatText(stock.Presentation.Listing.Ticker),
+                CsvExportService.FormatText(UsEquityDirectory.MainLine(stock).Ticker),
                 CsvExportService.FormatText(stock.Name),
                 CsvExportService.Format(tab.SelectedDate),
                 CsvExportService.FormatText(h.InstitutionalHolder?.Name),
@@ -104,7 +104,7 @@ public class HoldingsExportController : BaseController
         var csv = CsvExportService.BuildCsv(headers, rows);
         return CsvFile(
             csv,
-            $"{stock.Presentation.Listing.Ticker}-13F-{tab.SelectedDate:yyyy-MM-dd}.csv"
+            $"{UsEquityDirectory.MainLine(stock).Ticker}-13F-{tab.SelectedDate:yyyy-MM-dd}.csv"
         );
     }
 

@@ -18,7 +18,8 @@ public class EquityIssuerPresentation
     public virtual EquityListing Listing { get; set; }
 
     // The line a busier line of its market took the presentation from: its page names the presented line as
-    // canonical, so the company's old address hands its standing to the new one.
+    // canonical, so the company's old address hands its standing to the new one. A US line here, under a presentation
+    // outside the US, is the silent line the home listing stands in for (UsEquityDirectory.StoodInFor).
     public Guid? PreviousEquityListingId { get; set; }
 
     [ForeignKey(nameof(PreviousEquityListingId))]

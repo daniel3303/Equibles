@@ -25,7 +25,7 @@ public class CommonStockRepositoryTickerOwnerQueryTests
 
         sql.Should().Contain("UNION");
         sql.Should().NotContain(" OR ");
-        Regex.Matches(sql, "\"Ticker\" = @listedTicker").Should().HaveCount(2);
+        Regex.Matches(sql, "\"Ticker\" = @listedTicker").Should().HaveCount(3);
     }
 
     // A membership test over each issuer's reference tickers (`IN (SELECT ... WHERE issuer)`)

@@ -538,6 +538,97 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         presentation.PreviousEquityListingId.Should().Be(dollars.Id);
     }
 
+    // A US line that never traded gives its company to the trading home listing once, whatever the CIK. One SEC lists on an
+    // exchange is a new listing or a gap in the prices, and one that traded last month is not silent.
+    [Theory]
+    [InlineData("OTC", null, true)]
+    [InlineData("OTC", 100, true)]
+    [InlineData("Nasdaq", 100, true)]
+    [InlineData("Nasdaq", null, false)]
+    [InlineData("OTC", 30, false)]
+    public async Task TheRecurringReconcile_HandsASilentUsLinesCompanyToItsHomeListingOnce(
+        string exchange,
+        int? usTradedDaysAgo,
+        bool moves
+    )
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ABCDF",
+            Name: "Home Listed Corp",
+            Cik: "2073972"
+        );
+        issuer.StateOfIncorporation = "A1";
+        var us = issuer.Presentation.Listing;
+        var security = new EquitySecurity
+        {
+            Issuer = issuer,
+            SecurityType = EquitySecurityKind.OrdinaryShare,
+        };
+        var home = new EquityListing
+        {
+            Security = security,
+            Ticker = "ABCD",
+            MarketIdentifierCode = "XTSE",
+            MarketCountryCode = "CA",
+            TradingCurrency = "CAD",
+            QuoteUnitMultiplier = 1m,
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.org/directory",
+            IsDirectoryListed = true,
+        };
+        security.Listings.Add(home);
+        issuer.Securities.Add(security);
+        DbContext.Add(issuer);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        DbContext.Add(
+            new SecTickerDirectoryObservation
+            {
+                Cik = "2073972",
+                Ticker = "ABCDF",
+                Exchange = exchange,
+                FirstObservedOn = today,
+                LastObservedOn = today,
+            }
+        );
+        void Bar(EquityListing line, int daysAgo) =>
+            DbContext.Add(
+                new EquityDailyStockPrice
+                {
+                    EquityListingId = line.Id,
+                    SourceTicker = line.Ticker,
+                    Date = today.AddDays(-daysAgo),
+                    Open = 2m,
+                    High = 2m,
+                    Low = 2m,
+                    Close = 2m,
+                    AdjustedClose = 2m,
+                    Volume = 100,
+                }
+            );
+        Bar(home, 1);
+        if (usTradedDaysAgo is { } days)
+            Bar(us, days);
+        await DbContext.SaveChangesAsync();
+        await using var services = Services();
+        var reconciler = new EquityPresentationReconciler(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        Task<int> Pass() =>
+            reconciler.Reconcile(
+                EquityMarketCatalog.ExtendedSessionCodes,
+                EquityMarketCatalog.MarketCurrencies,
+                EquityMarketCatalog.OrdinaryPresentedCodes
+            );
+
+        (await Pass()).Should().Be(moves ? 1 : 0);
+        (await Pass()).Should().Be(0);
+
+        DbContext.ChangeTracker.Clear();
+        var presentation = await DbContext.Set<EquityIssuerPresentation>().SingleAsync();
+        presentation.EquityListingId.Should().Be(moves ? home.Id : us.Id);
+        presentation.PreviousEquityListingId.Should().Be(moves ? us.Id : null);
+    }
+
     // The nominating query and the rule must agree: an issuer nominated but never moved would hold a place in every batch.
     [Fact]
     public async Task TheRecurringReconcile_MovesAPreferredPresentationToItsOrdinaryLineOnce()

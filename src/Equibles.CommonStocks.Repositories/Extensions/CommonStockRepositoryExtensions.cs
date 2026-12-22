@@ -19,11 +19,13 @@ public static class CommonStockRepositoryExtensions
     )
     {
         var stocks = await repository
-            .GetCurrentUsDirectory()
+            .GetCurrentUsListedCompanies()
             .Select(stock => new
             {
                 stock.Id,
-                Ticker = stock.Presentation.Listing.Ticker,
+                Ticker = stock.Presentation.Listing.MarketCountryCode == "US"
+                    ? stock.Presentation.Listing.Ticker
+                    : stock.Presentation.PreviousListing.Ticker,
                 ReferenceTickers = stock
                     .Securities.SelectMany(nativeSecurity => nativeSecurity.Listings)
                     .Where(nativeListing =>
@@ -87,7 +89,7 @@ public static class CommonStockRepositoryExtensions
     }
 
     /// <summary>
-    /// Current US directory issuers whose default listing or a US reference listing carries
+    /// Current US-listed issuers whose main US line or a US reference listing carries
     /// exactly this ticker. Each branch filters one listing's ticker so PostgreSQL starts from
     /// the ticker index; an OR across both listings walked every directory issuer.
     /// </summary>
@@ -100,7 +102,26 @@ public static class CommonStockRepositoryExtensions
             .GetCurrentUsDirectory()
             .Where(candidate => candidate.Presentation.Listing.Ticker == listedTicker)
             .Select(candidate => candidate.Id)
+            .Union(repository.GetStoodInForUsTickerOwnerIds(listedTicker))
             .Union(repository.GetUsReferenceTickerOwnerIds(listedTicker));
+    }
+
+    private static IQueryable<Guid> GetStoodInForUsTickerOwnerIds(
+        this EquityIssuerRepository repository,
+        string listedTicker
+    )
+    {
+        return repository
+            .GetAll()
+            .Select(issuer => issuer.Presentation)
+            .Where(row =>
+                row.PreviousListing.Ticker == listedTicker
+                && row.PreviousListing.MarketCountryCode == "US"
+                && row.PreviousListing.Active
+                && row.Listing.MarketCountryCode != null
+                && row.Listing.MarketCountryCode != "US"
+            )
+            .Select(row => row.EquityIssuerId);
     }
 
     /// <summary>
@@ -146,6 +167,7 @@ public static class CommonStockRepositoryExtensions
                     {
                         candidate.Id,
                         Presentation = candidate.Presentation.Listing,
+                        StoodInFor = candidate.Presentation.PreviousListing,
                         Listing = listing,
                     }
             )
@@ -154,7 +176,12 @@ public static class CommonStockRepositoryExtensions
                 && claim.Listing.Ticker == listedTicker
                 && (
                     !claim.Listing.Active
-                    || !(claim.Presentation.MarketCountryCode == "US" && claim.Presentation.Active)
+                    || !(
+                        claim.Presentation.MarketCountryCode == "US" && claim.Presentation.Active
+                        || claim.Presentation.MarketCountryCode != "US"
+                            && claim.StoodInFor.MarketCountryCode == "US"
+                            && claim.StoodInFor.Active
+                    )
                 )
             )
             .Select(claim => claim.Id)
@@ -198,7 +225,7 @@ public static class CommonStockRepositoryExtensions
         {
             // A ticker a listed company still trades, even off the directory, is never handed back.
             var stillTraded = await repository
-                .GetCurrentUsDirectory()
+                .GetCurrentUsListedCompanies()
                 .AnyAsync(candidate =>
                     candidate.Securities.Any(security =>
                         security.Listings.Any(listing =>
@@ -245,7 +272,7 @@ public static class CommonStockRepositoryExtensions
         var (former, formerError) = await repository.ResolveByTickerIncludingDelisted(ticker);
         if (former == null)
             return (null, null, formerError ?? error);
-        var main = former.Presentation?.Listing;
+        var main = UsEquityDirectory.MainLine(former);
         var delistedMainLine =
             main is { MarketCountryCode: "US", Active: false, WasReferenceListed: false }
             && SecondaryTickerPolicy.ResolveListedTicker(former, ticker) == main.Ticker;
@@ -290,7 +317,10 @@ public static class CommonStockRepositoryExtensions
                 .Select(candidate => new
                 {
                     candidate.Name,
-                    Presentation = candidate.Presentation.Listing,
+                    Presentation = candidate.Presentation.Listing.MarketCountryCode != "US"
+                    && candidate.Presentation.PreviousListing.MarketCountryCode == "US"
+                        ? candidate.Presentation.PreviousListing
+                        : candidate.Presentation.Listing,
                     DelistedOn = candidate
                         .Securities.SelectMany(security => security.Listings)
                         .Where(listing =>
@@ -343,7 +373,7 @@ public static class CommonStockRepositoryExtensions
         {
             var ownerIds = repository.GetUsTickerOwnerIds(listedTicker).OrderBy(id => id).Take(2);
             return repository
-                .GetCurrentUsDirectory()
+                .GetCurrentUsListedCompanies()
                 .Where(candidate => ownerIds.Contains(candidate.Id))
                 .AsSingleQuery()
                 .ToListAsync();
@@ -382,7 +412,7 @@ public static class CommonStockRepositoryExtensions
 
         var padded = canonical.PadLeft(10, '0');
         var matches = await repository
-            .GetCurrentUsDirectory()
+            .GetCurrentUsListedCompanies()
             .Where(stock =>
                 stock.Cik == validated
                 || stock.Cik == canonical

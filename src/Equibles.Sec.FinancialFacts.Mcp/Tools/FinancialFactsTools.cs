@@ -1364,8 +1364,8 @@ public class FinancialFactsTools
                     .ToList()
                     .Contains(ticker)
             )
-            .OrderBy(stock => stock.Presentation.Listing.Ticker == ticker ? 0 : 1)
-            .ThenBy(stock => stock.Presentation.Listing.Ticker, StringComparer.Ordinal)
+            .OrderBy(stock => UsEquityDirectory.MainLine(stock).Ticker == ticker ? 0 : 1)
+            .ThenBy(stock => UsEquityDirectory.MainLine(stock).Ticker, StringComparer.Ordinal)
             .FirstOrDefault();
 
     // Peer period ends further apart than one calendar quarter mean the rows

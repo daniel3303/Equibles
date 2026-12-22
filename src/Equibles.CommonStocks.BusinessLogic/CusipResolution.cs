@@ -72,8 +72,17 @@ public static class CusipResolution
                 Id = security.Id,
                 EquityIssuerId = security.EquityIssuerId,
                 Cusip = security.Cusip,
-                PrimarySecurityId = (Guid?)security.Issuer.Presentation.Listing.EquitySecurityId,
-                PresentationTicker = security.Issuer.Presentation.Listing.Ticker,
+                PrimarySecurityId = (Guid?)(
+                    security.Issuer.Presentation.Listing.MarketCountryCode != "US"
+                    && security.Issuer.Presentation.PreviousListing.MarketCountryCode == "US"
+                        ? security.Issuer.Presentation.PreviousListing.EquitySecurityId
+                        : security.Issuer.Presentation.Listing.EquitySecurityId
+                ),
+                PresentationTicker =
+                    security.Issuer.Presentation.Listing.MarketCountryCode != "US"
+                    && security.Issuer.Presentation.PreviousListing.MarketCountryCode == "US"
+                        ? security.Issuer.Presentation.PreviousListing.Ticker
+                        : security.Issuer.Presentation.Listing.Ticker,
                 UsTickers = security
                     .Listings.Where(listing => listing.MarketCountryCode == "US")
                     .Select(listing => listing.Ticker)
@@ -101,7 +110,11 @@ public static class CusipResolution
                 EquityIssuerId = l.EquityIssuerId,
                 ListedTicker = l.ListedTicker,
                 Cusip = l.Cusip,
-                PresentationTicker = l.Issuer.Presentation.Listing.Ticker,
+                PresentationTicker =
+                    l.Issuer.Presentation.Listing.MarketCountryCode != "US"
+                    && l.Issuer.Presentation.PreviousListing.MarketCountryCode == "US"
+                        ? l.Issuer.Presentation.PreviousListing.Ticker
+                        : l.Issuer.Presentation.Listing.Ticker,
             })
             .ToListAsync(cancellationToken);
 

@@ -154,6 +154,43 @@ public class EquityIssuerRepositoryCurrentDirectoryTests
             .BeNull("the US directory stays US-only");
     }
 
+    // A home listing standing in for a silent US line leaves the US directory, while the company's US ticker, name and id
+    // still resolve to it for as long as that US line is live.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task CurrentUsListedCompanies_KeepACompanyItsHomeListingPresents(bool usLineLive)
+    {
+        var options = NewDbOptions();
+        var company = Us("ABCDF", active: usLineLive);
+        var home = new EquityListing
+        {
+            Ticker = "ABCD",
+            MarketCountryCode = "CA",
+            MarketIdentifierCode = "XTSE",
+            IdentityState = EquityIdentityState.Verified,
+            IsDirectoryListed = true,
+        };
+        using (var seed = NewContext(options))
+        {
+            seed.Add(company);
+            company.Securities.Add(new EquitySecurity { Issuer = company, Listings = [home] });
+            company.Presentation.PreviousListing = company.Presentation.Listing;
+            company.Presentation.Listing = home;
+            await seed.SaveChangesAsync();
+        }
+        using var ctx = NewContext(options);
+        var repository = new EquityIssuerRepository(ctx);
+
+        (await repository.GetCurrentUsDirectory().AnyAsync()).Should().BeFalse();
+        (await repository.GetCurrentUsListedCompanies().AnyAsync()).Should().Be(usLineLive);
+        ((await repository.GetCurrentUsDirectoryIssuer(company.Id)) != null)
+            .Should()
+            .Be(usLineLive);
+        ((await repository.GetUsByTicker("ABCDF")) != null).Should().Be(usLineLive);
+        ((await repository.GetByName(company.Name)) != null).Should().Be(usLineLive);
+    }
+
     // A market whose prices are unproven stays out of the live directory even where a line of it is stored verified; a
     // market that merely has no price provider (KONEX, Beijing, São Paulo) is in it.
     [Theory]

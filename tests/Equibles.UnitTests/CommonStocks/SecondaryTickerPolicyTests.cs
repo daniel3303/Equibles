@@ -91,4 +91,24 @@ public class SecondaryTickerPolicyTests
             .Should()
             .BeSameAs(stock.Presentation.Listing);
     }
+
+    // Read as a sibling listing, the company's own US ticker would lose every filer-wide read.
+    [Fact]
+    public void IsSecondarySymbol_UsLineAHomeListingStandsInFor_IsStillTheMainSymbol()
+    {
+        EquityIssuer company = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "ABCDF",
+            SecondaryTickers: ["ABCWF"]
+        );
+        var home = new EquityListing { Ticker = "ABCD", MarketCountryCode = "CA" };
+        company.Securities.Add(new EquitySecurity { Issuer = company, Listings = [home] });
+        company.Presentation.PreviousListing = company.Presentation.Listing;
+        company.Presentation.PreviousEquityListingId = company.Presentation.EquityListingId;
+        company.Presentation.Listing = home;
+        company.Presentation.EquityListingId = home.Id;
+
+        SecondaryTickerPolicy.ResolveListedTicker(company, "ABCDF").Should().Be("ABCDF");
+        SecondaryTickerPolicy.IsSecondarySymbol(company, "ABCDF").Should().BeFalse();
+        SecondaryTickerPolicy.IsSecondarySymbol(company, "ABCWF").Should().BeTrue();
+    }
 }

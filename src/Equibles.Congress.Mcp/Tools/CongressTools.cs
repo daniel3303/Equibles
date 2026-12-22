@@ -211,7 +211,7 @@ public class CongressTools
                             t.FiledTicker == listedTicker
                             || (
                                 t.FiledTicker == ""
-                                && listedTicker == stock.Presentation.Listing.Ticker
+                                && listedTicker == UsEquityDirectory.MainLine(stock).Ticker
                             )
                         )
                     );

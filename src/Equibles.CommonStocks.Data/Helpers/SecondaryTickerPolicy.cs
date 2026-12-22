@@ -123,7 +123,7 @@ public static class SecondaryTickerPolicy
                     && nativeListing.Active
                     && string.Equals(nativeListing.Ticker, candidate, StringComparison.Ordinal)
                     && (
-                        nativeListing.Id == stock.Presentation?.EquityListingId
+                        nativeListing.Id == UsEquityDirectory.MainLine(stock)?.Id
                         || nativeListing.IsDirectoryListed
                         || nativeListing.IsReferenceListed
                     )
@@ -147,9 +147,10 @@ public static class SecondaryTickerPolicy
     {
         var resolved = ResolveListedTicker(stock, requestedTicker);
         return resolved != null
+            && !string.Equals(resolved, stock.Presentation.Listing.Ticker, StringComparison.Ordinal)
             && !string.Equals(
                 resolved,
-                stock.Presentation.Listing.Ticker,
+                UsEquityDirectory.MainLine(stock).Ticker,
                 StringComparison.Ordinal
             );
     }

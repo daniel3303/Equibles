@@ -273,4 +273,43 @@ public class FinancialFactsImportServiceAdsShareBasisTests : IAsyncLifetime
 
         (await StoredShares(stock.Id)).Should().Be(2_347_568);
     }
+
+    // A home listing that stands in for a silent US line presents a security with no share count yet. The company still
+    // files with SEC, so the first cover page after the move gives the presenting line its count.
+    [Fact]
+    public async Task Import_HomeListingStandsInForTheUsLine_CountsTheShareItTrades()
+    {
+        EquityIssuer stock = await Seed(0, 0d, "ABCDF");
+        await using (var move = _fixture.CreateDbContext())
+        {
+            var issuer = await move.Set<EquityIssuer>().FirstAsync(row => row.Id == stock.Id);
+            var home = new EquityListing
+            {
+                Ticker = "ABCD",
+                MarketCountryCode = "CA",
+                MarketIdentifierCode = "XTSE",
+                IdentityState = EquityIdentityState.Verified,
+                IsDirectoryListed = true,
+            };
+            issuer.Securities.Add(
+                new EquitySecurity
+                {
+                    Issuer = issuer,
+                    SecurityType = EquitySecurityKind.OrdinaryShare,
+                    Listings = [home],
+                }
+            );
+            await move.SaveChangesAsync(CancellationToken.None);
+            issuer.Presentation.PreviousEquityListingId = issuer.Presentation.EquityListingId;
+            issuer.Presentation.EquityListingId = home.Id;
+            await move.SaveChangesAsync(CancellationToken.None);
+        }
+        await using var read = _fixture.CreateDbContext();
+        var moved = await read.Set<EquityIssuer>().FirstAsync(row => row.Id == stock.Id);
+
+        await BuildService(DomesticProviderReturning(48_250_000L))
+            .Import(moved, CancellationToken.None);
+
+        (await StoredShares(stock.Id)).Should().Be(48_250_000L);
+    }
 }

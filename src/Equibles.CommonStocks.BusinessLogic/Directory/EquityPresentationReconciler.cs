@@ -11,7 +11,8 @@ namespace Equibles.CommonStocks.BusinessLogic.Directory;
 /// Recurring reconciliation of <see cref="EquityPresentationRule"/>: the importer and the snapshot reconcile apply the
 /// rule as they write, but a settled row is never re-imported and other writers withdraw lines too, so a company can
 /// still be left presented by a line that cannot present it. Trading moves daily and the importer never reads prices,
-/// so only this pass hands a company to a far busier line of its market. Each call moves bounded batches.
+/// so only this pass hands a company to a far busier line of its market, or from a silent US line to its trading home
+/// listing and back. Each call moves bounded batches.
 /// </summary>
 [Service]
 public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
@@ -47,7 +48,8 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
         CancellationToken token = default
     ) =>
         await ReplaceUnfit(extendedSessionCodes, marketCurrencies, ordinaryPresentedCodes, token)
-        + await PreferBusier(extendedSessionCodes, marketCurrencies, ordinaryPresentedCodes, token);
+        + await PreferBusier(extendedSessionCodes, marketCurrencies, ordinaryPresentedCodes, token)
+        + await WeighSilentUs(extendedSessionCodes, marketCurrencies, token);
 
     private async Task<int> ReplaceUnfit(
         IReadOnlyCollection<string> extendedSessionCodes,
@@ -182,6 +184,134 @@ public class EquityPresentationReconciler(IServiceScopeFactory scopeFactory)
             )
             .Select(issuer => issuer.Id)
             .ToList();
+    }
+
+    // Gives a company whose US line is silent to its trading home listing, and gives it back once the US line trades again.
+    private async Task<int> WeighSilentUs(
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies,
+        CancellationToken token
+    )
+    {
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var prices = scope.ServiceProvider.GetRequiredService<EquityDailyStockPriceRepository>();
+        var clock = scope.ServiceProvider.GetService<TimeProvider>() ?? TimeProvider.System;
+        var today = DateOnly.FromDateTime(clock.GetUtcNow().UtcDateTime);
+        var sessions = new Dictionary<Guid, IReadOnlyCollection<DateOnly>>();
+        var weighed = await SilentUsCompanies(issuers, prices, extendedSessionCodes, today, token);
+        weighed.AddRange(await issuers.GetStandInPresentationIssuerIds().ToListAsync(token));
+        var moving = new List<Guid>();
+        foreach (var chunk in weighed.Chunk(WeighChunk).TakeWhile(_ => moving.Count < BatchSize))
+        {
+            var graphs = await issuers
+                .GetByIds(chunk)
+                .AsNoTrackingWithIdentityResolution()
+                .ToListAsync(token);
+            await ReadSessions(prices, graphs, sessions, today, token);
+            moving.AddRange(
+                graphs
+                    .Where(issuer =>
+                        EquityPresentationRule.SilentUsMove(
+                            issuer,
+                            sessions,
+                            extendedSessionCodes,
+                            today,
+                            marketCurrencies
+                        ) != null
+                    )
+                    .Select(issuer => issuer.Id)
+            );
+        }
+        if (moving.Count == 0)
+            return 0;
+        return await Write(
+            issuers,
+            moving.Take(BatchSize).ToList(),
+            graphs =>
+                EquityPresentationRule.ApplySilentUs(
+                    graphs,
+                    sessions,
+                    extendedSessionCodes,
+                    today,
+                    marketCurrencies
+                ),
+            token
+        );
+    }
+
+    // A line SEC lists on an exchange that never held a session is a new listing or a gap in the stored prices, not a line
+    // nobody trades, so it keeps its company; so does every line that never traded while SEC's directory is empty.
+    private static async Task<List<Guid>> SilentUsCompanies(
+        EquityIssuerRepository issuers,
+        EquityDailyStockPriceRepository prices,
+        IReadOnlyCollection<string> extendedSessionCodes,
+        DateOnly today,
+        CancellationToken token
+    )
+    {
+        var traded = prices.GetAllSeries().Where(price => price.Close > 0 && price.Volume > 0);
+        var since = today.AddDays(-EquityPresentationRule.SilentDays);
+        var silent = await issuers
+            .GetUsPresentationsBesideHomeLines(extendedSessionCodes)
+            .Where(row =>
+                !traded.Any(price =>
+                    price.EquityListingId == row.EquityListingId && price.Date > since
+                )
+            )
+            .OrderBy(row => row.EquityIssuerId)
+            .Select(row => new
+            {
+                row.EquityIssuerId,
+                row.Issuer.Cik,
+                row.Listing.Ticker,
+                EverTraded = traded.Any(price => price.EquityListingId == row.EquityListingId),
+            })
+            .ToListAsync(token);
+        var untraded = silent.Where(row => !row.EverTraded).ToList();
+        var onExchange =
+            untraded.Count == 0
+                ? null
+                : await issuers.GetUsExchangeListed(
+                    untraded.Select(row => (row.EquityIssuerId, row.Cik, row.Ticker)).ToList(),
+                    token
+                );
+        return silent
+            .Where(row =>
+                row.EverTraded || (onExchange != null && !onExchange.Contains(row.EquityIssuerId))
+            )
+            .Select(row => row.EquityIssuerId)
+            .ToList();
+    }
+
+    // Every weighed line gets an entry, so a line added after this read is never taken for a silent one.
+    private static async Task ReadSessions(
+        EquityDailyStockPriceRepository prices,
+        IReadOnlyCollection<EquityIssuer> graphs,
+        Dictionary<Guid, IReadOnlyCollection<DateOnly>> sessions,
+        DateOnly today,
+        CancellationToken token
+    )
+    {
+        var lines = graphs
+            .SelectMany(issuer => issuer.Securities)
+            .SelectMany(security => security.Listings)
+            .Select(listing => listing.Id)
+            .ToList();
+        var since = today.AddDays(-EquityPresentationRule.SilenceHistoryDays);
+        var days = await prices
+            .GetAllSeries()
+            .Where(price =>
+                lines.Contains(price.EquityListingId)
+                && price.Date > since
+                && price.Close > 0
+                && price.Volume > 0
+            )
+            .Select(price => new { price.EquityListingId, price.Date })
+            .ToListAsync(token);
+        var byLine = days.ToLookup(day => day.EquityListingId, day => day.Date);
+        foreach (var line in lines)
+            sessions[line] = byLine[line].ToList();
     }
 
     // Locks the chosen companies and applies the move to their current graphs in one transaction.

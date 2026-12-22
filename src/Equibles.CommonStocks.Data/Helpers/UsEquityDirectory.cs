@@ -6,10 +6,54 @@ namespace Equibles.CommonStocks.Data.Helpers;
 // Callers load the issuer's security/listing graph and serialize changes under its write lock.
 public static class UsEquityDirectory
 {
+    /// <summary>
+    /// The US line these directories name as the company's main one: the line that presents it, or the silent one its home
+    /// listing stands in for (<see cref="StoodInFor"/>). A company with neither answers with whatever presents it.
+    /// </summary>
+    public static EquityListing MainLine(EquityIssuer issuer) =>
+        StoodInFor(issuer) ?? issuer?.Presentation?.Listing;
+
+    /// <summary>
+    /// The US line a company's home listing presents it in place of, or null when no home listing stands in for one: a
+    /// presentation outside the US whose previous line is a US one.
+    /// </summary>
+    public static EquityListing StoodInFor(EquityIssuer issuer)
+    {
+        var presentation = issuer?.Presentation;
+        if (presentation?.Listing?.MarketCountryCode is null or "US")
+            return null;
+        var previous = presentation.PreviousEquityListingId is { } id
+            ? issuer
+                .Securities.SelectMany(security => security.Listings)
+                .FirstOrDefault(listing => listing.Id == id)
+                ?? presentation.PreviousListing
+            : presentation.PreviousListing;
+        return previous?.MarketCountryCode == "US" ? previous : null;
+    }
+
+    /// <summary>
+    /// Names the company's main US line and returns it. The line presents the company, except where a listed, verified home
+    /// listing stands in for a silent US line: only the presentation rule hands that company back, so the new line
+    /// takes the silent one's place.
+    /// </summary>
     public static EquityListing SelectPrimary(EquityIssuer issuer, string ticker)
     {
         ArgumentNullException.ThrowIfNull(issuer);
         var listing = GetOrAddListing(issuer, ticker);
+        if (StoodInFor(issuer) != null)
+        {
+            var standsIn =
+                issuer.Presentation.Listing is
+                {
+                    Active: true,
+                    IsDirectoryListed: true,
+                    IdentityState: EquityIdentityState.Verified
+                };
+            issuer.Presentation.PreviousListing = standsIn ? listing : null;
+            issuer.Presentation.PreviousEquityListingId = standsIn ? listing.Id : null;
+            if (standsIn)
+                return listing;
+        }
         issuer.Presentation ??= new EquityIssuerPresentation
         {
             Issuer = issuer,
