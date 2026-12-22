@@ -19,6 +19,10 @@ public class ChunkRepository : BaseRepository<Chunk>
     private const int HybridSearchCommandTimeoutSeconds = 5;
     private const int ScopedFallbackCommandTimeoutSeconds = 3;
 
+    // Bounds the length of search text, far above any real search: ranked text is read as query
+    // syntax, and words past the bound are ignored rather than refused.
+    internal const int MaxSearchTextLength = 500;
+
     private readonly int _maximumCandidateCount = ChunkRankedScope.MaximumCandidateCount;
 
     public ChunkRepository(EquiblesFinancialDbContext dbContext)
@@ -59,7 +63,11 @@ public class ChunkRepository : BaseRepository<Chunk>
         CancellationToken cancellationToken = default
     ) =>
         SearchIndex(
-            ParadeDbJsonQuery.Parse(searchText, lenient: true, conjunctionMode: conjunctive),
+            ParadeDbJsonQuery.Parse(
+                BoundSearchText(searchText),
+                lenient: true,
+                conjunctionMode: conjunctive
+            ),
             maxResults,
             ticker,
             excludeTickers,
@@ -70,6 +78,17 @@ public class ChunkRepository : BaseRepository<Chunk>
             commandTimeoutSeconds,
             cancellationToken
         );
+
+    private static string BoundSearchText(string searchText)
+    {
+        if (searchText == null || searchText.Length <= MaxSearchTextLength)
+            return searchText;
+        // Never cut a surrogate pair in half.
+        var length = char.IsHighSurrogate(searchText[MaxSearchTextLength - 1])
+            ? MaxSearchTextLength - 1
+            : MaxSearchTextLength;
+        return searchText[..length];
+    }
 
     // Only chunks containing the phrase's words consecutively and in order. The phrase goes through
     // the query parser as one quoted Content phrase, so the field's own tokenizer splits it; quote
