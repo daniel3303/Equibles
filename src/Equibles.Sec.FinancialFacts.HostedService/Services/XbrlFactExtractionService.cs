@@ -102,10 +102,16 @@ public class XbrlFactExtractionService
     // Version 17: stored facts take the reported precision (FinancialFact.Decimals), and a covered 10-Q/10-K's
     // stored consolidated totals take the filing's precision where the value is the same. The replay is every
     // captured periodic financial report, ESEF reports annual or not included (PrecisionReplayVersion).
-    public const int CurrentVersion = 17;
+    // Version 18: a consolidated fact a report states at several precisions is stored at the most precise one
+    // instead of being dropped (XbrlDuplicateFacts). The replay is every captured periodic financial report
+    // again: which of them Company Facts leaves to this lane is not known without a probe per document.
+    public const int CurrentVersion = 18;
 
-    /// <summary>The version every captured periodic financial report was last re-read at for reported precision.</summary>
-    public const int PrecisionReplayVersion = 17;
+    /// <summary>
+    /// The version every captured periodic financial report was last re-read at, for its facts' reported
+    /// precision and for the facts it states at several precisions.
+    /// </summary>
+    public const int PrecisionReplayVersion = 18;
 
     /// <summary>The version recent Form 8-K / 8-K/A inline envelopes were last re-read at for cover renames.</summary>
     public const int CoverNameReplayVersion = 16;
@@ -832,7 +838,10 @@ public class XbrlFactExtractionService
     /// One row per natural-key slot. Filings routinely render the same fact
     /// more than once (cover page vs statement vs notes); when duplicates
     /// disagree on precision, keep the most precise rendering (highest XBRL
-    /// <c>decimals</c>).
+    /// <c>decimals</c>). A consolidated standard fact whose renderings
+    /// conflict beyond their precision (<see cref="XbrlDuplicateFacts"/>) is
+    /// dropped: it is not a recoverable missing value, and document order
+    /// must never choose it.
     /// </summary>
     internal static List<PersistableXbrlFact> CollapseToNaturalKey(
         List<PersistableXbrlFact> candidates
@@ -848,14 +857,12 @@ public class XbrlFactExtractionService
                     c.DimensionsKey
                 )
             )
-            // A conflict in a newly admitted consolidated context is not a
-            // recoverable missing value; never let document order choose it.
-            .Where(g =>
-                g.Key.Taxonomy == FactTaxonomy.Custom
-                || g.Key.DimensionsKey != ""
-                || g.Select(c => c.Fact.Value).Distinct().Take(2).Count() == 1
+            .Select(g =>
+                g.Key.Taxonomy == FactTaxonomy.Custom || g.Key.DimensionsKey != ""
+                    ? g.OrderByDescending(c => c.Fact.Decimals ?? int.MinValue).First()
+                    : XbrlDuplicateFacts.MostPreciseConsistent(g.ToList(), c => c.Fact)
             )
-            .Select(g => g.OrderByDescending(c => c.Fact.Decimals ?? int.MinValue).First())
+            .Where(c => c != null)
             .ToList();
 
     /// <summary>

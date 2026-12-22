@@ -307,7 +307,8 @@ public class XbrlFactsExtractionWorker : BaseScraperWorker
                 )
             )
             // Every captured periodic financial report re-reads once so its stored facts take the
-            // reported precision; Form 8-K / 8-K/A stays out.
+            // reported precision and the facts it states at several precisions are filled; Form
+            // 8-K / 8-K/A stays out.
             || (
                 d.XbrlFactsVersion < XbrlFactExtractionService.PrecisionReplayVersion
                 && d.XbrlFactsAttempts < Document.MaxXbrlFactsAttempts

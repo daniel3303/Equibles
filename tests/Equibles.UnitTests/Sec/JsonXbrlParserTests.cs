@@ -210,6 +210,30 @@ public class JsonXbrlParserTests
         new JsonXbrlParser().Parse(root.ToString()).Should().HaveCount(expected);
     }
 
+    [Theory]
+    [InlineData("6327000", -3, "6327424")]
+    [InlineData("6328000", -3, null)]
+    public void Parse_FactStatedAtACoarserPrecisionToo_KeepsThePreciseOneWhenTheyAgree(
+        string roundedValue,
+        int roundedDecimals,
+        string kept
+    )
+    {
+        var root = SingleFact();
+        root["facts"]["f-3"]["value"] = "6327424";
+        root["facts"]["f-3"]["decimals"] = 0;
+        var rounded = root["facts"]["f-3"].DeepClone();
+        rounded["value"] = roundedValue;
+        rounded["decimals"] = roundedDecimals;
+        root["facts"]["rounded"] = rounded;
+
+        new JsonXbrlParser()
+            .Parse(root.ToString())
+            .Select(fact => fact.Value.ToString())
+            .Should()
+            .Equal(kept == null ? [] : [kept]);
+    }
+
     [Fact]
     public void Parse_ConflictingLaterFacts_CannotHideThatTheRequestedPeriodIsComparative()
     {

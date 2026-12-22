@@ -1,4 +1,7 @@
+using Equibles.CommonStocks.Data.Models;
+using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Parsers;
 using Equibles.Sec.FinancialFacts.HostedService.Services;
 
 namespace Equibles.UnitTests.Sec;
@@ -54,5 +57,88 @@ public class XbrlFactExtractionServiceCollapseToNaturalKeyTests
 
         collapsed.Should().ContainSingle();
         collapsed[0].Fact.Value.Should().Be(46_222_000_000m);
+    }
+
+    // A quarterly report's statement states the cash balance and its notes repeat it, each rendering
+    // written "value@decimals". The kept rendering is the most precise, or none when they conflict.
+    [Theory]
+    [InlineData("1339000@-3 1300000@-5", "1339000@-3")]
+    [InlineData("1300000@-5 1339000@-3", "1339000@-3")]
+    [InlineData("1000000000@-9 1339000000@-6 1339400000@-5", "1339400000@-5")]
+    [InlineData("0@-6 339000@-3", "339000@-3")]
+    // Half a unit of the coarser rendering rounds to either side of it.
+    [InlineData("1250000@INF 1300000@-5", "1250000@INF")]
+    [InlineData("1250000@INF 1200000@-5", "1250000@INF")]
+    // A rendering without a stated precision is exact.
+    [InlineData("1339000@ 1300000@-5", "1339000@")]
+    [InlineData("1339000@ 1339000@-3", "1339000@-3")]
+    // Beyond their precision the renderings disagree.
+    [InlineData("1339000@-3 1400000@-5", null)]
+    [InlineData("1339000@ 1339001@", null)]
+    [InlineData("1300000@ 1339000@-3", null)]
+    // Two renderings of one precision touch at a boundary, where only document order could choose.
+    [InlineData("1339000@-3 1340000@-3", null)]
+    // The coarse rendering agrees with each of the others, which do not agree with each other.
+    [InlineData("1339000@-3 1310000@-4 1300000@-5", null)]
+    public void CollapseToNaturalKey_ConsolidatedFactStatedAtSeveralPrecisions_KeepsTheAmountTheyShare(
+        string renderings,
+        string kept
+    )
+    {
+        var facts = new InlineXbrlParser().Parse(QuarterlyReport(renderings));
+        var candidates = XbrlFactExtractionService.SelectPersistable(
+            facts,
+            new Document
+            {
+                DocumentType = DocumentType.TenQ,
+                Issuer = new EquityIssuer { Cik = "1234567" },
+            },
+            periodicFill: true
+        );
+        candidates.Should().HaveCount(renderings.Split(' ').Length);
+
+        var collapsed = XbrlFactExtractionService.CollapseToNaturalKey(candidates);
+
+        if (kept == null)
+        {
+            collapsed.Should().BeEmpty();
+            return;
+        }
+        var (value, decimals) = Rendering(kept);
+        collapsed.Should().ContainSingle();
+        collapsed[0].Fact.Value.Should().Be(decimal.Parse(value));
+        collapsed[0]
+            .Fact.Decimals.Should()
+            .Be(
+                decimals switch
+                {
+                    "" => null,
+                    "INF" => int.MaxValue,
+                    _ => int.Parse(decimals),
+                }
+            );
+    }
+
+    private static (string Value, string Decimals) Rendering(string rendering)
+    {
+        var parts = rendering.Split('@');
+        return (parts[0], parts[1]);
+    }
+
+    private static string QuarterlyReport(string renderings)
+    {
+        var facts = renderings
+            .Split(' ')
+            .Select(Rendering)
+            .Select(r =>
+                "<ix:nonFraction name=\"us-gaap:CashAndCashEquivalentsAtCarryingValue\" contextRef=\"c\" unitRef=\"usd\""
+                + (r.Decimals == "" ? "" : $" decimals=\"{r.Decimals}\"")
+                + $">{r.Value}</ix:nonFraction>"
+            );
+        return "<html xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" xmlns:us-gaap=\"http://fasb.org/us-gaap/2025\" xmlns:iso4217=\"http://www.xbrl.org/2003/iso4217\"><body>"
+            + "<xbrli:context id=\"c\"><xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">0001234567</xbrli:identifier></xbrli:entity><xbrli:period><xbrli:instant>2026-03-31</xbrli:instant></xbrli:period></xbrli:context>"
+            + "<xbrli:unit id=\"usd\"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>"
+            + string.Join(" ", facts)
+            + "</body></html>";
     }
 }

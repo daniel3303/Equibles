@@ -92,8 +92,8 @@ public class JsonXbrlParser
                     fact.PeriodEnd
                 )
             )
-            .Where(group => group.Select(fact => fact.Value).Distinct().Take(2).Count() == 1)
-            .Select(group => group.OrderByDescending(fact => fact.Decimals).First())
+            .Select(group => XbrlDuplicateFacts.MostPreciseConsistent(group.ToList(), fact => fact))
+            .Where(fact => fact != null)
             .ToList();
         if (
             requiredPeriodEnd.HasValue
