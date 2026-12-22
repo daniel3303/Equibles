@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Text;
-using System.Text.RegularExpressions;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
@@ -240,16 +239,13 @@ public class RagManager : IRagManager
 
             foreach (var chunk in group.OrderBy(c => c.StartPosition))
             {
-                var (content, linesAbove) = RenderExcerptContent(
-                    chunk.Content,
-                    maxExcerptChars,
-                    query
-                );
+                var excerpt = PassageExcerpt.Around(chunk.Content, query, maxExcerptChars);
+                var content = RenderExcerptContent(excerpt);
                 if (!string.IsNullOrWhiteSpace(content))
                 {
                     context.AppendLine(
                         chunk.StartLineNumber > 0
-                            ? $"**Excerpt {chunk.Index + 1} (line ~{(chunk.StartLineNumber + linesAbove).ToString("N0", CultureInfo.InvariantCulture)}):**"
+                            ? $"**Excerpt {chunk.Index + 1} (line ~{(chunk.StartLineNumber + excerpt.LinesAbove).ToString("N0", CultureInfo.InvariantCulture)}):**"
                             : $"**Excerpt {chunk.Index + 1}:**"
                     );
                     context.AppendLine(content);
@@ -285,49 +281,16 @@ public class RagManager : IRagManager
         return _excerptLinkBuilder.BuildExcerptUrl(chunk.Document, fromLine, toLine, chunk.Content);
     }
 
-    // Markdown image references in chunk content (slide-deck captures embed one per slide)
-    // add tokens without information for a text consumer — the file name is meaningless
-    // outside the original filing. Stripped at render time only; the stored chunk content
-    // is untouched.
-    private static readonly Regex ImageMarkdown = new(
-        @"!\[[^\]]*\]\([^)]*\)",
-        RegexOptions.Compiled
-    );
-
-    // Also says how many lines of the passage the excerpt leaves out above its start, so its header
-    // names the line it begins on.
-    private static (string Content, int LinesAbove) RenderExcerptContent(
-        string content,
-        int maxExcerptChars,
-        string query
-    )
+    // Says each cut happened — a silently shortened excerpt would read as the chunk's full text.
+    private static string RenderExcerptContent(PassageExcerpt excerpt)
     {
-        if (string.IsNullOrWhiteSpace(content))
+        var content = excerpt.CutAbove ? $"[…] {excerpt.Text}" : excerpt.Text;
+        if (excerpt.CutBelow)
         {
-            return (content, 0);
+            return $"{content} […truncated — {FullTextAdvice}]";
         }
 
-        var stripped = ImageMarkdown.Replace(content, string.Empty);
-        content = stripped.Trim();
-
-        if (maxExcerptChars <= 0 || content.Length <= maxExcerptChars)
-        {
-            return (content, 0);
-        }
-
-        // Say each cut happened — a silently shortened excerpt would read as the chunk's full text.
-        var window = ExcerptWindow.Find(content, query, maxExcerptChars);
-        var excerpt = content[window.Start..window.End].TrimEnd();
-        if (window.Start == 0)
-        {
-            return ($"{excerpt} […truncated — {FullTextAdvice}]", 0);
-        }
-
-        var trimmed = stripped.Length - stripped.TrimStart().Length;
-        var linesAbove = stripped[..(trimmed + window.Start)].Count(c => c == '\n');
-        return window.End < content.Length
-            ? ($"[…] {excerpt} […truncated — {FullTextAdvice}]", linesAbove)
-            : ($"[…] {excerpt} [start truncated — {FullTextAdvice}]", linesAbove);
+        return excerpt.CutAbove ? $"{content} [start truncated — {FullTextAdvice}]" : content;
     }
 
     private const string FullTextAdvice =
