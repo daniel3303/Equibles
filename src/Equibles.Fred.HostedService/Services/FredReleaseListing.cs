@@ -24,11 +24,7 @@ public sealed record FredReleaseListing
         DateOnly windowStart
     )
     {
-        var listed = records
-            .Select(record => Date(record.Date))
-            .Where(date => date.HasValue)
-            .Select(date => date.Value)
-            .ToHashSet();
+        var listed = records.Select(record => Date(record.Date)).OfType<DateOnly>().ToHashSet();
         if (listed.Count == 0)
             return new() { WasRead = true };
 

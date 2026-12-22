@@ -226,12 +226,12 @@ public class FredReleaseCalendarImportService : IImporter
 
         var added = new List<FredReleaseDate>();
         var removed = new List<FredReleaseDate>();
-        foreach (var (fredReleaseId, releaseId) in trackedReleases)
+        // An agency outranks FRED, so without its answer nothing about its releases can be judged.
+        var judged = trackedReleases.Where(release =>
+            !published.UnreadReleases.Contains(release.Key)
+        );
+        foreach (var (fredReleaseId, releaseId) in judged)
         {
-            // Its agency outranks FRED, so without the agency's answer nothing here can be judged.
-            if (published.UnreadReleases.Contains(fredReleaseId))
-                continue;
-
             var listing = fred[fredReleaseId];
             var schedule = ReleaseScheduleMerge.Merge(
                 ByPrecedence(fredReleaseId, published, listing)

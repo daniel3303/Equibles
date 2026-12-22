@@ -139,19 +139,22 @@ public static partial class BudgetOfficeSchedule
             .GetPages()
             .Select(page =>
                 page.GetWords().Where(word => !string.IsNullOrWhiteSpace(word.Text)).ToList()
-            );
-        foreach (var words in pages)
+            )
+            .Select(words => (Words: words, Columns: MonthColumns.Find(words)))
+            .Where(page => page.Columns is not null);
+        foreach (var (words, columns) in pages)
         {
-            if (MonthColumns.Find(words) is not { } columns)
-                continue;
             if (!StatesYear(words, year))
                 throw new InvalidDataException(
                     $"The budget office's {year} schedule holds a page of another year."
                 );
-            foreach (var (title, baseline) in columns.TitleLines(words))
+            var lines = columns
+                .TitleLines(words)
+                .Where(line => mapped.Contains(line.Title))
+                .Select(line => (line.Title, Days: columns.Days(words, line.Baseline)))
+                .Where(line => line.Days is not null);
+            foreach (var (title, days) in lines)
             {
-                if (!mapped.Contains(title) || columns.Days(words, baseline) is not { } days)
-                    continue;
                 if (!rows.TryAdd(title, Dates(title, year, days)))
                     throw new InvalidDataException(
                         $"The budget office's {year} schedule holds the row \"{title}\" twice."
