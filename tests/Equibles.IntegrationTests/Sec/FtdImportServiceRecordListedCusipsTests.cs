@@ -355,33 +355,33 @@ public class FtdImportServiceRecordListedCusipsTests : IAsyncLifetime
     }
 
     [Theory]
-    [InlineData(false, true)]
-    [InlineData(true, false)]
-    public async Task RecordListedCusips_NoCompletePriceHistory_WaitsUntilThePairIsOfferedAgain(
+    [InlineData(true, new[] { OwnCusip })]
+    [InlineData(false, new string[0])]
+    public async Task RecordListedCusips_IncompletePriceHistory_LeavesOutOnlyWhatCannotBeTold(
         bool priced,
-        bool backfilled
+        string[] expected
     )
     {
-        var pgim = await SeedPinc(priced, backfilled);
+        // Prices missing before the first stored one only move the first trading day earlier.
+        var pgim = await SeedPinc(priced, backfilled: false);
         await Save(EarlierSpan(), OwnSpan());
-        var offered = Candidates(pgim.Id, "PINC", EarlierCusip, OwnCusip);
 
-        await InvokeRecordListedCusips(BuildService(), offered);
+        await InvokeRecordListedCusips(
+            BuildService(),
+            Candidates(pgim.Id, "PINC", EarlierCusip, OwnCusip)
+        );
+
+        (await Recorded(pgim)).Should().Equal(expected);
+    }
+
+    [Fact]
+    public async Task RecordListedCusips_IncompletePriceHistoryAndNoSpan_LeavesThePairOut()
+    {
+        var pgim = await SeedPinc(backfilled: false);
+
+        await InvokeRecordListedCusips(BuildService(), Candidates(pgim.Id, "PINC", OwnCusip));
 
         (await Recorded(pgim)).Should().BeEmpty();
-
-        if (!priced)
-            await Save(FirstPrice(pgim));
-        await using (var write = _fixture.CreateDbContext())
-            await write
-                .Set<EquityListing>()
-                .Where(listing => listing.Ticker == "PINC")
-                .ExecuteUpdateAsync(set =>
-                    set.SetProperty(listing => listing.PriceHistoryBackfilled, true)
-                );
-        await InvokeRecordListedCusips(BuildService(), offered);
-
-        (await Recorded(pgim)).Should().Equal(OwnCusip);
     }
 
     [Fact]

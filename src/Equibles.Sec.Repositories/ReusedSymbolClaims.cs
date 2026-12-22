@@ -19,8 +19,10 @@ namespace Equibles.Sec.Repositories;
 /// or a claim with no settlement dates, proves nothing.
 /// <para>
 /// A pair on offer needs less, because refusing it removes nothing: a new fund's own number is
-/// published weeks after the fund lists, so <see cref="QueryOffered"/> does not wait for one, and
-/// it also names a pair whose listing has no complete price history to judge it by yet.
+/// published weeks after the fund lists, so <see cref="QueryOffered"/> does not wait for one.
+/// While the price history is incomplete, the first trading day is on or before the first stored
+/// price, so a pair that settled near or after that price is no earlier user's. Any other pair of
+/// such a listing cannot be told, and is named too.
 /// </para>
 /// </remarks>
 public static class ReusedSymbolClaims
@@ -41,9 +43,9 @@ public static class ReusedSymbolClaims
 
     /// <summary>
     /// The offered pairs a fund's issuer must not be given now, each dated from the archive's own
-    /// spans: an earlier user's, whether or not the fund's own number is known yet, and any pair
-    /// while <see cref="ReusedSymbolClaim.HasPriceHistory"/> is false. The caller offers only pairs
-    /// it is about to store, since each also counts as evidence for the others.
+    /// spans: an earlier user's, whether or not the fund's own number is known yet, and one that
+    /// cannot be told because <see cref="ReusedSymbolClaim.HasPriceHistory"/> is false. The caller
+    /// offers only pairs it is about to store, since each also counts as evidence for the others.
     /// </summary>
     public static IQueryable<ReusedSymbolClaim> QueryOffered(
         DbContext dbContext,
@@ -112,7 +114,8 @@ public static class ReusedSymbolClaims
                    ) AS "HasLaterOwnNumber"
             FROM dated AS claim
             JOIN "EquityIssuer" AS issuer ON issuer."Id" = claim."EquityIssuerId"
-            WHERE (claim."EvidenceId" IS NULL AND NOT claim."HasPriceHistory")
+            WHERE (claim."EvidenceId" IS NULL AND NOT claim."HasPriceHistory"
+                   AND coalesce(claim."LastSettledOn" + {GraceDays} < claim."FirstTradedOn", true))
                OR (claim."Early"
                 AND NOT EXISTS (
                     SELECT 1 FROM "EquityIssuerTickerEvidence" AS stated

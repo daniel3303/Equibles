@@ -26,7 +26,7 @@ public class ReusedSymbolClaim
 
     /// <summary>
     /// Whether the listing's whole price history is stored. Without it the first trading day is not
-    /// known, so the row is an offered pair to leave for a later file, not an earlier user's.
+    /// known, so the row is an offered pair that cannot be told, not an earlier user's.
     /// </summary>
     public bool HasPriceHistory { get; set; }
 

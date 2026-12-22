@@ -886,9 +886,10 @@ public class FtdImportService
     }
 
     // The archive goes back years before a fund listed under its symbol, so a read of it offers the
-    // CUSIP of whoever used the symbol first. Nothing is stored for a fund whose price history is
-    // incomplete either: its first trading day is what tells the two apart, and a pair that keeps
-    // failing is offered again by the next file. Runs under the CUSIP identity lock.
+    // CUSIP of whoever used the symbol first. A pair that cannot be told while the fund's price
+    // history is incomplete is left out too. It stopped settling before the stored prices begin, so
+    // no later file offers it again: a gap in a fund's old quarters is better than another
+    // company's holders. Runs under the CUSIP identity lock.
     private async Task<IReadOnlySet<string>> RefuseReusedSymbolPairs(
         EquiblesFinancialDbContext dbContext,
         Guid issuerId,
@@ -906,7 +907,7 @@ public class FtdImportService
         {
             if (!pair.HasPriceHistory)
                 _logger.LogInformation(
-                    "Listed-CUSIP sweep: left {ListedTicker} {Cusip} for a later file, {Issuer} has no complete price history for the symbol yet",
+                    "Listed-CUSIP sweep: left out {ListedTicker} {Cusip}, {Issuer} has no complete price history to tell whether an earlier user of the symbol held it",
                     pair.ListedTicker,
                     pair.Cusip,
                     pair.IssuerName
