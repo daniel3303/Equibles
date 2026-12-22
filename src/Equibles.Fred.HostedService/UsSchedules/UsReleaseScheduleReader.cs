@@ -84,30 +84,18 @@ public class UsReleaseScheduleReader
         );
         foreach (var (year, address) in files ?? [])
         {
-            var pdf = await Attempt(
+            var releases = await Attempt(
                 publisher,
-                () => client.GetByteArrayAsync(address, cancellationToken),
+                async () =>
+                    ReadBudgetOfficeFile(
+                        await client.GetByteArrayAsync(address, cancellationToken),
+                        year,
+                        agencies
+                    ),
                 cancellationToken
             );
-            if (pdf is null)
+            if (releases is null)
                 continue;
-            IReadOnlyDictionary<int, ReleaseScheduleStatement> releases;
-            try
-            {
-                releases = BudgetOfficeSchedule.Read(pdf, year, agencies);
-            }
-            // Expected once an agency moves a date the yearly file still holds, or turns its own
-            // page to the next year, so it is logged rather than reported as a fault.
-            catch (InvalidDataException exception)
-            {
-                _logger.LogWarning(
-                    "The {Publisher}'s {Year} schedule is not used this cycle: {Reason}",
-                    publisher,
-                    year,
-                    exception.Message
-                );
-                continue;
-            }
             foreach (var (releaseId, statement) in releases)
                 stated[releaseId] = stated.TryGetValue(releaseId, out var earlier)
                     ? ReleaseScheduleMerge.Merge([earlier, statement])
@@ -120,6 +108,30 @@ public class UsReleaseScheduleReader
             );
         }
         return stated;
+    }
+
+    // Null when the file is not to be used. Expected once an agency moves a date the yearly file
+    // still holds, or turns its own page to the next year, so it is logged rather than reported as
+    // a fault.
+    private IReadOnlyDictionary<int, ReleaseScheduleStatement> ReadBudgetOfficeFile(
+        byte[] pdf,
+        int year,
+        IReadOnlyDictionary<int, ReleaseScheduleStatement> agencies
+    )
+    {
+        try
+        {
+            return BudgetOfficeSchedule.Read(pdf, year, agencies);
+        }
+        catch (InvalidDataException exception)
+        {
+            _logger.LogWarning(
+                "The budget office's {Year} schedule is not used this cycle: {Reason}",
+                year,
+                exception.Message
+            );
+            return null;
+        }
     }
 
     // Null when the publisher could not be read this cycle.

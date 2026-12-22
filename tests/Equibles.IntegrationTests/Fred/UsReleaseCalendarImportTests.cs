@@ -250,6 +250,32 @@ public class UsReleaseCalendarImportTests : IDisposable
         Stored(cpi).Should().Equal(["2027-01-13"], "the yearly file cannot be checked this cycle");
     }
 
+    // The PDF reader opens a damaged file and fails with its own unrelated types while it reads the
+    // pages; that must cost the yearly file alone.
+    [Fact]
+    public async Task Import_ADamagedYearlyFile_CostsNoOtherPublisher()
+    {
+        var gdp = await Track(53, "Gross Domestic Product");
+        var jobs = await Track(50, "Employment Situation", "2027-01-08");
+        _bodies["2027"] = Damaged(_bodies["2027"]);
+        var read = () => BudgetOfficeSchedule.ParseRows(_bodies["2027"], 2027);
+        read.Should().Throw<Exception>().Which.Should().NotBeOfType<InvalidDataException>();
+
+        await Import();
+
+        Stored(gdp).Should().Equal("2026-12-23", "2027-01-28", "2027-02-25", "2027-03-31");
+        Stored(jobs).Should().Equal("2027-01-08");
+    }
+
+    private static byte[] Damaged(byte[] pdf)
+    {
+        var damaged = (byte[])pdf.Clone();
+        var random = new Random(24);
+        for (var i = 0; i < 200; i++)
+            damaged[random.Next(damaged.Length)] = (byte)random.Next(256);
+        return damaged;
+    }
+
     [Fact]
     public async Task Import_FredFailsForARelease_TheYearlyFileDoesNotStandInForIt()
     {

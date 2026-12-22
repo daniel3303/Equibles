@@ -24,19 +24,11 @@ public sealed record FredReleaseListing
         DateOnly windowStart
     )
     {
-        var listed = new HashSet<DateOnly>();
-        foreach (var record in records)
-        {
-            if (
-                DateOnly.TryParse(
-                    record.Date,
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.None,
-                    out var date
-                )
-            )
-                listed.Add(date);
-        }
+        var listed = records
+            .Select(record => Date(record.Date))
+            .Where(date => date.HasValue)
+            .Select(date => date.Value)
+            .ToHashSet();
         if (listed.Count == 0)
             return new() { WasRead = true };
 
@@ -58,4 +50,9 @@ public sealed record FredReleaseListing
             WasRead = true,
         };
     }
+
+    private static DateOnly? Date(string text) =>
+        DateOnly.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.None, out var date)
+            ? date
+            : null;
 }

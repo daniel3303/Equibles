@@ -3,6 +3,7 @@ using System.Net;
 using System.Text.RegularExpressions;
 using UglyToad.PdfPig;
 using UglyToad.PdfPig.Content;
+using UglyToad.PdfPig.Core;
 
 namespace Equibles.Fred.HostedService.UsSchedules;
 
@@ -134,11 +135,13 @@ public static partial class BudgetOfficeSchedule
         var mapped = Titles.Keys.Union(ControlTitles.Keys).ToHashSet();
         var rows = new Dictionary<string, IReadOnlyList<DateOnly>>();
         using var document = Open(pdf);
-        foreach (var page in document.GetPages())
+        var pages = document
+            .GetPages()
+            .Select(page =>
+                page.GetWords().Where(word => !string.IsNullOrWhiteSpace(word.Text)).ToList()
+            );
+        foreach (var words in pages)
         {
-            var words = page.GetWords()
-                .Where(word => !string.IsNullOrWhiteSpace(word.Text))
-                .ToList();
             if (MonthColumns.Find(words) is not { } columns)
                 continue;
             if (!StatesYear(words, year))
@@ -164,8 +167,9 @@ public static partial class BudgetOfficeSchedule
         {
             return PdfDocument.Open(pdf);
         }
-        // PdfPig raises several unrelated types on a body that is not a PDF.
-        catch (Exception exception)
+        // A body that is not a PDF. A damaged one fails with other types, here or while its pages
+        // are read, and the reader reports those as faults.
+        catch (PdfDocumentFormatException exception)
         {
             throw new InvalidDataException(
                 "The budget office's schedule is not a readable PDF.",
