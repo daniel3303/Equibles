@@ -19,6 +19,7 @@ using Equibles.InsiderTrading.Mcp.Captures;
 using Equibles.InsiderTrading.Mcp.Contracts;
 using Equibles.InsiderTrading.Mcp.Models;
 using Equibles.InsiderTrading.Mcp.Paging;
+using Equibles.InsiderTrading.Mcp.Totals;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.InsiderTrading.Repositories.Models;
 using Equibles.Mcp;
@@ -98,7 +99,7 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Continue at the offset each answer states."
+        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Buy/Sell totals of all matches stand above the rows. Continue at the offset each answer states."
     )]
     public Task<string> GetInsiderTransactions(
         [Description("Stock ticker, e.g. AAPL, or MIC:TICKER for a non-US listing (XTSE:RY)")]
@@ -253,7 +254,8 @@ public class InsiderTradingTools
                 // finds its report.
                 query = query.ExcludeRelatedOwnerOpenMarketDuplicates();
 
-                var total = await query.CountAsync();
+                var totals = await InsiderTransactionTotals.Read(query);
+                var total = totals.Matching;
                 var page = await InsiderTransactionPages.Read(query, offset, maxResults);
                 var transactions = page.Rows;
 
@@ -324,6 +326,7 @@ public class InsiderTradingTools
                     sb.AppendLine(
                         $"_{string.Join(" and ", running)}: a trade day longer than {InsiderTransactionPages.WholeDayRows} rows runs across pages._"
                     );
+                totals.AppendTo(sb);
                 sb.AppendLine();
                 sb.AppendLine(
                     "| Date | Filed | Insider | Role | Type | Shares | Price | Value | Owned After | Security | Ownership | Holding | 10b5-1 |"

@@ -218,6 +218,66 @@ public class InsiderTradingToolsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task GetInsiderTransactions_RepairedPriceOf28Decimals_StatesTheDaysTotal()
+    {
+        // A repaired price is a quotient stored at full precision: Postgres adds such products to
+        // more digits than a .NET decimal holds.
+        EquityIssuer stock = CreateStock("SUM", "Sum Corp.");
+        var owner = CreateOwner();
+        await SeedStock(stock);
+        await SeedOwner(owner);
+        await SeedTransaction(
+            CreateTransaction(
+                stock,
+                owner,
+                shares: 3_000_000,
+                pricePerShare: 10m / 3m,
+                accessionNumber: "0001-24-000001"
+            )
+        );
+        await SeedTransaction(
+            CreateTransaction(
+                stock,
+                owner,
+                shares: 1_000_000,
+                pricePerShare: 6m,
+                accessionNumber: "0001-24-000002"
+            )
+        );
+
+        var result = await Sut().GetInsiderTransactions("SUM");
+
+        result
+            .Should()
+            .Contain(
+                "- 2024-06-14, John Doe, Buy, Common Stock: 2 prints, 4,000,000 shares, $16,000,000, average $4.00; 10b5-1 checked 0, not checked 0, not recorded 2"
+            )
+            .And.Contain("- John Doe, Buy: 2 prints, $16,000,000");
+    }
+
+    [Fact]
+    public async Task GetInsiderTransactions_InsiderNameFilter_NarrowsTheTotals()
+    {
+        EquityIssuer stock = CreateStock("NAR", "Narrow Corp.");
+        var ann = CreateOwner("0001111101", "Ann Director");
+        var bob = CreateOwner("0001111102", "Bob Officer");
+        await SeedStock(stock);
+        await SeedOwner(ann);
+        await SeedOwner(bob);
+        await SeedTransaction(
+            CreateTransaction(stock, ann, shares: 100, accessionNumber: "0001-24-000001")
+        );
+        await SeedTransaction(
+            CreateTransaction(stock, bob, shares: 200, accessionNumber: "0001-24-000002")
+        );
+
+        var result = await Sut().GetInsiderTransactions("NAR", insiderName: "ann");
+
+        result.Should().Contain("- Ann Director, Buy: 1 print, $15,000");
+        result.Should().NotContain("Bob Officer");
+    }
+
+    [Fact]
     public async Task GetInsiderTransactions_TiedDates_OrderByFilingIdentityAndKeepTheDayWhole()
     {
         EquityIssuer stock = CreateStock("TIE", "Tie Corp.");
