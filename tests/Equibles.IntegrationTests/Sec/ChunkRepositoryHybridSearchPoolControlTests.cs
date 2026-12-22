@@ -110,6 +110,54 @@ public class ChunkRepositoryHybridSearchPoolControlTests : ParadeDbMcpTestBase
         excluded.Select(c => c.Ticker).Should().Equal("AAPL");
     }
 
+    // Every word is required, so an unmatched word empties the answer unless it lies past the bound.
+    [Fact]
+    public async Task HybridSearch_WordsPastTheLengthBound_AreIgnored()
+    {
+        EquityIssuer apple = SeedStock("AAPL", "Apple Inc.", "0000320193");
+        SeedChunk(
+            SeedDocument(apple, DocumentType.TenK),
+            "Services revenue grew substantially.",
+            "AAPL"
+        );
+        await DbContext.SaveChangesAsync();
+        const string unmatched = "unmatchedword";
+        var bound = ChunkRepository.MaxSearchTextLength;
+        var sut = new ChunkRepository(DbContext);
+
+        var inside = await sut.HybridSearch(
+            "services revenue".PadRight(bound - unmatched.Length) + unmatched,
+            maxResults: 10
+        );
+        var past = await sut.HybridSearch(
+            "services revenue".PadRight(bound) + unmatched,
+            maxResults: 10
+        );
+
+        inside.Should().BeEmpty();
+        past.Should().ContainSingle();
+    }
+
+    // A character outside the basic plane is two UTF-16 units and must not be cut in half.
+    [Fact]
+    public async Task HybridSearch_SurrogatePairAcrossTheLengthBound_StillSearches()
+    {
+        EquityIssuer apple = SeedStock("AAPL", "Apple Inc.", "0000320193");
+        SeedChunk(
+            SeedDocument(apple, DocumentType.TenK),
+            "Services revenue grew substantially.",
+            "AAPL"
+        );
+        await DbContext.SaveChangesAsync();
+
+        var results = await new ChunkRepository(DbContext).HybridSearch(
+            "services revenue".PadRight(ChunkRepository.MaxSearchTextLength - 1) + "\U0001F4C8",
+            maxResults: 10
+        );
+
+        results.Should().ContainSingle();
+    }
+
     [Fact]
     public async Task HybridSearch_MultipleDocumentTypes_ReturnsOnlyThoseTypes()
     {
