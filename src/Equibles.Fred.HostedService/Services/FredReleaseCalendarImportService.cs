@@ -210,10 +210,17 @@ public class FredReleaseCalendarImportService : IImporter
         // FRED's own answer decides how far back to compare, so a day it lists from before the
         // window is not stored twice.
         var storedFrom = fred.Values.SelectMany(listing => listing.Dates).Append(windowStart).Min();
+        var carriedForward = trackedReleases
+            .Where(release => fred[release.Key].IsCarriedForward)
+            .Select(release => release.Value)
+            .ToList();
         var stored = (
             await dateRepo
                 .GetAll()
-                .Where(d => releaseIds.Contains(d.FredReleaseId) && d.Date >= storedFrom)
+                .Where(d =>
+                    releaseIds.Contains(d.FredReleaseId)
+                    && (d.Date >= storedFrom || carriedForward.Contains(d.FredReleaseId))
+                )
                 .ToListAsync(cancellationToken)
         ).ToLookup(d => d.FredReleaseId);
 
@@ -230,10 +237,12 @@ public class FredReleaseCalendarImportService : IImporter
                 ByPrecedence(fredReleaseId, published, listing)
             );
             // Upcoming days follow the merged schedule. Past ones are history: FRED's are added,
-            // and none is removed but the fills of a release FRED carries forward.
+            // and none is removed but the fills of a release FRED carries forward. FRED has no
+            // history of such a release, so its past days are its agency's.
+            var history = listing.IsCarriedForward ? schedule.Dates : listing.Dates;
             var wanted = schedule
                 .Dates.Where(date => date >= today)
-                .Union(listing.Dates.Where(date => date < today))
+                .Union(history.Where(date => date < today))
                 .ToHashSet();
             foreach (var date in stored[releaseId])
             {

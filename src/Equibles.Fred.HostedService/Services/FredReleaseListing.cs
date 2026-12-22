@@ -34,7 +34,7 @@ public sealed record FredReleaseListing
 
         // FRED fills a "release date" for every calendar day of a release backed by a daily level
         // it carries forward (the FOMC Press Release, through the target range). Those days are no
-        // announcements, so they are not dates of the calendar. A whole weekend tells a fill: a
+        // announcements, so they are not dates of the calendar (FomcMeetingSchedule has the real ones). A whole weekend tells a fill: a
         // single Saturday or Sunday may be a real date, and must not cost a release its schedule.
         var carriedForward = listed.Any(date =>
             date.DayOfWeek == DayOfWeek.Saturday && listed.Contains(date.AddDays(1))

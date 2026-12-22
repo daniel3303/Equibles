@@ -34,6 +34,7 @@ public class UsReleaseCalendarImportTests : IDisposable
         [BeaHost] = Fixture("bea-2026-12-22.json"),
         [CensusHost] = Fixture("census-2026-12-22.html"),
         [FederalReserveHost] = Fixture("federal-reserve-2026-12-22.json"),
+        ["fomc"] = Fixture("fomc-2026-12-22.html"),
         ["index"] = Fixture("budget-office-index-2026-12-22.html"),
         ["2026"] = Fixture("budget-office-2026.pdf"),
         ["2027"] = Fixture("budget-office-2027.pdf"),
@@ -76,6 +77,7 @@ public class UsReleaseCalendarImportTests : IDisposable
                     new BeaReleaseSchedule(),
                     new CensusReleaseSchedule(),
                     new FederalReserveReleaseSchedule(),
+                    new FomcMeetingSchedule(),
                 ],
                 UsScheduleHttp.Factory(Body),
                 Substitute.For<ILogger<UsReleaseScheduleReader>>(),
@@ -99,6 +101,7 @@ public class UsReleaseCalendarImportTests : IDisposable
         {
             var path when path.EndsWith("FY2027-PFEI.pdf", StringComparison.Ordinal) => "2027",
             var path when path.EndsWith("cy2026.pdf", StringComparison.Ordinal) => "2026",
+            "/monetarypolicy/fomccalendars.htm" => "fomc",
             _ when address.Host == "www.whitehouse.gov" => "index",
             _ => address.Host,
         };
@@ -301,16 +304,18 @@ public class UsReleaseCalendarImportTests : IDisposable
         Stored(bulletin).Should().Equal("2026-06-01", "2026-12-01", "2027-01-02");
     }
 
-    // FRED fills every day of a level it carries forward. The fills it lists go, stored ones too;
-    // a day from before the read is not its to remove.
+    // FRED fills every day of the target range it carries forward. The Committee's own days stand
+    // in their place, past ones too, and stored fills go.
     [Fact]
-    public async Task Import_ACarriedForwardRelease_RemovesTheFillsAndKeepsOlderDates()
+    public async Task Import_TheFomc_IsDatedByItsDecisionsAndNotByFredsFills()
     {
         var fomc = await Track(
             101,
             "FOMC Press Release",
+            "2020-12-16",
             "2026-10-28",
             "2026-12-01",
+            "2026-12-09",
             "2026-12-21",
             "2026-12-24"
         );
@@ -321,7 +326,40 @@ public class UsReleaseCalendarImportTests : IDisposable
 
         await Import();
 
-        Stored(fomc).Should().Equal("2026-10-28");
+        Stored(fomc, "2026-10-01", "2027-12-31")
+            .Should()
+            .Equal(
+                "2026-10-28",
+                "2026-12-09",
+                "2027-01-27",
+                "2027-03-17",
+                "2027-04-28",
+                "2027-06-09",
+                "2027-07-28",
+                "2027-09-15",
+                "2027-11-17"
+            );
+        Stored(fomc, to: "2021-02-28").Should().Equal("2020-12-16", "2021-01-27");
+        var all = _dateRepo.GetAll().Select(date => date.Id).ToHashSet();
+        all.Should().HaveCount(56);
+
+        await Import();
+
+        _dateRepo.GetAll().Select(date => date.Id).ToHashSet().Should().BeEquivalentTo(all);
+    }
+
+    [Fact]
+    public async Task Import_TheFomcsPageCannotBeRead_KeepsItsDatesAndReadsTheOthers()
+    {
+        var fomc = await Track(101, "FOMC Press Release", "2026-12-09", "2027-01-27");
+        var money = await Track(21, "H.6 Money Stock Measures");
+        _fred[101] = ["2026-12-19", "2026-12-20", "2026-12-21"];
+        _bodies["fomc"] = null;
+
+        await Import();
+
+        Stored(fomc).Should().Equal("2026-12-09", "2027-01-27");
+        Stored(money).Should().NotBeEmpty();
     }
 
     // Early in a month FRED's current month can hold no weekend yet to tell a fill by.
