@@ -153,20 +153,19 @@ public class EquityMarketDirectoryImporter(
             },
             cancellationToken
         );
+        var preparer = new EquityMarketDirectoryRowPreparer(gleifClient, scopeFactory);
         foreach (var row in snapshot.Rows)
         {
             cancellationToken.ThrowIfCancellationRequested();
             var now = DateTime.UtcNow;
-            FirdsInstrumentRecord firds;
-            List<FirdsInstrumentRecord> lines = null;
-            var requestedLine = false;
+            EquityMarketDirectoryAdmission admission;
             using (var scope = scopeFactory.CreateScope())
             {
                 var records =
                     scope.ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>();
                 if (products)
                 {
-                    firds = await records.GetLiveProduct(
+                    var product = await records.GetLiveProduct(
                         row.Isin,
                         market.FirdsAuthority,
                         market.FirdsVenueCodes,
@@ -174,65 +173,43 @@ public class EquityMarketDirectoryImporter(
                         row.ListedAsCommodityOrNote,
                         cancellationToken
                     );
-                    if (!EquityMarketDirectoryGate.IsExchangeTradedProductLine(market, row, firds))
-                    {
-                        result.Skipped++;
-                        continue;
-                    }
+                    admission = EquityMarketDirectoryGate.IsExchangeTradedProductLine(
+                        market,
+                        row,
+                        product
+                    )
+                        ? new EquityMarketDirectoryAdmission(product)
+                        : null;
                 }
                 else
-                {
-                    firds = await records.GetLiveShare(
-                        row.Isin,
-                        market.FirdsAuthority,
-                        market.FirdsVenueCodes,
+                    admission = await EquityMarketDirectoryRowPreparer.AdmitShare(
+                        scope.ServiceProvider,
+                        market,
+                        row,
+                        await records.GetLiveShare(
+                            row.Isin,
+                            market.FirdsAuthority,
+                            market.FirdsVenueCodes,
+                            now,
+                            cancellationToken
+                        ),
                         now,
                         cancellationToken
                     );
-                    // The share's other lines matter only once the relevant venue alone refuses it.
-                    if (firds != null && !EquityMarketDirectoryGate.IsHomeShare(market, row, firds))
-                        lines = await records.GetLiveShareLines(row.Isin, now, cancellationToken);
-                    if (!EquityMarketDirectoryGate.IsHomeShare(market, row, firds, lines))
-                    {
-                        // The store is read only for a refused row the register admits as the company's own request.
-                        requestedLine =
-                            EquityMarketDirectoryGate.IsRequestedLine(market, row, firds, lines)
-                            && (
-                                await IsShareHeldOnAnotherMarket(
-                                    scope.ServiceProvider,
-                                    market,
-                                    row.Isin,
-                                    cancellationToken
-                                )
-                                || EquityMarketDirectoryGate.IsUnhomedRequestedLine(
-                                    market,
-                                    row,
-                                    firds,
-                                    lines
-                                )
-                                    && !await IsHeldOnAnotherMarket(
-                                        scope.ServiceProvider,
-                                        market,
-                                        row.Isin,
-                                        firds.Lei,
-                                        cancellationToken
-                                    )
-                            );
-                        if (!requestedLine)
-                        {
-                            result.Skipped++;
-                            continue;
-                        }
-                        result.Requested++;
-                    }
+                if (admission == null)
+                {
+                    result.Skipped++;
+                    continue;
                 }
+                if (admission.Requested)
+                    result.Requested++;
                 if (
                     await IsCurrent(
                         scope.ServiceProvider,
                         market,
                         sourceKey,
                         row,
-                        firds.Lei,
+                        admission.Firds.Lei,
                         now,
                         cancellationToken
                     )
@@ -248,97 +225,15 @@ public class EquityMarketDirectoryImporter(
             attempt.CancelAfter(TimeSpan.FromMinutes(5));
             try
             {
-                var product = await resolve(row, firds, attempt.Token);
-                var issuer = await gleifClient.GetIssuerForIsin(row.Isin, attempt.Token);
-                DisputedIssuerEvidence disputed = null;
-                if (
-                    issuer.LegalEntityIdentifier == null
-                    && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
-                )
-                {
-                    using var scope = scopeFactory.CreateScope();
-                    disputed = await DisputedIssuer(
-                        scope.ServiceProvider,
-                        firds,
-                        now,
-                        attempt.Token
-                    );
-                }
-                var issuerLei = disputed?.IssuerLine.Lei ?? firds.Lei;
-                var firdsIssuer =
-                    issuer.LegalEntityIdentifier == null
-                    && InternationalSecurityIdentifiers.IsValidLei(issuerLei)
-                        ? await gleifClient.GetIssuerForLei(issuerLei, attempt.Token)
-                        : null;
-                // A UCITS sub-fund: GLEIF maps its ISIN to the umbrella company while FIRDS names the fund itself.
-                string umbrella = null;
-                GleifIssuerIdentity subFund = null;
-                if (
-                    products
-                    && firdsIssuer == null
-                    && issuer.LegalEntityIdentifier != null
-                    && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
-                    && issuer.LegalEntityIdentifier != firds.Lei
-                )
-                {
-                    umbrella = await gleifClient.GetUmbrellaFundLei(firds.Lei, attempt.Token);
-                    if (umbrella == issuer.LegalEntityIdentifier)
-                        subFund = await gleifClient.GetIssuerForLei(firds.Lei, attempt.Token);
-                }
-                // A receipt a registrar keeps: GLEIF maps its ISIN to the registrar while FIRDS names the company.
-                GleifIssuerIdentity receiptIssuer = null;
-                ReceiptRegistrarEvidence registrar = null;
-                if (
-                    !products
-                    && firdsIssuer == null
-                    && issuer.LegalEntityIdentifier != null
-                    && issuer.LegalEntityIdentifier != firds.Lei
-                    && InternationalSecurityIdentifiers.IsValidLei(firds.Lei)
-                    && EquityMarketDirectoryGate.ShareKind(firds.Cfi)
-                        == EquitySecurityKind.DepositaryReceipt
-                )
-                {
-                    using var scope = scopeFactory.CreateScope();
-                    var records =
-                        scope.ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>();
-                    var evidence = new ReceiptRegistrarEvidence(
-                        await records.GetRelevantVenueLines(
-                            firds.Authority,
-                            issuer.RelatedIsins,
-                            now,
-                            attempt.Token
-                        ),
-                        await records.GetReceiptIsins(firds.Lei, now, attempt.Token)
-                    );
-                    if (
-                        EquityMarketDirectoryGate.IsReceiptKeptByARegistrar(
-                            firds,
-                            issuer,
-                            evidence.RegisteredLines,
-                            evidence.IssuerReceipts
-                        )
-                    )
-                    {
-                        registrar = evidence;
-                        receiptIssuer = await gleifClient.GetIssuerForLei(firds.Lei, attempt.Token);
-                    }
-                }
-                var input = CreateInput(
+                var input = await preparer.Prepare(
                     market,
                     sourceKey,
                     row,
-                    product,
-                    firds,
-                    issuer,
-                    firdsIssuer,
-                    lines,
+                    await resolve(row, admission.Firds, attempt.Token),
+                    admission,
                     products,
-                    subFund,
-                    umbrella,
-                    receiptIssuer,
-                    registrar,
-                    requestedLine,
-                    disputed
+                    now,
+                    attempt.Token
                 );
                 input.DirectorySnapshotId = snapshotId;
                 await identityImporter.ImportListing(input, attempt.Token);

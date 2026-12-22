@@ -152,6 +152,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/EquityMarkets/NasdaqNordic/notice.*.html;../Equibles.UnitTests/TestAssets/EquityMarkets/NasdaqNordic/rss.*.xml"
+      Link="TestAssets/EquityMarkets/NasdaqNordic/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Euronext/Etfs/**/*"
       Link="TestAssets/Euronext/Etfs/%(RecursiveDir)%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"

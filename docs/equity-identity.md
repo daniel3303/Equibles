@@ -82,6 +82,13 @@
 - If GLEIF explicitly has no ISIN mapping, confirm the live home-share FIRDS record's exact issuer LEI through GLEIF's single-record endpoint; never fall back after an ambiguous, conflicting or failed ISIN lookup.
 - This fallback records FIRDS as the ISIN-to-LEI evidence and GLEIF as the legal-entity evidence separately; only the requested ISIN is linked, without inventing a GLEIF relationship or sibling securities.
 - Recovered legal entities must remain ACTIVE with ISSUED or LAPSED registration; mismatches and invalid identifiers fail closed under the existing directory write guards.
+- While a Nasdaq Nordic list cannot be read, its market's lines follow the exchange's notices and FIRDS (`NordicNoticeWorker`), under the source key `nasdaq-nordic-notices`:
+  - Both notice feeds are read in turn all the time, and only the pages of share notices of Stockholm, Helsinki and Copenhagen are opened. Feed items and pages are kept as evidence (`nasdaq-nordic-notice-items`, `nasdaq-nordic-notice-pages`), so a page that fails is asked for again after the feed has moved on. `EquityMarketsScraper:NordicNoticeAddresses` names older notices to read once.
+  - Notices are applied only while the market's last pass failed, and only for events after its last good list. They never reconcile a snapshot or write the market's registration, so the first list that answers again governs every line.
+  - A move or an admission waits for its first day on the market's own clock and for a live FIRDS share row that has started trading on the target board's own codes; then it passes the same gate and issuer checks as a directory row. The old line of a move is withdrawn only once the new one is stored and verified.
+  - An unconditional removal takes effect the day after the last trading day; a conditional one waits until FIRDS ends the line. A line FIRDS ends on its board is withdrawn without a notice, unless FIRDS shows the share live on the other board where it has no line yet.
+  - Such a withdrawal is undated (`EquityDirectorySnapshotManager.Withdraw`), so a share that returns takes back its line and its price history.
+  - A notice outside the recorded statements never changes a line, and holds an earlier notice of the same share. Temporary shares and a second share of an issuer are held too. A daily warning names what waits and what the register shows that no notice explains.
 - Give a catalog market a `DirectorySource` only after native migrations and exchange-qualified MVC surfaces have passed verification, because that is what starts its capture; source acquisition and import alone do not complete the whole-database cutover.
 
 ## Corporate action source listings

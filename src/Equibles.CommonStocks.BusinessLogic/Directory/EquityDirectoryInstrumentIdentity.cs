@@ -127,7 +127,9 @@ internal sealed class EquityDirectoryInstrumentIdentity(
                 input.DelistedOn is { } delistedOn
                     // A retired line is the venue's one line of the share not yet delisted otherwise.
                     ? row.Active || row.DelistedOn == null || row.DelistedOn == delistedOn
-                    : row.Active || input.DirectorySnapshotId.HasValue && row.DelistedOn == null
+                    : row.Active
+                        || (input.DirectorySnapshotId.HasValue || input.RejoinsWithdrawnLine)
+                            && row.DelistedOn == null
             )
             .Where(row => input.SourceListingIdentifier == null || row.Ticker == input.Ticker)
             // A line the venue quotes in another unit is another line: prices in two units never share one history.

@@ -1,6 +1,7 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.Core.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -125,7 +126,13 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
             listing.IsDirectoryListed = false;
             withdrawn.Add(listing.Id);
         }
-        await RepresentWithdrawnPresentations(issuers, withdrawn, input, token);
+        await RepresentWithdrawnPresentations(
+            issuers,
+            withdrawn,
+            input.ExtendedSessionMarketIdentifierCodes,
+            input.MarketCurrencies,
+            token
+        );
         if (state == null)
         {
             state = new EquityDirectorySnapshotState
@@ -142,12 +149,74 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         return recordId;
     }
 
-    // A company whose presented line this capture withdrew moves to another line that can present it, or the live
+    /// <summary>
+    /// Withdraws exactly one named line on evidence that speaks of it alone, for a market whose directory cannot be
+    /// captured. The line ends as an absence from a capture ends it, undated, so the next capture that states it finds
+    /// the same line and its history. Returns false, storing nothing, when no such line is listed.
+    /// </summary>
+    public virtual async Task<bool> Withdraw(
+        EquityDirectoryWithdrawalInput input,
+        CancellationToken token = default
+    )
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        if (
+            string.IsNullOrWhiteSpace(input.Source)
+            || string.IsNullOrWhiteSpace(input.SourceRecordKey)
+            || string.IsNullOrWhiteSpace(input.PayloadJson)
+            || string.IsNullOrWhiteSpace(input.MarketCountryCode)
+            || string.IsNullOrWhiteSpace(input.MarketIdentifierCode)
+            || string.IsNullOrWhiteSpace(input.Ticker)
+            || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
+        )
+            throw new InvalidDataException("A withdrawal must name one line and its evidence.");
+        await using var scope = scopeFactory.CreateAsyncScope();
+        var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var listings = scope.ServiceProvider.GetRequiredService<EquityListingRepository>();
+        var evidence =
+            scope.ServiceProvider.GetRequiredService<EquityDirectorySourceRecordRepository>();
+        await using var transaction = await issuers.BeginDirectoryIdentityWrite(token);
+        if (transaction == null)
+            throw new InvalidOperationException(
+                "A directory withdrawal requires an independent relational transaction."
+            );
+        // The venue and symbol of an active line are unique, so at most one line answers.
+        var listing = await listings
+            .GetAll()
+            .SingleOrDefaultAsync(
+                row =>
+                    row.Active
+                    && row.IsDirectoryListed
+                    && row.MarketCountryCode == input.MarketCountryCode
+                    && row.MarketIdentifierCode == input.MarketIdentifierCode
+                    && row.Ticker == input.Ticker
+                    && row.Security.Isin == input.Isin,
+                token
+            );
+        if (listing == null)
+            return false;
+        await evidence.Append(input.Source, input.SourceRecordKey, input.PayloadJson, token);
+        listing.Active = false;
+        listing.IsDirectoryListed = false;
+        await RepresentWithdrawnPresentations(
+            issuers,
+            [listing.Id],
+            input.ExtendedSessionMarketIdentifierCodes,
+            input.MarketCurrencies,
+            token
+        );
+        await issuers.SaveChanges();
+        await transaction.CommitAsync(token);
+        return true;
+    }
+
+    // A company whose presented line was withdrawn here moves to another line that can present it, or the live
     // directory would drop it. The withdrawal is not saved yet, so the rule reads the tracked graph, never the database.
     private static async Task RepresentWithdrawnPresentations(
         EquityIssuerRepository issuers,
         IReadOnlyCollection<Guid> withdrawn,
-        EquityDirectorySnapshotInput input,
+        IReadOnlyCollection<string> extendedSessionCodes,
+        IReadOnlyDictionary<string, string> marketCurrencies,
         CancellationToken token
     )
     {
@@ -166,8 +235,8 @@ public class EquityDirectorySnapshotManager(IServiceScopeFactory scopeFactory)
         await issuers.LockIssuersForNoKeyUpdate(issuerIds, token);
         EquityPresentationRule.Apply(
             await issuers.GetByIds(issuerIds).ToListAsync(token),
-            input.ExtendedSessionMarketIdentifierCodes,
-            input.MarketCurrencies
+            extendedSessionCodes,
+            marketCurrencies
         );
     }
 }

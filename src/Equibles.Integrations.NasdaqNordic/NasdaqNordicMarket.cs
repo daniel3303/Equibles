@@ -13,6 +13,18 @@ public sealed record NasdaqNordicMarket(
 {
     private const string AuctionSuffix = " Auction";
 
+    // The codes the FIRDS register files each board's lines under: its lit book, its Nordic@Mid and Auction on Demand
+    // segments and, for First North, the SME growth-market code. A line that changes board changes set.
+    public IReadOnlyList<string> MainMarketRegisterCodes { get; init; }
+    public IReadOnlyList<string> FirstNorthRegisterCodes { get; init; }
+
+    // How the exchange's notices write its First North board; they write the main market as MainMarketExchange.
+    public string FirstNorthNoticeName { get; init; }
+
+    // The label that marks a notice feed's item as this exchange's own. Stockholm's market label is shared with the
+    // group's derivatives and clearing notices, so Stockholm is told by its publisher.
+    public string NoticeOrigin { get; init; }
+
     public static readonly NasdaqNordicMarket Stockholm = new(
         "stockholm",
         "STO",
@@ -20,7 +32,13 @@ public sealed record NasdaqNordicMarket(
         "Nasdaq Stockholm",
         "FNSE",
         "First North GM Sweden"
-    );
+    )
+    {
+        MainMarketRegisterCodes = ["XSTO", "DSTO", "MSTO"],
+        FirstNorthRegisterCodes = ["FNSE", "DNSE", "MNSE", "SSME"],
+        FirstNorthNoticeName = "Nasdaq First North Growth Market Sweden",
+        NoticeOrigin = "Nasdaq Stockholm AB",
+    };
     public static readonly NasdaqNordicMarket Helsinki = new(
         "helsinki",
         "HEL",
@@ -28,7 +46,13 @@ public sealed record NasdaqNordicMarket(
         "Nasdaq Helsinki",
         "FNFI",
         "First North GM Finland"
-    );
+    )
+    {
+        MainMarketRegisterCodes = ["XHEL", "DHEL", "MHEL"],
+        FirstNorthRegisterCodes = ["FNFI", "DNFI", "MNFI", "FSME"],
+        FirstNorthNoticeName = "Nasdaq First North Growth Market Finland",
+        NoticeOrigin = "NASDAQ OMX Helsinki Oy",
+    };
     public static readonly NasdaqNordicMarket Copenhagen = new(
         "copenhagen",
         "CPH",
@@ -36,7 +60,13 @@ public sealed record NasdaqNordicMarket(
         "Nasdaq Copenhagen",
         "FNDK",
         "First North GM Denmark"
-    );
+    )
+    {
+        MainMarketRegisterCodes = ["XCSE", "DCSE", "MCSE"],
+        FirstNorthRegisterCodes = ["FNDK", "DNDK", "MNDK", "DSME"],
+        FirstNorthNoticeName = "Nasdaq First North Growth Market Denmark",
+        NoticeOrigin = "NASDAQ OMX Copenhagen A/S",
+    };
 
     public static readonly IReadOnlyList<NasdaqNordicMarket> All =
     [
@@ -66,6 +96,14 @@ public sealed record NasdaqNordicMarket(
     // the trading model after the exchange: the venue is the same one, so both spellings confirm the same list.
     public IReadOnlyList<string> ExchangeLabels(NasdaqNordicCategory category) =>
         [ExchangeLabel(category), ExchangeLabel(category) + AuctionSuffix];
+
+    public IReadOnlyList<string> RegisterCodes(NasdaqNordicCategory category) =>
+        category == NasdaqNordicCategory.MainMarket
+            ? MainMarketRegisterCodes
+            : FirstNorthRegisterCodes;
+
+    public string NoticeName(NasdaqNordicCategory category) =>
+        category == NasdaqNordicCategory.MainMarket ? MainMarketExchange : FirstNorthNoticeName;
 
     public NasdaqNordicCategory? CategoryOf(string marketIdentifierCode) =>
         marketIdentifierCode == MainMarketIdentifierCode ? NasdaqNordicCategory.MainMarket
