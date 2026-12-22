@@ -114,6 +114,7 @@ public sealed partial class ReleaseTable
             .Replace(cell, "$1")
             .Trim()
             .Replace("**", string.Empty)
+            .Replace("\u200B", string.Empty)
             .Replace('—', '-')
             .Replace('–', '-')
             .Replace(' ', ' ')

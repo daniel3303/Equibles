@@ -24,10 +24,10 @@ public sealed record ReleaseFourthQuarter(
 
 /// <summary>
 /// Reads the fourth quarter's earnings per share from a release's income statement, with no model. The
-/// table has to print a three-months and a full-year column that end on the same day, and the basic
-/// figure times the basic share count has to give one of its income lines in both columns: that proves
-/// the row, its columns and its scale. Whatever is adjusted, partial, per unit or stated twice at
-/// different values is not read.
+/// statement has to print a three-months and a full-year column that end on the same day, side by side
+/// or in two tables with the same lines, and the basic figure times the basic share count has to give
+/// one of its income lines in both columns: that proves the row, its columns and its scale. Whatever is
+/// adjusted, partial, per unit or stated twice at different values is not read.
 /// </summary>
 public static partial class ReleaseFourthQuarterReader
 {
@@ -76,7 +76,7 @@ public static partial class ReleaseFourthQuarterReader
     private static partial Regex ShareCountPattern();
 
     [GeneratedRegex(
-        @"\bper\b.*\bshare|\beps\b|\ba share\b|\bshare\b.*(earnings|income|loss)",
+        @"\bper\b.*\b(share|stock)|\beps\b|\ba share\b|\bshare\b.*(earnings|income|loss)",
         RegexOptions.IgnoreCase
     )]
     private static partial Regex PerSharePattern();
@@ -93,6 +93,10 @@ public static partial class ReleaseFourthQuarterReader
     [GeneratedRegex("dilut", RegexOptions.IgnoreCase)]
     private static partial Regex DilutedPattern();
 
+    // The words a line changes with the sign of its amounts.
+    [GeneratedRegex(@"\(?\b(income|loss|earnings|profit)\b\)?(\s*/\s*)?", RegexOptions.IgnoreCase)]
+    private static partial Regex SignWordPattern();
+
     [GeneratedRegex(@"\s+")]
     private static partial Regex SpacePattern();
 
@@ -103,32 +107,27 @@ public static partial class ReleaseFourthQuarterReader
             return null;
 
         var tables = ReleaseTable.ReadAll(releaseText);
-        var read = new List<ReleaseFourthQuarter>();
-        for (var i = 0; i < tables.Count; i++)
-        {
-            if (FindColumns(tables[i], releaseFiled) is not { } columns)
-                continue;
-            var rows = tables[i]
-                .Rows.Select(row => new Row(row, row.Heading, columns.In(row)))
-                .ToList();
-            // Some releases print the share counts in a table of their own under the statement, with no
-            // header: its figures stand in the statement's column order.
-            if (i + 1 < tables.Count && Continues(tables[i + 1]))
-            {
-                var heading = tables[i + 1]
-                    .HeaderRows.SelectMany(cells => cells)
-                    .Select(ReleaseTable.Clean)
-                    .LastOrDefault(cell => cell.Any(char.IsLetter));
-                rows.AddRange(
-                    tables[i + 1]
-                        .Rows.Where(row => row.Values.Count == columns.Count)
-                        .Select(row => new Row(row, row.Heading ?? heading, columns.InOrder(row)))
-                );
-            }
-
-            if (ReadStatement(rows, columns.End) is { } quarter)
-                read.Add(quarter);
-        }
+        var statements = tables
+            .Select(
+                (table, index) =>
+                    Statement.Read(table, tables.ElementAtOrDefault(index + 1), releaseFiled)
+            )
+            .Where(statement => statement != null)
+            .ToList();
+        // Some releases print the quarter and the year as two statements with the same lines.
+        var years = statements.Where(statement => !statement.HasQuarter).ToList();
+        var read = statements
+            .Where(statement => statement.HasQuarter && statement.HasYear)
+            .Concat(
+                statements
+                    .Where(statement => statement.HasQuarter && !statement.HasYear)
+                    .SelectMany(quarter =>
+                        years.Where(year => year.End == quarter.End).Select(quarter.Beside)
+                    )
+            )
+            .Select(statement => ReadStatement(statement.Rows, statement.End))
+            .Where(quarter => quarter != null)
+            .ToList();
 
         // Two statements that differ (a parent and its subsidiary, two share classes) prove neither.
         return
@@ -239,77 +238,112 @@ public static partial class ReleaseFourthQuarterReader
         return text.Length <= 512 ? text : text[..512];
     }
 
-    private static bool Continues(ReleaseTable table) =>
-        table.Rows.Count > 0
-        && table
-            .HeaderRows.SelectMany(cells => cells)
-            .All(cell =>
-                !YearPattern().IsMatch(cell)
-                && !QuarterPattern().IsMatch(cell)
-                && !YearSpanPattern().IsMatch(cell)
+    /// <summary>One table's lines over the latest fiscal period its columns end on.</summary>
+    private sealed record Statement(DateOnly End, bool HasQuarter, bool HasYear, List<Row> Rows)
+    {
+        public static Statement Read(ReleaseTable table, ReleaseTable next, DateOnly releaseFiled)
+        {
+            var headers = table
+                .Rows.SelectMany(row => row.Values.Keys)
+                .Distinct()
+                .Order()
+                .Select(column => ColumnHeader.Read(column, table.HeaderPartsOver(column)))
+                .ToList();
+            var ends = headers
+                .Where(header => (header.IsQuarter || header.IsYear) && header.End <= releaseFiled)
+                .Select(header => header.End.Value)
+                .ToList();
+            if (
+                ends.Count == 0
+                || releaseFiled.DayNumber - ends.Max().DayNumber > MaxDaysAfterYearEnd
+            )
+                return null;
+
+            var end = ends.Max();
+            var quarter = headers.Where(header => header.IsQuarter && header.End == end).ToList();
+            var year = headers.Where(header => header.IsYear && header.End == end).ToList();
+            // One header over several columns is the currency sign beside its figure; two headers over
+            // one period are two measures.
+            if (
+                quarter.DistinctBy(header => header.Text).Count() > 1
+                || year.DistinctBy(header => header.Text).Count() > 1
+            )
+                return null;
+
+            var rows = table
+                .Rows.Select(row => new Row(
+                    row,
+                    row.Heading,
+                    (Only(row, quarter), Only(row, year))
+                ))
+                .ToList();
+            // Some releases print the share counts in a table of their own under the statement, with no
+            // header: its figures stand in the statement's column order.
+            if (next != null && Continues(next))
+            {
+                var order = headers.Select(header => header.Text).Distinct().ToList();
+                var heading = next
+                    .HeaderRows.SelectMany(cells => cells)
+                    .Select(ReleaseTable.Clean)
+                    .LastOrDefault(cell => cell.Any(char.IsLetter));
+                rows.AddRange(
+                    next.Rows.Where(row => row.Values.Count == order.Count)
+                        .Select(row => new Row(
+                            row,
+                            row.Heading ?? heading,
+                            (InOrder(row, quarter, order), InOrder(row, year, order))
+                        ))
+                );
+            }
+
+            return new Statement(end, quarter.Count > 0, year.Count > 0, rows);
+        }
+
+        /// <summary>This quarter's lines, each beside the same line of the year's own statement.</summary>
+        public Statement Beside(Statement year)
+        {
+            var annual = year.Rows.ToLookup(row => row.SignlessLabel);
+            return new Statement(
+                End,
+                true,
+                true,
+                Rows.Select(row =>
+                        annual[row.SignlessLabel].ToList() is [var same]
+                            ? new Row(row.Source, row.Heading, (row.Quarter, same.Year))
+                            : null
+                    )
+                    .Where(row => row != null)
+                    .ToList()
             );
-
-    private static Columns FindColumns(ReleaseTable table, DateOnly releaseFiled)
-    {
-        var headers = table
-            .Rows.SelectMany(row => row.Values.Keys)
-            .Distinct()
-            .Order()
-            .Select(column => ColumnHeader.Read(column, table.HeaderPartsOver(column)))
-            .ToList();
-        var quarters = headers
-            .Where(header => header.IsQuarter && header.End <= releaseFiled)
-            .ToList();
-        if (quarters.Count == 0)
-            return null;
-        var end = quarters.Max(header => header.End.Value);
-        if (releaseFiled.DayNumber - end.DayNumber > MaxDaysAfterYearEnd)
-            return null;
-
-        var quarter = quarters.Where(header => header.End == end).ToList();
-        var year = headers.Where(header => header.IsYear && header.End == end).ToList();
-        // One header over several columns is the currency sign beside its figure; two headers over one
-        // period are two measures.
-        if (
-            year.Count == 0
-            || quarter.DistinctBy(h => h.Text).Count() > 1
-            || year.DistinctBy(h => h.Text).Count() > 1
-        )
-            return null;
-        var order = headers.Select(header => header.Text).Distinct().ToList();
-        return new Columns(
-            end,
-            quarter.Select(header => header.Column).ToHashSet(),
-            year.Select(header => header.Column).ToHashSet(),
-            order.IndexOf(quarter[0].Text),
-            order.IndexOf(year[0].Text),
-            order.Count
-        );
-    }
-
-    private sealed record Columns(
-        DateOnly End,
-        HashSet<int> Quarter,
-        HashSet<int> Year,
-        int QuarterOrder,
-        int YearOrder,
-        int Count
-    )
-    {
-        public (Printed Quarter, Printed Year) In(ReleaseTableRow row) =>
-            (Only(row, Quarter), Only(row, Year));
-
-        public (Printed Quarter, Printed Year) InOrder(ReleaseTableRow row)
-        {
-            var columns = row.Values.Keys.Order().ToList();
-            return (Printed.Of(row, columns[QuarterOrder]), Printed.Of(row, columns[YearOrder]));
         }
 
-        private static Printed Only(ReleaseTableRow row, HashSet<int> columns)
+        private static bool Continues(ReleaseTable table) =>
+            table.Rows.Count > 0
+            && table
+                .HeaderRows.SelectMany(cells => cells)
+                .All(cell =>
+                    !YearPattern().IsMatch(cell)
+                    && !QuarterPattern().IsMatch(cell)
+                    && !YearSpanPattern().IsMatch(cell)
+                );
+
+        private static Printed Only(ReleaseTableRow row, List<ColumnHeader> columns)
         {
-            var stated = row.Values.Keys.Where(columns.Contains).ToList();
-            return stated.Count == 1 ? Printed.Of(row, stated[0]) : null;
+            var stated = columns.Where(header => row.Values.ContainsKey(header.Column)).ToList();
+            return stated.Count == 1 ? Printed.Of(row, stated[0].Column) : null;
         }
+
+        private static Printed InOrder(
+            ReleaseTableRow row,
+            List<ColumnHeader> columns,
+            List<string> order
+        ) =>
+            columns.Count == 0
+                ? null
+                : Printed.Of(
+                    row,
+                    row.Values.Keys.Order().ElementAt(order.IndexOf(columns[0].Text))
+                );
     }
 
     private sealed record Printed(decimal Value, decimal HalfUnit)
@@ -331,6 +365,12 @@ public static partial class ReleaseFourthQuarterReader
         public string Heading => heading;
         public Printed Quarter => figures.Quarter;
         public Printed Year => figures.Year;
+
+        public string SignlessLabel =>
+            SpacePattern()
+                .Replace(SignWordPattern().Replace($"{heading} {source.Label}", " "), " ")
+                .Trim()
+                .ToUpperInvariant();
 
         // A label that names its own measure needs no heading; "Basic" under "Net loss per share:" does.
         public bool Is(Regex measure, Regex unless)
