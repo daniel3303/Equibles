@@ -48,15 +48,24 @@ public class StockCombinedQuarterService
         CancellationToken cancellationToken = default
     )
     {
-        var dates = UpToDelisting(
+        return FromReportDates(
+            stock,
+            await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(
                 stock,
-                await _holdingRepository.Get13FReportDatesByStockSnapshotBacked(
-                    stock,
-                    cancellationToken
-                )
-            )
-            .Take(2)
-            .ToList();
+                cancellationToken
+            ),
+            today
+        );
+    }
+
+    /// <summary>The same resolution for a caller that already read the stock's 13F dates, newest first.</summary>
+    public static StockQuarterAnchor FromReportDates(
+        EquityIssuer stock,
+        IReadOnlyList<DateOnly> reportDates,
+        DateOnly today
+    )
+    {
+        var dates = UpToDelisting(stock, reportDates).Take(2).ToList();
         if (dates.Count == 0)
             return null;
 
@@ -139,6 +148,29 @@ public class StockCombinedQuarterService
         CancellationToken cancellationToken = default
     )
     {
+        return await LoadReportedActivity(
+            stock,
+            anchor,
+            await _holdingRepository.GetStockActivitySnapshotsByStockSnapshotBacked(
+                stock,
+                cancellationToken
+            ),
+            cancellationToken
+        );
+    }
+
+    /// <summary>
+    /// The same activity for a caller that already read the stock's quarters, as
+    /// <see cref="InstitutionalHoldingRepository.GetStockActivitySnapshotsByStockSnapshotBacked(EquityIssuer, CancellationToken)"/>
+    /// returns them.
+    /// </summary>
+    public async Task<StockReportedActivity> LoadReportedActivity(
+        EquityIssuer stock,
+        StockQuarterAnchor anchor,
+        IReadOnlyList<StockQuarterlyActivity> quarters,
+        CancellationToken cancellationToken = default
+    )
+    {
         if (!anchor.IsCombined)
             throw new InvalidOperationException(
                 "Reported activity is only defined for a combined anchor (open filing window "
@@ -146,12 +178,7 @@ public class StockCombinedQuarterService
             );
         var previousReportDate = RequirePreviousReportDate(anchor);
 
-        var asFiled = (
-            await _holdingRepository.GetStockActivitySnapshotsByStockSnapshotBacked(
-                stock,
-                cancellationToken
-            )
-        ).SingleOrDefault(row => row.ReportDate == anchor.ReportDate);
+        var asFiled = quarters.SingleOrDefault(row => row.ReportDate == anchor.ReportDate);
         var combined = await _holdingRepository.GetCombinedStockActivitySnapshotBacked(
             stock,
             anchor.ReportDate,
