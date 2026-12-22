@@ -208,6 +208,57 @@ public class FundDirectoryToolsTests : IDisposable
     }
 
     [Fact]
+    public async Task GetFundProfile_Month_ReadsThatMonthsNewestFilingAcrossRegistrants()
+    {
+        var series = SeedSeries("ACME FUND", "S000001");
+        var original = MakeEarlierFiling(series, "old-1", new DateOnly(2025, 9, 30), "ORIGINAL CO");
+        var amended = MakeEarlierFiling(series, "old-2", new DateOnly(2025, 9, 30), "AMENDED CO");
+        amended.FilingDate = original.FilingDate.AddDays(30);
+        // The same series reached the store under another registrant before the current one.
+        amended.RegistrantCik = "0000111111";
+        var newest = MakeFiling(series, "new-1", new DateOnly(2026, 5, 15));
+        newest.Holdings.Add(MakeHolding("NEWEST CO", 3_000m));
+        _dbContext.AddRange(original, amended, newest);
+        await _dbContext.SaveChangesAsync();
+
+        var earlier = await _tools.GetFundProfile(series.Slug, month: "2025-09");
+        var latest = await _tools.GetFundProfile(series.Slug, month: " ");
+
+        earlier.Should().Contain("reported 2025-09-30").And.Contain("AMENDED CO");
+        earlier.Should().NotContain("ORIGINAL CO").And.NotContain("NEWEST CO");
+        latest.Should().Contain("NEWEST CO").And.NotContain("AMENDED CO");
+        latest
+            .Should()
+            .Contain("2 reports of this fund are stored, 2025-09-30 to 2026-03-31; pass month");
+    }
+
+    [Fact]
+    public async Task GetFundProfile_MonthWithoutAReport_ListsTheReportDatesStored()
+    {
+        var series = SeedSeries("ACME FUND", "S000001");
+        _dbContext.AddRange(
+            MakeEarlierFiling(series, "old-1", new DateOnly(2025, 9, 30), "OLD CO"),
+            MakeEarlierFiling(series, "old-2", new DateOnly(2025, 12, 31), "LATER CO")
+        );
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _tools.GetFundProfile(series.Slug, month: "2025-10");
+
+        result.Should().Contain("No Form NPORT-P report of ACME FUND dated in 2025-10 is stored");
+        result.Should().Contain("newest first: 2025-12-31, 2025-09-30.");
+    }
+
+    [Fact]
+    public async Task GetFundProfile_MonthNotWrittenAsAMonth_IsRefused()
+    {
+        var series = SeedSeries("ACME FUND", "S000001");
+
+        var result = await _tools.GetFundProfile(series.Slug, month: "2025-09-30");
+
+        result.Should().Contain("month").And.Contain("YYYY-MM");
+    }
+
+    [Fact]
     public async Task GetFundProfile_NoStoredReport_StatesDatasetCoverageBoundary()
     {
         var series = SeedSeries("ACME FUND", "S000001");
@@ -326,10 +377,15 @@ public class FundDirectoryToolsTests : IDisposable
         var directory = new StubDirectory { ProfileAnswer = "# Other regime fund" };
         var tools = ToolsWith(directory);
 
-        var result = await tools.GetFundProfile("verde-fia", maxResults: 5, offset: 2);
+        var result = await tools.GetFundProfile(
+            "verde-fia",
+            maxResults: 5,
+            offset: 2,
+            month: "2024-03"
+        );
 
         result.Should().Be("# Other regime fund");
-        directory.ProfileAsked.Should().Be(("verde-fia", 5, 2));
+        directory.ProfileAsked.Should().Be(("verde-fia", new DateOnly(2024, 3, 1), 5, 2));
     }
 
     [Fact]
@@ -356,7 +412,11 @@ public class FundDirectoryToolsTests : IDisposable
     {
         public string SearchAnswer { get; init; }
         public string ProfileAnswer { get; init; }
-        public (string Fund, int MaxResults, int Offset)? ProfileAsked { get; private set; }
+        public (string Fund, DateOnly? Month, int MaxResults, int Offset)? ProfileAsked
+        {
+            get;
+            private set;
+        }
 
         public Task<string> Search(
             string query,
@@ -366,12 +426,13 @@ public class FundDirectoryToolsTests : IDisposable
 
         public Task<string> Profile(
             string fund,
+            DateOnly? month,
             int maxResults,
             int offset,
             CancellationToken cancellationToken = default
         )
         {
-            ProfileAsked = (fund, maxResults, offset);
+            ProfileAsked = (fund, month, maxResults, offset);
             return Task.FromResult(ProfileAnswer);
         }
     }
@@ -406,6 +467,19 @@ public class FundDirectoryToolsTests : IDisposable
         _dbContext.Set<FundSeries>().Add(series);
         _dbContext.SaveChanges();
         return series;
+    }
+
+    private static NportFiling MakeEarlierFiling(
+        FundSeries series,
+        string accession,
+        DateOnly period,
+        string holding
+    )
+    {
+        var filing = MakeFiling(series, accession, period.AddDays(55));
+        filing.ReportPeriodDate = period;
+        filing.Holdings.Add(MakeHolding(holding, 1_000m));
+        return filing;
     }
 
     private static NportFiling MakeFiling(FundSeries series, string accession, DateOnly filingDate)
