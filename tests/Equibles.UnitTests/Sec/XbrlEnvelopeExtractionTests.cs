@@ -132,6 +132,65 @@ public class XbrlEnvelopeExtractionTests
         body.Should().Be(inline ? primary : instance);
     }
 
+    // EDGAR wraps the inline primary and the schema alike, so the wrapper cannot tell them apart.
+    [Theory]
+    [InlineData("guru_i10q-103126.htm")]
+    [InlineData(null)]
+    public void TryExtractXbrlEnvelope_WrappedInlinePrimary_CapturesTheInlineSetPrimaryFirst(
+        string primaryName
+    )
+    {
+        var envelope = File.ReadAllText(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "Sec",
+                "Fixtures",
+                "submission-guru-app-factory-10q-0001683168-26-009701-wrapped-inline.txt"
+            )
+        );
+        const string exhibit =
+            "<XBRL>\n<html xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\"><ix:nonFraction>1</ix:nonFraction></html>\n</XBRL>";
+        var withExhibit = envelope.Replace(
+            "</SEC-DOCUMENT>",
+            $"<DOCUMENT>\n<TYPE>EX-99.1\n<FILENAME>statements.htm\n<TEXT>\n{exhibit}\n</TEXT>\n</DOCUMENT>\n</SEC-DOCUMENT>"
+        );
+
+        SecDocumentEnvelopeParser
+            .TryExtractXbrlEnvelope(envelope, primaryName, out var type, out var file, out var body)
+            .Should()
+            .BeTrue();
+        SecDocumentEnvelopeParser
+            .TryExtractXbrlEnvelope(withExhibit, primaryName, out _, out var setFile, out var set)
+            .Should()
+            .BeTrue();
+
+        type.Should().Be(XbrlType.InlineIxbrl);
+        file.Should().Be("guru_i10q-103126.htm");
+        body.Should().StartWith("<XBRL>").And.Contain("us-gaap:NumberOfReportableSegments");
+        body.Should().NotContain("<schema");
+        setFile.Should().Be(file);
+        set.Should().StartWith("<XBRL>").And.EndWith(exhibit);
+    }
+
+    // A companion file filed under its own type can declare the issuer's ix prefix too.
+    [Fact]
+    public void TryExtractXbrlEnvelope_WrappedSchemaWithIssuerIxPrefix_FindsNoXbrl()
+    {
+        const string schema =
+            "<XBRL>\n<?xml version=\"1.0\"?>\n<!-- <html> --><xsd:schema xmlns:xsd=\"http://www.w3.org/2001/XMLSchema\" xmlns:ix=\"urn:issuer\"/>\n</XBRL>";
+
+        SecDocumentEnvelopeParser
+            .TryExtractXbrlEnvelope(
+                Submission("issuer.xsd", schema, withInstance: false),
+                "issuer.xsd",
+                out _,
+                out _,
+                out _
+            )
+            .Should()
+            .BeFalse();
+    }
+
     [Fact]
     public void TryExtractXbrlEnvelope_InlinePresentButPrimaryNameBlank_StillReturnsInline()
     {

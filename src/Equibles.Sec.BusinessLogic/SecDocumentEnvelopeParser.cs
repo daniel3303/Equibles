@@ -16,6 +16,7 @@ public static class SecDocumentEnvelopeParser
     private const string DocumentEndTag = "</DOCUMENT>";
     private const string TextStartTag = "<TEXT>";
     private const string TextEndTag = "</TEXT>";
+    private const string XbrlWrapperTag = "<XBRL>";
 
     /// <summary>
     /// The largest inline document set captured whole, matching the fact parser's envelope
@@ -109,12 +110,14 @@ public static class SecDocumentEnvelopeParser
             // document set. A uuencoded image or PDF can spell "<IX:" by chance, and taking it for
             // inline XBRL stores the binary as the capture and hides that the filing has none. The
             // cheap pre-check on the raw block avoids materializing bodies for other exhibits.
-            // In an instance or its companion XBRL files, ix can be an issuer taxonomy prefix.
+            // In an instance or its companion XBRL files, ix can be an issuer taxonomy prefix. EDGAR
+            // puts the same <XBRL> wrapper around those and around an inline document, so the
+            // wrapped root element decides, never the wrapper.
             if (
                 !isInstance
                 && ContainsInlineXbrl(block)
                 && TryExtractTextBody(block, out var inlineBody)
-                && !inlineBody.StartsWith("<XBRL>", StringComparison.OrdinalIgnoreCase)
+                && !IsWrappedXbrlFile(inlineBody)
                 && !IsUuencoded(inlineBody)
                 && ContainsInlineXbrl(inlineBody)
             )
@@ -215,6 +218,36 @@ public static class SecDocumentEnvelopeParser
 
         return content.Contains("xmlns:ix=", StringComparison.OrdinalIgnoreCase)
             || content.Contains("<ix:", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // An instance, schema or linkbase inside EDGAR's <XBRL> wrapper: anything whose root element
+    // is not html, the only root an inline XBRL document can have.
+    private static bool IsWrappedXbrlFile(string body)
+    {
+        if (!body.StartsWith(XbrlWrapperTag, StringComparison.OrdinalIgnoreCase))
+            return false;
+
+        var markup = body.AsSpan(XbrlWrapperTag.Length).TrimStart(" \t\r\n\uFEFF");
+        while (markup.StartsWith("<?") || markup.StartsWith("<!"))
+        {
+            var terminator =
+                markup.StartsWith("<?") ? "?>"
+                : markup.StartsWith("<!--") ? "-->"
+                : ">";
+            var end = markup.IndexOf(terminator, StringComparison.Ordinal);
+            if (end < 0)
+                return true;
+            markup = markup[(end + terminator.Length)..].TrimStart();
+        }
+
+        if (!markup.StartsWith("<"))
+            return true;
+        var name = markup[1..];
+        var nameEnd = name.IndexOfAny(" \t\r\n/>");
+        if (nameEnd >= 0)
+            name = name[..nameEnd];
+        name = name[(name.IndexOf(':') + 1)..];
+        return !name.Equals("html", StringComparison.OrdinalIgnoreCase);
     }
 
     // EDGAR can nest a PDF wrapper inside TEXT before the uuencode header. The header, rather
