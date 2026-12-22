@@ -729,11 +729,12 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 issuer.Presentation.Listing.Ticker == ticker
                 && issuer.Presentation.Listing.MarketCountryCode == "US"
             )
+            .OrderBy(issuer => issuer.Id)
             .Take(2)
             .ToListAsync();
         if (primary.Count != 0)
             return primary.Count == 1 ? primary[0] : null;
-        var owners = await matches.Take(2).ToListAsync();
+        var owners = await matches.OrderBy(issuer => issuer.Id).Take(2).ToListAsync();
         return owners.Count == 1 ? owners[0] : null;
     }
 
@@ -780,6 +781,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                 )
             )
             .Select(listing => listing.Id)
+            .OrderBy(id => id)
             .Take(2)
             .ToListAsync();
         return ids.Count == 1 ? ids[0] : null;
@@ -898,7 +900,7 @@ public class EquityIssuerRepository : BaseRepository<EquityIssuer>
                     .ThenInclude(listing => listing.Security)
             .Include(issuer => issuer.Securities)
                 .ThenInclude(security => security.Listings)
-            .FirstOrDefaultAsync(cancellationToken);
+            .SingleOrDefaultAsync(cancellationToken);
         if (stock != null && trackedEntry != null)
         {
             await DbContext.Entry(stock).ReloadAsync(cancellationToken);

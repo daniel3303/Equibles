@@ -477,6 +477,7 @@ public static class ListingSymbolResolutionExtensions
         {
             var claims = await listings
                 .Where(listing => listing.Ticker == spelling)
+                .OrderBy(listing => listing.Id)
                 .Take(2)
                 .ToListAsync();
             // A current claim shadows an alias even when conflicting claims make it ambiguous.
@@ -486,6 +487,7 @@ public static class ListingSymbolResolutionExtensions
                         listing.IdentityState == EquityIdentityState.Verified
                         && listing.TickerAliases.Any(alias => alias.Ticker == spelling)
                     )
+                    .OrderBy(listing => listing.Id)
                     .Take(2)
                     .ToListAsync();
             if (claims.Count > 1)
