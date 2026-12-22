@@ -194,7 +194,8 @@ public class RagManager : IRagManager
         List<Chunk> chunks,
         bool includeDocumentIds = false,
         int maxExcerptChars = 0,
-        bool includeExcerptLinks = false
+        bool includeExcerptLinks = false,
+        string query = null
     )
     {
         if (!chunks.Any())
@@ -239,12 +240,16 @@ public class RagManager : IRagManager
 
             foreach (var chunk in group.OrderBy(c => c.StartPosition))
             {
-                var content = RenderExcerptContent(chunk.Content, maxExcerptChars);
+                var (content, linesAbove) = RenderExcerptContent(
+                    chunk.Content,
+                    maxExcerptChars,
+                    query
+                );
                 if (!string.IsNullOrWhiteSpace(content))
                 {
                     context.AppendLine(
                         chunk.StartLineNumber > 0
-                            ? $"**Excerpt {chunk.Index + 1} (line ~{chunk.StartLineNumber.ToString("N0", CultureInfo.InvariantCulture)}):**"
+                            ? $"**Excerpt {chunk.Index + 1} (line ~{(chunk.StartLineNumber + linesAbove).ToString("N0", CultureInfo.InvariantCulture)}):**"
                             : $"**Excerpt {chunk.Index + 1}:**"
                     );
                     context.AppendLine(content);
@@ -289,32 +294,44 @@ public class RagManager : IRagManager
         RegexOptions.Compiled
     );
 
-    private static string RenderExcerptContent(string content, int maxExcerptChars)
+    // Also says how many lines of the passage the excerpt leaves out above its start, so its header
+    // names the line it begins on.
+    private static (string Content, int LinesAbove) RenderExcerptContent(
+        string content,
+        int maxExcerptChars,
+        string query
+    )
     {
         if (string.IsNullOrWhiteSpace(content))
         {
-            return content;
+            return (content, 0);
         }
 
-        content = ImageMarkdown.Replace(content, string.Empty).Trim();
+        var stripped = ImageMarkdown.Replace(content, string.Empty);
+        content = stripped.Trim();
 
         if (maxExcerptChars <= 0 || content.Length <= maxExcerptChars)
         {
-            return content;
+            return (content, 0);
         }
 
-        // Cut at the last whitespace inside the budget so the excerpt never ends mid-word,
-        // and say the cut happened — a silently shortened excerpt would read as the chunk's
-        // full text.
-        var cut = content.LastIndexOf(' ', maxExcerptChars - 1);
-        if (cut <= 0)
+        // Say each cut happened — a silently shortened excerpt would read as the chunk's full text.
+        var window = ExcerptWindow.Find(content, query, maxExcerptChars);
+        var excerpt = content[window.Start..window.End].TrimEnd();
+        if (window.Start == 0)
         {
-            cut = maxExcerptChars;
+            return ($"{excerpt} […truncated — {FullTextAdvice}]", 0);
         }
 
-        return content[..cut].TrimEnd()
-            + " […truncated — raise maxExcerptChars or use ReadDocumentLines for the full text]";
+        var trimmed = stripped.Length - stripped.TrimStart().Length;
+        var linesAbove = stripped[..(trimmed + window.Start)].Count(c => c == '\n');
+        return window.End < content.Length
+            ? ($"[…] {excerpt} […truncated — {FullTextAdvice}]", linesAbove)
+            : ($"[…] {excerpt} [start truncated — {FullTextAdvice}]", linesAbove);
     }
+
+    private const string FullTextAdvice =
+        "raise maxExcerptChars or use ReadDocumentLines for the full text";
 
     // A venue symbol already names one listing; the repositories scope it by its issuer's documents.
     private async Task<string> ResolvePrimaryTicker(string ticker)

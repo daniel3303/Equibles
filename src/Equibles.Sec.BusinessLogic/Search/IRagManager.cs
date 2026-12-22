@@ -68,10 +68,14 @@ public interface IRagManager
         int maxResults = 5,
         bool broadenSparseResults = false
     );
+
+    // query places a length-limited excerpt around the words that matched; without it an excerpt
+    // is cut from the start of its passage.
     public Task<string> BuildContext(
         List<Chunk> chunks,
         bool includeDocumentIds = false,
         int maxExcerptChars = 0,
-        bool includeExcerptLinks = false
+        bool includeExcerptLinks = false,
+        string query = null
     );
 }

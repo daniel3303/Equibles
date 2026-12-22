@@ -36,7 +36,7 @@ internal sealed class StubChunkRepository : ChunkRepository
         CancellationToken cancellationToken = default
     )
     {
-        return Task.FromResult(_bm25Results);
+        return Task.FromResult(_bm25Results.Take(maxResults).ToList());
     }
 
     public override IQueryable<Chunk> GetAll() => new TestAsyncEnumerable<Chunk>(_allChunks);

@@ -174,8 +174,16 @@ public class HybridChunkSearcher
                     _options.VectorSource == VectorSource.Auto && !string.IsNullOrWhiteSpace(ticker)
                 )
             );
+        // The slot looks for the newest filings below the returned results, so it needs the pool.
+        var newestFilingSlot =
+            !string.IsNullOrWhiteSpace(ticker)
+            && !documentId.HasValue
+            && documentTypes is { Count: > 0 }
+            && !startDate.HasValue
+            && !endDate.HasValue
+            && maxResults > 1;
         var bm25Limit = maxResults;
-        if (semanticActive)
+        if (semanticActive || newestFilingSlot)
             bm25Limit = Math.Max(bm25Limit, _options.CandidatePoolSize);
         if (maxResultsPerCompany > 0)
             bm25Limit = Math.Max(bm25Limit, maxResults * PerCompanyOverFetchFactor);
@@ -188,6 +196,19 @@ public class HybridChunkSearcher
         // arm was also down, the timeout surfaced as a failed tool call over a filing whose chunks
         // are a handful of rows (production, 2026-09-02).
         var scopedFallbackAvailable = ticker != null || documentId.HasValue;
+
+        List<Chunk> Select(IEnumerable<Chunk> ranked)
+        {
+            var pool = ApplyPoolControls(
+                ranked,
+                excludeTickers,
+                documentTypes,
+                maxResultsPerCompany
+            );
+            return newestFilingSlot
+                ? NewestFilingSlot.Fill(pool.ToList(), query, documentTypes, maxResults)
+                : pool.Take(maxResults).ToList();
+        }
 
         List<Chunk> bm25;
         ChunkSearchTimeoutException bm25Timeout = null;
@@ -378,14 +399,7 @@ public class HybridChunkSearcher
                         commandTimeoutSeconds: DegradedPassTimeoutSeconds,
                         cancellationToken: cancellationToken
                     );
-                    results = ApplyPoolControls(
-                            warm.DistinctBy(chunk => chunk.Id),
-                            excludeTickers,
-                            documentTypes,
-                            maxResultsPerCompany
-                        )
-                        .Take(maxResults)
-                        .ToList();
+                    results = Select(warm.DistinctBy(chunk => chunk.Id));
                     bm25Timeout = null;
                     _logger.LogWarning("BM25 passes timed out; answered from a warm retry");
                 }
@@ -404,23 +418,14 @@ public class HybridChunkSearcher
         // the index or semantic arms that just failed under the same load.
         if (scopedFallbackAnswered)
         {
-            return new ChunkSearchOutcome(
-                ApplyPoolControls(bm25, excludeTickers, documentTypes, maxResultsPerCompany)
-                    .Take(maxResults)
-                    .ToList(),
-                Incomplete: false
-            );
+            return new ChunkSearchOutcome(Select(bm25), Incomplete: false);
         }
 
         // With only the pool re-rank available, an empty BM25 pool leaves the semantic arm
         // nothing to work on; with the corpus arm safe (Table mode, any document scope, or
         // Auto + ticker scope) the vector ranking can carry the result alone.
         if (!semanticActive || (bm25.Count == 0 && !corpusArmSafe))
-            return await ThrowIfEmptyAfterTimeout(
-                ApplyPoolControls(bm25, excludeTickers, documentTypes, maxResultsPerCompany)
-                    .Take(maxResults)
-                    .ToList()
-            );
+            return await ThrowIfEmptyAfterTimeout(Select(bm25));
 
         // Bound the whole semantic arm: the global search aggregator abandons a slow provider but
         // doesn't cancel it, and the embedding server is shared with the backfill — so cap the
@@ -442,11 +447,7 @@ public class HybridChunkSearcher
             semanticCts.Token
         );
         if (vectorIds.Count == 0)
-            return await ThrowIfEmptyAfterTimeout(
-                ApplyPoolControls(bm25, excludeTickers, documentTypes, maxResultsPerCompany)
-                    .Take(maxResults)
-                    .ToList()
-            );
+            return await ThrowIfEmptyAfterTimeout(Select(bm25));
 
         var bm25Ids = bm25.Select(chunk => chunk.Id).ToList();
         // Fuse the full pool (not just maxResults): the pool controls below discard
@@ -454,11 +455,7 @@ public class HybridChunkSearcher
         var fusedIds = RrfFusion.Fuse([bm25Ids, vectorIds], _options.RrfK).ToList();
 
         var fused = await MaterializeInOrder(fusedIds, bm25, cancellationToken);
-        return await ThrowIfEmptyAfterTimeout(
-            ApplyPoolControls(fused, excludeTickers, documentTypes, maxResultsPerCompany)
-                .Take(maxResults)
-                .ToList()
-        );
+        return await ThrowIfEmptyAfterTimeout(Select(fused));
     }
 
     // A phrase search is a filter: one BM25 pass over the exact phrase, ranked by relevance. The
