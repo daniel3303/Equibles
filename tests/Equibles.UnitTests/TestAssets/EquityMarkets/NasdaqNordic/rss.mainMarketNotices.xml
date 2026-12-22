@@ -1,0 +1,234 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss xmlns:dc="http://purl.org/dc/elements/1.1/" version="2.0">
+  <channel>
+    <title>Nasdaq Europe Main Markets Notices</title>
+    <link>https://api.news.eu.nasdaq.com/news/rss/mainMarketNotices</link>
+    <description>Nasdaq Europe Main Markets Notices</description>
+    <language>en</language>
+    <pubDate>Tue, 22 Dec 2026 14:09:03 GMT</pubDate>
+    <atom:link xmlns:atom="http://www.w3.org/2005/Atom" href="https://api.news.eu.nasdaq.com/news/rss/mainMarketNotices" rel="self" type="application/rss+xml" />
+    <atom:link xmlns:atom="http://www.w3.org/2005/Atom" href="https://pubsubhubbub.appspot.com/" rel="hub" />
+    <dc:date>2026-12-22T14:09:03Z</dc:date>
+    <dc:language>en</dc:language>
+    <item>
+      <title>Listing of Aktiebolaget Fastator (publ) on Nasdaq First North Growth Market and delisting from Nasdaq Stockholm</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b0597a844c6194f1e8d8386ed72ef1402&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Stockholm AB - Equity Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Stockholm AB</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Equity Market information</category>
+      <pubDate>Tue, 22 Dec 2026 14:09:03 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b0597a844c6194f1e8d8386ed72ef1402&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-22T14:09:03Z</dc:date>
+    </item>
+    <item>
+      <title>NORDIC INVESTMENT BANK: BONDS LISTING ON 23.12.2026</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b0ffd2295e96907b609281af06cfd5015&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Helsinki Oy - Bond Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Helsinki Oy</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Helsinki Oy</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Bond Market information</category>
+      <pubDate>Tue, 22 Dec 2026 13:20:28 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b0ffd2295e96907b609281af06cfd5015&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-22T13:20:28Z</dc:date>
+    </item>
+    <item>
+      <title>Structured bond(s) issued by BNP Paribas Issuance B.V. will be admitted to trading on STO Structured Products (Record Id 377452)</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=bff1d495c2d53cc74ba3090e6f349e427&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Stockholm AB - Bond Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Stockholm AB</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Bond Market information</category>
+      <pubDate>Tue, 22 Dec 2026 12:08:05 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=bff1d495c2d53cc74ba3090e6f349e427&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-22T12:08:05Z</dc:date>
+    </item>
+    <item>
+      <title>Standard Exercise - Swedish Stock (VSURE)</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b96a0888fb09ac2785f6a6522cc9675ff&amp;lang=en&amp;src=rss</link>
+      <description>Derivatives - Expiration</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Derivatives</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Expiration</category>
+      <pubDate>Mon, 21 Dec 2026 16:58:42 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b96a0888fb09ac2785f6a6522cc9675ff&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T16:58:42Z</dc:date>
+    </item>
+    <item>
+      <title>Derivatives - New Strikes Stock Products 249/26</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=bcbc815713bd8b9539c6911e8544ffdd4&amp;lang=en&amp;src=rss</link>
+      <description>Derivatives - Derivative market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Derivatives</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Derivative market information</category>
+      <pubDate>Mon, 21 Dec 2026 16:39:50 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=bcbc815713bd8b9539c6911e8544ffdd4&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T16:39:50Z</dc:date>
+    </item>
+    <item>
+      <title>OMXS30 Daily Options Expiration Value 138/26</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b08b9163ff2db5351e7779dc83fc7bd3d&amp;lang=en&amp;src=rss</link>
+      <description>Derivatives - Expiration</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Derivatives</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Expiration</category>
+      <pubDate>Mon, 21 Dec 2026 16:37:21 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b08b9163ff2db5351e7779dc83fc7bd3d&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T16:37:21Z</dc:date>
+    </item>
+    <item>
+      <title>Risk Management 26/26: Collateral List Update</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b22c7bccd251c170cf0c8d7f8e032774c&amp;lang=en&amp;src=rss</link>
+      <description>Risk Management - Clearing information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Risk Management</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Clearing information</category>
+      <pubDate>Mon, 21 Dec 2026 15:39:22 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b22c7bccd251c170cf0c8d7f8e032774c&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T15:39:22Z</dc:date>
+    </item>
+    <item>
+      <title>Listing of subscription rights and paid subscription shares of Green Landscaping Group AB</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b45c7fca4eb0972459196f8a2fbb4b399&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Stockholm AB - Equity Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Stockholm AB</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Equity Market information</category>
+      <pubDate>Mon, 21 Dec 2026 14:26:08 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b45c7fca4eb0972459196f8a2fbb4b399&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T14:26:08Z</dc:date>
+    </item>
+    <item>
+      <title>Listing of subscription rights and paid subscription shares of Green Landscaping Group AB</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b63a7446cc1af5be7c956eeb6aac71a8c&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Stockholm AB - Equity Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Stockholm AB</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Equity Market information</category>
+      <pubDate>Mon, 21 Dec 2026 14:25:34 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b63a7446cc1af5be7c956eeb6aac71a8c&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T14:25:34Z</dc:date>
+    </item>
+    <item>
+      <title>Structured bond(s) issued by Nordea Bank Abp will be admitted to trading on STO Structured Products (Record Id 377134)</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b4cfaa05fe53b5de0b444e1a2f21a353e&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Stockholm AB - Bond Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Stockholm AB</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Bond Market information</category>
+      <pubDate>Mon, 21 Dec 2026 14:20:07 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b4cfaa05fe53b5de0b444e1a2f21a353e&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T14:20:07Z</dc:date>
+    </item>
+    <item>
+      <title>Commercial Paper(s)  issued by Medicover AB will be admitted to trading on Nasdaq STO Sustainable Commercial Paper (Record Id 377098)</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b0241801b8afe40db25052bf2894ebee2&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Stockholm AB - Bond Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Stockholm AB</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Bond Market information</category>
+      <pubDate>Mon, 21 Dec 2026 14:12:11 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b0241801b8afe40db25052bf2894ebee2&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T14:12:11Z</dc:date>
+    </item>
+    <item>
+      <title>Delisting of bond issued by Aonic AB (publ)</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=ba1b7f8cee141084c84d0e4a17d6d7c54&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Stockholm AB - Bond Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Stockholm AB</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Bond Market information</category>
+      <pubDate>Mon, 21 Dec 2026 13:20:56 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=ba1b7f8cee141084c84d0e4a17d6d7c54&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T13:20:56Z</dc:date>
+    </item>
+    <item>
+      <title>Risk Management 25/26: Reminder of Year-End Collateral Rules</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b330c051147c13e19817ad05e6f94e420&amp;lang=en&amp;src=rss</link>
+      <description>Risk Management - Clearing information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Risk Management</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Clearing information</category>
+      <pubDate>Mon, 21 Dec 2026 13:20:22 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b330c051147c13e19817ad05e6f94e420&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T13:20:22Z</dc:date>
+    </item>
+    <item>
+      <title>Stressed market conditions in derivatives on BONEX (252/26)</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=bbf5b0ad1652e3fe0ba7f0a71dcc0415a&amp;lang=en&amp;src=rss</link>
+      <description>Derivatives - Product information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Derivatives</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Product information</category>
+      <pubDate>Mon, 21 Dec 2026 09:45:04 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=bbf5b0ad1652e3fe0ba7f0a71dcc0415a&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T09:45:04Z</dc:date>
+    </item>
+    <item>
+      <title>Verisure option expiry postponed to Dec 21</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b477671b3cdc52ad7c2443a5ca3995800&amp;lang=en&amp;src=rss</link>
+      <description>Derivatives - Product information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Derivatives</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Product information</category>
+      <pubDate>Mon, 21 Dec 2026 09:09:33 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b477671b3cdc52ad7c2443a5ca3995800&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T09:09:33Z</dc:date>
+    </item>
+    <item>
+      <title>Lift of Suspension in Verisure plc at XSTO</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=bfc0a04fa68cb65f848f23c7a73e70234&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Stockholm AB - Equity Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Stockholm AB</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Equity Market information</category>
+      <pubDate>Mon, 21 Dec 2026 07:18:01 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=bfc0a04fa68cb65f848f23c7a73e70234&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T07:18:01Z</dc:date>
+    </item>
+    <item>
+      <title>Lift of Suspension in Verisure plc at XSTO</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=bb268bfd754203440ff30e6d65fc1bee9&amp;lang=en&amp;src=rss</link>
+      <description>Nasdaq Stockholm AB - Equity Market information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Nasdaq Stockholm AB</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Equity Market information</category>
+      <pubDate>Mon, 21 Dec 2026 07:15:05 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=bb268bfd754203440ff30e6d65fc1bee9&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-21T07:15:05Z</dc:date>
+    </item>
+    <item>
+      <title>Standard Exercise - Swedish Stock</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=bc85cfc51870ade032824388cb0d7b64e&amp;lang=en&amp;src=rss</link>
+      <description>Derivatives - Expiration</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Derivatives</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Expiration</category>
+      <pubDate>Fri, 18 Dec 2026 17:35:55 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=bc85cfc51870ade032824388cb0d7b64e&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-18T17:35:55Z</dc:date>
+    </item>
+    <item>
+      <title>Verisure has been suspended from trading. Option expiry postponed to Dec 21</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=bd02e57f888893581227d04029f74a3af&amp;lang=en&amp;src=rss</link>
+      <description>Derivatives - Product information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Derivatives</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Product information</category>
+      <pubDate>Fri, 18 Dec 2026 17:14:01 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=bd02e57f888893581227d04029f74a3af&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-18T17:14:01Z</dc:date>
+    </item>
+    <item>
+      <title>Verisure has been suspended from trading. Option expiry postponed to Dec 21</title>
+      <link>https://view.news.eu.nasdaq.com/view?id=b78acf19ff5cd9b7917a0c588af9487f4&amp;lang=en&amp;src=rss</link>
+      <description>Derivatives - Clearing information</description>
+      <category domain="https:/news.eu.nasdaq.com/rss/market">NASDAQ OMX Nordic</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/company">Derivatives</category>
+      <category domain="https:/news.eu.nasdaq.com/rss/category">Clearing information</category>
+      <pubDate>Fri, 18 Dec 2026 17:04:37 GMT</pubDate>
+      <guid>https://view.news.eu.nasdaq.com/view?id=b78acf19ff5cd9b7917a0c588af9487f4&amp;lang=en&amp;src=rss</guid>
+      <dc:date>2026-12-18T17:04:37Z</dc:date>
+    </item>
+  </channel>
+</rss>
