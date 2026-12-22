@@ -112,16 +112,9 @@ public static class CommonStockRepositoryExtensions
     )
     {
         return repository
-            .GetAll()
-            .Select(issuer => issuer.Presentation)
-            .Where(row =>
-                row.PreviousListing.Ticker == listedTicker
-                && row.PreviousListing.MarketCountryCode == "US"
-                && row.PreviousListing.Active
-                && row.Listing.MarketCountryCode != null
-                && row.Listing.MarketCountryCode != "US"
-            )
-            .Select(row => row.EquityIssuerId);
+            .GetHomePresentedUsCompanies()
+            .Where(candidate => candidate.Presentation.PreviousListing.Ticker == listedTicker)
+            .Select(candidate => candidate.Id);
     }
 
     /// <summary>

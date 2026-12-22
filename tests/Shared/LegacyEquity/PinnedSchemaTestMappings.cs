@@ -12,9 +12,11 @@ namespace Equibles.TestSupport;
 
 // A context that runs the current model on a schema pinned before a later migration must not map the
 // columns that migration adds, or every write to the table fails on the pinned database.
-internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
+internal class PinnedSchemaTestMappings : IModuleConfiguration
 {
     internal PinnedSchemaTestMappings() { }
+
+    protected virtual bool HasPreviousPresentation => false;
 
     public void ConfigureEntities(ModelBuilder builder)
     {
@@ -119,6 +121,8 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<CongressMember>().Ignore(member => member.BioguideIdSource);
 
         // Added by 20261209220213_AddEquityIssuerPreviousPresentation.
+        if (HasPreviousPresentation)
+            return;
         builder
             .Entity<EquityIssuerPresentation>()
             .Ignore(presentation => presentation.PreviousListing);
@@ -126,4 +130,11 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
             .Entity<EquityIssuerPresentation>()
             .Ignore(presentation => presentation.PreviousEquityListingId);
     }
+}
+
+// The historical fixtures add the previous-presentation column after their migrations, because every US ticker lookup
+// reads it. A type of its own, since the model cache tells configurations apart by their types.
+internal sealed class HistoricalSchemaTestMappings : PinnedSchemaTestMappings
+{
+    protected override bool HasPreviousPresentation => true;
 }

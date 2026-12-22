@@ -289,6 +289,9 @@ public class FinancialFactsImportServiceAdsShareBasisTests : IAsyncLifetime
                 MarketCountryCode = "CA",
                 MarketIdentifierCode = "XTSE",
                 IdentityState = EquityIdentityState.Verified,
+                IdentitySourceUrl = "https://exchange.test/directory",
+                TradingCurrency = "CAD",
+                QuoteUnitMultiplier = 1m,
                 IsDirectoryListed = true,
             };
             issuer.Securities.Add(
