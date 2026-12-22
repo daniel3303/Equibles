@@ -36,6 +36,17 @@ public sealed record EquityMarket(
     // line of it and no reader names, finds or lists one; the change that adds the source clears it.
     public bool AwaitsPrices { get; init; }
 
+    // Set where a line of the market is never a company's main one, whatever happens to its other lines: a receipt trades
+    // a different unit from the share it stands for, so its price and counts never speak for the company.
+    public bool NeverPresents { get; init; }
+
+    // Set where callers write the market's tickers bare, as US tickers. A bare ticker names one of its lines only when no
+    // US listing holds the ticker.
+    public bool AnswersBareTickers { get; init; }
+
+    // The country a reader shows for the market, where the stored CountryCode is not a country of ISO 3166.
+    public string ShownCountryCode { get; init; } = CountryCode;
+
     // Venue codes that quote the market's own shares again in another session (Milan's after-hours MTAH);
     // such a line never prices the share, so it loses the presentation to its share's regular line.
     public IReadOnlyList<string> ExtendedSessionCodes { get; init; } = ExtendedSessionCodes ?? [];

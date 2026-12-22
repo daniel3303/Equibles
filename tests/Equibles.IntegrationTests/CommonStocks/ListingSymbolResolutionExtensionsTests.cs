@@ -75,6 +75,49 @@ public class ListingSymbolResolutionExtensionsTests : IDisposable
         paris.Error.Should().BeNull();
     }
 
+    // Callers write an over-the-counter receipt as a US ticker, so a bare ticker no US listing holds names it; a US listing of
+    // the same ticker, or two US claims on it, keeps the ticker.
+    [Fact]
+    public async Task BareTicker_NoUsListingHolds_NamesTheOverTheCounterLine()
+    {
+        Venue("RHHBY", "OTCM", "QY", "Roche Holding AG");
+        Venue("RYCEY", "OTCM", "QY", "Unverified line", EquityIdentityState.Legacy);
+        Venue("DTEGY", "OTCM", "QY", "Receipt");
+        Us("DTEGY", "Registrant");
+        Venue("NTDOY", "OTCM", "QY", "Receipt");
+        Us("NTDOY", "First US Claimant");
+        Us("NTDOY", "Second US Claimant");
+        await _dbContext.SaveChangesAsync();
+
+        foreach (var symbol in new[] { "RHHBY", " rhhby ", "OTCM:RHHBY" })
+        {
+            var receipt = await _repository.ResolveListing(symbol);
+            receipt.Stock.Name.Should().Be("Roche Holding AG");
+            EquityListingSymbol.Display(receipt.Venue).Should().Be("OTCM:RHHBY");
+            receipt.Error.Should().BeNull();
+        }
+        (await _repository.ResolveIssuerIncludingDelisted("RHHBY"))
+            .Stock.Name.Should()
+            .Be("Roche Holding AG");
+        (await _repository.ResolveListing("RYCEY"))
+            .Error.Should()
+            .Be(CommonStockRepositoryExtensions.NotFound("RYCEY"));
+        var registrant = await _repository.ResolveListing("DTEGY");
+        registrant.Stock.Name.Should().Be("Registrant");
+        registrant.Venue.Should().BeNull();
+        var ambiguous = await _repository.ResolveListing("NTDOY");
+        ambiguous.Stock.Should().BeNull();
+        ambiguous.Error.Should().NotBe(CommonStockRepositoryExtensions.NotFound("NTDOY"));
+        (
+            await _repository.NameVenueSpellingsAfterUsMiss(
+                "RHHBY",
+                CommonStockRepositoryExtensions.NotFound("RHHBY")
+            )
+        )
+            .Should()
+            .Contain("over the counter in the US 'RHHBY' is listed as OTCM:RHHBY");
+    }
+
     // No symbol reaches a line of a market whose prices are unproven, and no reply hints at one, even where the line is
     // stored verified; a market without a price provider (KONEX) answers as ever.
     [Fact]
