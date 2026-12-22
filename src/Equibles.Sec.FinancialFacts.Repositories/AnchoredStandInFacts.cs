@@ -162,14 +162,14 @@ public static class AnchoredStandInFacts
             standIn.CombinedIfrsTag == null
                 ? []
                 : (
-                    await financialConceptRepository
-                        .GetAll()
-                        .Where(c =>
-                            c.Taxonomy == FactTaxonomy.IfrsFull && c.Tag == standIn.CombinedIfrsTag
-                        )
-                        .Select(c => c.Id)
-                        .ToListAsync(cancellationToken)
-                ).ToHashSet();
+                    await financialConceptRepository.Resolve(
+                        [FactTaxonomy.IfrsFull],
+                        [standIn.CombinedIfrsTag],
+                        cancellationToken
+                    )
+                )
+                    .Select(c => c.Id)
+                    .ToHashSet();
         return new History(
             standIn,
             [
@@ -314,11 +314,11 @@ public static class AnchoredStandInFacts
             .Concat(leaseTags)
             .Distinct()
             .ToList();
-        var concepts = await financialConceptRepository
-            .GetAll()
-            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && readTags.Contains(c.Tag))
-            .Select(c => new { c.Id, c.Tag })
-            .ToListAsync(cancellationToken);
+        var concepts = await financialConceptRepository.Resolve(
+            [FactTaxonomy.UsGaap],
+            readTags,
+            cancellationToken
+        );
         var tagById = concepts.ToDictionary(c => c.Id, c => c.Tag);
         var lineIds = concepts.Where(c => line.Tags.Contains(c.Tag)).Select(c => c.Id).ToList();
         if (lineIds.Count == 0)
@@ -466,11 +466,15 @@ public static class AnchoredStandInFacts
     {
         if (issuerIds.Count == 0)
             return [];
-        var reclassifiedIds = await financialConceptRepository
-            .GetAll()
-            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && c.Tag == standIn.ReclassifiedTag)
+        var reclassifiedIds = (
+            await financialConceptRepository.Resolve(
+                [FactTaxonomy.UsGaap],
+                [standIn.ReclassifiedTag],
+                cancellationToken
+            )
+        )
             .Select(c => c.Id)
-            .ToListAsync(cancellationToken);
+            .ToList();
         if (reclassifiedIds.Count == 0)
             return [];
         // Filers tag the reclassified amount over the period that ends on the balance sheet date, so its end is the
@@ -591,11 +595,11 @@ public static class AnchoredStandInFacts
         var leaseTags = standIn.FinanceLeaseTags ?? [];
         var refusingTags = standIn.Presented?.RefusingEqualTags ?? [];
         var readTags = lineTags.Concat(leaseTags).Concat(refusingTags).Distinct().ToList();
-        var concepts = await financialConceptRepository
-            .GetAll()
-            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && readTags.Contains(c.Tag))
-            .Select(c => new { c.Id, c.Tag })
-            .ToListAsync(cancellationToken);
+        var concepts = await financialConceptRepository.Resolve(
+            [FactTaxonomy.UsGaap],
+            readTags,
+            cancellationToken
+        );
         foreach (var concept in concepts.Where(c => lineTags.Contains(c.Tag)))
             tagById.TryAdd(concept.Id, concept.Tag);
         var readIds = familyIds
@@ -1055,18 +1059,11 @@ public static class AnchoredStandInFacts
     {
         FinancialConceptAliases.TryResolve(alias, out var family);
         var pairs = family.Select(r => (r.Taxonomy, r.Tag)).ToHashSet();
-        var concepts = await financialConceptRepository
-            .GetMatching(
-                family.Select(r => r.Taxonomy).Distinct().ToList(),
-                family.Select(r => r.Tag).Distinct().ToList()
-            )
-            .Select(c => new
-            {
-                c.Id,
-                c.Taxonomy,
-                c.Tag,
-            })
-            .ToListAsync(cancellationToken);
+        var concepts = await financialConceptRepository.Resolve(
+            family.Select(r => r.Taxonomy).Distinct().ToList(),
+            family.Select(r => r.Tag).Distinct().ToList(),
+            cancellationToken
+        );
         return concepts
             .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
             .Select(c => (c.Id, c.Taxonomy, c.Tag))
@@ -1145,14 +1142,11 @@ public static class AnchoredStandInFacts
             .Concat(parts.WiderLiabilityTags)
             .Distinct()
             .ToList();
-        var ifrsConcepts = await financialConceptRepository
-            .GetAll()
-            .Where(c =>
-                c.Taxonomy == FactTaxonomy.IfrsFull
-                && (readTags.Contains(c.Tag) || anchorTags.Contains(c.Tag))
-            )
-            .Select(c => new { c.Id, c.Tag })
-            .ToListAsync(cancellationToken);
+        var ifrsConcepts = await financialConceptRepository.Resolve(
+            [FactTaxonomy.IfrsFull],
+            readTags.Union(anchorTags).ToList(),
+            cancellationToken
+        );
         var tagById = ifrsConcepts
             .Where(c => readTags.Contains(c.Tag))
             .ToDictionary(c => c.Id, c => c.Tag);
@@ -1235,11 +1229,11 @@ public static class AnchoredStandInFacts
             .Concat(parts.ZeroRefusingIfrsTags)
             .Distinct()
             .ToList();
-        var ifrsConcepts = await financialConceptRepository
-            .GetAll()
-            .Where(c => c.Taxonomy == FactTaxonomy.IfrsFull && readTags.Contains(c.Tag))
-            .Select(c => new { c.Id, c.Tag })
-            .ToListAsync(cancellationToken);
+        var ifrsConcepts = await financialConceptRepository.Resolve(
+            [FactTaxonomy.IfrsFull],
+            readTags,
+            cancellationToken
+        );
         var parentIds = ifrsConcepts
             .Where(c => parts.CalculationParentIfrsTags.Contains(c.Tag))
             .Select(c => c.Id)
@@ -1262,7 +1256,7 @@ public static class AnchoredStandInFacts
         var blockIfrs = await financialConceptRepository
             .GetAll()
             .Where(c => c.Taxonomy == FactTaxonomy.IfrsFull && blockConceptIds.Contains(c.Id))
-            .Select(c => new { c.Id, c.Tag })
+            .Select(c => new ConceptKey(c.Id, c.Taxonomy, c.Tag))
             .ToListAsync(cancellationToken);
         var tagById = ifrsConcepts
             .Concat(blockIfrs)
@@ -1404,11 +1398,11 @@ public static class AnchoredStandInFacts
     )
     {
         var ifrsTags = new[] { standIn.WiderIfrsTag, standIn.NarrowerIfrsTag };
-        var ifrsConcepts = await financialConceptRepository
-            .GetAll()
-            .Where(c => c.Taxonomy == FactTaxonomy.IfrsFull && ifrsTags.Contains(c.Tag))
-            .Select(c => new { c.Id, c.Tag })
-            .ToListAsync(cancellationToken);
+        var ifrsConcepts = await financialConceptRepository.Resolve(
+            [FactTaxonomy.IfrsFull],
+            ifrsTags,
+            cancellationToken
+        );
         var widerIds = ifrsConcepts
             .Where(c => c.Tag == standIn.WiderIfrsTag)
             .Select(c => c.Id)
@@ -1516,19 +1510,14 @@ public static class AnchoredStandInFacts
         FinancialConceptAliases.TryResolve(standIn.Alias, out var family);
         var pairs = family.Select(r => (r.Taxonomy, r.Tag)).ToHashSet();
         var concepts = (
-            await financialConceptRepository
-                .GetMatching(
-                    family.Select(r => r.Taxonomy).Distinct().ToList(),
-                    family.Select(r => r.Tag).Distinct().ToList()
-                )
-                .Select(c => new
-                {
-                    c.Id,
-                    c.Taxonomy,
-                    c.Tag,
-                })
-                .ToListAsync(cancellationToken)
-        ).Where(c => pairs.Contains((c.Taxonomy, c.Tag))).ToList();
+            await financialConceptRepository.Resolve(
+                family.Select(r => r.Taxonomy).Distinct().ToList(),
+                family.Select(r => r.Tag).Distinct().ToList(),
+                cancellationToken
+            )
+        )
+            .Where(c => pairs.Contains((c.Taxonomy, c.Tag)))
+            .ToList();
         var priority = concepts.ToDictionary(
             c => c.Id,
             c => family.ToList().FindIndex(r => r.Taxonomy == c.Taxonomy && r.Tag == c.Tag)

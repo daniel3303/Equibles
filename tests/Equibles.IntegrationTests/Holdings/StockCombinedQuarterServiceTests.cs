@@ -153,6 +153,24 @@ public class StockCombinedQuarterServiceTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task ValuesTheCallerAlreadyRead_GiveTheSameAnchorAndActivity()
+    {
+        var (stock, service) = await Seed();
+        var holdings = new InstitutionalHoldingRepository(DbContext);
+        var dates = await holdings.Get13FReportDatesByStockSnapshotBacked(stock);
+        var quarters = await holdings.GetStockActivitySnapshotsByStockSnapshotBacked(
+            stock,
+            dates[0]
+        );
+
+        var anchor = StockCombinedQuarterService.FromReportDates(stock, dates, InsideWindow);
+        var reported = await service.LoadReportedActivity(stock, anchor, quarters);
+
+        anchor.Should().BeEquivalentTo(await service.Resolve(stock, InsideWindow));
+        reported.Should().BeEquivalentTo(await service.LoadReportedActivity(stock, anchor));
+    }
+
+    [Fact]
     public async Task LoadReportedActivity_SplitBetweenTheQuarters_RestatesBothSides()
     {
         var (stock, service) = await Seed();
