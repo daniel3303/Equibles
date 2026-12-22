@@ -21,6 +21,21 @@ public class FundSeriesRepository : BaseRepository<FundSeries>
     }
 
     /// <summary>
+    /// The series these issuers own that claim any of these dash-listed class tickers. A caller
+    /// pairs issuer and ticker itself: a ticker of one issuer can match another issuer's series.
+    /// </summary>
+    public IQueryable<FundSeries> GetByIssuerClassTickers(
+        IReadOnlyCollection<Guid> issuerIds,
+        IReadOnlyCollection<string> tickers
+    ) =>
+        GetAll()
+            .Where(s =>
+                s.EquityIssuerId != null
+                && issuerIds.Contains(s.EquityIssuerId.Value)
+                && s.ClassTickers.Any(ticker => tickers.Contains(ticker))
+            );
+
+    /// <summary>
     /// Finds fund series by punctuation-independent tokens across series name, registrant, and
     /// ticker. Exact stored identifiers win, followed by a verified share-class alias, all-token
     /// matches, then a sparse any-token fallback. Share-class aliases resolve even when N-PORT

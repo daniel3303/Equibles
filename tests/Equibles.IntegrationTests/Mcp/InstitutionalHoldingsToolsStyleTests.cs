@@ -57,11 +57,13 @@ public class InstitutionalHoldingsToolsStyleTests : ParadeDbMcpTestBase
         all.Should()
             .Contain("| Holder Type | Style |")
             .And.Contain(
-                "| 1 | Focused Capital | Common | 6,000 | 0.6 | 60.00% | — | Concentrated |"
+                "| 1 | Focused Capital | 1 | Common | 6,000 | 0.6 | 60.00% | — | Concentrated |"
             )
-            .And.Contain("| Tracker Advisers | Common | 3,000 | 0.3 | 30.00% | — | Index-like |")
-            .And.Contain("| New Filer LLC | Common | 900 | 0.1 | 9.00% | — | — |")
-            .And.Contain("| Small Book LLC | Common | 100 | 0.0 | 1.00% | — | Unknown |")
+            .And.Contain(
+                "| Tracker Advisers | 2 | Common | 3,000 | 0.3 | 30.00% | — | Index-like |"
+            )
+            .And.Contain("| New Filer LLC | 3 | Common | 900 | 0.1 | 9.00% | — | — |")
+            .And.Contain("| Small Book LLC | 4 | Common | 100 | 0.0 | 1.00% | — | Unknown |")
             .And.Contain(
                 "_Style is each holder's band measured from its filed 13F book for 2024-12-31, never the firm's own description;"
             );
@@ -103,8 +105,8 @@ public class InstitutionalHoldingsToolsStyleTests : ParadeDbMcpTestBase
 
         output
             .Should()
-            .Contain("| Focused Capital | Common | 6,000 | 0.6 | 66.67% | — | Concentrated |")
-            .And.Contain("| Later Measured LP | Common | 3,000 | 0.3 | 33.33% | — | — |")
+            .Contain("| Focused Capital | 1 | Common | 6,000 | 0.6 | 66.67% | — | Concentrated |")
+            .And.Contain("| Later Measured LP | 2 | Common | 3,000 | 0.3 | 33.33% | — | — |")
             .And.Contain("for 2024-09-30, the newest measured quarter, never");
     }
 
@@ -130,7 +132,7 @@ public class InstitutionalHoldingsToolsStyleTests : ParadeDbMcpTestBase
                 "No quarter on or before 2024-12-31 is measured, so no holder can match a style filter; quarters are measured from the first covered 13F quarter, once each filing window closes."
             );
         all.Should()
-            .Contain("| Focused Capital | Common | 6,000 | 0.6 | 100.00% | — | — |")
+            .Contain("| Focused Capital | 1 | Common | 6,000 | 0.6 | 100.00% | — | — |")
             .And.Contain(
                 "_Style: no quarter on or before 2024-12-31 is measured; quarters are measured from the first covered 13F quarter, once each filing window closes._"
             );

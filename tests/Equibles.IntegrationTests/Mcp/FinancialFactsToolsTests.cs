@@ -817,7 +817,7 @@ public class FinancialFactsToolsTests : ParadeDbMcpTestBase
             .Should()
             .Be(
                 "No 'gross-profit' data found for AAPL with the given filters. "
-                    + "No structured financial facts have been ingested for AAPL."
+                    + "No reported financial statements are held for AAPL. This is a gap in coverage, not a failed call: retrying gives the same answer, and it does not mean the company reports none."
             );
     }
 

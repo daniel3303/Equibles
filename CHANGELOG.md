@@ -35,6 +35,12 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Divide the percent column of `GetTopHolders` by the common shares 13F filers hold outright and name that denominator in the header (`% of common shares held by 13F filers`, was `% of Inst. Total`). The old total also counted the shares underlying put and call rows, so every percentage of a stock with option rows came out too low. An option row now shows `—`, and `TopHoldersCaptureRow.PercentOfTotal` is nullable. A `CIK` column always follows `Institution`.
+- Show both share changes in `GetInstitutionalOwnershipHistory`: `Total share chg (all filers, vs prior quarter)` from the printed totals, and `Like-for-like chg (filers in both quarters)`, which was `Share Chg (QoQ)`.
+- Name the fund, not its trust, on the fund lines of `GetInstitutionPortfolio`, `GetInstitutionQuarterlyActivity`, `CompareInstitutionPortfolios` and `GetInstitutionConsensusHoldings`, where one stored series of the issuer claims the listed ticker (`FundSeriesRepository.GetByIssuerClassTickers`). Any other line keeps the name it had.
+- Date the previous value in `GetLatestEconomicIndicators` with a `Previous Date` column.
+- Say where the stored release schedule ends in `GetEconomicCalendar`. A window past it read as an empty calendar; the answer now names the last stored date per market and publisher.
+- Say in `GetFinancialStatement` and `GetFinancialFact` that a company with no facts is a gap in coverage, not a failed call, and tell an `asOf` date before the first stored filing apart from it.
 - Refresh the Nasdaq Stockholm, Helsinki and Copenhagen directories again. Nasdaq's API stopped answering HTTP/1.1 requests, so every pass timed out; the client now asks over HTTP/2.
 - Keep the Spanish directory refreshing while a company changes ISIN. The exchange then calls two lines current under one ticker, which refused the whole directory; the line its company list names is kept and the other is left out until the list names it.
 - Index `StockSplit` by issuer. Reads of an issuer's splits scanned the whole table.

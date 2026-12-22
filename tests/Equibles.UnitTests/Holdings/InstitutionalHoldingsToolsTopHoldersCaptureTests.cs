@@ -58,7 +58,8 @@ public class InstitutionalHoldingsToolsTopHoldersCaptureTests
         capture.Rows.Select(row => row.Name).Should().Equal("Large Holder", "Middle Holder");
         capture.Rows[0].Cik.Should().Be("0002012383");
         capture.Rows[0].Shares.Should().Be(600);
-        capture.Rows[0].PercentOfTotal.Should().Be(60);
+        capture.Rows[0].PercentOfTotal.Should().BeApproximately(600d / 700 * 100, 1e-9);
+        capture.Rows[1].PercentOfTotal.Should().BeNull("an option is not held stock");
         capture.Rows[1].OptionType.Should().Be(OptionType.Call);
         capture.Rows.Should().OnlyContain(row => !row.Carried && !row.Withheld);
         capture.ReportDate.Should().Be(QuarterEnd);
@@ -71,7 +72,10 @@ public class InstitutionalHoldingsToolsTopHoldersCaptureTests
         capture.CallShares.Should().Be(300);
         capture.PutShares.Should().Be(0);
         capture.Stock.Id.Should().Be(stock.Id);
-        text.Should().Contain("60.00%");
+        text.Should()
+            .Contain("% of common shares held by 13F filers |")
+            .And.Contain("| Large Holder | 0002012383 | Common | 600 | 0.0 | 85.71% |")
+            .And.Contain("| Middle Holder | 0000093751 | Call | 300 | 0.0 | — |");
     }
 
     [Fact]
