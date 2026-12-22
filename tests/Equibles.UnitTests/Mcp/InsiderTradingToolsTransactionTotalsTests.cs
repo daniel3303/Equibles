@@ -139,17 +139,24 @@ public class InsiderTradingToolsTransactionTotalsTests
             .ToList();
 
     [Fact]
-    public async Task GetInsiderTransactions_OneDaySoldThroughTwoHoldings_StatesOneExactTotal()
+    public async Task GetInsiderTransactions_OneDayAcrossSeveralHoldings_StatesOneExactTotal()
     {
-        var prints = Enumerable
-            .Range(0, 33)
-            .Select(i =>
+        (long Shares, decimal Price, string Vehicle)[] filed =
+        [
+            (1_250, 18.40m, null),
+            (75, 18.465m, null),
+            (3_100, 18.52m, "By Spouse"),
+            (640, 18.37m, "By LLC"),
+            (12, 19.01m, "By LLC"),
+        ];
+        var prints = filed
+            .Select(line =>
             {
-                var print = Print(_ann, 100 + i, 50.10m + i * 0.37m);
-                if (i % 2 == 1)
+                var print = Print(_ann, line.Shares, line.Price, code: TransactionCode.Purchase);
+                if (line.Vehicle != null)
                 {
                     print.OwnershipNature = OwnershipNature.Indirect;
-                    print.NatureOfOwnership = "By Trust";
+                    print.NatureOfOwnership = line.Vehicle;
                 }
                 return print;
             })
@@ -157,13 +164,35 @@ public class InsiderTradingToolsTransactionTotalsTests
 
         var answer = await Ask(prints);
 
-        // 100 + ... + 132 shares; the average is weighted by shares, not the mean of 33 prices.
+        // $93,781.795 over 5,077 shares: weighted by shares, not the mean of five prices.
         Lines(answer, DaysHeading)
             .Should()
             .Equal(
-                "- 2026-09-21, Ann Director, Sell, Common Stock: 33 prints, 3,828 shares, $215,552, average $56.3092; 10b5-1 checked 33, not checked 0, not recorded 0"
+                "- 2026-09-21, Ann Director, Buy, Common Stock: 5 prints, 5,077 shares, $93,782, average $18.4719; 10b5-1 checked 5, not checked 0, not recorded 0"
             );
-        Lines(answer, InsidersHeading).Should().Equal("- Ann Director, Sell: 33 prints, $215,552");
+        Lines(answer, InsidersHeading).Should().Equal("- Ann Director, Buy: 5 prints, $93,782");
+    }
+
+    [Fact]
+    public async Task GetInsiderTransactions_AmountsJustUnderARoundingEdge_AreRoundedOnce()
+    {
+        // Ann sold $100,001.499999999 on one day, Bob a hair under $0.50 over two: rounding an
+        // amount before it is divided or added pushes each figure up.
+        var answer = await Ask([
+            Print(_ann, 9_999, 10m),
+            Print(_ann, 1, 11.499999999m),
+            Print(_bob, 1, 0.2499999999999999999999999999m),
+            Print(_bob, 1, 0.2499999999999999999999999999m, Day.AddDays(-1)),
+        ]);
+
+        Lines(answer, DaysHeading)
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain("2 prints, 10,000 shares, $100,001, average $10.0001;");
+        Lines(answer, InsidersHeading)
+            .Should()
+            .Equal("- Ann Director, Sell: 2 prints, $100,001", "- Bob Officer, Sell: 2 prints, $0");
     }
 
     [Fact]
