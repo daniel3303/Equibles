@@ -219,12 +219,12 @@ public class FredReleaseCalendarImportService : IImporter
 
         var added = new List<FredReleaseDate>();
         var removed = new List<FredReleaseDate>();
-        foreach (var (fredReleaseId, releaseId) in trackedReleases)
+        // An agency outranks FRED, so without its answer nothing about its releases can be judged.
+        var judged = trackedReleases.Where(release =>
+            !published.UnreadReleases.Contains(release.Key)
+        );
+        foreach (var (fredReleaseId, releaseId) in judged)
         {
-            // Its agency outranks FRED, so without the agency's answer nothing here can be judged.
-            if (published.UnreadReleases.Contains(fredReleaseId))
-                continue;
-
             var listing = fred[fredReleaseId];
             var schedule = ReleaseScheduleMerge.Merge(
                 ByPrecedence(fredReleaseId, published, listing)
@@ -235,13 +235,16 @@ public class FredReleaseCalendarImportService : IImporter
                 .Dates.Where(date => date >= today)
                 .Union(listing.Dates.Where(date => date < today))
                 .ToHashSet();
-            foreach (var date in stored[releaseId])
-            {
-                if (wanted.Remove(date.Date) || schedule.Dates.Contains(date.Date))
-                    continue;
-                if ((date.Date >= today || listing.IsCarriedForward) && schedule.Covers(date.Date))
-                    removed.Add(date);
-            }
+            removed.AddRange(
+                stored[releaseId]
+                    .Where(date =>
+                        (date.Date >= today || listing.IsCarriedForward)
+                        && !wanted.Contains(date.Date)
+                        && !schedule.Dates.Contains(date.Date)
+                        && schedule.Covers(date.Date)
+                    )
+            );
+            wanted.ExceptWith(stored[releaseId].Select(date => date.Date));
             added.AddRange(
                 wanted.Select(date => new FredReleaseDate
                 {
