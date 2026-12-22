@@ -71,12 +71,25 @@ public class FinancialFactComparisonReader
             annualMetric == null
                 ? AnnualFactRows.Empty
                 : await AnnualFactRows.Read(_annualFactsReader, stocks);
-        // An issuer whose stated figures are its only ones still compares where no concept was ingested.
-        if (
+        // An issuer whose stated figures are its only ones still compares where no concept was ingested. So does an
+        // alias read past its own concepts, as depreciation's sums and the stand-ins are, as GetFinancialFact reads it.
+        var noOwnConcepts =
             conceptPriority.Count == 0
             && !stocks.Any(stock =>
                 annual.Annual(stock.Id, annualMetric.GetValueOrDefault())?.Count > 0
-            )
+            );
+        if (
+            noOwnConcepts
+            && !DepreciationTotal.IsFamily(conceptRefs)
+            && !AnchoredStandIns
+                .ForAll(conceptRefs)
+                .Any(s =>
+                    AnchoredStandInFacts.CanLoad(
+                        s,
+                        _financialConceptAnchorRepository,
+                        _standInSources
+                    )
+                )
         )
             return null;
 
@@ -416,6 +429,8 @@ public class FinancialFactComparisonReader
                 .Select(entry => entry.Key)
                 .ToHashSet();
         }
+        if (noOwnConcepts && bestByStock.Count == 0)
+            return null;
 
         return new FinancialFactComparison(bestByStock, mistaggedStockIds, conceptsById)
         {

@@ -187,6 +187,23 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task CompareFinancialFact_ATotalThatRepeatsTheDepreciationLine_ComparesBothLines()
+    {
+        await SeedFix();
+
+        var result = await FactsSut()
+            .CompareFinancialFact(
+                ["FIX"],
+                "depreciation-and-amortization",
+                fiscalYear: 2025,
+                fiscalPeriod: "FY"
+            );
+
+        result.Should().Contain("141,959,000").And.NotContain("62,400,000");
+    }
+
+    // The seed holds no concept of the alias, so only the stand-in can answer.
+    [Fact]
     public async Task GetFinancialFact_CapitalImprovementsTheStatementPresentsAsCapex_ReadsThemLabelled()
     {
         await SeedGartner();
@@ -196,6 +213,46 @@ public class FinancialFactsToolsPresentedCashFlowTests : ParadeDbMcpTestBase
 
         result.Should().Contain("115,142,000 " + capex.Marker);
         result.Should().Contain(capex.Marker + ": " + capex.Note);
+    }
+
+    [Fact]
+    public async Task CompareFinancialFact_CapitalImprovementsTheStatementPresentsAsCapex_ComparesThemLabelled()
+    {
+        await SeedGartner();
+        var capex = AnchoredStandIns.CapitalImprovements;
+
+        var result = await FactsSut()
+            .CompareFinancialFact(
+                ["IT"],
+                "capital-expenditures",
+                fiscalYear: 2025,
+                fiscalPeriod: "FY"
+            );
+
+        result.Should().Contain("115,142,000");
+        result.Should().Contain(capex.Marker + ": " + capex.Note);
+    }
+
+    // An alias whose stand-ins find nothing, with no concept of its own, answers as before they were read.
+    [Fact]
+    public async Task GetFinancialFact_AStandInAliasNothingStates_SaysNothingIsIngested()
+    {
+        await SeedGartner();
+
+        var result = await FactsSut().GetFinancialFact("IT", "interest-expense");
+
+        result.Should().Contain("No 'interest-expense' data has been ingested for IT.");
+    }
+
+    [Fact]
+    public async Task CompareFinancialFact_AStandInAliasNothingStates_SaysNothingIsIngested()
+    {
+        await SeedGartner();
+
+        var result = await FactsSut()
+            .CompareFinancialFact(["IT"], "interest-expense", fiscalYear: 2025, fiscalPeriod: "FY");
+
+        result.Should().Contain("No 'interest-expense' data has been ingested.");
     }
 
     [Fact]
