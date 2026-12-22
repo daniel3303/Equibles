@@ -99,7 +99,7 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 marks trades under a Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Buy/Sell totals of all matches stand above the rows. Continue at the offset each answer states."
+        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 is the filing's one plan checkbox, not a mark on a trade ('-' = predates the 2023 box). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Buy/Sell totals of all matches stand above the rows. Continue at the offset each answer states."
     )]
     public Task<string> GetInsiderTransactions(
         [Description("Stock ticker, e.g. AAPL, or MIC:TICKER for a non-US listing (XTSE:RY)")]
@@ -254,9 +254,22 @@ public class InsiderTradingTools
                 // finds its report.
                 query = query.ExcludeRelatedOwnerOpenMarketDuplicates();
 
-                var totals = await InsiderTransactionTotals.Read(query);
+                // One snapshot, so a price corrected between two reads cannot leave the totals
+                // disagreeing with the rows; untracked, so no row comes from an earlier read.
+                var matching = query.AsNoTracking();
+                var (totals, page, holdings) = await _transactionRepository.ReadInOneSnapshot(
+                    async _ =>
+                    {
+                        var sums = await InsiderTransactionTotals.Read(matching);
+                        var rowsRead = await InsiderTransactionPages.Read(
+                            matching,
+                            offset,
+                            maxResults
+                        );
+                        return (sums, rowsRead, await Holdings(stock.Id, rowsRead.Rows));
+                    }
+                );
                 var total = totals.Matching;
-                var page = await InsiderTransactionPages.Read(query, offset, maxResults);
                 var transactions = page.Rows;
 
                 // An offset inside a day an earlier page finished owns no day of its own; the
@@ -334,7 +347,6 @@ public class InsiderTradingTools
                 sb.AppendLine(
                     "|------|-------|---------|------|------|--------|-------|-------|-------------|----------|-----------|---------|--------|"
                 );
-                var holdings = await Holdings(stock.Id, transactions);
                 var rows = transactions
                     .Select(t => Row(t, splits, holdings.GetValueOrDefault(t.Id)))
                     .ToList();
@@ -725,8 +737,11 @@ public class InsiderTradingTools
             .Where(accession => accession != null)
             .Distinct()
             .ToList();
+        if (accessions.Count == 0)
+            return [];
         var filings = await _transactionRepository
             .GetByIssuerId(stock)
+            .AsNoTracking()
             .Where(t => t.AccessionNumber != null && accessions.Contains(t.AccessionNumber))
             .ToListAsync();
         return filings

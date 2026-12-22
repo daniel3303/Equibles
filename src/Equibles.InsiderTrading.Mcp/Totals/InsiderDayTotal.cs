@@ -14,7 +14,7 @@ internal sealed record InsiderDayTotal(
     int PricedPrints,
     decimal Shares,
     decimal PricedShares,
-    decimal Value,
+    ExactDollars Value,
     int PlanChecked,
     int PlanNotChecked
 )

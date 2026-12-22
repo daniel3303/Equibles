@@ -49,16 +49,14 @@ internal sealed record InsiderTransactionTotals(int Matching, IReadOnlyList<Insi
                 PricedPrints = g.Count(r => r.IsPriced),
                 Shares = g.Sum(r => (decimal)r.Transaction.Shares),
                 PricedShares = g.Sum(r => r.IsPriced ? (decimal)r.Transaction.Shares : 0m),
-                // A repaired price can carry 28 decimals, and Postgres adds them exactly: the
-                // sum needs rounding there to fit a .NET decimal.
-                Value = Math.Round(
-                    g.Sum(r =>
-                        r.IsPriced && r.IsTrade
-                            ? r.Transaction.Shares * r.Transaction.PricePerShare
-                            : 0m
-                    ),
-                    8
+                // Postgres sums exactly, to more digits than one .NET decimal reads back, so the
+                // whole dollars and the rest come apart; both read one sum, computed once.
+                WholeDollars = Math.Truncate(
+                    g.Sum(r => r.IsPriced ? r.Transaction.Shares * r.Transaction.PricePerShare : 0m)
                 ),
+                Fraction = g.Sum(r =>
+                    r.IsPriced ? r.Transaction.Shares * r.Transaction.PricePerShare : 0m
+                ) % 1m,
                 PlanChecked = g.Count(r => r.Transaction.IsRule10b5One == true),
                 PlanNotChecked = g.Count(r => r.Transaction.IsRule10b5One == false),
             })
@@ -76,7 +74,7 @@ internal sealed record InsiderTransactionTotals(int Matching, IReadOnlyList<Insi
                 g.PricedPrints,
                 g.Shares,
                 g.PricedShares,
-                g.Value,
+                ExactDollars.From(g.WholeDollars, g.Fraction),
                 g.PlanChecked,
                 g.PlanNotChecked
             ))
@@ -102,7 +100,7 @@ internal sealed record InsiderTransactionTotals(int Matching, IReadOnlyList<Insi
     {
         var days = Days.Where(d => d.Prints > 1)
             .OrderByDescending(d => d.Date)
-            .ThenByDescending(d => d.Value)
+            .ThenByDescending(d => d.Value.Units)
             .ThenBy(d => d.Insider, StringComparer.Ordinal)
             .ThenBy(d => d.InsiderOwnerId)
             .ThenBy(d => d.Code)
@@ -113,7 +111,7 @@ internal sealed record InsiderTransactionTotals(int Matching, IReadOnlyList<Insi
 
         answer.AppendLine();
         answer.AppendLine(
-            "Days with several prints, holdings combined. 10b5-1 counts the prints by what their filing's own checkbox states:"
+            "Days with several prints, holdings combined. 10b5-1 counts prints by their filing's one plan checkbox, which does not say which prints a plan covers:"
         );
         foreach (var day in days.Take(DayLines))
         {
@@ -123,7 +121,7 @@ internal sealed record InsiderTransactionTotals(int Matching, IReadOnlyList<Insi
             );
             var average =
                 day.PricedShares > 0
-                    ? $", average ${McpFormat.Invariant(day.Value / day.PricedShares, "#,##0.00##")}"
+                    ? $", average ${McpFormat.Invariant(day.Value.PerShare(day.PricedShares), "#,##0.00##")}"
                     : "";
             answer.AppendLine(
                 $"- {day.Date:yyyy-MM-dd}, {MarkdownTable.EscapeCell(day.Insider)}, {day.Side}, {security}: {Prints(day.Prints)}, {McpFormat.WholeNumber(day.Shares)} shares, {Value(day.Value, day.Prints, day.PricedPrints)}{average}; 10b5-1 checked {day.PlanChecked}, not checked {day.PlanNotChecked}, not recorded {day.PlanNotRecorded}"
@@ -145,9 +143,9 @@ internal sealed record InsiderTransactionTotals(int Matching, IReadOnlyList<Insi
                 g.First().Side,
                 Prints = g.Sum(d => d.Prints),
                 PricedPrints = g.Sum(d => d.PricedPrints),
-                Value = g.Sum(d => d.Value),
+                Value = ExactDollars.Sum(g.Select(d => d.Value)),
             })
-            .OrderByDescending(i => i.Value)
+            .OrderByDescending(i => i.Value.Units)
             .ThenBy(i => i.Insider, StringComparer.Ordinal)
             .ThenBy(i => i.Key.InsiderOwnerId)
             .ThenBy(i => i.Key.Code)
@@ -170,11 +168,11 @@ internal sealed record InsiderTransactionTotals(int Matching, IReadOnlyList<Insi
     private static string Prints(int count) =>
         $"{McpFormat.WholeNumber(count)} print{(count == 1 ? "" : "s")}";
 
-    private static string Value(decimal value, int prints, int priced)
+    private static string Value(ExactDollars value, int prints, int priced)
     {
         if (priced == 0)
             return "no valid price";
-        var amount = $"${McpFormat.WholeNumber(value)}";
+        var amount = $"${McpFormat.WholeNumber(value.ToWholeDollars())}";
         return priced == prints
             ? amount
             : $"{amount} ({Prints(prints - priced)} without a valid price left out)";
