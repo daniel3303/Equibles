@@ -18,4 +18,8 @@ public enum EquitySecurityKind
     // An exchange-traded commodity or note (FIRDS CFI EY a venue lists as a product): a debt security tracking an
     // underlying, never ownership of a company.
     ExchangeTradedNote = 7,
+
+    // A share or unit of a closed-end investment fund a venue lists: a company of its own that holds a portfolio and
+    // issues no units on demand, so it trades and reports like a share and never like an exchange-traded product.
+    ClosedEndFund = 8,
 }
