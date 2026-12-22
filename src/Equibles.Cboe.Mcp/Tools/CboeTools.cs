@@ -36,21 +36,14 @@ public class CboeTools
 
     [McpServerTool(Name = "GetPutCallRatios", Title = "CBOE Put/Call Ratios", ReadOnly = true)]
     [Description(
-        "Get CBOE put/call ratio data showing market sentiment. Available types: Total (all "
-            + "exchange), Equity, Index, Vix, Etp. High ratios (>1.0) indicate bearish sentiment; "
-            + "low ratios (<0.7) indicate bullish sentiment. Volumes are contract counts. Data "
-            + "available from November 2006 to present (the Vix type from October 2019); "
-            + "pre-2013 history is sampled roughly weekly rather than daily."
+        "Get CBOE put/call ratio data showing market sentiment, by type: Total (all exchange), Equity, Index, Vix or Etp. High ratios (>1.0) indicate bearish sentiment, low ratios (<0.7) bullish. Volumes are contract counts. From November 2006 (Vix from October 2019); before 2013, sampled roughly weekly rather than daily."
     )]
     public Task<string> GetPutCallRatios(
-        [Description("Ratio type: Total, Equity, Index, Vix, Etp (default: Equity)")]
-            string type = "Equity",
-        [Description("Start date in YYYY-MM-DD format (defaults to 3 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("Total, Equity (default), Index, Vix or Etp")] string type = "Equity",
+        [Description("First day, YYYY-MM-DD (default 3 months ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of records to return (default: 60, max: 500). When the range holds more rows the newest are kept; rows are always listed oldest to newest."
+            "Days to return (default 60, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 60
     )
@@ -108,17 +101,13 @@ public class CboeTools
 
     [McpServerTool(Name = "GetVixHistory", Title = "VIX Volatility Index History", ReadOnly = true)]
     [Description(
-        "Get CBOE Volatility Index (VIX) historical daily OHLC data. VIX measures expected "
-            + "30-day S&P 500 volatility. Below 15 = low volatility/complacency, above 30 = "
-            + "high fear/uncertainty. Data available from 1990 to present."
+        "Get CBOE Volatility Index (VIX) daily OHLC history, from 1990. VIX measures expected 30-day S&P 500 volatility: below 15 = low volatility/complacency, above 30 = high fear/uncertainty."
     )]
     public Task<string> GetVixHistory(
-        [Description("Start date in YYYY-MM-DD format (defaults to 3 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("First day, YYYY-MM-DD (default 3 months ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of records to return (default: 60, max: 500). When the range holds more rows the newest are kept; rows are always listed oldest to newest."
+            "Days to return (default 60, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 60
     )

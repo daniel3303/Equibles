@@ -41,37 +41,28 @@ public class CrowdfundingTools
         ReadOnly = true
     )]
     [Description(
-        "Search every SEC Regulation Crowdfunding offering (Form C, from May 2016) across all issuers, almost all of them private companies. Each row is one offering, identified by its SEC file number, showing its latest terms (the original Form C or its newest C/A amendment, so an amended offering is never counted twice): issuer, filer CIK, funding portal, security offered, price, target and maximum amounts, deadline (with the withdrawal day when the issuer withdrew it on Form C-W), state and filing date, newest first. Filter by issuer name or CIK, funding portal name or CIK, security type, issuer state, target amount range and filing dates. Use GetCrowdfundingOfferings with a CIK or file number for an offering's full history (progress updates, annual reports with financials, termination)."
+        "Search every SEC Regulation Crowdfunding offering (Form C, from May 2016) across all issuers, almost all private companies, newest first. One row per offering, by SEC file number, with its latest terms (the original Form C or newest C/A, so an amended offering is never counted twice): issuer, filer CIK, funding portal, security offered, price, target and maximum amounts, deadline (with the withdrawal day when withdrawn on Form C-W), state and filing date. For an offering's full history (progress updates, annual reports with financials, termination) use GetCrowdfundingOfferings with its CIK or file number."
     )]
     public Task<string> SearchCrowdfundingOfferings(
-        [Description("Optional issuer name words, or an issuer CIK (e.g., \"Eliaz\" or 2042609)")]
-            string query = null,
+        [Description("Issuer name words or CIK (\"Eliaz\", 2042609)")] string query = null,
         [Description(
-            "Optional funding portal (intermediary) name words or CIK (e.g., \"Wefunder\", \"StartEngine\", \"DealMaker\")"
+            "Funding portal name words or CIK (\"Wefunder\", \"StartEngine\", \"DealMaker\")"
         )]
             string fundingPortal = null,
         [Description(
-            "Optional security type exactly as filed (e.g., \"Common Stock\", \"Preferred Stock\", \"Debt\", \"Other\")"
+            "Security type exactly as filed (\"Common Stock\", \"Preferred Stock\", \"Debt\", \"Other\")"
         )]
             string securityType = null,
-        [Description("Optional issuer state or country code as EDGAR writes it (e.g., CA, NY, DE)")]
+        [Description("Issuer state or country code as EDGAR writes it (CA, NY, DE)")]
             string state = null,
-        [Description("Optional minimum target offering amount in US dollars")]
-            decimal? minTargetAmount = null,
-        [Description("Optional maximum target offering amount in US dollars")]
-            decimal? maxTargetAmount = null,
-        [Description(
-            "Optional earliest filing date of the offering's latest terms, ISO format yyyy-MM-dd"
-        )]
+        [Description("Minimum target amount in US dollars")] decimal? minTargetAmount = null,
+        [Description("Maximum target amount in US dollars")] decimal? maxTargetAmount = null,
+        [Description("Earliest filing date of the offering's latest terms, YYYY-MM-DD")]
             string fromDate = null,
-        [Description(
-            "Optional latest filing date of the offering's latest terms, ISO format yyyy-MM-dd"
-        )]
+        [Description("Latest filing date of the offering's latest terms, YYYY-MM-DD")]
             string toDate = null,
-        [Description("Maximum number of offerings to return (default: 50, clamped to 1-500)")]
-            int maxResults = 50,
-        [Description("Number of matching offerings to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description("Offerings to return (default 50; clamped to 1-500)")] int maxResults = 50,
+        [Description("Offerings to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(
@@ -141,17 +132,15 @@ public class CrowdfundingTools
         ReadOnly = true
     )]
     [Description(
-        "Get every SEC Regulation Crowdfunding notice of one issuer (by CIK or, for a listed company, its ticker) or of one offering (by its SEC file number, e.g. 020-37169), newest first: offering statements (C) and amendments (C/A) with their terms, progress updates (C-U) with the issuer's own update text, annual reports (C-AR) and the two fiscal years of financials each notice reports (total assets, cash, revenue, net income, employees), terminations of reporting (C-TR) and withdrawals (C-W). Amendments restate an offering, so take an offering's terms from its newest C or C/A and never sum amounts across its notices. Find CIKs and file numbers with SearchCrowdfundingOfferings."
+        "Get every SEC Regulation Crowdfunding notice of one issuer (by CIK, or ticker when listed) or one offering (by SEC file number), newest first: offering statements (C) and amendments (C/A) with their terms, progress updates (C-U) with the issuer's own text, annual reports (C-AR), two fiscal years of financials where reported (total assets, cash, revenue, net income, employees), terminations of reporting (C-TR) and withdrawals (C-W). Amendments restate an offering, so take its terms from the newest C or C/A and never sum amounts across notices. Find CIKs and file numbers with SearchCrowdfundingOfferings."
     )]
     public Task<string> GetCrowdfundingOfferings(
-        [Description("Issuer CIK, with or without leading zeros (e.g., 2042609)")]
-            string cik = null,
+        [Description("Issuer CIK, with or without leading zeros (2042609)")] string cik = null,
         [Description("Ticker of a listed company that raised through crowdfunding")]
             string ticker = null,
-        [Description("SEC file number of one offering (e.g., 020-37169)")] string fileNumber = null,
-        [Description("Maximum number of notices to return (default: 50, clamped to 1-500)")]
-            int maxResults = 50,
-        [Description("Number of notices to skip before returning rows (default: 0)")] int offset = 0
+        [Description("SEC file number of one offering (020-37169)")] string fileNumber = null,
+        [Description("Notices to return (default 50; clamped to 1-500)")] int maxResults = 50,
+        [Description("Notices to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(

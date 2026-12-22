@@ -34,15 +34,12 @@ public class InvestmentAdviserTools
         ReadOnly = true
     )]
     [Description(
-        "Search the tracked SEC Form ADV adviser set by firm name. Search first requires every punctuation-independent query word anywhere in the legal or business name, then broadens to any word only when no strict row matches. Returns CRD, main office, regulatory assets under management, employee count and as-of date, largest by assets first. Use the CRD with GetInvestmentAdviser."
+        "Search SEC Form ADV investment advisers by firm name. Every word must match the legal or business name, or any word when none does. Returns CRD, main office, regulatory assets under management, employee count and as-of date, largest assets first. Pass the CRD to GetInvestmentAdviser."
     )]
     public Task<string> SearchInvestmentAdvisers(
-        [Description(
-            "Part of the firm's legal or business name (e.g., \"Vanguard\", \"Renaissance\")"
-        )]
+        [Description("Part of the firm's legal or business name (\"Vanguard\", \"Renaissance\")")]
             string query,
-        [Description("Maximum number of advisers to return (default: 20, clamped to 1-500)")]
-            int maxResults = 20
+        [Description("Advisers to return (default 20; clamped to 1-500)")] int maxResults = 20
     )
     {
         return _runner.Execute(
@@ -105,10 +102,10 @@ public class InvestmentAdviserTools
         ReadOnly = true
     )]
     [Description(
-        "Get the full Form ADV profile for a single SEC-registered or exempt reporting investment adviser by its Organization CRD number: legal and business names, SEC file number, main office, website, regulatory assets under management (discretionary, non-discretionary and total), employee count, and how the firm is compensated (fee structure); exempt reporting advisers do not report these Item 5 figures. Find CRD numbers with SearchInvestmentAdvisers."
+        "Get the full Form ADV profile of one SEC-registered or exempt reporting investment adviser by CRD number: legal and business names, SEC file number, main office, website, regulatory assets under management (discretionary, non-discretionary and total), employee count, and compensation (fee structure); exempt reporting advisers do not report these last three. Find CRD numbers with SearchInvestmentAdvisers."
     )]
     public Task<string> GetInvestmentAdviser(
-        [Description("The adviser's Organization CRD number (e.g., 231)")] int crd
+        [Description("Organization CRD number, e.g. 231")] int crd
     )
     {
         return _runner.Execute(

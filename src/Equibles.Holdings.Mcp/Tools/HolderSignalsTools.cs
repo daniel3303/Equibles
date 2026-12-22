@@ -62,15 +62,15 @@ public class HolderSignalsTools
 
     [McpServerTool(Name = "GetOwnershipSignals", Title = "13F Ownership Signals", ReadOnly = true)]
     [Description(
-        "Who holds a stock and how, measured across every 13F book of the newest closed quarter, beside the quarter before: conviction (filers holding it among their ten largest positions, its weight in their books), crowding (shares held by high-turnover filers and private-fund advisers as % of shares outstanding, with its percentile among stocks at least 10 filers hold), institutional ownership of the estimated free float, holder concentration (Herfindahl, largest ten holders), how long holders have held it, the holders' estimated average cost per share and the share of 13F value held at a loss, active holders' like-for-like change, top-scored managers' net buying, Schedule 13D and 13G filers on record, holder-overlap peers (operating companies whose active holders overlap most, one row per company, funds excluded), and the filers with the highest weight in it. Cost is an estimate from quarter average prices, never a filed figure."
+        "Who holds a stock and how, measured across every 13F book of the newest closed quarter, beside the quarter before: conviction (filers holding it among their ten largest positions, its weight in their books), crowding (high-turnover filers' and private-fund advisers' shares as % of shares outstanding, with its percentile among stocks at least 10 filers hold), institutional ownership of the estimated free float, holder concentration (Herfindahl, largest ten), how long holders have held it, their estimated average cost per share and the 13F value held at a loss, active holders' like-for-like change, top-scored managers' net buying, Schedule 13D and 13G filers on record, holder-overlap peers (operating companies whose active holders overlap most), and the filers with the highest weight in it. Cost is an estimate from quarter average prices, never a filed figure."
     )]
     public Task<string> GetOwnershipSignals(
-        [Description("Listed security ticker (e.g., NVDA)")] string ticker,
+        [Description("Stock ticker (NVDA)")] string ticker,
         [Description(
-            "Highest-conviction holders to list, by the stock's weight in their 13F book (default 10, clamped to 0-50)"
+            "Highest-conviction holders to list, by the stock's weight in their 13F book (default 10; clamped to 0-50)"
         )]
             int maxHolders = HolderSignalsReader.DefaultConvictionHolders,
-        [Description("Holder-overlap peers to list (default 10, clamped to 0-20)")]
+        [Description("Holder-overlap peers to list (default 10; clamped to 0-20)")]
             int maxPeers = DefaultPeers
     )
     {
@@ -118,15 +118,15 @@ public class HolderSignalsTools
 
     [McpServerTool(Name = "GetHolderTargets", Title = "Shareholder Targets", ReadOnly = true)]
     [Description(
-        "Shareholder targeting for a stock: the 13F filers of the newest closed quarter that hold its holder-overlap peers (operating companies whose active holders overlap most, funds excluded) but hold no class of the stock itself, ranked by the money they have in those peers. A stock with no overlap peers falls back to its sector's largest operating-company 13F holdings; a fund has no targets. Each target shows its 13F book, the peers' share of it, the peers it holds most of, its measured style and its holder type from regulatory records."
+        "Shareholder targeting for a stock: the 13F filers of the newest closed quarter that hold its holder-overlap peers (operating companies whose active holders overlap most) but no class of the stock itself, ranked by the money they have in those peers. Without overlap peers it uses its sector's largest operating-company 13F holdings; a fund has no targets. Each target shows its 13F book, the peers' share of it, the peers it holds most of, its measured style and its holder type from regulatory records."
     )]
     public Task<string> GetHolderTargets(
-        [Description("Listed security ticker (e.g., NVDA)")] string ticker,
+        [Description("Stock ticker (NVDA)")] string ticker,
         [Description(
-            "Rank by: 'peerValue' (default, dollars held in the peers) or 'peerWeight' (the peers' share of the filer's 13F book, then book size)"
+            "peerValue (default, dollars held in the peers) or peerWeight (the peers' share of the filer's 13F book, then book size)"
         )]
             string sort = "peerValue",
-        [Description("Maximum number of targets to return (default 25, clamped to 1-500)")]
+        [Description("Targets to return (default 25; clamped to 1-500)")]
             int maxResults = HolderTargetsReader.DefaultMaxResults
     )
     {

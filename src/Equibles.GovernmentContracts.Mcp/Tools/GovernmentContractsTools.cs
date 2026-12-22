@@ -49,40 +49,24 @@ public class GovernmentContractsTools
         ReadOnly = true
     )]
     [Description(
-        "Get federal government contract awards won by a specific public company: US federal awards "
-            + "(from USAspending.gov) or Government of Canada contracts (from its proactive publication of "
-            + "contracts over C$10,000). Shows the award (action) date, recipient named by the government, "
-            + "awarding agency or department, total value (US: obligated dollars plus unexercised ceiling; "
-            + "Canada: contract value including amendments, in Canadian dollars; never revenue received), "
-            + "outlays when reported, end date, and description. "
-            + "Coverage: US prime contract awards of $1M or more, and Canadian contracts reported from fiscal "
-            + "2017-2018 (April 2017) whose vendor name exactly matches a company listed on a Canadian exchange, "
-            + "so sums understate government revenue. "
-            + "Use GetTopGovernmentContractors to rank companies market-wide."
+        "Get federal government contract awards won by one public company: US federal awards (USAspending.gov) or Government of Canada contracts. Shows the award (action) date, recipient named by the government, awarding agency or department, total value (US: obligated dollars plus unexercised ceiling; Canada: contract value including amendments, in Canadian dollars; never revenue received), outlays when reported, end date and description. Covers US prime awards of $1M or more, and Canadian contracts over C$10,000 from April 2017 whose vendor name exactly matches a company listed on a Canadian exchange, so sums understate government revenue. To rank companies use GetTopGovernmentContractors."
     )]
     public Task<string> GetGovernmentContracts(
         [Description(
-            "Stock ticker symbol (e.g., LMT, RTX, BA), or MIC:TICKER for a Canadian listing (e.g., XTSE:CAE)"
+            "Stock ticker (LMT, RTX, BA), or MIC:TICKER for a Canadian listing (XTSE:CAE)"
         )]
             string ticker,
-        [Description(
-            "Start date in YYYY-MM-DD format, filtering on the award action date (defaults to 1 year ago)"
-        )]
+        [Description("First award action date, YYYY-MM-DD (default 1 year ago)")]
             string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to today)")] string endDate = null,
-        [Description("Maximum number of awards to return (default: 50)")] int maxResults = 50,
-        [Description(
-            "Sort order: 'amount' (largest total value first, default) or 'date' (most recent award first)"
-        )]
+        [Description("Last award action date, YYYY-MM-DD (default today)")] string endDate = null,
+        [Description("Awards to return (default 50)")] int maxResults = 50,
+        [Description("amount (default, largest total value first) or date (newest first)")]
             string sortBy = "amount",
-        [Description(
-            "Optional case-insensitive substring filter on the awarding agency (e.g., 'Defense')"
-        )]
+        [Description("Only awarding agencies whose name contains this text, any case ('Defense')")]
             string agency = null,
-        [Description("Number of matching awards to skip before returning rows (default: 0)")]
-            int offset = 0,
+        [Description("Awards to skip, for paging")] int offset = 0,
         [Description(
-            "Awarding government: US or CA. Defaults to the country of the listing the symbol names (CA for XTSE:CAE, US for a bare US ticker)"
+            "Awarding government: US or CA (default: the country of the listing named, so CA for XTSE:CAE and US for a bare US ticker)"
         )]
             string country = null
     )
@@ -189,22 +173,13 @@ public class GovernmentContractsTools
         ReadOnly = true
     )]
     [Description(
-        "Rank public companies by total federal contract dollars awarded over a date range, one country "
-            + "at a time: US (default, from USAspending.gov; total award value of prime contract awards of "
-            + "$1M or more) or CA (Government of Canada contracts over C$10,000, contract value including "
-            + "amendments, in Canadian dollars, for vendors whose name exactly matches a company listed on a "
-            + "Canadian exchange). Unlisted recipients are excluded. Answers questions like 'which public "
-            + "companies won the most federal contracts last quarter'. Use GetGovernmentContracts for one "
-            + "company's individual awards."
+        "Rank which public companies won the most federal contracts, by total dollars awarded over a date range, one country at a time: US (default; total award value of prime awards of $1M or more, from USAspending.gov) or CA (Government of Canada contracts over C$10,000, value including amendments, in Canadian dollars, for vendors whose name exactly matches a company listed on a Canadian exchange). Unlisted recipients are excluded. For one company's awards use GetGovernmentContracts."
     )]
     public Task<string> GetTopGovernmentContractors(
-        [Description(
-            "Start date in YYYY-MM-DD format, filtering on the award action date (defaults to 1 year ago)"
-        )]
+        [Description("First award action date, YYYY-MM-DD (default 1 year ago)")]
             string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to today)")] string endDate = null,
-        [Description("Maximum number of companies to return (default: 25, largest first)")]
-            int maxResults = 25,
+        [Description("Last award action date, YYYY-MM-DD (default today)")] string endDate = null,
+        [Description("Companies to return, largest first (default 25)")] int maxResults = 25,
         [Description("Awarding government: US (default) or CA")] string country = "US"
     )
     {

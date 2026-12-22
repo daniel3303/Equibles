@@ -45,21 +45,15 @@ public class LatestFilingsTools
 
     [McpServerTool(Name = "GetLatest13FFilings", Title = "Latest 13F Filings", ReadOnly = true)]
     [Description(
-        "List the newest SEC 13F-HR filings loaded here, newest filing day first: filer, CIK, report quarter, SEC filing date, when the filing was loaded (UTC), original or amendment, tracked positions and tracked value. Opens with how many filings are loaded per recent filing day and when the newest of them was loaded, so you can tell whether a quarter's filings are in before reading a filer's holdings. Filter by reportDate (a quarter end) or filedSince. A filing appears only after it is filed with the SEC and loaded; a filer absent from the list has no newer 13F on file here."
+        "List the newest SEC 13F-HR filings loaded here, newest filing day first: filer, CIK, report quarter, SEC filing date, load time (UTC), original or amendment, tracked positions and value. Opens with filings loaded per recent day and when the newest was loaded, so you can tell whether a quarter's filings are in before reading a filer's holdings. A filer absent from the list has no newer 13F on file here."
     )]
     public Task<string> GetLatest13FFilings(
-        [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format to list only that quarter's filings (omit for every quarter)"
-        )]
+        [Description("Only filings for this quarter end, YYYY-MM-DD; omit for every quarter")]
             string reportDate = null,
-        [Description("Earliest SEC filing date in YYYY-MM-DD format (omit for no lower bound)")]
+        [Description("Earliest SEC filing date, YYYY-MM-DD; omit for no lower bound")]
             string filedSince = null,
-        [Description("Maximum number of filings to return (default: 20, clamped to 1-500)")]
-            int maxResults = 20,
-        [Description(
-            "Number of filings to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the current offset."
-        )]
-            int offset = 0
+        [Description("Filings to return (default 20; clamped to 1-500)")] int maxResults = 20,
+        [Description("Filings to skip, for paging (max 100000)")] int offset = 0
     )
     {
         return _runner.Execute(

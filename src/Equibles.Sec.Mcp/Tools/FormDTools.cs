@@ -41,24 +41,14 @@ public class FormDTools
         ReadOnly = true
     )]
     [Description(
-        "Get recent exempt securities offerings (private placements) for a company from SEC Form D notices. Each Form D reports a Regulation D offering, showing the issuer, the date of first sale, the total offering amount (a dollar figure or \"Indefinite\"), the amounts sold and remaining, the minimum investment, the number of investors, the claimed exemptions, whether the notice is an amendment (D/A), and its SEC accession number. Ongoing offerings are re-noticed through D/A amendments that RESTATE the same offering — group rows by first-sale date and offering amount and use only the latest notice of each chain, or capital raised will be counted several times over. Use this to track how a company is raising private capital alongside its public filings."
+        "Get recent exempt securities offerings (Regulation D private placements) of a listed company from SEC Form D notices: issuer, date of first sale, total offering amount (a dollar figure or \"Indefinite\"), amounts sold and remaining, minimum investment, number of investors, claimed exemptions, whether it is an amendment (D/A), and SEC accession number. D/A amendments RESTATE the same offering: group rows by first-sale date and offering amount and use only the latest notice of each chain, or capital raised is counted several times over."
     )]
     public Task<string> GetFormDOfferings(
-        [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
-        [Description(
-            "Maximum number of notices to return (default: 50, max: 500; values outside 1-500 are clamped)"
-        )]
-            int maxResults = 50,
-        [Description(
-            "Optional earliest filing date to include, ISO format yyyy-MM-dd (e.g., 2024-01-01)"
-        )]
-            string fromDate = null,
-        [Description(
-            "Optional latest filing date to include, ISO format yyyy-MM-dd (e.g., 2024-12-31)"
-        )]
-            string toDate = null,
-        [Description("Number of matching notices to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Notices to return (default 50; clamped to 1-500)")] int maxResults = 50,
+        [Description("Earliest filing date, YYYY-MM-DD")] string fromDate = null,
+        [Description("Latest filing date, YYYY-MM-DD")] string toDate = null,
+        [Description("Notices to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(
@@ -152,29 +142,21 @@ public class FormDTools
         ReadOnly = true
     )]
     [Description(
-        "Search SEC Form D exempt offerings (Regulation D private placements) across every filer, listed or private: funds, startups, real estate vehicles and operating companies. Each row is one offering, identified by its SEC file number, showing its latest notice (the original D or its newest D/A amendment, so an amended offering is never counted twice): issuer, filer CIK, industry group, date of first sale, offering amount (a dollar figure or \"Indefinite\"), amount sold and remaining, investors, claimed exemptions and filing date, newest first. Filter by issuer name or CIK, industry group and filing dates. For one listed company's notices use GetFormDOfferings with its ticker."
+        "Search SEC Form D exempt offerings (Regulation D private placements) across every filer, listed or private: funds, startups, real estate vehicles and operating companies, newest first. One row per offering, by SEC file number, with its latest notice (the original D or newest D/A, so an amended offering is never counted twice): issuer, filer CIK, industry group, date of first sale, offering amount (a dollar figure or \"Indefinite\"), amount sold and remaining, investors, claimed exemptions and filing date. For one listed company's notices use GetFormDOfferings."
     )]
     public Task<string> SearchFormDOfferings(
-        [Description(
-            "Optional issuer name words, or an issuer CIK (e.g., \"Berkshire Lending\" or 2166715)"
-        )]
+        [Description("Issuer name words or CIK (\"Berkshire Lending\", 2166715)")]
             string query = null,
         [Description(
-            "Optional industry group exactly as filed (e.g., \"Pooled Investment Fund\", \"Other Technology\", \"Biotechnology\")"
+            "Industry group exactly as filed (\"Pooled Investment Fund\", \"Other Technology\", \"Biotechnology\")"
         )]
             string industryGroup = null,
-        [Description(
-            "Optional earliest filing date of the offering's latest notice, ISO format yyyy-MM-dd"
-        )]
+        [Description("Earliest filing date of the offering's latest notice, YYYY-MM-DD")]
             string fromDate = null,
-        [Description(
-            "Optional latest filing date of the offering's latest notice, ISO format yyyy-MM-dd"
-        )]
+        [Description("Latest filing date of the offering's latest notice, YYYY-MM-DD")]
             string toDate = null,
-        [Description("Maximum number of offerings to return (default: 50, clamped to 1-500)")]
-            int maxResults = 50,
-        [Description("Number of matching offerings to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description("Offerings to return (default 50; clamped to 1-500)")] int maxResults = 50,
+        [Description("Offerings to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(

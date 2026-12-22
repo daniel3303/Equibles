@@ -83,47 +83,27 @@ public class FinancialStatementTools
 
     [McpServerTool(Name = "GetFinancialStatement", Title = "Financial Statements", ReadOnly = true)]
     [Description(
-        "Get a company's income statement, balance sheet or cash-flow statement for one fiscal "
-            + "year and period, from SEC Company Facts (structured XBRL) or, for a listing outside "
-            + "the US, the issuer's regulatory filings. Returns the standard line items plus the "
-            + "lines the company states itself that they lack, latest-restated, for one exact "
-            + "period end. "
-            + "Quarterly income and cash-flow lines cover one discrete quarter. Q2 and Q3 can be "
-            + "derived from consecutive year-to-date figures. When you request Q4, a missing "
-            + "additive line can be derived from the fiscal year less its first three quarters. "
-            + "These lines are marked 'Derived quarter'. Lines without sufficient compatible figures "
-            + "are omitted. A Q4 balance sheet shows reported year-end balances. "
-            + "Adds a newer earnings release's figures as preliminary, or names that 8-K. "
-            + "Segment and geographic revenue are not included: use GetRevenueBreakdown, and "
-            + "GetFinancialFact or CompareFinancialFact for one line item across periods or companies."
+        "Get a company's income statement, balance sheet or cash-flow statement for one fiscal year and period, from SEC Company Facts (structured XBRL) or, outside the US, the issuer's regulatory filings: the standard line items plus lines the company states itself, latest restated, for one exact period end. Quarterly income and cash-flow lines cover one discrete quarter. Lines marked 'Derived quarter' are computed: Q2 and Q3 from consecutive year-to-date figures, and a requested Q4 from the fiscal year less its first three quarters. Lines without sufficient compatible figures are omitted. A Q4 balance sheet shows reported year-end balances. Adds a newer earnings release's figures as preliminary, or names that 8-K. Segment and geographic revenue are not included: use GetRevenueBreakdown, and GetFinancialFact or CompareFinancialFact for one line item across periods or companies."
     )]
     public Task<string> GetFinancialStatement(
         [Description(
-            "Stock ticker symbol (e.g., AAPL, MSFT, GME); a listing on another exchange is MIC:TICKER (XPAR:AIR)."
+            "Stock ticker, e.g. AAPL or MSFT, or MIC:TICKER for a non-US listing (XPAR:AIR)"
         )]
             string ticker,
         [Description(
-            "Statement: 'income' (income statement), 'balance' (balance sheet), or "
-                + "'cashflow' (cash-flow statement); the aliases 'is'/'p&l', 'bs' and 'cf' "
-                + "also work. Defaults to income."
+            "'income' (default), 'balance' or 'cashflow' ('is'/'p&l', 'bs' and 'cf' also work)"
         )]
             string statement = "income",
         [Description(
-            "Fiscal year as the company names it, e.g. 2023. Defaults to the year of the latest "
-                + "period with line items to show."
+            "Fiscal year as the company names it, e.g. 2023 (default: the latest period with line items)"
         )]
             int? year = null,
         [Description(
-            "Fiscal period, 'FY' for annual figures or 'Q1' through 'Q4'. Defaults to the latest "
-                + "period with line items to show. Request 'Q4' explicitly to include fourth-quarter "
-                + "figures derived from the annual statement. EPS and weighted-average shares require "
-                + "a reported quarter."
+            "'FY' or 'Q1' to 'Q4' (default: the latest period with line items). Ask for 'Q4' to get fourth-quarter figures derived from the annual statement; EPS and weighted-average shares need a reported quarter"
         )]
             string period = null,
         [Description(
-            "Read the statement as it stood on this day, yyyy-MM-dd (e.g. 2025-06-30), for backtests: only "
-                + "figures filed by then count, so a later restatement or period never shows, and per-share "
-                + "values use that day's share count. Defaults to today."
+            "The statement as it stood on this day, YYYY-MM-DD (2025-06-30), for backtests: only figures filed by then, never a later restatement or period, and per-share values on that day's share count (default today)"
         )]
             string asOf = null
     )
