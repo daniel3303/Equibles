@@ -16,17 +16,8 @@ public static class TechnicalIndicatorService
     public static List<decimal?> ComputeSma(List<decimal> prices, int period)
     {
         var result = new List<decimal?>(prices.Count);
-        for (var i = 0; i < prices.Count; i++)
-        {
-            if (i < period - 1)
-            {
-                result.Add(null);
-                continue;
-            }
-
-            var sum = SumWindow(prices, i - period + 1, period);
-            result.Add(Math.Round(sum / period, RoundingDigits));
-        }
+        foreach (var sum in WindowSums(prices, period))
+            result.Add(sum is null ? null : Math.Round(sum.Value / period, RoundingDigits));
         return result;
     }
 
@@ -325,9 +316,10 @@ public static class TechnicalIndicatorService
         var upper = new List<decimal?>(count);
         var lower = new List<decimal?>(count);
 
-        for (var i = 0; i < count; i++)
+        foreach (var sum in WindowSums(prices, period))
         {
-            if (i < period - 1)
+            var i = middle.Count;
+            if (sum is null)
             {
                 middle.Add(null);
                 upper.Add(null);
@@ -335,7 +327,7 @@ public static class TechnicalIndicatorService
                 continue;
             }
 
-            var mean = SumWindow(prices, i - period + 1, period) / period;
+            var mean = sum.Value / period;
 
             var sumSquares = 0m;
             for (var j = i - period + 1; j <= i; j++)
@@ -355,13 +347,34 @@ public static class TechnicalIndicatorService
         return (middle, upper, lower);
     }
 
-    // Sum of `count` consecutive values starting at `start`, summed in ascending index
-    // order so the decimal result is independent of how callers compute their windows.
-    private static decimal SumWindow(List<decimal> values, int start, int count)
+    // The sum of the `period` values ending at each bar, null while the first window fills. The bars
+    // are cut into blocks of `period`, so a window is the end of one block and the start of the next:
+    // about two additions a bar instead of `period`. Each window adds its own values alone. A running
+    // sum that subtracts what leaves would carry on the rounding of every long-scale price (a
+    // converted one) it ever held.
+    private static IEnumerable<decimal?> WindowSums(List<decimal> values, int period)
     {
-        var sum = 0m;
-        for (var i = start; i < start + count; i++)
-            sum += values[i];
-        return sum;
+        // The previous block summed from each of its positions to its last value.
+        var ends = new decimal[Math.Min(period, values.Count)];
+        var start = 0m;
+        for (var i = 0; i < values.Count; i++)
+        {
+            var position = i % period;
+            start += values[i];
+            if (position < period - 1)
+            {
+                yield return i < period ? null : ends[position + 1] + start;
+                continue;
+            }
+
+            yield return start;
+            var end = 0m;
+            for (var back = 0; back < period; back++)
+            {
+                end += values[i - back];
+                ends[position - back] = end;
+            }
+            start = 0m;
+        }
     }
 }

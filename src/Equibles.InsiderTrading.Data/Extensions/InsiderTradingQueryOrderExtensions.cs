@@ -36,6 +36,21 @@ public static class InsiderTradingQueryOrderExtensions
             .ThenByDescending(t => t.Id);
     }
 
+    /// <summary>
+    /// The same order over rows already loaded; change both together. Reading them through the query
+    /// form compiles its expression again on every enumeration, far more work than the sort.
+    /// </summary>
+    public static IOrderedEnumerable<InsiderTransaction> OrderCurrentPositionFirst(
+        this IEnumerable<InsiderTransaction> rows
+    )
+    {
+        return rows.OrderByDescending(t => t.TransactionDate)
+            .ThenByDescending(t => t.FilingDate)
+            .ThenByDescending(t => t.AccessionNumber)
+            .ThenByDescending(t => t.TransactionOrder)
+            .ThenByDescending(t => t.Id);
+    }
+
     public static IOrderedQueryable<Form144Filing> OrderNewestFirst(
         this IQueryable<Form144Filing> query
     )
