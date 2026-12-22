@@ -55,10 +55,10 @@ public class InstitutionalHoldingsTools
         + "and can be zero when unavailable._";
 
     private const string HolderTypeParameter =
-        "Holder types to keep, as an array of tokens: adv (registered investment adviser), era (exempt reporting adviser), ia (other adviser), bank, ins (insurer), bd (broker-dealer), fund (registered fund), plan (benefit plan), nonus (non-US institution), hc (parent holding company or control person with no other type on record), unk (no deciding record yet), e.g. [\"bank\", \"ins\"]. Types come from Form ADV, SEC filer profiles, 13D/13G and N-CEN, never from names. Omit for all.";
+        "Holder types to keep, as an array: adv (registered investment adviser), era (exempt reporting adviser), ia (other adviser), bank, ins (insurer), bd (broker-dealer), fund (registered fund), plan (benefit plan), nonus (non-US institution), hc (parent holding company or control person with no other type), unk (no deciding record), e.g. [\"bank\", \"ins\"]. Types come from regulatory records, never names. Omit for all";
 
     private const string StyleParameter =
-        "Style bands to keep, as an array of tokens: idx (index-like), sys (systematic-like), conc (concentrated), divact (diversified active), unk (book too small or unvalued to band), e.g. [\"conc\"]. Bands are measured from each holder's filed 13F book in the newest measured quarter on or before the report date; a holder not measured that quarter is left out by any style filter. Omit for all.";
+        "Style bands to keep, as an array: idx (index-like), sys (systematic-like), conc (concentrated), divact (diversified active), unk (book too small or unvalued to band), e.g. [\"conc\"]. Measured from each holder's 13F book in the newest measured quarter on or before the report date; any filter leaves out holders not measured then. Omit for all";
 
     private const string StyleMeasuredWhen =
         "quarters are measured from the first covered 13F quarter, once each filing window closes";
@@ -186,18 +186,16 @@ public class InstitutionalHoldingsTools
 
     [McpServerTool(Name = "GetTopHolders", Title = "Top Institutional Holders", ReadOnly = true)]
     [Description(
-        "Get the top institutional holders of an exact stock or ETF listing from SEC 13F-HR filings. Returns a ranked list by shares held, including published position value, holder CIK and percentage of the common shares 13F filers hold outright (not of shares outstanding). Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. During the newest quarter's filing window, non-ETF primary stocks carry non-filers' prior-quarter positions, each marked as carried and valued at its own quarter's close; ETF listings remain exact and as-filed because carry-forward is filer-wide. Put/call rows are not ownership and state no percentage. A prior holder whose book is withheld under SEC confidential treatment is named below the list, unranked. Each holder shows its entity type from regulatory records (Form ADV, SEC filer profile, 13D/13G, N-CEN), filtered by holderTypes, and its style band measured from its filed book, filtered by styles."
+        "Get the top institutional holders of a stock or ETF listing from SEC 13F-HR filings, ranked by shares held, with position value, holder CIK and percentage of the common shares 13F filers hold outright (not of shares outstanding). Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. During the newest quarter's filing window, non-ETF primary stocks carry non-filers' prior-quarter positions, marked as carried and valued at their own quarter's close; ETF listings stay as filed. Put/call rows are not ownership and state no percentage. A prior holder whose book is withheld under SEC confidential treatment is named below the list, unranked. Each holder shows its entity type from regulatory records (Form ADV, SEC filer profile, 13D/13G, N-CEN), filtered by holderTypes, and its style band measured from its filed book, filtered by styles."
     )]
     public Task<string> GetTopHolders(
-        [Description("Listed security ticker (e.g., AAPL, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (AAPL, VOO)")] string ticker,
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format, e.g. 2026-03-31 (defaults to the latest available, or for a delisted company its last quarter on or before the delisting; an off-quarter date snaps to the nearest report on or before it)"
+            "Quarter end, YYYY-MM-DD (default latest, or a delisted company's last quarter on or before the delisting); an off-quarter date reads the nearest report on or before it"
         )]
             string reportDate = null,
-        [Description("Maximum number of holding rows to return (default: 20, clamped to 1-500)")]
-            int maxResults = 20,
-        [Description("Number of ranked holding rows to skip before returning results (default: 0)")]
-            int offset = 0,
+        [Description("Rows to return (default 20; clamped to 1-500)")] int maxResults = 20,
+        [Description("Rows to skip, for paging")] int offset = 0,
         [Description(HolderTypeParameter)] string[] holderTypes = null,
         [Description(StyleParameter)] string[] styles = null
     )
@@ -833,14 +831,11 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Get the historical trend of institutional (13F) ownership for an exact stock or ETF listing across multiple quarters. Shows total shares, published position value, and filer count. Totals count common-share positions only, not put, call or principal rows. The filer count includes every 13F filer reporting any position, options included. The total share change covers all filers; the like-for-like change covers only filers with an observed 13F in both quarters, and each quarter notes the filers and shares it excluded (largest named) and names prior holders whose book is under SEC confidential treatment, so missing filings and identity changes are not trades. Values normally use report-date closing prices, may fall back to filer values, and can include zero when unavailable. While the newest quarter's filing window is open, non-ETF primary stocks use a provisional combined view; ETF listings remain exact and as-filed because carry-forward is filer-wide."
+        "Get the historical trend of institutional (13F) ownership for a stock or ETF listing by quarter: total shares, position value and filer count. Totals count common-share positions only, not put, call or principal rows; the filer count includes every 13F filer reporting any position, options included. The total share change covers all filers; the like-for-like change covers only filers with a 13F in both quarters. Each quarter notes the filers and shares it excluded and names prior holders under SEC confidential treatment, so missing filings and identity changes are not trades. Values normally use report-date closing prices, may fall back to filer values, and can include zero when unavailable. While the newest quarter's filing window is open, non-ETF primary stocks use a provisional combined view; ETF listings stay as filed."
     )]
     public Task<string> GetInstitutionalOwnershipHistory(
-        [Description("Listed security ticker (e.g., AAPL, VOO)")] string ticker,
-        [Description(
-            "Maximum number of quarterly periods to return (default: 8, clamped to 1-500)"
-        )]
-            int maxPeriods = 8
+        [Description("Stock or ETF ticker (AAPL, VOO)")] string ticker,
+        [Description("Quarters to return (default 8; clamped to 1-500)")] int maxPeriods = 8
     )
     {
         RetiredTickerMatch retired = null;
@@ -1088,15 +1083,15 @@ public class InstitutionalHoldingsTools
 
     [McpServerTool(Name = "GetHolderMix", Title = "13F Holder Mix", ReadOnly = true)]
     [Description(
-        "Who holds a stock or ETF listing, by kind of 13F filer, quarter by quarter: each bucket's share of 13F common shares, its like-for-like change, and new and exited filers. Split by holder type (regulatory records, never names), measured style, turnover, horizon, 13F book size, client base, private funds or location. Also gives the active holders' like-for-like change, which leaves index-like books out. The fundtype dimension instead splits registered funds' Form NPORT-P positions by their Form N-CEN fund type (index funds, index ETFs, active ETFs, active funds, unclassified) as a share of shares outstanding; fund positions sit inside their advisers' 13F reports, so they are never added to 13F totals."
+        "Who holds a stock or ETF listing, by kind of 13F filer, quarter by quarter: each bucket's share of 13F common shares, its like-for-like change, and new and exited filers. Split by holder type (regulatory records, never names), measured style, turnover, horizon, 13F book size, client base, private funds or location. Also gives the active holders' like-for-like change, which leaves index-like books out. The fundtype dimension instead splits registered funds' N-PORT positions by N-CEN fund type (index funds, index ETFs, active ETFs, active funds, unclassified) as a share of shares outstanding; fund positions sit inside their advisers' 13F reports, so never add them to 13F totals."
     )]
     public Task<string> GetHolderMix(
-        [Description("Listed security ticker (e.g., NVDA, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (NVDA, VOO)")] string ticker,
         [Description(
-            "How to split the holders: type (holder type, default), style, turnover, horizon, aum (13F book size), client (client base), pf (private funds), country (filer location), fundtype (registered funds by N-CEN fund type, from N-PORT, as a share of shares outstanding)"
+            "Split holders by: type (holder type, default), style, turnover, horizon, aum (13F book size), client (client base), pf (private funds), country (filer location) or fundtype (registered funds by N-CEN fund type, from N-PORT)"
         )]
             string dimension = "type",
-        [Description("Quarters to show, newest last (default 4, clamped to 1-12)")]
+        [Description("Quarters to show, newest last (default 4; clamped to 1-12)")]
             int maxPeriods = HolderMixReader.DefaultPeriods
     )
     {
@@ -1375,21 +1370,20 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "View the tracked stock positions of a specific institutional investor from an SEC 13F-HR filing. Shows the largest positions by published value (default 20, max 500), with share counts, value, percent of tracked 13F value, and position count. Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. Coverage is limited to tracked U.S.-listed common stocks and related put/call positions; use position type before treating options as ownership. Use SearchInstitutions first when the name is ambiguous. The answer names the 13F filing behind the quarter shown: its SEC filing date and when it was loaded."
+        "View one institutional investor's stock positions from an SEC 13F-HR filing, largest value first: share counts, value, percent of tracked 13F value, and position count. Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. Covers tracked U.S.-listed common stocks and related put/call positions only; check position type before treating options as ownership. Use SearchInstitutions first when the name is ambiguous. The answer names the 13F filing behind the quarter: its SEC filing date and when it was loaded."
     )]
     public Task<string> GetInstitutionPortfolio(
         [Description(
-            "Institution name or SEC CIK. A unique partial name resolves; an ambiguous partial returns candidate CIKs instead of selecting silently."
+            "Institution name or CIK; a unique partial name resolves, an ambiguous one returns candidate CIKs"
         )]
             string institutionName,
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format (defaults to the holder's latest; an off-quarter date snaps to the nearest report on or before it)"
+            "Quarter end, YYYY-MM-DD (default the filer's latest); an off-quarter date reads the nearest report on or before it"
         )]
             string reportDate = null,
-        [Description("Maximum number of holdings to return (default: 20, clamped to 1-500)")]
-            int maxResults = 20,
+        [Description("Holdings to return (default 20; clamped to 1-500)")] int maxResults = 20,
         [Description(
-            "Number of ranked holding rows to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Holdings to skip, for paging (max 100000). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0
     )
@@ -1867,12 +1861,11 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Search the tracked 13F filer set by institution name or SEC CIK. Search first requires every punctuation-independent query word anywhere in the filed name, then broadens to any word only when no strict row matches. Verified brand aliases such as Fidelity, Vanguard, and BlackRock include their current flagship CIK. Results are largest within the recently-active filing bucket first and include latest report date, tracked 13F position value, and position count so same-name filers can be compared before calling an institution tool. Values use report-date closing prices, may fall back to filer values, and can be zero when unvalued. Scoped institution tools remain strict and never discard an unmatched word. Each result shows its entity type from regulatory records, and holderTypes filters by it."
+        "Search the tracked 13F filer set by institution name or SEC CIK. Every word must match, or any word when none does; brand aliases such as Fidelity, Vanguard and BlackRock find their current flagship CIK. Recently active filers come first, largest first, with latest report date, tracked 13F value and position count, so same-name filers can be compared before calling an institution tool, which never discards an unmatched word. Values use report-date closing prices, may fall back to filer values, and can be zero when unvalued. Each result shows its entity type from regulatory records, filtered by holderTypes."
     )]
     public Task<string> SearchInstitutions(
-        [Description("Search query — institution name, partial name, or CIK")] string query,
-        [Description("Maximum number of results to return (default: 10, clamped to 1-500)")]
-            int maxResults = 10,
+        [Description("Institution name, partial name or SEC CIK number")] string query,
+        [Description("Institutions to return (default 10; clamped to 1-500)")] int maxResults = 10,
         [Description(HolderTypeParameter)] string[] holderTypes = null
     )
     {
@@ -1982,17 +1975,15 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Lists which institutions added or trimmed a stock in a quarter. Ranks the biggest absolute share additions (Top Buyers) and the biggest absolute share reductions (Top Sellers) versus the previous 13F report date. Includes new positions (Δ = full position) and sold-out positions (Δ = −prior position); entries and exits require observed 13F filings in both compared quarters, so missing filings cannot become a full-position buy or sale; a filer that continues under one new CIK with a matching 13F book is compared through that successor, and one split across several new CIKs is left out; the output counts the filers and shares left out and names the largest. While the newest quarter's filing window is open, results cover only the funds that have already filed (noted in the output). Returns a markdown table with two sections. Use this to surface the most actionable quarterly signal from 13F filings. Share changes count common shares only; an option position is not a buy or a sale."
+        "Lists which institutions added or trimmed a stock in a quarter: the biggest absolute share additions (Top Buyers) and reductions (Top Sellers) versus the previous 13F report date. New positions (Δ = full position) and sold-out positions (Δ = −prior position) require 13F filings in both quarters, so a missing filing is never a full-position buy or sale. A filer that continues under one new CIK is compared through that successor, one split across several is left out; the output counts the filers and shares left out and names the largest. While the newest quarter's filing window is open, results cover only the funds that have already filed (noted in the output). Use this to surface the most actionable quarterly signal from 13F filings. Share changes count common shares only; an option position is not a buy or a sale."
     )]
     public Task<string> GetTopInstitutionalBuyersSellers(
-        [Description("Listed security ticker (e.g., AAPL, VOO)")] string ticker,
+        [Description("Stock or ETF ticker (AAPL, VOO)")] string ticker,
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format, e.g. 2026-03-31 (defaults to the latest available, or for a delisted company its last quarter on or before the delisting; an off-quarter date snaps to the nearest report on or before it)"
+            "Quarter end, YYYY-MM-DD (default latest, or a delisted company's last quarter on or before the delisting); an off-quarter date reads the nearest report on or before it"
         )]
             string reportDate = null,
-        [Description(
-            "Maximum number of buyers and sellers to return per section (default: 10, clamped to 1-500)"
-        )]
+        [Description("Buyers and sellers to return, per section (default 10; clamped to 1-500)")]
             int maxResults = 10
     )
     {
@@ -2516,17 +2507,15 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Get the market-wide 13F leaderboards for a given quarter — which stocks were most bought, most sold, most initiated, or most exited across all 13F filers vs the prior quarter. The `bucket` argument selects one of: top-buys (Δ shares > 0 ranked by Δ value desc), top-sells (Δ shares < 0 ranked by Δ value asc), new-positions (stocks ranked by count of filers initiating a position), sold-out-positions (stocks ranked by count of filers exiting). Every board counts only filers with a 13F in both quarters. Δ Value is the change in published position value: values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. It includes price movement on held shares, so use Δ Shares to read the position change itself. The output publishes the first complete 13F report quarter and refuses comparisons that cross that corpus boundary. Use this to answer 'what's the consensus 13F move this quarter?' Shares and value count common shares only."
+        "Get the market-wide 13F leaderboards for a quarter: the consensus 13F move versus the prior quarter. Bucket picks one: top-buys or top-sells (most bought or sold, ranked by Δ value), new-positions (by filers initiating) or sold-out-positions (by filers exiting). Counts common shares only, and only filers with a 13F in both quarters. Δ Value is the change in position value and includes price movement on held shares, so use Δ Shares to read the position change itself. Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. The first complete 13F quarter is published; comparisons that cross it are refused."
     )]
     public Task<string> GetMarketWide13FActivity(
-        [Description("Bucket: top-buys, top-sells, new-positions, or sold-out-positions")]
-            string bucket,
+        [Description("top-buys, top-sells, new-positions or sold-out-positions")] string bucket,
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format, e.g. 2026-03-31 (defaults to the latest available 13F quarter; an off-quarter date snaps to the nearest report on or before it)"
+            "Quarter end, YYYY-MM-DD (default latest); an off-quarter date reads the nearest report on or before it"
         )]
             string reportDate = null,
-        [Description("Maximum number of stocks to return (default: 20, clamped to 1-500)")]
-            int maxResults = 20
+        [Description("Stocks to return (default 20; clamped to 1-500)")] int maxResults = 20
     )
     {
         return _runner.Execute(
@@ -2945,19 +2934,18 @@ public class InstitutionalHoldingsTools
 
     [McpServerTool(Name = "GetMostHeldStocks", Title = "Most Widely Held Stocks", ReadOnly = true)]
     [Description(
-        "Get the cross-sectional ranking of stocks by institutional 13F breadth for a quarter. Rank by filer count (default), quarter-over-quarter filer-count change, total published position value, conviction (filers holding it among their ten largest positions) or crowding (high-turnover and private-fund adviser shares as % of shares outstanding), both among stocks 10+ filers hold. Conviction and crowding read the newest closed quarter measured across every 13F book (an open or unmeasured quarter snaps to it, noted). Values use report-date closing prices, may fall back to filer values, and can be zero when unvalued. Includes Δ filers, total value, Δ value, and share of the 13F universe. The first complete report quarter is published; earlier rankings and boundary-quarter deltas are unavailable. Only currently-held stocks rank; sold-out names use GetMarketWide13FActivity. During the newest quarter's open filing window, non-filers carry prior-quarter positions (noted in output)."
+        "Rank stocks by institutional 13F breadth for a quarter: by filer count (default), its quarterly change, total position value, conviction (filers holding it among their ten largest positions) or crowding (high-turnover and private-fund adviser shares as % of shares outstanding), the last two among stocks 10+ filers hold and for the newest closed quarter measured (another quarter snaps to it, noted). Includes Δ filers, total value, Δ value and share of the 13F universe. Values use report-date closing prices, may fall back to filer values, and can be zero when unvalued. Rankings before the first complete quarter, and changes across it, are unavailable. Only currently held stocks rank; for sold-out names use GetMarketWide13FActivity. During the newest quarter's open filing window, non-filers carry prior-quarter positions (noted in output)."
     )]
     public Task<string> GetMostHeldStocks(
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format, e.g. 2026-03-31 (defaults to the latest available 13F quarter; an off-quarter date snaps to the nearest report on or before it)"
+            "Quarter end, YYYY-MM-DD (default latest); an off-quarter date reads the nearest report on or before it"
         )]
             string reportDate = null,
         [Description(
-            "Sort by: 'filers' (default, # of 13F filers desc), 'filersDelta' (QoQ filer-count delta desc — warming names), 'filersDeltaAsc' (QoQ filer-count delta asc — cooling names), 'value' (current total published position value desc), 'conviction' (filers holding it among their ten largest positions desc) or 'crowding' (high-turnover and private-fund adviser shares as % of shares outstanding desc)"
+            "filers (default, number of 13F filers), filersDelta (largest quarterly rise in filers), filersDeltaAsc (largest fall), value (total position value), conviction (filers holding it in their ten largest positions) or crowding (high-turnover and private-fund adviser shares as % of shares outstanding)"
         )]
             string sort = "filers",
-        [Description("Maximum number of stocks to return (default: 25, clamped to 1-500)")]
-            int maxResults = 25
+        [Description("Stocks to return (default 25; clamped to 1-500)")] int maxResults = 25
     )
     {
         return _runner.Execute(
@@ -3215,15 +3203,15 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Get the portfolio summary header for an institutional 13F filer — published tracked 13F value (not total firm AUM), position count, top-10 / top-25 concentration, QoQ turnover, and the latest / prior report dates with the count of quarters tracked, then the holder's profile from regulatory records: entity type and the record that decided it, Form ADV adviser facts (regulatory assets, client base, private funds, LEI) with roster history and dated Schedule D private funds, registered funds it advises, the parent 13F filer that reports its holdings, and earlier or later CIKs its 13F reports continue under, then any strategy the firm states in its own filed brochure (quoted, dated, linked), then its style, turnover and horizon bands measured from its filed book. Values use report-date closing prices, may fall back to filer values, and can be zero when unvalued. Resolve exact CIKs with SearchInstitutions; ambiguous partial names return candidates rather than selecting a filer silently."
+        "Get the portfolio summary of an institutional 13F filer: tracked 13F value (not total firm AUM), position count, top-10 / top-25 concentration, QoQ turnover, latest and prior report dates and quarters tracked. Then its profile from regulatory records: entity type and the record that decided it, Form ADV adviser facts (regulatory assets, client base, private funds, LEI) with roster history and dated Schedule D private funds, registered funds it advises, the parent 13F filer that reports its holdings, and earlier or later CIKs; any strategy its own filed brochure states (quoted, dated, linked); and its measured style, turnover and horizon bands. Values use report-date closing prices, may fall back to filer values, and can be zero when unvalued. Find exact CIKs with SearchInstitutions."
     )]
     public Task<string> GetInstitutionSummary(
         [Description(
-            "Institution name or CIK (a unique partial resolves; ambiguous partials return candidate CIKs)"
+            "Institution name or CIK; a unique partial name resolves, an ambiguous one returns candidate CIKs"
         )]
             string institutionName,
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format (defaults to the holder's latest; an off-quarter date snaps to the nearest report on or before it)"
+            "Quarter end, YYYY-MM-DD (default the filer's latest); an off-quarter date reads the nearest report on or before it"
         )]
             string reportDate = null
     )
@@ -3293,21 +3281,19 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Get the Schedule 13D and 13G stakes a named institution has disclosed: its latest filing on each listed security (13D or 13G, amendment or not) with the event and filing dates, accession, the shares (restated onto today's split basis) and percent of class, the change since the filer's previous filing on that security, a 13D's Item 4 purpose where described, and a status: current; unconfirmed (no filing in 24 months; a 13D or 13G stays in force until amended, so the stake is kept and never assumed sold); below 5% (the final amendment that ends the filer's duty to amend, not necessarily the holding); exited (no shares); or security retired (the issuer no longer trades in the US). Current and unconfirmed stakes list by default; includeHistory adds the rest. These are event-dated 5% stakes, not a quarter-end portfolio: GetInstitutionPortfolio covers the 13F book. Resolve exact CIKs with SearchInstitutions; a filer that files only 13D or 13G resolves too."
+        "Get the Schedule 13D and 13G stakes a named institution has disclosed: its latest filing on each listed security with the event and filing dates, accession, shares (on today's split basis), percent of class, change since its previous filing on it, a 13D's Item 4 purpose where described, and a status: current; unconfirmed (no filing in 24 months; the stake stays in force until amended, so it is kept and never assumed sold); below 5% (the final amendment that ends the duty to amend, not necessarily the holding); exited (no shares); or security retired (no longer trades in the US). Current and unconfirmed stakes list by default; includeHistory adds the rest. These are event-dated 5% stakes, not a quarter-end portfolio: GetInstitutionPortfolio covers the 13F book. Find exact CIKs with SearchInstitutions; a filer of only 13D or 13G resolves too."
     )]
     public Task<string> GetInstitutionBeneficialOwnership(
         [Description(
-            "Institution name or CIK (a unique partial resolves; ambiguous partials return candidate CIKs)"
+            "Institution name or CIK; a unique partial name resolves, an ambiguous one returns candidate CIKs"
         )]
             string institutionName,
         [Description(
-            "Also list stakes reported below 5%, exited, or on securities that no longer trade (default: false)"
+            "Also list stakes below 5%, exited, or on securities that no longer trade (default false)"
         )]
             bool includeHistory = false,
-        [Description("Maximum number of stakes to return (default: 20, clamped to 1-500)")]
-            int maxResults = 20,
-        [Description("Number of stakes to skip before returning results (default: 0)")]
-            int offset = 0
+        [Description("Stakes to return (default 20; clamped to 1-500)")] int maxResults = 20,
+        [Description("Stakes to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(
@@ -3588,16 +3574,14 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Get an institutional 13F filer's portfolio style quarter by quarter, measured from its filed common-share book: style band (index-like, systematic-like, concentrated, diversified active), turnover band, holding-horizon band, and the measurements behind them (equity value, stock count, active share against every 13F filer's combined book and against the closest benchmark among the S&P 500, S&P MidCap 400, S&P SmallCap 600, Russell 1000, Russell 2000, Nasdaq-100 and Dow Jones Industrial Average with its as-of date, sector active share, top 10 weight, effective positions, trailing annual turnover, value-weighted holding period), plus the newest quarter's active share against every benchmark. Bands are measurements with stated thresholds, never the firm's own description. Closed quarters only; the newest quarter is measured once its filing window closes."
+        "Get an institutional 13F filer's portfolio style quarter by quarter, measured from its filed common-share book: style band (index-like, systematic-like, concentrated, diversified active), turnover band, holding-horizon band, and the measurements behind them (equity value, stock count, active share against every 13F filer's combined book and the closest benchmark, sector active share, top 10 weight, effective positions, trailing annual turnover, value-weighted holding period). The newest quarter adds active share against each benchmark: S&P 500, S&P MidCap 400, S&P SmallCap 600, Russell 1000, Russell 2000, Nasdaq-100 and Dow Jones Industrial Average. Bands are measurements with stated thresholds, never the firm's own description. Closed quarters only, once the filing window closes."
     )]
     public Task<string> GetInstitutionStyleHistory(
         [Description(
-            "Institution name or CIK (a unique partial resolves; ambiguous partials return candidate CIKs)"
+            "Institution name or CIK; a unique partial name resolves, an ambiguous one returns candidate CIKs"
         )]
             string institutionName,
-        [Description(
-            "Number of measured quarters to return, newest first (default: 8, clamped to 1-40)"
-        )]
+        [Description("Measured quarters to return, newest first (default 8; clamped to 1-40)")]
             int maxPeriods = 8
     )
     {
@@ -4086,20 +4070,18 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Get an institution's 13F portfolio allocation for a given report quarter (defaults to the latest), grouped by fine-grained industry (default) or rolled up by sector via `groupBy`. Returns a markdown table sorted by % of portfolio descending, with stocks lacking a classification collapsed into a single 'Unclassified' row at the end. Published values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. Use SearchInstitutions for an exact CIK; ambiguous partial names return candidates instead of selecting silently."
+        "Get an institution's 13F portfolio allocation for a quarter (default latest) by industry (default) or sector, largest % of portfolio first; stocks without a classification share one 'Unclassified' row at the end. Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. Find exact CIKs with SearchInstitutions."
     )]
     public Task<string> GetInstitutionSectorAllocation(
         [Description(
-            "Institution name or CIK (a unique partial resolves; ambiguous partials return candidate CIKs)"
+            "Institution name or CIK; a unique partial name resolves, an ambiguous one returns candidate CIKs"
         )]
             string institutionName,
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format (defaults to the holder's latest; an off-quarter date snaps to the nearest report on or before it)"
+            "Quarter end, YYYY-MM-DD (default the filer's latest); an off-quarter date reads the nearest report on or before it"
         )]
             string reportDate = null,
-        [Description(
-            "Grouping level: 'industry' (default, fine-grained) or 'sector' (broad rollup)"
-        )]
+        [Description("industry (default, fine-grained) or sector (broad)")]
             string groupBy = "industry"
     )
     {
@@ -4148,24 +4130,20 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Get an institution's quarterly position-change activity — Initiated / Increased / Reduced / Exited stocks diffed against the immediately prior quarter. Common shares, put/call positions and principal amounts are separate rows labelled by Type. Returns the buckets as one markdown section per bucket, sorted by absolute Δ market-value desc (Δ Value includes price movement, not just trading). Use `bucket` to filter to a single bucket. Use this to answer 'what did this fund do this quarter?' The answer names the 13F filing behind the quarter shown: its SEC filing date and when it was loaded."
+        "What an institution did in a quarter: Initiated / Increased / Reduced / Exited stocks versus the prior quarter, one section each, largest absolute Δ value first (Δ Value includes price movement, not just trading). Common shares, put/call positions and principal amounts are separate rows labelled by Type. The answer names the 13F filing behind the quarter: its SEC filing date and when it was loaded."
     )]
     public Task<string> GetInstitutionQuarterlyActivity(
         [Description(
-            "Institution name or CIK (a unique partial resolves; ambiguous partials return candidate CIKs)"
+            "Institution name or CIK; a unique partial name resolves, an ambiguous one returns candidate CIKs"
         )]
             string institutionName,
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format (defaults to the holder's latest; an off-quarter date snaps to the nearest report on or before it)"
+            "Quarter end, YYYY-MM-DD (default the filer's latest); an off-quarter date reads the nearest report on or before it"
         )]
             string reportDate = null,
-        [Description(
-            "Filter to a single bucket: initiated, increased, reduced, exited (omit for all four)"
-        )]
+        [Description("initiated, increased, reduced or exited; omit for all four")]
             string bucket = null,
-        [Description(
-            "Maximum number of stocks to return per bucket (default: 20, clamped to 1-500)"
-        )]
+        [Description("Stocks to return per bucket (default 20; clamped to 1-500)")]
             int maxResults = 20
     )
     {
@@ -4371,23 +4349,20 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Compare two institutions' 13F portfolios on their latest common report date. Returns Jaccard and dollar-weighted overlap, portfolio totals, and shared or unique positions. Counts common shares only; puts, calls and principal amounts are left out. Published values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. Resolve filer names with SearchInstitutions. For mutual-fund or ETF NPORT portfolios, use GetFundProfile."
+        "Compare two institutions' 13F portfolios on their latest common report date: Jaccard and dollar-weighted overlap, portfolio totals, and shared or unique positions. Counts common shares only, not puts, calls or principal amounts. Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. Find names with SearchInstitutions. For mutual-fund or ETF NPORT portfolios, use GetFundProfile."
     )]
     public Task<string> CompareInstitutionPortfolios(
         [Description(
-            "First institution name or CIK (a unique partial resolves; ambiguous partials return candidate CIKs)"
+            "First institution name or CIK; a unique partial name resolves, an ambiguous one returns candidates"
         )]
             string institutionName1,
-        [Description(
-            "Second institution name or CIK (a unique partial resolves; ambiguous partials return candidate CIKs)"
-        )]
+        [Description("Second institution name or CIK, resolved the same way")]
             string institutionName2,
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format (defaults to the latest common quarter; an off-quarter date snaps to the nearest common report on or before it)"
+            "Quarter end, YYYY-MM-DD (default latest common quarter); an off-quarter date reads the nearest common report on or before it"
         )]
             string reportDate = null,
-        [Description("Maximum number of stocks to return (default: 30, clamped to 1-500)")]
-            int maxResults = 30
+        [Description("Stocks to return (default 30; clamped to 1-500)")] int maxResults = 30
     )
     {
         return _runner.Execute(
@@ -4567,23 +4542,22 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Combine 2-25 institutions' 13F portfolios on their latest common report date. Ranks stocks by holder count, then combined value. Counts common shares only; puts, calls and principal amounts are left out. Published values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. Set minInstitutions to 2 or more for positions shared by multiple filers."
+        "Combine 2-25 institutions' 13F portfolios on their latest common report date, ranking stocks by holder count, then combined value. Counts common shares only, not puts, calls or principal amounts. Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. Set minInstitutions to 2 or more for positions shared by multiple filers."
     )]
     public Task<string> GetInstitutionConsensusHoldings(
         [Description(
-            "Institution names or CIKs (2-25). Unique partial names and verified aliases resolve; ambiguous partials return candidate CIKs."
+            "2-25 institution names or CIKs. Unique partial names and verified aliases resolve; an ambiguous one returns candidate CIKs"
         )]
             string[] institutionNames,
         [Description(
-            "Quarter-end 13F report date in YYYY-MM-DD format (defaults to the latest common quarter; an off-quarter date snaps to the nearest common report on or before it)"
+            "Quarter end, YYYY-MM-DD (default latest common quarter); an off-quarter date reads the nearest common report on or before it"
         )]
             string reportDate = null,
         [Description(
-            "Minimum number of institutions that must hold a stock (default: 1; set 2 or more for shared positions)"
+            "How many of the institutions must hold a stock (default 1; 2 or more for shared positions)"
         )]
             int minInstitutions = 1,
-        [Description("Maximum number of stocks to return (default: 30, clamped to 1-500)")]
-            int maxResults = 30
+        [Description("Stocks to return (default 30; clamped to 1-500)")] int maxResults = 30
     )
     {
         return _runner.Execute(

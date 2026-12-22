@@ -104,46 +104,27 @@ public class FinancialFactsTools
 
     [McpServerTool(Name = "GetFinancialFact", Title = "Financial Concept Lookup", ReadOnly = true)]
     [Description(
-        "Get a single financial concept (e.g. revenue, net income, diluted EPS, total "
-            + "assets, operating cash flow) over time for a company, sourced from SEC "
-            + "Company Facts (structured XBRL), or from the issuer's regulatory filings for a "
-            + "listing outside the US. Returns a time series using the latest "
-            + "restated value unless asOriginallyReported is set: one row per fiscal period for "
-            + "flows, one row per as-of date for balances and share counts. "
-            + "Each row carries its actual period start/end; fiscal years/quarters follow the "
-            + "company's own fiscal calendar. Warns when the selected alias ends materially "
-            + "before the company's other structured facts, which can indicate an XBRL tag "
-            + "change. Adds a newer earnings release's figures as preliminary, or names that "
-            + "8-K. "
-            + "Dimensioned disclosures such as customer concentration are outside this "
-            + "consolidated-series tool. For a full statement use GetFinancialStatement; to "
-            + "compare peers use CompareFinancialFact."
+        "Get one financial concept (e.g. revenue, net income, diluted EPS, total assets, operating cash flow) over time for a company, from SEC Company Facts (structured XBRL), or the issuer's regulatory filings for a listing outside the US. Latest restated values unless asOriginallyReported is set: one row per fiscal period for flows, per as-of date for balances and share counts, each with its actual period start/end; fiscal years and quarters follow the company's own calendar. Warns when the alias ends well before the company's other facts, which can indicate an XBRL tag change. Adds a newer earnings release's figures as preliminary, or names that 8-K. Dimensioned disclosures such as customer concentration are not covered. For a full statement use GetFinancialStatement; to compare peers use CompareFinancialFact."
     )]
     public Task<string> GetFinancialFact(
         [Description(
-            "Stock ticker symbol (e.g., AAPL, MSFT); a listing on another exchange is MIC:TICKER (XPAR:AIR)."
+            "Stock ticker, e.g. AAPL or MSFT, or MIC:TICKER for a non-US listing (XPAR:AIR)"
         )]
             string ticker,
         [Description(
-            "Concept alias, e.g. 'revenue', 'net-income', 'eps-diluted', 'total-assets', "
-                + "'operating-cash-flow'. Call with an unknown value to list supported aliases."
+            "Concept alias: 'revenue', 'net-income', 'eps-diluted', 'total-assets', 'operating-cash-flow'; an unknown value lists every alias"
         )]
             string concept,
-        [Description("Optional SEC form filter, e.g. '10-K' or '10-Q'")] string form = null,
-        [Description("Optional earliest period-end date, YYYY-MM-DD")] string fromDate = null,
-        [Description("Optional latest period-end date, YYYY-MM-DD")] string toDate = null,
-        [Description("Maximum periods to return, newest first (default 40, max 200)")]
-            int maxResults = 40,
+        [Description("Only this SEC form, '10-K' or '10-Q'")] string form = null,
+        [Description("Earliest period end, YYYY-MM-DD")] string fromDate = null,
+        [Description("Latest period end, YYYY-MM-DD")] string toDate = null,
+        [Description("Periods to return, newest first (default 40, max 200)")] int maxResults = 40,
         [Description(
-            "When true, show the earliest canonical periodic filing instead of the latest "
-                + "restatement within that source priority. Default false."
+            "true: the earliest periodic filing's value instead of the latest restatement (default false)"
         )]
             bool asOriginallyReported = false,
         [Description(
-            "Optional fiscal-period filter, 'FY' or 'Q1' through 'Q4'. For additive income and "
-                + "cash-flow lines, a missing fourth quarter is shown as (derived) when one compatible "
-                + "set of figures supports the year and all three preceding quarters. Form-filtered "
-                + "and originally reported reads show filed figures only."
+            "'FY' or 'Q1' to 'Q4'. For additive income and cash-flow lines, a missing fourth quarter is shown as (derived) when one compatible set of figures supports the year and its first three quarters; form-filtered and originally reported reads show filed figures only"
         )]
             string fiscalPeriod = null
     )
@@ -753,37 +734,22 @@ public class FinancialFactsTools
         ReadOnly = true
     )]
     [Description(
-        "Compare one financial concept across several companies for the same fiscal "
-            + "period — peer comparison. Returns one row per ticker with the "
-            + "latest-restated value; tickers with no data for the period are listed "
-            + "separately. By default fiscal year/period follow each company's OWN fiscal calendar "
-            + "(e.g. NVDA's fiscal 2025 ended January 2025), so peer rows can cover very "
-            + "different calendar months — check the Period End column. For a calendar year "
-            + "('2025 revenue of NVDA, AMD and INTC'), pass basis 'calendar': each company's "
-            + "fiscal year holding most of its days in that year."
+        "Compare one financial concept across several companies for the same fiscal period (peer comparison): one row per ticker with the latest restated value; tickers with no data are listed separately. By default fiscal periods follow each company's OWN calendar (e.g. NVDA's fiscal 2025 ended January 2025), so rows can cover very different months; check the Period End column. For a calendar year ('2025 revenue of NVDA, AMD and INTC'), pass basis 'calendar'."
     )]
     public Task<string> CompareFinancialFact(
-        [Description(
-            "Ticker symbols to compare (max 25); a listing on another exchange is MIC:TICKER (XPAR:AIR)."
-        )]
+        [Description("Up to 25 tickers; MIC:TICKER for a non-US listing (XPAR:AIR)")]
             string[] tickers,
         [Description(
-            "Concept alias, e.g. 'revenue', 'net-income', 'eps-diluted'. Call with an "
-                + "unknown value to list supported aliases."
+            "Concept alias: 'revenue', 'net-income', 'eps-diluted'; an unknown value lists every alias"
         )]
             string concept,
         [Description(
-            "The year compared, e.g. 2025. With basis 'fiscal': each company's period ending in that "
-                + "calendar year, so a January year end covers mostly the year before (NVDA's fiscal "
-                + "2025 ended January 2025); a company that names that year for the year it starts in "
-                + "(most January year-end retailers) is labelled with its own name. With basis "
-                + "'calendar': each company's fiscal year holding most of its days in that year."
+            "Year to compare, e.g. 2025. Basis 'fiscal': each company's period ending in that calendar year, so a January year end covers mostly the year before (NVDA's fiscal 2025 ended January 2025); a company that names years by their start (most January year-end retailers) is labelled with its own name. Basis 'calendar': each company's fiscal year holding most of its days in that year"
         )]
             int fiscalYear,
-        [Description("Fiscal period: 'FY' (default) or 'Q1'..'Q4'")] string fiscalPeriod = "FY",
+        [Description("'FY' (default) or 'Q1' to 'Q4'")] string fiscalPeriod = "FY",
         [Description(
-            "'fiscal' (default): periods by each company's fiscal calendar. 'calendar': fiscal years "
-                + "lined up by the calendar year holding most of their days; FY only."
+            "'fiscal' (default): each company's own fiscal calendar. 'calendar': fiscal years lined up by the calendar year holding most of their days; FY only"
         )]
             string basis = null
     )

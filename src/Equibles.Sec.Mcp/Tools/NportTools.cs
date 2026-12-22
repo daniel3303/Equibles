@@ -56,27 +56,22 @@ public class NportTools
 
     [McpServerTool(Name = "GetFundsHoldingStock", Title = "Funds Holding a Stock", ReadOnly = true)]
     [Description(
-        "Get the funds holding an exact stock or ETF listing, largest positions first. A US ticker reads SEC Form NPORT-P: the listed security's authoritative CUSIP is matched against the holding rows on each registered fund series' (mutual funds and ETFs) most recent report (series that stopped filing more than 18 months ago are excluded), so an exited position never shows as current; each row gives the registrant and series, the reporting period, the position size, its U.S.-dollar value, its share of the fund's net assets and the payoff profile (Long/Short). MIC:TICKER outside the US reads the fund regimes the server covers for that listing, US funds' NPORT-P positions in its shares matched by ISIN among them, each in its own section with its own currency and date, never added together, and says so where none is. Report dates differ per fund (each files on its own calendar), so values are as of each row's date and cross-row totals mix as-of dates."
+        "Get the funds holding a stock or ETF listing, largest positions first. A US ticker reads SEC Form NPORT-P: each registered fund series' (mutual funds and ETFs) most recent report, matched by CUSIP, leaving out series that stopped filing more than 18 months ago, so an exited position never shows as current. Each row gives the registrant and series, reporting period, position size, U.S.-dollar value, share of the fund's net assets and payoff profile (Long/Short). MIC:TICKER outside the US reads the fund regimes covered for that listing, US funds' NPORT-P positions matched by ISIN among them, each in its own section with its own currency and date, never added together, and says so where none is. Report dates differ per fund, so values are as of each row's date and cross-row totals mix dates."
     )]
     public Task<string> GetFundsHoldingStock(
         [Description(
-            "Listed security ticker (e.g., AAPL, VOO), or MIC:TICKER (e.g., XTSE:RY, XSTO:VOLV-B) for a listing outside the US"
+            "Stock or ETF ticker (AAPL, VOO), or MIC:TICKER for a non-US listing (XTSE:RY, XSTO:VOLV-B)"
         )]
             string ticker,
-        [Description(
-            "Maximum number of fund positions to return, largest first (default: 20, clamped to 1-500)"
-        )]
+        [Description("Fund positions to return, largest first (default 20; clamped to 1-500)")]
             int maxResults = 20,
         [Description(
-            "Optional registrant or series name filter (case-insensitive contains, e.g. 'Vanguard') — reaches positions beyond the largest 500"
+            "Only registrants or series whose name contains this text, any case ('Vanguard'); reaches positions beyond the largest 500"
         )]
             string registrantOrSeries = null,
+        [Description("Fund positions to skip, for paging")] int offset = 0,
         [Description(
-            "Number of matching fund positions to skip before returning rows (default: 0)"
-        )]
-            int offset = 0,
-        [Description(
-            "Outside the US only: quarter end in YYYY-MM-DD (e.g. 2026-06-30) of a fund regime read one quarter at a time, leaving out the regimes that read each fund's newest report; omit for each fund's newest report"
+            "Outside the US only: quarter end, YYYY-MM-DD, of a fund regime read one quarter at a time, leaving out the regimes that read each fund's newest report; omit for each fund's newest report"
         )]
             string periodEnd = null
     )
