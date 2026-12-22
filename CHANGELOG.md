@@ -149,6 +149,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Changed
 
+- Order the listing and ticker lookups that ask whether exactly one row matches (`EquityIssuerRepository`, `ResolveByTicker`, `ResolveByTickerIncludingDelisted`, `ResolveListing`, `NportFilingRepository.ResolveListingIdentity`), and read the row `GetForUpdate` locks as a single row. Answers are unchanged; EF Core no longer logs its missing-order warnings for them.
 - Look up the latest and the previous observation of each economic series by index (`FredObservationRepository.GetLatestPerSeries`, `GetPreviousPerSeries`) instead of grouping every stored observation. Answers are unchanged.
 - Sum each window of a moving average or Bollinger Band in a few additions a bar, whatever its period (`TechnicalIndicatorService.ComputeSma`, `ComputeBollingerBands`). Values are unchanged, except that the fourth decimal can differ by one where the prices hold too many digits for their sum to be exact, such as prices converted at a rate.
 - Order an insider's loaded rows in memory (`OrderCurrentPositionFirst` over `IEnumerable<InsiderTransaction>`). `InsiderPositionBalances` compiled a query expression for every holding.
