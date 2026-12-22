@@ -136,5 +136,8 @@ internal class PinnedSchemaTestMappings : IModuleConfiguration
 // reads it. A type of its own, since the model cache tells configurations apart by their types.
 internal sealed class HistoricalSchemaTestMappings : PinnedSchemaTestMappings
 {
+    // Not public, so the module scan leaves it out of every other test's model.
+    internal HistoricalSchemaTestMappings() { }
+
     protected override bool HasPreviousPresentation => true;
 }
