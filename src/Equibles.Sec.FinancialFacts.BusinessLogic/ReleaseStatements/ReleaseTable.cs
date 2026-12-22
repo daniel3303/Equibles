@@ -18,6 +18,10 @@ public sealed partial class ReleaseTable
     [GeneratedRegex(@"^\(?-?\$?\s*\(?\s*((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]+)?)\s*\)?$")]
     private static partial Regex NumberPattern();
 
+    // Stored Markdown escapes the punctuation of a cell: a loss reads "\(3.22\)".
+    [GeneratedRegex(@"\\([^\w\s])")]
+    private static partial Regex EscapePattern();
+
     [GeneratedRegex("[A-Za-z]{3}")]
     private static partial Regex WordPattern();
 
@@ -46,6 +50,7 @@ public sealed partial class ReleaseTable
     private static ReleaseTable FromBlock(List<(int Line, string[] Cells)> block)
     {
         var table = new ReleaseTable();
+        string heading = null;
         foreach (var (line, cells) in block)
         {
             if (cells.All(IsSeparator))
@@ -66,7 +71,9 @@ public sealed partial class ReleaseTable
                 values.Count > 0
                 && values.Values.All(v => v >= 1990 && v <= 2100 && v == decimal.Truncate(v));
             if (label != null && values.Count > 0 && !bareYears)
-                table.Rows.Add(new ReleaseTableRow(label, values, cells, line));
+                table.Rows.Add(new ReleaseTableRow(label, values, cells, line, heading));
+            else if (table.Rows.Count > 0 && label != null && values.Count == 0)
+                heading = label;
             else if (table.Rows.Count == 0)
                 table.HeaderRows.Add(cells);
         }
@@ -78,7 +85,10 @@ public sealed partial class ReleaseTable
     /// The header text over a column: per header row, the last non-empty cell at or left of the
     /// column, since a spanning header cell keeps only its first index in Markdown.
     /// </summary>
-    public string HeaderOver(int column)
+    public string HeaderOver(int column) => string.Join(' ', HeaderPartsOver(column));
+
+    /// <summary>What <see cref="HeaderOver"/> joins: one text a header row, the lowest row last.</summary>
+    public List<string> HeaderPartsOver(int column)
     {
         var parts = new List<string>();
         foreach (var cells in HeaderRows)
@@ -96,11 +106,13 @@ public sealed partial class ReleaseTable
             parts.Add(text);
         }
 
-        return string.Join(' ', parts);
+        return parts;
     }
 
     public static string Clean(string cell) =>
-        cell.Trim()
+        EscapePattern()
+            .Replace(cell, "$1")
+            .Trim()
             .Replace("**", string.Empty)
             .Replace('—', '-')
             .Replace('–', '-')
@@ -146,5 +158,7 @@ public sealed record ReleaseTableRow(
     string Label,
     IReadOnlyDictionary<int, decimal> Values,
     string[] Cells,
-    int Line
+    int Line,
+    // The row above that states a label and no figure, such as "Net loss per share:".
+    string Heading = null
 );
