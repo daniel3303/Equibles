@@ -31,10 +31,7 @@ public partial class FomcMeetingSchedule : IUsReleaseSchedule
         {
             var year = int.Parse(panel.Groups["year"].Value, CultureInfo.InvariantCulture);
             var rows = MeetingRow().Split(panel.Groups["rows"].Value).Skip(1).ToList();
-            var decided = rows.Select(row => DecisionDay(year, row))
-                .Where(day => day.HasValue)
-                .Select(day => day.Value)
-                .ToHashSet();
+            var decided = rows.Select(row => DecisionDay(year, row)).OfType<DateOnly>().ToHashSet();
             if (decided.Count < FewestMeetings)
                 throw new InvalidDataException(
                     $"The Committee's calendar lists {decided.Count} decisions in {year}."
