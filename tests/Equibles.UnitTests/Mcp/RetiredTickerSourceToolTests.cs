@@ -195,7 +195,7 @@ public class RetiredTickerSourceToolTests
         }
         var source = Substitute.For<IRetiredTickerSource>();
         source
-            .Resolve("GONE.PA", RetiredTickerRead.Listing)
+            .Resolve("GONE.PA", RetiredTickerRead.PriceHistory)
             .Returns(new RetiredTickerMatch(retired, listing, "GONE-PA", RetiredNote));
         using var ctx = NewPriceContext(options);
 
@@ -203,6 +203,51 @@ public class RetiredTickerSourceToolTests
             .GetStockPrices("GONE.PA", "2026-03-01", "2026-03-03");
 
         retiredAnswer.Should().StartWith(RetiredNote).And.Contain("12.5").And.NotContain("99.5");
+    }
+
+    // A host that proves OLDT was NEWT's earlier ticker answers its latest close from NEWT, in one row under the ticker the
+    // company trades as now, however many of the line's tickers the batch names.
+    [Theory]
+    [InlineData("OLDT")]
+    [InlineData("OLDT", "NEWT")]
+    [InlineData("NEWT", "OLDT")]
+    [InlineData("OLDT", "OLDR")]
+    public async Task LatestPrice_FormerTicker_AnswersOneRowUnderTheCurrentTicker(
+        params string[] tickers
+    )
+    {
+        var options = NewOptions();
+        using var ctx = NewPriceContext(options);
+        var renamed = EquityIssuerSeed.Create(Ticker: "NEWT", Name: "Renamed Corp");
+        ctx.Add(renamed);
+        ctx.SaveChanges();
+        var current = NativeListingSeed.ForStock(ctx, renamed);
+        ctx.Add(Bar(current.Id, new DateOnly(2026, 3, 2), 12.5m));
+        ctx.SaveChanges();
+        var source = Substitute.For<IRetiredTickerSource>();
+        foreach (var former in new[] { "OLDT", "OLDR" })
+            source
+                .Resolve(former, RetiredTickerRead.LatestPrice)
+                .Returns(new RetiredTickerMatch(renamed, current, "NEWT", "renamed"));
+
+        var answer = await Prices(ctx, source).GetLatestClosingPrices(tickers);
+
+        answer.Split("| NEWT | 2026-03-02 | 12.50 |").Should().HaveCount(2);
+        answer.Should().NotContain("Not found").And.NotContain("| OLDT |");
+        answer.Should().Contain("OLDT → NEWT (Renamed Corp)");
+    }
+
+    // Without a proven rename the host has no current close to name, so the ticker stays a miss.
+    [Fact]
+    public async Task LatestPrice_NoCurrentLine_StaysNotFound()
+    {
+        var (options, _, _) = SeedRetired();
+        using var ctx = NewContext(options);
+
+        var answer = await Prices(ctx, Substitute.For<IRetiredTickerSource>())
+            .GetLatestClosingPrices(["GONE"]);
+
+        answer.Should().Contain("| GONE | — | Not found |");
     }
 
     private static EquityDailyStockPrice Bar(Guid listingId, DateOnly date, decimal close) =>
