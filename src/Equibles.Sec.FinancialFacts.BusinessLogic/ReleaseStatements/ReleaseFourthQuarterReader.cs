@@ -251,7 +251,8 @@ public static partial class ReleaseFourthQuarterReader
                 .ToList();
             var ends = headers
                 .Where(header => (header.IsQuarter || header.IsYear) && header.End <= releaseFiled)
-                .Select(header => header.End.Value)
+                .Select(header => header.End)
+                .OfType<DateOnly>()
                 .ToList();
             if (
                 ends.Count == 0
