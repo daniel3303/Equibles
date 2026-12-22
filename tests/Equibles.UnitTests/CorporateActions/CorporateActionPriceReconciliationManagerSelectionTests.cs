@@ -187,6 +187,94 @@ public class CorporateActionPriceReconciliationManagerSelectionTests
         wrapped.EquityIssuerId.Should().Be(first.EquityIssuerId);
     }
 
+    // Nothing is stamped here, so each split is one the provider keeps refusing.
+    [Fact]
+    public async Task SelectPendingSeries_NewSplits_GoFirstOnceADayInHalfThePlaces()
+    {
+        await using var db = NewDb();
+        var labels = await Queue(db, "DDDDDDDDSSS");
+        var manager = NewManager(db);
+        var nextDay = SettledBefore.AddDays(1);
+
+        (await Select(SettledBefore)).Should().Be("S9 S10 D1 D2");
+        (await Select(SettledBefore)).Should().Be("S11 D3 D4 D5");
+        (await Select(SettledBefore)).Should().Be("D6 D7 D8 S9");
+        (await Select(nextDay)).Should().Be("S9 S10 S11 D1");
+        // A cycle that began before midnight asks for its own day again and leaves the new round where it is.
+        (await Select(SettledBefore))
+            .Should()
+            .Be("D2 D3 D4 D5");
+        (await Select(nextDay)).Should().Be("S11 D6 D7 D8");
+
+        async Task<string> Select(DateOnly settledBefore)
+        {
+            var selection = await manager.SelectPendingSeries(4, settledBefore);
+            selection.Skipped.Should().Be(labels.Count - 4);
+            return Labels(selection, labels);
+        }
+    }
+
+    [Theory]
+    [InlineData(5, "DDS", "S3 D1 D2")]
+    [InlineData(3, "DDSS", "S3 D1 D2")]
+    [InlineData(2, "DDSS", "S3 D1")]
+    [InlineData(1, "DDSS", "D1")]
+    [InlineData(0, "DDSS", "D1 D2 S3 S4")]
+    [InlineData(2, "DDDO", "D1 D2")]
+    public async Task SelectPendingSeries_NewSplits_LeaveTheFairOrderItsPlaces(
+        int maxPerCycle,
+        string queue,
+        string selected
+    )
+    {
+        await using var db = NewDb();
+        var labels = await Queue(db, queue);
+
+        var selection = await NewManager(db).SelectPendingSeries(maxPerCycle, SettledBefore);
+
+        Labels(selection, labels).Should().Be(selected);
+        db.Set<CorporateActionPriceReconciliationCursor>()
+            .Any(row => row.Name == CorporateActionPriceReconciliationCursor.NewSplitsName)
+            .Should()
+            .Be(selected.StartsWith('S'));
+    }
+
+    // One stock per letter, in the queue's order: D waits for a dividend, S for a split still new a day later, O for one
+    // captured today that took effect a day too long ago to be new.
+    private static async Task<Dictionary<Guid, string>> Queue(
+        EquiblesFinancialDbContext db,
+        string letters
+    )
+    {
+        var stocks = letters
+            .Select((_, index) => Stock(Guid.NewGuid(), $"T{index}"))
+            .OrderBy(stock => stock.Presentation.Listing.Id)
+            .ToList();
+        db.AddRange(stocks);
+        foreach (var (letter, stock) in letters.Zip(stocks))
+        {
+            object action = letter switch
+            {
+                'D' => PendingDividend(stock.Id, new DateOnly(2024, 1, 1)),
+                _ => PendingSplit(
+                    stock.Id,
+                    SettledBefore.AddDays(letter == 'S' ? -13 : -15),
+                    stock.Presentation.Listing.Ticker
+                ),
+            };
+            db.Add(action);
+        }
+        await SaveFixture(db);
+        return stocks
+            .Select((stock, index) => (stock.Id, Label: $"{letters[index]}{index + 1}"))
+            .ToDictionary(row => row.Id, row => row.Label);
+    }
+
+    private static string Labels(
+        PendingPriceReconciliationSelection selection,
+        Dictionary<Guid, string> labels
+    ) => string.Join(' ', selection.Series.Select(series => labels[series.EquityIssuerId]));
+
     [Fact]
     public async Task SelectPendingSeries_FutureActionsRemainPendingThroughEffectiveDate()
     {
