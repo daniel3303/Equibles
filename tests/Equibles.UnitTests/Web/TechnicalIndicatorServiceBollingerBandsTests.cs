@@ -62,6 +62,29 @@ public class TechnicalIndicatorServiceBollingerBandsTests
     }
 
     [Fact]
+    public void ComputeBollingerBands_LongHistory_BandsDependOnTheirWindowAlone()
+    {
+        const int period = 20;
+        var prices = Enumerable.Range(0, 90).Select(i => 100m + i * 17 % 1_000 * 0.0137m).ToList();
+
+        var (middle, upper, lower) = TechnicalIndicatorService.ComputeBollingerBands(
+            prices,
+            period
+        );
+
+        for (var i = period - 1; i < prices.Count; i++)
+        {
+            var window = TechnicalIndicatorService.ComputeBollingerBands(
+                prices.GetRange(i - period + 1, period),
+                period
+            );
+            middle[i].Should().Be(window.Middle[^1]);
+            upper[i].Should().Be(window.Upper[^1]);
+            lower[i].Should().Be(window.Lower[^1]);
+        }
+    }
+
+    [Fact]
     public void ComputeBollingerBands_PeriodLargerThanInput_AllNull()
     {
         var prices = new List<decimal> { 1m, 2m, 3m };

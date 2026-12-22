@@ -56,11 +56,7 @@ public static class InsiderPositionBalances
             if (security.Key.OwnershipNature == OwnershipNature.Direct)
             {
                 balances.Add(
-                    new Balance(
-                        [.. security],
-                        security.AsQueryable().OrderCurrentPositionFirst().First(),
-                        null
-                    )
+                    new Balance([.. security], security.OrderCurrentPositionFirst().First(), null)
                 );
                 continue;
             }
@@ -77,11 +73,7 @@ public static class InsiderPositionBalances
                 {
                     // Rows parsed before vehicles were recorded keep one balance, the newest.
                     balances.Add(
-                        new Balance(
-                            ordered,
-                            vehicle.AsQueryable().OrderCurrentPositionFirst().First(),
-                            null
-                        )
+                        new Balance(ordered, vehicle.OrderCurrentPositionFirst().First(), null)
                     );
                     ambiguous |= guessed || chains.Count > 1;
                     continue;

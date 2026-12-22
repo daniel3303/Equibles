@@ -122,15 +122,24 @@ public class SearchAggregator
 
             if (completed != searchTask)
             {
-                _logger.LogWarning(
-                    "Search provider {Provider} timed out after {Timeout}s; group omitted",
-                    providerType.Name,
-                    ProviderTimeout.TotalSeconds
-                );
+                // The wait also ends when the caller leaves, which is no time-out.
+                if (!cancellationToken.IsCancellationRequested)
+                {
+                    _logger.LogWarning(
+                        "Search provider {Provider} timed out after {Timeout}s; group omitted",
+                        providerType.Name,
+                        ProviderTimeout.TotalSeconds
+                    );
+                }
                 return Empty;
             }
 
             return await searchTask ?? Empty;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            // The visitor searched again or left: nothing failed, so nothing is logged.
+            return Empty;
         }
         catch (Exception exception)
         {
