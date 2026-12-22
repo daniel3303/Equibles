@@ -468,7 +468,7 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the economic release calendar: upcoming and recent publication dates of US and Canadian macro data releases (next 30 days by default), each with its market, the FRED series it updates and an importance tier (High = CPI, PPI, Employment Situation, GDP, PCE, retail sales; Medium = other scheduled prints; Low = daily rate/market levels like SOFR or VIX). FOMC meetings are NOT included; use the Federal Reserve's published meeting calendar. Over maxResults, the lower tiers are left out first, and the answer says how many. A window past a market's stored schedule names the date it runs to. minImportance=high shows only the market movers; GetEconomicIndicator reads a series after it prints."
+        "Get the economic release calendar: upcoming and recent publication dates of US and Canadian macro data releases (next 30 days by default), each with its market, the FRED series it updates and an importance tier (High = CPI, PPI, Employment Situation, GDP, PCE, retail sales; Medium = other scheduled prints; Low = daily rate/market levels like SOFR or VIX). FOMC meetings are NOT included; use the Federal Reserve's published meeting calendar. Over maxResults, the lower tiers are left out first, and the answer says how many. A window past the stored dates of a High or Medium release names that release and its last stored date. minImportance=high shows only the market movers; GetEconomicIndicator reads a series after it prints."
     )]
     public Task<string> GetEconomicCalendar(
         [Description("First day, YYYY-MM-DD (default today, UTC)")] string startDate = null,
@@ -598,14 +598,22 @@ public class FredTools
                     })
                     .ToListAsync();
 
-                // Per publisher as well as market: one that schedules a year further ahead would
-                // otherwise hide where the rest of its market's schedule ends.
+                // Per release: one that is scheduled a year ahead would otherwise hide that
+                // another of its market, such as CPI, has no date stored for the window's end.
+                var notedTier =
+                    minTier > FredReleaseImportance.Medium ? minTier : FredReleaseImportance.Medium;
                 var ended = await scheduled
-                    .GroupBy(d => new { d.FredRelease.CountryCode, d.FredRelease.Source })
+                    .Where(d => d.FredRelease.Importance >= notedTier)
+                    .GroupBy(d => new
+                    {
+                        d.FredReleaseId,
+                        d.FredRelease.CountryCode,
+                        d.FredRelease.Name,
+                    })
                     .Select(g => new
                     {
                         g.Key.CountryCode,
-                        g.Key.Source,
+                        g.Key.Name,
                         LastDate = g.Max(d => d.Date),
                     })
                     .Where(schedule => schedule.LastDate < end)
@@ -618,12 +626,13 @@ public class FredTools
                                 "; ",
                                 ended
                                     .OrderBy(s => s.CountryCode, StringComparer.Ordinal)
-                                    .ThenBy(s => s.Source)
+                                    .ThenBy(s => s.LastDate)
+                                    .ThenBy(s => s.Name, StringComparer.Ordinal)
                                     .Select(s =>
-                                        $"{s.CountryCode} ({SourceName(s.Source)}) {s.LastDate:yyyy-MM-dd}"
+                                        $"{s.CountryCode} {s.Name} {s.LastDate:yyyy-MM-dd}"
                                     )
                             )
-                            + ". Later dates are not yet scheduled, so a missing release after them does not mean nothing is due.";
+                            + ". Later dates of these releases are not stored, so a missing one does not mean nothing is due.";
 
                 // A truncated calendar must not present the requested range as fully
                 // covered — otherwise the tail of the window silently reads as

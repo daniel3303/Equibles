@@ -53,6 +53,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/Fred/Fixtures/us-schedule-*"
+      Link="Fred/Fixtures/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/Sec/Fixtures/*-bitgo-*.json"
       Link="Sec/Fixtures/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
