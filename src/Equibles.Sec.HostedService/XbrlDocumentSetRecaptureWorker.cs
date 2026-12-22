@@ -12,9 +12,10 @@ namespace Equibles.Sec.HostedService;
 
 /// <summary>
 /// Drains <see cref="XbrlDocumentSetRecaptureService"/>: re-reads captured filings that kept only
-/// the cover of an inline document set, or a binary document taken for inline XBRL. Self-retiring: once every candidate is rewritten after the
-/// cutoff the selecting query is empty and the cycle idles. Shares the EDGAR budget with the live
-/// scrapers.
+/// the cover of an inline document set, or a binary document taken for inline XBRL, and filings
+/// recorded as carrying none while wrapped inline documents were refused. Self-retiring: once every
+/// candidate is read again the selecting queries are empty and the cycle idles. Shares the EDGAR
+/// budget with the live scrapers.
 /// </summary>
 public class XbrlDocumentSetRecaptureWorker : BaseScraperWorker
 {

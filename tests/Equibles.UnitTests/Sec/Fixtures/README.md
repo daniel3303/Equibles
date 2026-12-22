@@ -100,3 +100,9 @@ Recorded 2026-12-20 UTC from the retained EDGAR exhibit in 6-K accession `000110
 |---|---|---|
 | `submission-knop-6k-0001104659-26-136192-pdf-spells-ix.txt` | KNOT Offshore Partners 6-K exhibit `knop-ex99d1.pdf` | `4078d8467022b359e4078c765f8bc010bc2ebbde5ca59e04f4cf659c7bb8df96` |
 | `instance-orix-6k-0001193125-20-034043-issuer-ix.txt` | ORIX 6-K standalone instance, cut to the wrapper, two root namespace declarations and one issuer fact | `20160e15f57282a40f9968c464b7f17a4a7f4661630233a1caaa28473c6d449a` |
+
+Recorded 2026-12-22 UTC from `https://www.sec.gov/Archives/edgar/data/1989788/0001683168-26-009701.txt`: an ordinary inline XBRL filing, whose tagged primary document and schema EDGAR both wraps in `<XBRL>`.
+
+| File | Source | SHA-256 |
+|---|---|---|
+| `submission-guru-app-factory-10q-0001683168-26-009701-wrapped-inline.txt` | Guru App Factory 10-Q, CIK 1989788, cut to the primary document's root, title and one hidden fact with its context and unit, and to the schema's root | `f8b3b7fd811f335b7a737905b494dc8f0eca5390b415d3c8b1ab93ccf918f1a2` |
