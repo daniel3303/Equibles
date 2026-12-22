@@ -16,8 +16,8 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 // One pass over a market: the venue's directory is reconciled whole, then each row the gate confirms as the
-// market's own share listing, or as a line its company requested where the store holds it nowhere else, is verified
-// against the source product and GLEIF before it becomes a listing. A venue's
+// market's own share listing, or as a line its company requested beside the share's other markets or where the store
+// holds it nowhere else, is verified against the source product and GLEIF before it becomes a listing. A venue's
 // exchange-traded products take a second pass of their own, admitted on every venue that lists them.
 [Service]
 public class EquityMarketDirectoryImporter(
@@ -196,18 +196,27 @@ public class EquityMarketDirectoryImporter(
                     {
                         // The store is read only for a refused row the register admits as the company's own request.
                         requestedLine =
-                            EquityMarketDirectoryGate.IsUnhomedRequestedLine(
-                                market,
-                                row,
-                                firds,
-                                lines
-                            )
-                            && !await IsHeldOnAnotherMarket(
-                                scope.ServiceProvider,
-                                market,
-                                row.Isin,
-                                firds.Lei,
-                                cancellationToken
+                            EquityMarketDirectoryGate.IsRequestedLine(market, row, firds, lines)
+                            && (
+                                await IsShareHeldOnAnotherMarket(
+                                    scope.ServiceProvider,
+                                    market,
+                                    row.Isin,
+                                    cancellationToken
+                                )
+                                || EquityMarketDirectoryGate.IsUnhomedRequestedLine(
+                                    market,
+                                    row,
+                                    firds,
+                                    lines
+                                )
+                                    && !await IsHeldOnAnotherMarket(
+                                        scope.ServiceProvider,
+                                        market,
+                                        row.Isin,
+                                        firds.Lei,
+                                        cancellationToken
+                                    )
                             );
                         if (!requestedLine)
                         {
@@ -361,7 +370,7 @@ public class EquityMarketDirectoryImporter(
             }
         }
         logger.LogInformation(
-            "{Market} {Kind} directory cycle complete ({Source}): {Imported} imported, {Current} current, {Requested} of them lines their company requested where no other market holds it, {Skipped} refused by the gate, {Failed} unresolved, {Excluded} lines the source could not carry, {Total} source listings",
+            "{Market} {Kind} directory cycle complete ({Source}): {Imported} imported, {Current} current, {Requested} of them lines their company requested on a market that does not home the share, {Skipped} refused by the gate, {Failed} unresolved, {Excluded} lines the source could not carry, {Total} source listings",
             market.Code,
             products ? "product" : "share",
             sourceKey,
@@ -417,6 +426,29 @@ public class EquityMarketDirectoryImporter(
                 row.SourceSecurityIdentifier,
                 row.SourceListingIdentifier
             );
+
+    // Whether the store holds this same share on another market, the US included: the requested line then joins that
+    // security as one more listing, and the line already held keeps the company's presentation. A company held only under
+    // another security never counts, since a second share would arrive without its home line.
+    internal static Task<bool> IsShareHeldOnAnotherMarket(
+        IServiceProvider services,
+        EquityMarket market,
+        string isin,
+        CancellationToken cancellationToken
+    )
+    {
+        var codes = market.MarketIdentifierCodes.ToArray();
+        return services
+            .GetRequiredService<EquityListingRepository>()
+            .GetAll()
+            .AnyAsync(
+                listing =>
+                    listing.Active
+                    && listing.Security.Isin == isin
+                    && !codes.Contains(listing.MarketIdentifierCode),
+                cancellationToken
+            );
+    }
 
     // Whether the store holds the company on another market: an active listing outside this market's venues of a security
     // with this ISIN, or of an issuer with the register's LEI. The row's own listing is on this market, so it never
@@ -662,12 +694,7 @@ public class EquityMarketDirectoryImporter(
                             firds
                         )
                 : requestedLine
-                    ? !EquityMarketDirectoryGate.IsUnhomedRequestedLine(
-                        market,
-                        row,
-                        firds,
-                        firdsLines
-                    )
+                    ? !EquityMarketDirectoryGate.IsRequestedLine(market, row, firds, firdsLines)
                 : !EquityMarketDirectoryGate.IsHomeShare(market, row, firds, firdsLines)
             )
         )
