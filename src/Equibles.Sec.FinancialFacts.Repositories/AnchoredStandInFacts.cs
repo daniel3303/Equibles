@@ -1008,7 +1008,7 @@ public static class AnchoredStandInFacts
     }
 
     // The primary statements of one kind the filings hold, parsed, with their money scale.
-    private static async Task<
+    internal static async Task<
         List<(string AccessionNumber, ReportedStatementPayload Payload, long Scale)>
     > LoadStatements(
         FinancialFactRepository financialFactRepository,
