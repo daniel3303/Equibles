@@ -37,6 +37,7 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ### Fixed
 
+- Never date a congressional trade's first disclosure before the trade: an amended trade that took place after an earlier report was filed no longer replaces that report's trade, a stored match that did is undone and the replaced trade read again, and `GetCongressionalTrades` and `GetMemberTrades` head the date `First disclosed`.
 - Refresh the Nasdaq Stockholm, Helsinki and Copenhagen directories again. Nasdaq's API stopped answering HTTP/1.1 requests, so every pass timed out; the client now asks over HTTP/2.
 - Keep the Spanish directory refreshing while a company changes ISIN. The exchange then calls two lines current under one ticker, which refused the whole directory; the line its company list names is kept and the other is left out until the list names it.
 - Index `StockSplit` by issuer. Reads of an issuer's splits scanned the whole table.
