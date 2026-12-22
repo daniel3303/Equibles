@@ -23,7 +23,7 @@ public class CongressionalTradeAmendmentMatcherTests
             FilingKind = CongressionalFilingKind.HousePeriodicTransactionReport,
             SourceId = sourceId,
             SourceRowIndex = row,
-            FilingDate = filingDate ?? new DateOnly(2021, 7, 27),
+            FilingDate = filingDate ?? FiledAfter(transactionDate),
             TransactionDate = transactionDate,
             TransactionType = CongressTransactionType.Purchase,
             OwnerType = "JT",
@@ -34,6 +34,15 @@ public class CongressionalTradeAmendmentMatcherTests
             AmountFrom = amountFrom,
             AmountTo = amountTo,
         };
+
+    // The Castor original's filing date, or a month after a trade that came later.
+    private static DateOnly FiledAfter(DateOnly transactionDate)
+    {
+        var castorOriginalFiled = new DateOnly(2021, 7, 27);
+        return transactionDate <= castorOriginalFiled
+            ? castorOriginalFiled
+            : transactionDate.AddDays(30);
+    }
 
     private static CongressionalTradeAmendment Row(
         CongressionalTrade filed,

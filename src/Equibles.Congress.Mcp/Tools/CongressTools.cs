@@ -59,7 +59,7 @@ public class CongressTools
         ReadOnly = true
     )]
     [Description(
-        "Get congressional securities transactions for a specific ticker (newest first, last year by default). Shows which members of Congress reported a purchase or sale, with transaction and filing dates; amounts are disclosed ranges, not exact values, and Asset identifies the filed instrument (such as stock, option, or bond). Use GetMemberTrades for one member's transactions across all tickers."
+        "Get congressional securities transactions for a specific ticker (newest first, last year by default). Shows which members of Congress reported a purchase or sale, with the transaction date and the date the trade was first disclosed (for an amended trade, the original report's filing date); amounts are disclosed ranges, not exact values, and Asset identifies the filed instrument (such as stock, option, or bond). Use GetMemberTrades for one member's transactions across all tickers."
     )]
     public Task<string> GetCongressionalTrades(
         [Description("Listed security ticker (e.g., AAPL, VOO, MSFT)")] string ticker,
@@ -121,8 +121,8 @@ public class CongressTools
                     trades,
                     $"No congressional trades found for {listedTicker} between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
                     $"Congressional trades for {ListingLabel(stock, listedTicker)}, {start:yyyy-MM-dd} to {end:yyyy-MM-dd}:",
-                    "| Date | Filed | Member | Position | Type | Amount Range | Asset | Asset Type | Owner | Account |",
-                    "|------|-------|--------|----------|------|-------------|-------|------------|-------|---------|",
+                    "| Date | First disclosed | Member | Position | Type | Amount Range | Asset | Asset Type | Owner | Account |",
+                    "|------|-----------------|--------|----------|------|-------------|-------|------------|-------|---------|",
                     t =>
                     {
                         var position = t.CongressMember.Position.NameForHumans();
@@ -144,7 +144,7 @@ public class CongressTools
 
     [McpServerTool(Name = "GetMemberTrades", Title = "Trades by Congress Member", ReadOnly = true)]
     [Description(
-        "Get a congress member's disclosed securities transactions (newest first, last year by default). Shows tickers, transaction and filing dates, disclosed amount ranges, the filed Asset identifying the instrument (such as stock, option, or bond), and the member's party on the transaction date. Use SearchCongressMembers to find member names, and GetCongressionalTrades for all members' transactions in one ticker."
+        "Get a congress member's disclosed securities transactions (newest first, last year by default). Shows tickers, the transaction date, the date the trade was first disclosed (for an amended trade, the original report's filing date), disclosed amount ranges, the filed Asset identifying the instrument (such as stock, option, or bond), and the member's party on the transaction date. Use SearchCongressMembers to find member names, and GetCongressionalTrades for all members' transactions in one ticker."
     )]
     public Task<string> GetMemberTrades(
         [Description(
@@ -258,8 +258,8 @@ public class CongressTools
                     trades,
                     $"No trades found for {member.Name} ({DescribeMember(member)}){(stock == null ? "" : $" in {listedTicker}")} between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
                     $"Trades by {member.Name} ({DescribeMember(member)}){(stock == null ? "" : $" in {listedTicker}")}, {start:yyyy-MM-dd} to {end:yyyy-MM-dd}:",
-                    "| Date | Filed | Ticker | Type | Amount Range | Asset | Asset Type | Owner | Account | Party |",
-                    "|------|-------|--------|------|-------------|-------|------------|-------|---------|-------|",
+                    "| Date | First disclosed | Ticker | Type | Amount Range | Asset | Asset Type | Owner | Account | Party |",
+                    "|------|-----------------|--------|------|-------------|-------|------------|-------|---------|-------|",
                     t =>
                     {
                         var type = t.TransactionType.NameForHumans();

@@ -1002,7 +1002,9 @@ public class CongressionalTradeSyncService
             var (trade, date) in trades
                 .Select(trade => (Trade: trade, Key: TradeSourceIdentity.From(trade)))
                 .Where(pair => firstDisclosed.ContainsKey(pair.Key))
-                .Select(pair => (pair.Trade, firstDisclosed[pair.Key]))
+                .Select(pair => (pair.Trade, Date: firstDisclosed[pair.Key]))
+                // A match the resolver has yet to reopen never dates a trade before it happened.
+                .Where(pair => pair.Date >= pair.Trade.TransactionDate)
         )
             trade.FilingDate = date;
     }

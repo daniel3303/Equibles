@@ -35,6 +35,8 @@ public class CongressionalTradeAmendmentResolver
 
     public virtual async Task<int> ResolvePending(CancellationToken ct)
     {
+        await ReopenImpossibleMatches(ct);
+
         var pending = await _dbContext
             .Set<CongressionalTradeAmendment>()
             .Where(row => row.Verdict != CongressionalTradeAmendmentVerdict.Matched)
@@ -62,6 +64,108 @@ public class CongressionalTradeAmendmentResolver
         }
 
         return superseded;
+    }
+
+    // Undoes a stored match that dates a disclosure before its trade. One filing explains all the
+    // rows it was matched to, so they reopen together, and so does every later amendment of them,
+    // which inherited the wrong first disclosure. A match deletes the row it supersedes and no copy
+    // is kept, so the superseded filing is taken off the ledgers: the next sync reads it again and,
+    // with no match holding its key, stores its rows as filed.
+    private async Task ReopenImpossibleMatches(CancellationToken ct)
+    {
+        var matched = _dbContext
+            .Set<CongressionalTradeAmendment>()
+            .Where(row => row.Verdict == CongressionalTradeAmendmentVerdict.Matched);
+        var pending = new Queue<CongressionalTradeAmendment>(
+            await matched.Where(row => row.FirstDisclosedDate < row.TransactionDate).ToListAsync(ct)
+        );
+        if (pending.Count == 0)
+            return;
+
+        var reopened = new Dictionary<Guid, CongressionalTradeAmendment>();
+        while (pending.TryDequeue(out var row))
+        {
+            if (!reopened.TryAdd(row.Id, row))
+                continue;
+            var related = await matched
+                .Where(other =>
+                    other.FilingKind == row.FilingKind
+                    && (
+                        (
+                            other.SourceId == row.SourceId
+                            && other.SupersededSourceId == row.SupersededSourceId
+                        )
+                        || (
+                            other.SupersededSourceId == row.SourceId
+                            && other.SupersededSourceRowIndex == row.SourceRowIndex
+                        )
+                    )
+                )
+                .ToListAsync(ct);
+            foreach (var other in related)
+                pending.Enqueue(other);
+        }
+
+        foreach (var filing in reopened.Values.GroupBy(row => (row.FilingKind, row.SourceId)))
+        {
+            var kind = (CongressionalFilingKind?)filing.Key.FilingKind;
+            var trades = await _dbContext
+                .Set<CongressionalTrade>()
+                .Where(trade => trade.FilingKind == kind && trade.SourceId == filing.Key.SourceId)
+                .ToListAsync(ct);
+            foreach (var row in filing)
+            {
+                var trade = trades.SingleOrDefault(stored =>
+                    stored.SourceRowIndex == row.SourceRowIndex
+                );
+                if (trade != null)
+                    trade.FilingDate = row.FilingDate;
+            }
+        }
+
+        foreach (
+            var filing in reopened.Values.GroupBy(row => (row.FilingKind, row.SupersededSourceId))
+        )
+            await QueueReread(filing.Key.FilingKind, filing.Key.SupersededSourceId, ct);
+
+        foreach (var row in reopened.Values)
+        {
+            row.Verdict = CongressionalTradeAmendmentVerdict.Pending;
+            row.SupersededSourceId = null;
+            row.SupersededSourceRowIndex = null;
+            row.FirstDisclosedDate = null;
+            row.ResolvedAt = null;
+        }
+
+        await _dbContext.SaveChangesAsync(ct);
+        _logger.LogWarning(
+            "Reopened {Count} amended congressional rows whose match dated a disclosure before its trade",
+            reopened.Count
+        );
+    }
+
+    // Both ledgers skip what they record: the filing itself, and the completed archive year it is
+    // in when the sync's current window no longer reaches it.
+    private async Task QueueReread(
+        CongressionalFilingKind kind,
+        string sourceId,
+        CancellationToken ct
+    )
+    {
+        var record = await _dbContext
+            .Set<CongressionalFilingRecord>()
+            .SingleOrDefaultAsync(filing => filing.Kind == kind && filing.SourceId == sourceId, ct);
+        if (record == null)
+            return;
+        _dbContext.Remove(record);
+        var archiveYear = await _dbContext
+            .Set<CongressionalTradeImportPartition>()
+            .SingleOrDefaultAsync(
+                partition => partition.Kind == kind && partition.Year == record.FilingDate.Year,
+                ct
+            );
+        if (archiveYear != null)
+            _dbContext.Remove(archiveYear);
     }
 
     private async Task<int> Resolve(List<CongressionalTradeAmendment> rows, CancellationToken ct)
@@ -214,7 +318,9 @@ public class CongressionalTradeAmendmentResolver
                 .ToListAsync(ct);
             foreach (
                 var next in successors.Where(next =>
-                    next.FirstDisclosedDate is null || next.FirstDisclosedDate > firstDisclosed
+                    (next.FirstDisclosedDate is null || next.FirstDisclosedDate > firstDisclosed)
+                    // The later amendment can have moved the trade past the first disclosure.
+                    && next.TransactionDate <= firstDisclosed
                 )
             )
             {
