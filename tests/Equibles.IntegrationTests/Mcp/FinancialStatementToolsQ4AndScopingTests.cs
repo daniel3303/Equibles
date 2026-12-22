@@ -171,7 +171,7 @@ public class FinancialStatementToolsQ4AndScopingTests : ParadeDbMcpTestBase
         result
             .Should()
             .NotContain(
-                "No structured financial facts have been ingested",
+                "No reported financial statements are held",
                 "balance-sheet facts ARE ingested — only this statement is empty"
             );
     }

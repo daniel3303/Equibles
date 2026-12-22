@@ -1165,10 +1165,19 @@ public class FinancialStatementTools
             // Distinguish "nothing ingested at all" from "nothing for THIS
             // statement" so the caller isn't told a covered company is absent.
             var hasAnyFacts = await knownFacts.GetConsolidatedByIssuerId(stock.Id).AnyAsync();
+            if (hasAnyFacts)
+                return (
+                    null,
+                    $"No {statementName} line items have been ingested for {EquityListingSymbol.Display(stock)}."
+                );
+            // An asOf read can hold nothing while later filings are stored.
+            var hasLaterFacts = await _financialFactRepository
+                .GetConsolidatedByIssuerId(stock.Id)
+                .AnyAsync();
             return (
                 null,
-                hasAnyFacts
-                    ? $"No {statementName} line items have been ingested for {EquityListingSymbol.Display(stock)}."
+                hasLaterFacts
+                    ? $"No reported financial statements of {EquityListingSymbol.Display(stock)} held here were filed on or before the asOf date; later filings are held."
                     : NoStructuredFacts(stock)
             );
         }
@@ -1292,7 +1301,8 @@ public class FinancialStatementTools
 
     // An issuer with no consolidated facts at all; GetFinancialFact says it in the same words.
     internal static string NoStructuredFacts(EquityIssuer stock) =>
-        $"No structured financial facts have been ingested for {EquityListingSymbol.Display(stock)}.";
+        $"No reported financial statements are held for {EquityListingSymbol.Display(stock)}. "
+        + "This is a gap in coverage, not a failed call: retrying gives the same answer, and it does not mean the company reports none.";
 
     // A defaulted request tries at most a year of periods before reporting the newest one's absence.
     private const int MaxDefaultPeriodAttempts = 5;

@@ -198,9 +198,9 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
 
         output.Should().Contain("Combined view");
         output.Should().Contain("200 shares");
-        output.Should().Contain("| Carried Fund \\* | Common (CARR.B) | 100 |");
+        output.Should().Contain("| Carried Fund \\* | 104 | Common (CARR.B) | 100 |");
         // Only the filer that has not filed yet is marked, and the footnote names its quarter.
-        output.Should().Contain("| Current Fund | Common | 100 |");
+        output.Should().Contain("| Current Fund | 103 | Common | 100 |");
         output
             .Should()
             .Contain(
@@ -257,7 +257,7 @@ public class InstitutionalHoldingsToolsGetTopHoldersTests : ParadeDbMcpTestBase
 
         var output = await sut.GetTopHolders(stock.Presentation.Listing.Ticker);
 
-        output.Should().Contain("| Withholding Fund \u2020 | Put | 50 |");
+        output.Should().Contain("| Withholding Fund \u2020 | 204 | Put | 50 |");
         output.Should().Contain("\u2020 Withheld under confidential treatment");
         output.Should().NotContain("Carried, not yet filed", "it filed, and withheld the book");
     }

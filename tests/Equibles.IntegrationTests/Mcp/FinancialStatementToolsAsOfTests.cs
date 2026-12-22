@@ -34,6 +34,20 @@ public class FinancialStatementToolsAsOfTests(ParadeDbFixture fixture)
         _ = stock;
     }
 
+    [Fact]
+    public async Task GetFinancialStatement_AsOfBeforeTheFirstFiling_SaysLaterFilingsAreHeld()
+    {
+        await SeedRestatedRevenue();
+
+        var result = await Tools()
+            .GetFinancialStatement("PIT", statement: "income", asOf: "2026-01-01");
+
+        result
+            .Should()
+            .Contain("filed on or before the asOf date; later filings are held")
+            .And.NotContain("gap in coverage");
+    }
+
     // A split between the filing and the day asked for moves the EPS, so its note names that day's share basis.
     // This split names no listing, so the EPS stays as filed and the 'as filed' note carries the day.
     [Fact]

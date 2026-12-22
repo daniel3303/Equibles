@@ -61,14 +61,18 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GetFinancialStatement_NoFacts_ReturnsNotIngestedMessage()
+    public async Task GetFinancialStatement_NoFacts_SaysItIsACoverageGap()
     {
         DbContext.Set<EquityIssuer>().Add(Apple());
         await DbContext.SaveChangesAsync();
 
         var result = await Sut().GetFinancialStatement("AAPL", statement: "income");
 
-        result.Should().Contain("No structured financial facts have been ingested for AAPL");
+        result
+            .Should()
+            .Contain(
+                "No reported financial statements are held for AAPL. This is a gap in coverage, not a failed call"
+            );
     }
 
     [Fact]

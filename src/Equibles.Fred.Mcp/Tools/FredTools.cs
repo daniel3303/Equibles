@@ -257,7 +257,7 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the latest values for key economic indicators across categories: interest rates, yield spreads, inflation, employment, GDP, money supply, sentiment, housing, exchange rates, market indicators, and government debt and deficits. Each row shows a series' latest stored observation with its date, plus the previous observation and the change between them for direction — check the Latest Date column for freshness. Returns a snapshot of current macro conditions for one country: the United States by default, Canada with country=CA, or the euro area with country=EZ. Series their publisher no longer updates are left out."
+        "Get the latest values for key economic indicators across categories: interest rates, yield spreads, inflation, employment, GDP, money supply, sentiment, housing, exchange rates, market indicators, and government debt and deficits. Each row shows a series' latest stored observation with its date, plus the previous observation with its own date and the change between them for direction — check the Latest Date column for freshness. Returns a snapshot of current macro conditions for one country: the United States by default, Canada with country=CA, or the euro area with country=EZ. Series their publisher no longer updates are left out."
     )]
     public Task<string> GetLatestEconomicIndicators(
         [Description(
@@ -348,8 +348,8 @@ public class FredTools
                     countryCode == "US"
                         ? "Latest Economic Indicators:"
                         : $"Latest Economic Indicators ({countryCode}):",
-                    "| Series | Title | Latest Date | Value | Previous | Change | Units | Frequency |",
-                    "|--------|-------|-------------|-------|----------|--------|-------|-----------|"
+                    "| Series | Title | Latest Date | Value | Previous | Previous Date | Change | Units | Frequency |",
+                    "|--------|-------|-------------|-------|----------|---------------|--------|-------|-----------|"
                 );
 
                 var currentCategory = (FredSeriesCategory?)null;
@@ -359,7 +359,7 @@ public class FredTools
                     if (currentCategory != series.Category)
                     {
                         currentCategory = series.Category;
-                        result.AppendLine($"| **{series.Category}** | | | | | | | |");
+                        result.AppendLine($"| **{series.Category}** | | | | | | | | |");
                     }
 
                     latestObservations.TryGetValue(series.Id, out var latestObs);
@@ -368,6 +368,8 @@ public class FredTools
                     var dateStr = McpFormat.OrDash(latestObs?.Date, "yyyy-MM-dd");
                     var valueStr = McpFormat.OrDash(latestObs?.Value, McpFormat.PlainDecimal);
                     var previousStr = McpFormat.OrDash(previousObs?.Value, McpFormat.PlainDecimal);
+
+                    var previousDateStr = McpFormat.OrDash(previousObs?.Date, "yyyy-MM-dd");
 
                     decimal? change =
                         latestObs?.Value != null && previousObs?.Value != null
@@ -379,7 +381,7 @@ public class FredTools
                             : McpFormat.OrDash(change, McpFormat.PlainDecimal);
 
                     result.AppendLine(
-                        $"| {series.SeriesId} | {series.Title} | {dateStr} | {valueStr} | {previousStr} | {changeStr} | {series.Units} | {FrequencyName(series.Frequency)} |"
+                        $"| {series.SeriesId} | {series.Title} | {dateStr} | {valueStr} | {previousStr} | {previousDateStr} | {changeStr} | {series.Units} | {FrequencyName(series.Frequency)} |"
                     );
                 }
 
@@ -470,7 +472,7 @@ public class FredTools
         ReadOnly = true
     )]
     [Description(
-        "Get the economic release calendar — scheduled (upcoming) and recent publication dates of US and Canadian macro data releases, each row naming its market, with the FRED series each release updates and an importance tier per release (High = the tier-1 scheduled market movers: CPI, PPI, Employment Situation, GDP, PCE, retail sales; Medium = other genuine scheduled prints; Low = daily rate/market levels like SOFR or VIX). FOMC meetings are NOT included — FRED's release feed has no real FOMC meeting dates; use the Federal Reserve's published meeting calendar for those. Defaults to the next 30 days. When a window holds more rows than maxResults, the lower tiers are left out first (the answer says how many), so the scheduled prints are never cut for daily rows. Use minImportance=high to see only the market movers, and GetEconomicIndicator to fetch a series' data after it prints."
+        "Get the economic release calendar — scheduled (upcoming) and recent publication dates of US and Canadian macro data releases, each row naming its market, with the FRED series each release updates and an importance tier per release (High = the tier-1 scheduled market movers: CPI, PPI, Employment Situation, GDP, PCE, retail sales; Medium = other genuine scheduled prints; Low = daily rate/market levels like SOFR or VIX). FOMC meetings are NOT included — FRED's release feed has no real FOMC meeting dates; use the Federal Reserve's published meeting calendar for those. Defaults to the next 30 days. When a window holds more rows than maxResults, the lower tiers are left out first (the answer says how many), so the scheduled prints are never cut for daily rows. A window past a market's stored schedule names the date it runs to. Use minImportance=high to see only the market movers, and GetEconomicIndicator to fetch a series' data after it prints."
     )]
     public Task<string> GetEconomicCalendar(
         [Description("Start date in YYYY-MM-DD format (defaults to today, UTC)")]
@@ -534,6 +536,7 @@ public class FredTools
 
                 maxResults = McpLimit.Clamp(maxResults);
 
+                var scheduled = _releaseDateRepository.GetAll();
                 var inRange = _releaseDateRepository
                     .GetInRange(start, end)
                     .Where(d => d.FredRelease.Importance >= minTier);
@@ -555,6 +558,7 @@ public class FredTools
                         );
                     }
                     inRange = inRange.Where(d => d.FredRelease.CountryCode == countryCode);
+                    scheduled = scheduled.Where(d => d.FredRelease.CountryCode == countryCode);
                 }
 
                 var total = await inRange.CountAsync();
@@ -602,6 +606,33 @@ public class FredTools
                     })
                     .ToListAsync();
 
+                // Per publisher as well as market: one that schedules a year further ahead would
+                // otherwise hide where the rest of its market's schedule ends.
+                var ended = await scheduled
+                    .GroupBy(d => new { d.FredRelease.CountryCode, d.FredRelease.Source })
+                    .Select(g => new
+                    {
+                        g.Key.CountryCode,
+                        g.Key.Source,
+                        LastDate = g.Max(d => d.Date),
+                    })
+                    .Where(schedule => schedule.LastDate < end)
+                    .ToListAsync();
+                var horizonNote =
+                    ended.Count == 0
+                        ? ""
+                        : "Stored schedule runs to: "
+                            + string.Join(
+                                "; ",
+                                ended
+                                    .OrderBy(s => s.CountryCode, StringComparer.Ordinal)
+                                    .ThenBy(s => s.Source)
+                                    .Select(s =>
+                                        $"{s.CountryCode} ({SourceName(s.Source)}) {s.LastDate:yyyy-MM-dd}"
+                                    )
+                            )
+                            + ". Later dates are not yet scheduled, so a missing release after them does not mean nothing is due.";
+
                 // A truncated calendar must not present the requested range as fully
                 // covered — otherwise the tail of the window silently reads as
                 // "nothing scheduled". Name the last date actually shown in the header
@@ -613,7 +644,9 @@ public class FredTools
 
                 var table = MarkdownTable.Render(
                     entries,
-                    $"No economic releases between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
+                    horizonNote.Length > 0
+                        ? $"No economic releases are stored between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}."
+                        : $"No economic releases between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
                     title,
                     "| Date | Market | Release | Period | Importance | Series Updated |",
                     "|------|--------|---------|--------|------------|----------------|",
@@ -635,6 +668,9 @@ public class FredTools
                         + $"{leftOut} release date(s) below {shownTier} importance are left out to fit maxResults ({maxResults}). Narrow the date range or raise maxResults (max 500) to see them."
                         + Environment.NewLine;
                 }
+
+                if (horizonNote.Length > 0)
+                    table += Environment.NewLine + horizonNote + Environment.NewLine;
 
                 return table;
             },

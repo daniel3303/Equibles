@@ -304,8 +304,49 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
     [Fact]
     public async Task GetEconomicCalendar_EmptyRange_ReturnsNoDataMessage()
     {
-        var result = await Sut().GetEconomicCalendar("2026-09-01", "2026-09-30");
+        var result = await Sut().GetEconomicCalendar("2026-07-01", "2026-07-31");
 
-        result.Should().Contain("No economic releases between 2026-09-01 and 2026-09-30.");
+        result.Should().Contain("No economic releases between 2026-07-01 and 2026-07-31.");
+        result.Should().NotContain("Stored schedule runs to");
+    }
+
+    // One publisher of a market schedules further ahead than another, so each has its own end.
+    [Fact]
+    public async Task GetEconomicCalendar_WindowPastTheStoredSchedule_NamesWhereEachScheduleEnds()
+    {
+        FredRelease Canadian(string name, IndicatorSource source) =>
+            new()
+            {
+                CountryCode = "CA",
+                Source = source,
+                SourceKey = name,
+                Name = name,
+                Importance = FredReleaseImportance.High,
+            };
+        var labour = Canadian("Labour Force Survey", IndicatorSource.StatisticsCanada);
+        var rate = Canadian("Interest rate announcement", IndicatorSource.BankOfCanada);
+        DbContext.Set<FredRelease>().AddRange(labour, rate);
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredReleaseId = labour.Id, Date = new(2026, 9, 4) },
+                new FredReleaseDate { FredReleaseId = rate.Id, Date = new(2026, 12, 9) }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var empty = await Sut().GetEconomicCalendar("2026-10-01", "2026-10-31");
+        var partial = await Sut().GetEconomicCalendar("2026-08-01", "2026-08-31", country: "US");
+
+        empty
+            .Should()
+            .Contain("No economic releases are stored between 2026-10-01 and 2026-10-31.")
+            .And.Contain(
+                "Stored schedule runs to: CA (Statistics Canada) 2026-09-04; US (FRED) 2026-08-12. Later dates are not yet scheduled"
+            );
+        partial
+            .Should()
+            .Contain("| 2026-08-12 | US | Consumer Price Index |")
+            .And.Contain("Stored schedule runs to: US (FRED) 2026-08-12.")
+            .And.NotContain("CA (");
     }
 }
