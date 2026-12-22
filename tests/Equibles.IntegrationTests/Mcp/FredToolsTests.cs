@@ -572,12 +572,12 @@ public class FredToolsTests : ParadeDbMcpTestBase
         result
             .Should()
             .Contain(
-                "| Series | Title | Latest Date | Value | Previous | Change | Units | Frequency |"
+                "| Series | Title | Latest Date | Value | Previous | Previous Date | Change | Units | Frequency |"
             );
         result
             .Should()
             .Contain(
-                "|--------|-------|-------------|-------|----------|--------|-------|-----------|"
+                "|--------|-------|-------------|-------|----------|---------------|--------|-------|-----------|"
             );
     }
 
@@ -587,8 +587,7 @@ public class FredToolsTests : ParadeDbMcpTestBase
         var result = await Sut().GetLatestEconomicIndicators();
 
         // FEDFUNDS: latest 4.00 (2025-09-01), previous 4.25 (2025-06-01) → -0.25.
-        result.Should().Contain("-0.25");
-        result.Should().Contain("4.25");
+        result.Should().Contain("| 2025-09-01 | 4 | 4.25 | 2025-06-01 | -0.25 |");
         // GDP: latest 28800 (2025-04-01), previous 28500 → positive change carries a sign.
         result.Should().Contain("+300");
     }

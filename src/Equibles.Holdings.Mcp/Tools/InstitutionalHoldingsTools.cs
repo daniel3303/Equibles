@@ -37,6 +37,7 @@ using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Extensions;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Models;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
@@ -118,6 +119,9 @@ public class InstitutionalHoldingsTools
     private readonly HolderBeneficialOwnershipReader _holderBeneficialOwnershipReader;
     private readonly IInstitutionLinkBuilder _institutionLinkBuilder;
 
+    // Optional: without it, a fund of a multi-series trust reads under the trust's name.
+    private readonly FundSeriesRepository _fundSeriesRepository;
+
     public InstitutionalHoldingsTools(
         InstitutionalHoldingRepository holdingRepository,
         InstitutionalHolderRepository holderRepository,
@@ -137,9 +141,11 @@ public class InstitutionalHoldingsTools
         FundOwnershipReader fundOwnershipReader = null,
         HolderBeneficialOwnershipReader holderBeneficialOwnershipReader = null,
         IInstitutionLinkBuilder institutionLinkBuilder = null,
-        IRetiredTickerSource retiredTickers = null
+        IRetiredTickerSource retiredTickers = null,
+        FundSeriesRepository fundSeriesRepository = null
     )
     {
+        _fundSeriesRepository = fundSeriesRepository;
         _retiredTickers = retiredTickers;
         _strategyStatements = strategyStatements?.FirstOrDefault();
         _holderSignalsReader = holderSignalsReader;
@@ -180,7 +186,7 @@ public class InstitutionalHoldingsTools
 
     [McpServerTool(Name = "GetTopHolders", Title = "Top Institutional Holders", ReadOnly = true)]
     [Description(
-        "Get the top institutional holders (fund managers) of an exact stock or ETF listing from SEC 13F-HR filings. Returns a ranked list by shares held, including published position value and percentage of total institutional 13F shares (not of shares outstanding). Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. During the newest quarter's filing window, non-ETF primary stocks carry non-filers' prior-quarter positions, each marked as carried and valued at its own quarter's close; ETF listings remain exact and as-filed because carry-forward is filer-wide. Use position type before treating put/call rows as ownership. A prior holder whose book is withheld under SEC confidential treatment is named below the list, unranked. Each holder shows its entity type from regulatory records (Form ADV, SEC filer profile, 13D/13G, N-CEN), filtered by holderTypes, and its style band measured from its filed book, filtered by styles."
+        "Get the top institutional holders of an exact stock or ETF listing from SEC 13F-HR filings. Returns a ranked list by shares held, including published position value, holder CIK and percentage of the common shares 13F filers hold outright (not of shares outstanding). Values normally use report-date closing prices, may fall back to filer values, and can be zero when unavailable. During the newest quarter's filing window, non-ETF primary stocks carry non-filers' prior-quarter positions, each marked as carried and valued at its own quarter's close; ETF listings remain exact and as-filed because carry-forward is filer-wide. Put/call rows are not ownership and state no percentage. A prior holder whose book is withheld under SEC confidential treatment is named below the list, unranked. Each holder shows its entity type from regulatory records (Form ADV, SEC filer profile, 13D/13G, N-CEN), filtered by holderTypes, and its style band measured from its filed book, filtered by styles."
     )]
     public Task<string> GetTopHolders(
         [Description("Listed security ticker (e.g., AAPL, VOO)")] string ticker,
@@ -337,6 +343,7 @@ public class InstitutionalHoldingsTools
             var totalPutShares = holdings
                 .Where(h => h.OptionType == OptionType.Put)
                 .Sum(h => h.Shares);
+            var outrightShares = totalShares - totalCallShares - totalPutShares;
             var totalComposition = OptionShareComposition(
                 totalShares,
                 totalCallShares,
@@ -420,7 +427,7 @@ public class InstitutionalHoldingsTools
                             h.Cik,
                             h.Shares,
                             h.Value,
-                            Percentage.Of(h.Shares, totalShares),
+                            PercentOfOutright(h, outrightShares),
                             h.ReportDate,
                             h.ListedTicker,
                             h.OptionType,
@@ -454,7 +461,8 @@ public class InstitutionalHoldingsTools
                 carriedFrom,
                 withheld,
                 withheldCarried,
-                _institutionLinkBuilder
+                _institutionLinkBuilder,
+                outrightShares
             );
             var advisedNote = await AdvisedFundsNote(
                 stock,
@@ -467,8 +475,8 @@ public class InstitutionalHoldingsTools
         }
     }
 
-    // The total and the percent column count option rows at their underlying share count, so the
-    // line says how much of the total is held outright whenever an option row is in it.
+    // The total counts option rows at their underlying share count, so the line says how much of it
+    // is held outright, the percent column's denominator, whenever an option row is in it.
     private static string OptionShareComposition(long totalShares, long callShares, long putShares)
     {
         return callShares == 0 && putShares == 0
@@ -676,9 +684,11 @@ public class InstitutionalHoldingsTools
         DateOnly? carriedFrom = null,
         IReadOnlyList<Equibles.Holdings.BusinessLogic.Models.HoldingsExcludedFiler> withheld = null,
         IReadOnlySet<Guid> withheldCarried = null,
-        IInstitutionLinkBuilder institutionLinkBuilder = null
+        IInstitutionLinkBuilder institutionLinkBuilder = null,
+        long? outrightShares = null
     )
     {
+        var commonShares = outrightShares ?? totalSharesAll;
         IReadOnlySet<Guid> withheldIds = withheldCarried ?? new HashSet<Guid>();
         var first = holdings.Count == 0 ? 0 : offset + 1;
         var last = offset + holdings.Count;
@@ -698,9 +708,9 @@ public class InstitutionalHoldingsTools
         var result = MarkdownTable.Start(
             $"Top institutional holders of {StockListingLabel(stock, ticker)} as of {FormatDate(targetDate)}:",
             subtitle,
-            "| # | Institution | Type | Shares | Value ($M) | % of Inst. Total | Holder Type | Style |"
+            "| # | Institution | CIK | Type | Shares | Value ($M) | % of common shares held by 13F filers | Holder Type | Style |"
                 + (withPage ? " Page |" : ""),
-            "|---|------------|------|--------|-----------|-----------|-------------|-------|"
+            "|---|------------|-----|------|--------|-----------|-----------|-------------|-------|"
                 + (withPage ? "------|" : "")
         );
 
@@ -708,7 +718,7 @@ public class InstitutionalHoldingsTools
             holdings,
             (rank, h) =>
             {
-                var pct = Percentage.Of(h.Shares, totalSharesAll);
+                var pct = PercentOfOutright(h, commonShares);
                 // A sibling-class row is a DIFFERENT security of the same issuer; the class
                 // qualifies the type in place so single-class stocks pay no extra column.
                 var positionType =
@@ -723,10 +733,11 @@ public class InstitutionalHoldingsTools
                     : withheldIds.Contains(h.InstitutionalHolderId) ? $"{h.InstitutionName} \u2020"
                     : $"{h.InstitutionName} \\*";
                 return $"| {offset + rank} | {institution} | "
+                    + $"{MarkdownTable.EscapeCell(h.Cik, "—")} | "
                     + $"{positionType} | "
                     + $"{McpFormat.WholeNumber(h.Shares)} | "
                     + $"{FormatMillions(h.Value)} | "
-                    + $"{McpFormat.Invariant(pct, "F2")}% | "
+                    + $"{(pct is { } share ? McpFormat.Invariant(share, "F2") + "%" : "—")} | "
                     + $"{HolderBucketTokens.Label(h.EntityType)} | "
                     + $"{HolderBucketTokens.StyleLabel(h.StyleBand)} |"
                     + (withPage ? $" {MarkdownTable.EscapeCell(links[rank - 1], "—")} |" : "");
@@ -767,7 +778,7 @@ public class InstitutionalHoldingsTools
                 $"\\* Carried, not yet filed for the newest quarter: the row is the filer's {FormatDate(carried)} position, valued at that quarter's close. The total value above adds carried rows at the {FormatDate(carried)} close to filed rows at the {FormatDate(targetDate)} close."
             );
         result.AppendLine(
-            "_% of Inst. Total = the position's share of all institutional 13F shares in the stock, not of shares outstanding._"
+            "_% of common shares held by 13F filers = the row's common shares over all common shares 13F filers hold outright in the stock, not over shares outstanding. Shares underlying put and call rows are in neither side, so an option row states no percentage._"
         );
         result.AppendLine(HolderTypeNote("Holder Type"));
         result.AppendLine(StyleNote(styleAsOf, targetDate));
@@ -786,6 +797,11 @@ public class InstitutionalHoldingsTools
 
         return result.ToString();
     }
+
+    // Null on an option row: the shares under an option are not held, so they are no part of the
+    // common shares held outright.
+    private static double? PercentOfOutright(TopHolderRow row, long outrightShares) =>
+        row.OptionType == null ? Percentage.Of(row.Shares, outrightShares) : null;
 
     private static bool IsCarried(TopHolderRow row, DateOnly? carriedFrom) =>
         carriedFrom is { } previous && row.ReportDate == previous;
@@ -817,7 +833,7 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Get the historical trend of institutional (13F) ownership for an exact stock or ETF listing across multiple quarters. Shows total shares, published position value, and filer count. Total Shares and Total Value count common-share positions only; put, call and principal rows are left out, since they are not shares held. The filer count includes every 13F filer reporting any position, options included. Share Chg (QoQ) is like-for-like: it compares only filers with an observed 13F in both quarters, and each quarter notes the filers and shares it excluded (largest named) and names prior holders whose book is under SEC confidential treatment, so missing filings and identity changes are not trades. Values normally use report-date closing prices, may fall back to filer values, and can include zero when unavailable. While the newest quarter's filing window is open, non-ETF primary stocks use a provisional combined view; ETF listings remain exact and as-filed because carry-forward is filer-wide."
+        "Get the historical trend of institutional (13F) ownership for an exact stock or ETF listing across multiple quarters. Shows total shares, published position value, and filer count. Totals count common-share positions only, not put, call or principal rows. The filer count includes every 13F filer reporting any position, options included. The total share change covers all filers; the like-for-like change covers only filers with an observed 13F in both quarters, and each quarter notes the filers and shares it excluded (largest named) and names prior holders whose book is under SEC confidential treatment, so missing filings and identity changes are not trades. Values normally use report-date closing prices, may fall back to filer values, and can include zero when unavailable. While the newest quarter's filing window is open, non-ETF primary stocks use a provisional combined view; ETF listings remain exact and as-filed because carry-forward is filer-wide."
     )]
     public Task<string> GetInstitutionalOwnershipHistory(
         [Description("Listed security ticker (e.g., AAPL, VOO)")] string ticker,
@@ -999,13 +1015,21 @@ public class InstitutionalHoldingsTools
     {
         var result = MarkdownTable.Start(
             $"Institutional ownership history for {StockListingLabel(stock, ticker)}:",
-            "| Report Date | Institutions | Total Shares | Total Value ($M) | Share Chg (QoQ) |",
-            "|------------|-------------|-------------|-----------------|--------|"
+            "| Report Date | Institutions | Total Shares | Total Value ($M) | Total share chg (all filers, vs prior quarter) | Like-for-like chg (filers in both quarters) |",
+            "|------------|-------------|-------------|-----------------|--------|--------|"
         );
 
         var combinedRowShown = false;
+        StockQuarterlyActivity previousRow = null;
         foreach (var row in activity)
         {
+            var totalChange =
+                previousRow == null ? "—"
+                : previousRow.ReportDate
+                != HoldingsCorpusCoverage.PreviousQuarterEnd(row.ReportDate)
+                    ? "unavailable (gap)"
+                : FormatShareChange(row.CurrentShares, previousRow.CurrentShares);
+            previousRow = row;
             var isCombinedRow =
                 anchor is { IsCombined: true } && row.ReportDate == anchor.ReportDate;
             combinedRowShown |= isCombinedRow;
@@ -1020,7 +1044,7 @@ public class InstitutionalHoldingsTools
             };
 
             result.AppendLine(
-                $"| {FormatDate(row.ReportDate)}{(isCombinedRow ? " \\*" : "")} | {McpFormat.WholeNumber(row.CurrentFilerCount)} | {McpFormat.WholeNumber(row.CurrentShares)} | {FormatMillions(row.CurrentValue)} | {change} |"
+                $"| {FormatDate(row.ReportDate)}{(isCombinedRow ? " \\*" : "")} | {McpFormat.WholeNumber(row.CurrentFilerCount)} | {McpFormat.WholeNumber(row.CurrentShares)} | {FormatMillions(row.CurrentValue)} | {totalChange} | {change} |"
             );
         }
 
@@ -1039,7 +1063,7 @@ public class InstitutionalHoldingsTools
 
         result.AppendLine();
         result.AppendLine(
-            "_Share Chg (QoQ) is like-for-like: the change in split-adjusted shares across filers with an observed 13F in both quarters. Filers missing a 13F on one side (late or confidential filings, first filings, identity changes) are excluded as noted, because a missing filing is not a trade._"
+            "_Total share chg is the change in the Total Shares column, so it also moves when a filer appears in only one of the quarters. Like-for-like chg is the change in split-adjusted shares across filers with an observed 13F in both quarters. Filers missing a 13F on one side (late or confidential filings, first filings, identity changes) are excluded from it as noted, because a missing filing is not a trade._"
         );
         result.AppendLine(
             "_Total Shares and Total Value count common-share positions only. Put, call and principal-denominated rows are left out of both: they state the shares under an option or a debt amount, not shares held._"
@@ -1489,6 +1513,10 @@ public class InstitutionalHoldingsTools
                                 .ToList()
                         );
 
+                var seriesNames = await LoadFundSeriesNames(
+                    holdings.Select(h => (h.EquityIssuerId, ListedTickerOf(h)))
+                );
+
                 McpResultCapture.Record(
                     new InstitutionPortfolioCapture(
                         holder,
@@ -1516,7 +1544,7 @@ public class InstitutionalHoldingsTools
                                     h.EquityIssuerId,
                                     listedTicker,
                                     h.Issuer?.Presentation?.Listing?.Ticker,
-                                    h.Issuer?.Name,
+                                    PortfolioRowName(h, seriesNames),
                                     h.OptionType,
                                     h.ShareType,
                                     shares,
@@ -1545,12 +1573,83 @@ public class InstitutionalHoldingsTools
                     unvaluedPositions,
                     declaringFiling,
                     JoinNotes(matchNote, dateNote),
-                    _institutionLinkBuilder
+                    _institutionLinkBuilder,
+                    seriesNames
                 );
             },
             "GetInstitutionPortfolio",
             $"institution: {institutionName}, offset: {offset}"
         );
+    }
+
+    private static string ListedTickerOf(InstitutionalHolding holding) =>
+        holding.ListedTicker ?? holding.Issuer?.Presentation?.Listing?.Ticker;
+
+    private static string PortfolioRowName(
+        InstitutionalHolding holding,
+        IReadOnlyDictionary<(Guid IssuerId, string Ticker), string> seriesNames
+    ) =>
+        ListedTickerOf(holding) is { } ticker
+        && seriesNames?.GetValueOrDefault((holding.EquityIssuerId, ticker)) is { } seriesName
+            ? seriesName
+            : holding.Issuer?.Name;
+
+    // The fund behind each listing its trust files under one issuer, by the class tickers SEC assigns
+    // the issuer's own series. A ticker two series claim, or none does, keeps the issuer's name.
+    private async Task<
+        IReadOnlyDictionary<(Guid IssuerId, string Ticker), string>
+    > LoadFundSeriesNames(IEnumerable<(Guid IssuerId, string Ticker)> listings)
+    {
+        var requested = listings.Where(listing => listing.Ticker != null).Distinct().ToList();
+        if (_fundSeriesRepository == null || requested.Count == 0)
+            return new Dictionary<(Guid, string), string>();
+        var series = await _fundSeriesRepository
+            .GetByIssuerClassTickers(
+                requested.Select(listing => listing.IssuerId).Distinct().ToList(),
+                requested.Select(listing => listing.Ticker).Distinct().ToList()
+            )
+            .Select(fund => new
+            {
+                fund.EquityIssuerId,
+                fund.SeriesName,
+                fund.ClassTickers,
+            })
+            .ToListAsync();
+        var byListing = series
+            .SelectMany(fund =>
+                fund.ClassTickers.Select(ticker =>
+                    (IssuerId: fund.EquityIssuerId.Value, Ticker: ticker, fund.SeriesName)
+                )
+            )
+            .ToLookup(fund => (fund.IssuerId, fund.Ticker), fund => fund.SeriesName);
+        return requested
+            .Select(listing => (Listing: listing, Names: byListing[listing].ToList()))
+            .Where(match => match.Names.Count == 1 && !string.IsNullOrWhiteSpace(match.Names[0]))
+            .ToDictionary(match => match.Listing, match => match.Names[0]);
+    }
+
+    private async Task NameFundSeries(IReadOnlyCollection<FundOverlapRow> rows)
+    {
+        var names = await LoadFundSeriesNames(rows.Select(row => (row.CommonStockId, row.Ticker)));
+        foreach (var row in rows)
+            if (
+                row.Ticker != null
+                && names.TryGetValue((row.CommonStockId, row.Ticker), out var name)
+            )
+                row.Name = name;
+    }
+
+    private async Task NameFundSeries(IReadOnlyCollection<StockPositionChange> rows)
+    {
+        var names = await LoadFundSeriesNames(
+            rows.Select(row => (row.CommonStockId, row.ListedTicker ?? row.PrimaryTicker))
+        );
+        foreach (var row in rows)
+            if (
+                (row.ListedTicker ?? row.PrimaryTicker) is { } ticker
+                && names.TryGetValue((row.CommonStockId, ticker), out var name)
+            )
+                row.Name = name;
     }
 
     // The figures one portfolio row prints, shared by the answer and its card capture.
@@ -1569,7 +1668,7 @@ public class InstitutionalHoldingsTools
     {
         // The exact listing held: a GOOG position must not render as GOOGL, and a
         // sibling ETF split must not rescale this row.
-        var listedTicker = h.ListedTicker ?? h.Issuer?.Presentation?.Listing?.Ticker;
+        var listedTicker = ListedTickerOf(h);
         var shares =
             h.ShareType == ShareType.Principal
                 ? h.Shares
@@ -1634,7 +1733,8 @@ public class InstitutionalHoldingsTools
         int unvaluedPositions,
         InstitutionalFiling declaringFiling,
         string notes,
-        IInstitutionLinkBuilder institutionLinkBuilder
+        IInstitutionLinkBuilder institutionLinkBuilder,
+        IReadOnlyDictionary<(Guid IssuerId, string Ticker), string> seriesNames = null
     )
     {
         // The table renders holding ROWS, so the coverage line counts rows — quoting the
@@ -1710,7 +1810,7 @@ public class InstitutionalHoldingsTools
                 );
                 // Rank is the ABSOLUTE position in the value-ranked rows, so page two
                 // continues 21, 22, … instead of restarting at 1.
-                return $"| {offset + rank} | {listedTicker ?? "—"} | {h.Issuer.Name} | "
+                return $"| {offset + rank} | {listedTicker ?? "—"} | {MarkdownTable.EscapeCell(PortfolioRowName(h, seriesNames), "—")} | "
                     + $"{PositionType(h.OptionType, h.ShareType)} | "
                     + $"{McpFormat.WholeNumber(shares)} | "
                     + $"{FormatMillions(h.Value)} | "
@@ -1882,7 +1982,7 @@ public class InstitutionalHoldingsTools
         ReadOnly = true
     )]
     [Description(
-        "Get the institutions that moved the needle the most on a stock this quarter — biggest absolute share additions (Top Buyers) and biggest absolute share reductions (Top Sellers) versus the previous 13F report date. Includes new positions (Δ = full position) and sold-out positions (Δ = −prior position); entries and exits require observed 13F filings in both compared quarters, so missing filings cannot become a full-position buy or sale; a filer that continues under one new CIK with a matching 13F book is compared through that successor, and one split across several new CIKs is left out; the output counts the filers and shares left out and names the largest. While the newest quarter's filing window is open, results cover only the funds that have already filed (noted in the output). Returns a markdown table with two sections. Use this to surface the most actionable quarterly signal from 13F filings. Share changes count common shares only; an option position is not a buy or a sale."
+        "Lists which institutions added or trimmed a stock in a quarter. Ranks the biggest absolute share additions (Top Buyers) and the biggest absolute share reductions (Top Sellers) versus the previous 13F report date. Includes new positions (Δ = full position) and sold-out positions (Δ = −prior position); entries and exits require observed 13F filings in both compared quarters, so missing filings cannot become a full-position buy or sale; a filer that continues under one new CIK with a matching 13F book is compared through that successor, and one split across several new CIKs is left out; the output counts the filers and shares left out and names the largest. While the newest quarter's filing window is open, results cover only the funds that have already filed (noted in the output). Returns a markdown table with two sections. Use this to surface the most actionable quarterly signal from 13F filings. Share changes count common shares only; an option position is not a buy or a sale."
     )]
     public Task<string> GetTopInstitutionalBuyersSellers(
         [Description("Listed security ticker (e.g., AAPL, VOO)")] string ticker,
@@ -4122,6 +4222,7 @@ public class InstitutionalHoldingsTools
                 // the Increased/Reduced/Unchanged split can flip, so re-bucket those. Δ Value is
                 // split-invariant and drives the ordering — left untouched.
                 await RestateAndRebucketQuarterlyActivity(grouped, targetDate, priorDate.Value);
+                await NameFundSeries(grouped.Values.SelectMany(rows => rows).ToList());
 
                 return RenderQuarterlyActivityWithLinks(
                     holder,
@@ -4258,7 +4359,7 @@ public class InstitutionalHoldingsTools
             "|---|--------|---------|------|-------|-----|---------|-------------|",
             rows,
             (rank, r) =>
-                $"| {rank} | {r.Ticker} | {r.Name} | {r.Instrument} | {McpFormat.WholeNumber(r.PreviousShares)} | {McpFormat.WholeNumber(r.CurrentShares)} | {FormatSignedShares(r.DeltaShares)} | {FormatSignedMillions(r.DeltaValue)} |"
+                $"| {rank} | {r.Ticker} | {MarkdownTable.EscapeCell(r.Name, "—")} | {r.Instrument} | {McpFormat.WholeNumber(r.PreviousShares)} | {McpFormat.WholeNumber(r.CurrentShares)} | {FormatSignedShares(r.DeltaShares)} | {FormatSignedMillions(r.DeltaValue)} |"
         );
         result.AppendLine();
         return true;
@@ -4322,6 +4423,8 @@ public class InstitutionalHoldingsTools
                     ],
                     selected
                 );
+
+                await NameFundSeries(overlap.Rows.Take(maxResults).ToList());
 
                 return RenderOverlapTableWithLinks(
                     holder1,
@@ -4442,7 +4545,7 @@ public class InstitutionalHoldingsTools
             {
                 var a = row.Slices[0];
                 var b = row.Slices[1];
-                return $"| {rank} | {row.Ticker} | {row.Name} | {(a.Shares > 0 ? McpFormat.WholeNumber(a.Shares) : "—")} | {(a.Value > 0 ? FormatPercent(a.PercentOfPortfolio) + "%" : "—")} | {(b.Shares > 0 ? McpFormat.WholeNumber(b.Shares) : "—")} | {(b.Value > 0 ? FormatPercent(b.PercentOfPortfolio) + "%" : "—")} | {FormatMillions(row.CombinedValue)} |";
+                return $"| {rank} | {row.Ticker} | {MarkdownTable.EscapeCell(row.Name, "—")} | {(a.Shares > 0 ? McpFormat.WholeNumber(a.Shares) : "—")} | {(a.Value > 0 ? FormatPercent(a.PercentOfPortfolio) + "%" : "—")} | {(b.Shares > 0 ? McpFormat.WholeNumber(b.Shares) : "—")} | {(b.Value > 0 ? FormatPercent(b.PercentOfPortfolio) + "%" : "—")} | {FormatMillions(row.CombinedValue)} |";
             }
         );
 
@@ -4563,6 +4666,7 @@ public class InstitutionalHoldingsTools
                     .ThenByDescending(x => x.Row.CombinedValue)
                     .ToList();
                 var rowsWithConsensus = matchingRows.Take(maxResults).ToList();
+                await NameFundSeries(rowsWithConsensus.Select(x => x.Row).ToList());
 
                 return RenderConsensusHoldingsTableWithLinks(
                     holders,
@@ -4649,7 +4753,7 @@ public class InstitutionalHoldingsTools
             "|---|--------|---------|---------|---------------|",
             rowsWithConsensus,
             (rank, x) =>
-                $"| {rank} | {x.Row.Ticker} | {x.Row.Name} | {x.HeldBy}/{holders.Count} | {McpFormat.Invariant(x.Row.CombinedValue / 1_000_000m, "N1")} |"
+                $"| {rank} | {x.Row.Ticker} | {MarkdownTable.EscapeCell(x.Row.Name, "—")} | {x.HeldBy}/{holders.Count} | {McpFormat.Invariant(x.Row.CombinedValue / 1_000_000m, "N1")} |"
         );
 
         result.AppendLine();
