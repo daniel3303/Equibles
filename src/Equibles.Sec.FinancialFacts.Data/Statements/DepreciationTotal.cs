@@ -23,7 +23,8 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// including impairment (Wolters Kluwer FY2025: 477M, its only such charge). An IFRS filer that
 /// states the charge only in its own lines gets their sum (<see cref="ReportedDepreciationParts"/>;
 /// Zalaris FY2025: 70.28M in three lines), labelled as including impairment when it may (Legrand
-/// FY2025: 409.1M).
+/// FY2025: 409.1M). A US GAAP filer whose cash-flow statement adds the two back in two lines reads
+/// those (<see cref="PresentedDepreciationParts"/>), ahead of smaller figures in its notes.
 /// </summary>
 public static class DepreciationTotal
 {
@@ -364,7 +365,10 @@ public static class DepreciationTotal
     /// year keeps one measure, and a stand-in period never gives way to a total filed later.
     /// <paramref name="parts"/> holds the facts of <see cref="PartRefs"/>. A fiscal year with none of
     /// those reads the sum of the filer's own lines, <paramref name="reportedSums"/>
-    /// (<see cref="ReportedDepreciationParts.Sums"/>).
+    /// (<see cref="ReportedDepreciationParts.Sums"/>), which may hold the sums the filer's cash-flow
+    /// statements present (<see cref="PresentedDepreciationParts.Sums"/>): those take a fiscal year from
+    /// totals that only repeat one of the two lines, and from part sums that differ, but only a year
+    /// whose every year-to-date figure they replace, so no period loses its figure.
     /// </summary>
     public static (List<FinancialFact> Facts, Dictionary<Guid, int> Priority) Fold(
         IReadOnlyCollection<FinancialFact> family,
@@ -375,16 +379,26 @@ public static class DepreciationTotal
     )
     {
         var priority = new Dictionary<Guid, int>(familyPriority);
+        var presented = (reportedSums ?? [])
+            .Where(f => f.FinancialConceptId == PresentedDepreciationParts.ConceptId)
+            .Select(AsSum)
+            .ToList();
+        reportedSums = (reportedSums ?? [])
+            .Where(f => f.FinancialConceptId != PresentedDepreciationParts.ConceptId)
+            .ToList();
         var kept = WithoutSlices(family, concepts);
+        var repeatedYears = YearsRepeatingParts(kept, presented);
+        kept = kept.Where(f => !IsConsolidatedDuration(f) || !repeatedYears.Contains(f.FiscalYear))
+            .ToList();
         var statedYears = kept.Where(IsConsolidatedDuration).Select(f => f.FiscalYear).ToHashSet();
-        var allSums = Sums(parts, concepts);
+        var allSums = WithPresented(Sums(parts, concepts), presented, repeatedYears);
         var summedYears = allSums.Select(f => f.FiscalYear).ToHashSet();
         var tagged = allSums
             .Concat(WithImpairment(parts, concepts).Where(f => !summedYears.Contains(f.FiscalYear)))
             .ToList();
         var taggedYears = tagged.Select(f => f.FiscalYear).ToHashSet();
         var allStandIns = tagged
-            .Concat((reportedSums ?? []).Where(f => !taggedYears.Contains(f.FiscalYear)))
+            .Concat(reportedSums.Where(f => !taggedYears.Contains(f.FiscalYear)))
             .ToList();
         // After a year the alias states, the next year's quarters wait for its annual report: a
         // filer that tags its total only there would show stand-in quarters that vanish when the
@@ -430,6 +444,103 @@ public static class DepreciationTotal
             ),
             .. folded.Where(f => IsStandIn(f) && f.FiscalYear == fiscalYear),
         ];
+    }
+
+    // The fiscal years whose stated totals only repeat one line of the charge: a stated total beside a presented sum of
+    // its period is one of the sum's two lines, as PresentedDepreciationParts.Sums gives none where a filing states a
+    // true total. Every total of such a year leaves, a quarter's included, but only where the sums cover the year's
+    // year-to-date totals and are not themselves held back for the annual report after a stated year (Fold).
+    private static HashSet<int> YearsRepeatingParts(
+        IReadOnlyCollection<FinancialFact> stated,
+        IReadOnlyCollection<FinancialFact> presented
+    )
+    {
+        var repeated = new HashSet<int>();
+        if (presented.Count == 0)
+            return repeated;
+        var statedByYear = stated.Where(IsConsolidatedDuration).ToLookup(f => f.FiscalYear);
+        var presentedByYear = presented.ToLookup(f => f.FiscalYear);
+        foreach (var year in statedByYear.Select(g => g.Key).Order())
+        {
+            var sums = presentedByYear[year].ToList();
+            var isOpenAfterStatedYear =
+                statedByYear.Contains(year - 1)
+                && !repeated.Contains(year - 1)
+                && sums.All(f => Span(f) < FiscalPeriodSpanDays.MinAnnual);
+            if (!isOpenAfterStatedYear && Covers(sums, [.. statedByYear[year]]))
+                repeated.Add(year);
+        }
+        return repeated;
+    }
+
+    // The part sums with the presented ones. A fiscal year reads the presented ones alone where they cover all its
+    // year-to-date part sums and differ from one or add a period, so a year keeps one measure. Where they replace its
+    // stated totals it reads them first, and the part sums in the periods they lack.
+    private static List<FinancialFact> WithPresented(
+        List<FinancialFact> partSums,
+        IReadOnlyCollection<FinancialFact> presented,
+        IReadOnlySet<int> repeatedYears
+    )
+    {
+        var partSumsByYear = partSums.ToLookup(f => f.FiscalYear);
+        var replacedYears = presented
+            .GroupBy(f => f.FiscalYear)
+            .Where(year =>
+            {
+                var own = partSumsByYear[year.Key].ToList();
+                return Covers([.. year], own) && !year.All(sum => IsHeldBy(own, sum));
+            })
+            .Select(year => year.Key)
+            .ToHashSet();
+        var presentedPeriods = presented.Select(ExactPeriodOf).ToHashSet();
+        return
+        [
+            .. partSums.Where(f =>
+                !replacedYears.Contains(f.FiscalYear)
+                && !(
+                    repeatedYears.Contains(f.FiscalYear)
+                    && presentedPeriods.Contains(ExactPeriodOf(f))
+                )
+            ),
+            .. presented.Where(f =>
+                replacedYears.Contains(f.FiscalYear) || repeatedYears.Contains(f.FiscalYear)
+            ),
+        ];
+    }
+
+    // A filer can stamp a quarter's parts with its whole year (FIX's first 2026 10-Q does), so every part sum of the
+    // period must agree, not one of them.
+    private static bool IsHeldBy(IReadOnlyCollection<FinancialFact> partSums, FinancialFact sum)
+    {
+        var same = partSums.Where(part => ExactPeriodOf(part) == ExactPeriodOf(sum)).ToList();
+        return same.Count > 0
+            && same.All(part => PresentedDepreciationParts.IsSameFigure(sum.Value, part.Value));
+    }
+
+    // True when the sums hold every annual figure of one fiscal year and every one that runs from the start of its
+    // longest period, the year-to-date figures; a single quarter's inside it then derives from them.
+    private static bool Covers(
+        IReadOnlyCollection<FinancialFact> sums,
+        IReadOnlyCollection<FinancialFact> figures
+    )
+    {
+        if (figures.Count == 0)
+            return true;
+        var covered = sums.Select(ExactPeriodOf).ToHashSet();
+        var start = figures.MaxBy(Span).PeriodStart;
+        return figures
+            .Where(f => f.PeriodStart == start || Span(f) >= FiscalPeriodSpanDays.MinAnnual)
+            .All(f => covered.Contains(ExactPeriodOf(f)));
+    }
+
+    private static (DateOnly Start, DateOnly End, string Unit) ExactPeriodOf(FinancialFact fact) =>
+        (fact.PeriodStart, fact.PeriodEnd, fact.Unit);
+
+    private static FinancialFact AsSum(FinancialFact presented)
+    {
+        var sum = presented.Restamped(presented.FiscalYear, presented.FiscalPeriod);
+        sum.FinancialConceptId = ConceptId;
+        return sum;
     }
 
     private sealed record Stated(int Kind, FinancialFact Fact)

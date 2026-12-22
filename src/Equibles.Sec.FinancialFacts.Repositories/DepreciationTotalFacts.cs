@@ -25,7 +25,8 @@ public static class DepreciationTotalFacts
     /// <summary>
     /// The folded history. With <paramref name="financialConceptAnchorRepository"/> a fiscal year with
     /// no other figure reads the sum of the filer's own anchored lines (<see cref="LoadReportedSums"/>);
-    /// a host without the anchor tables passes none and reads without them. With
+    /// a host without the anchor tables passes none and reads without them. The sums the issuers' own cash-flow
+    /// statements present are read either way (<see cref="PresentedDepreciationParts"/>). With
     /// <paramref name="financialConceptCalculationRepository"/> a year those lines leave empty reads the sum its
     /// report's calculation arcs prove (<see cref="CalculatedDepreciationParts"/>).
     /// </summary>
@@ -40,7 +41,12 @@ public static class DepreciationTotalFacts
     {
         var reportedSums =
             financialConceptAnchorRepository == null
-                ? []
+                ? await LoadPresentedSums(
+                    financialFactRepository,
+                    financialConceptRepository,
+                    issuerIds,
+                    cancellationToken
+                )
                 : await LoadReportedSums(
                     financialFactRepository,
                     financialConceptRepository,
@@ -116,8 +122,9 @@ public static class DepreciationTotalFacts
 
     /// <summary>
     /// The sums of the depreciation and amortization the issuers state only in their own anchored
-    /// lines (<see cref="ReportedDepreciationParts.Sums"/>), for a reader that folds the alias itself
-    /// to pass to <see cref="DepreciationTotal.Fold"/>.
+    /// lines (<see cref="ReportedDepreciationParts.Sums"/>), and those their cash-flow statements present
+    /// (<see cref="PresentedDepreciationParts.Sums"/>), for a reader that folds the alias itself to pass to
+    /// <see cref="DepreciationTotal.Fold"/>.
     /// </summary>
     public static async Task<List<FinancialFact>> LoadReportedSums(
         FinancialFactRepository financialFactRepository,
@@ -137,8 +144,14 @@ public static class DepreciationTotalFacts
             issuerIds,
             cancellationToken
         );
+        var presented = await LoadPresentedSums(
+            financialFactRepository,
+            financialConceptRepository,
+            issuerIds,
+            cancellationToken
+        );
         if (financialConceptCalculationRepository == null)
-            return sums;
+            return [.. sums, .. presented];
 
         // A calculation sum only fills a period the anchored lines leave empty, and never one they refuse because the
         // company changed what it adds back.
@@ -152,7 +165,79 @@ public static class DepreciationTotalFacts
             cancellationToken
         );
         sums.AddRange(calculated.Where(f => !stated.Contains(PeriodOf(f))));
-        return sums;
+        return [.. sums, .. presented];
+    }
+
+    // The sums the issuers' cash-flow statements present. Only the filings that state both parts of a period without a
+    // true total have their statements read, since a statement's payload is large.
+    private static async Task<List<FinancialFact>> LoadPresentedSums(
+        FinancialFactRepository financialFactRepository,
+        FinancialConceptRepository financialConceptRepository,
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken
+    )
+    {
+        if (issuerIds.Count == 0)
+            return [];
+        FinancialConceptAliases.TryResolve(DepreciationTotal.Alias, out var family);
+        var totalTags = family
+            .Where(r => r.Taxonomy == FactTaxonomy.UsGaap)
+            .Select(r => r.Tag)
+            .ToHashSet();
+        var tags = totalTags
+            .Concat(PresentedDepreciationParts.DepreciationTags)
+            .Concat(PresentedDepreciationParts.AmortizationTags)
+            .ToList();
+        var tagById = await financialConceptRepository
+            .GetAll()
+            .Where(c => c.Taxonomy == FactTaxonomy.UsGaap && tags.Contains(c.Tag))
+            .ToDictionaryAsync(c => c.Id, c => c.Tag, cancellationToken);
+        var conceptIds = tagById.Keys.ToList();
+        var facts = await financialFactRepository
+            .GetConsolidatedByIssuerIds(issuerIds)
+            .Where(f =>
+                conceptIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
+            )
+            // Read only: a sum is a copy, and a reader of many issuers would hold every fact.
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        var issuers = facts
+            .GroupBy(f => f.EquityIssuerId)
+            .Select(issuer =>
+            {
+                var byRole = issuer.ToLookup(f =>
+                    totalTags.Contains(tagById[f.FinancialConceptId])
+                );
+                return (Parts: byRole[false].ToList(), Totals: byRole[true].ToList());
+            })
+            .ToList();
+        var accessions = issuers
+            .SelectMany(issuer =>
+                PresentedDepreciationParts.AccessionsToRead(issuer.Parts, issuer.Totals, tagById)
+            )
+            .Distinct()
+            .ToList();
+        if (accessions.Count == 0)
+            return [];
+        var statements = (
+            await AnchoredStandInFacts.LoadStatements(
+                financialFactRepository,
+                issuerIds,
+                ReportedStatementKind.CashFlow,
+                accessions,
+                cancellationToken
+            )
+        ).ToLookup(s => s.AccessionNumber, s => (s.Payload, s.Scale));
+        return issuers
+            .SelectMany(issuer =>
+                PresentedDepreciationParts.Sums(
+                    issuer.Parts,
+                    issuer.Totals,
+                    tagById,
+                    accession => statements[accession]
+                )
+            )
+            .ToList();
     }
 
     private static (Guid IssuerId, DateOnly Start, DateOnly End, string Unit) PeriodOf(

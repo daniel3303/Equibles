@@ -208,11 +208,32 @@ public class FinancialFactsTools
                 var statedAnnual = annualMetric is { } stated
                     ? annual.Annual(stock.Id, stated)
                     : null;
-                if (conceptPriority.Count == 0 && (statedAnnual == null || statedAnnual.Count == 0))
+                string NothingIngested()
                 {
                     AnswerOutcome.Mark(AnswerOutcome.NoData, EquityListingSymbol.Display(stock));
                     return $"No '{concept}' data has been ingested for {EquityListingSymbol.Display(stock)}.";
                 }
+                var standIns = AnchoredStandIns
+                    .ForAll(conceptRefs)
+                    .Where(s =>
+                        AnchoredStandInFacts.CanLoad(
+                            s,
+                            _financialConceptAnchorRepository,
+                            _standInSources
+                        )
+                    )
+                    .ToList();
+                // An alias read past its own concepts, as depreciation's sums and the stand-ins are, reads them where
+                // no concept of its own was ingested, as the statement does: a database holding only a company that
+                // tags its capex as payments for capital improvements has no concept of the alias.
+                var noOwnConcepts =
+                    conceptPriority.Count == 0 && (statedAnnual == null || statedAnnual.Count == 0);
+                if (
+                    noOwnConcepts
+                    && standIns.Count == 0
+                    && !DepreciationTotal.IsFamily(conceptRefs)
+                )
+                    return NothingIngested();
 
                 var issuerFacts = _financialFactRepository.GetConsolidatedByIssuerId(stock.Id);
                 List<FinancialFact> facts;
@@ -248,17 +269,7 @@ public class FinancialFactsTools
                         .ToListAsync();
                 // An alias with anchored stand-ins reads them where its own lines state nothing, each
                 // definition filling what the ones before it leave (AnchoredStandIn).
-                foreach (
-                    var anchoredStandIn in AnchoredStandIns
-                        .ForAll(conceptRefs)
-                        .Where(s =>
-                            AnchoredStandInFacts.CanLoad(
-                                s,
-                                _financialConceptAnchorRepository,
-                                _standInSources
-                            )
-                        )
-                )
+                foreach (var anchoredStandIn in standIns)
                 {
                     var history = await AnchoredStandInFacts.Load(
                         anchoredStandIn,
@@ -272,6 +283,8 @@ public class FinancialFactsTools
                     );
                     (facts, conceptPriority) = history.Fold(facts, conceptPriority);
                 }
+                if (noOwnConcepts && facts.Count == 0)
+                    return NothingIngested();
                 if (BankTopLine.IsRevenue(conceptRefs))
                 {
                     var bankComponents = await LoadBankTopLineComponents(issuerFacts);

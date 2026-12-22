@@ -518,4 +518,61 @@ public class PresentedLineTests
             .Should()
             .BeTrue();
     }
+
+    private const string CapitalImprovements = "PaymentsForCapitalImprovements";
+
+    // Gartner's "Additions to property, equipment and leasehold improvements" is its one line of capital expenditures.
+    // Ramaco states a preparation plant's own capital expenditures and its mineral purchases beside its "Capital
+    // expenditures", so that line is a part.
+    [Theory]
+    [InlineData("it-10k-2025-cashflow", PresentedLine.Presence.Presented)]
+    [InlineData("metc-10k-2025-cashflow", PresentedLine.Presence.Refused)]
+    public void PresenceOf_CapitalImprovements_IsPresentedOnlyAsTheOneCapitalExpendituresLine(
+        string statement,
+        PresentedLine.Presence expected
+    )
+    {
+        AnchoredStandIns
+            .CapitalImprovements.Presented.PresenceOf(Statement(statement), CapitalImprovements)
+            .Should()
+            .Be(expected);
+    }
+
+    // A receipt for property is no second payment: FIX states its proceeds from sales of property and equipment beside
+    // its purchases.
+    [Fact]
+    public void PresenceOf_CapitalImprovementsBesideProceedsFromPropertySales_IsPresented()
+    {
+        var statement = Statement("it-10k-2025-cashflow");
+        var capex = statement.Rows.FindIndex(row => row.Concept == CapitalImprovements);
+        statement.Rows.Insert(
+            capex + 1,
+            new ReportedStatementRow
+            {
+                Taxonomy = "us-gaap",
+                Concept = "ProceedsFromSaleOfPropertyPlantAndEquipment",
+                Label = "Proceeds from sales of property and equipment",
+                Values = [3_695m, 5_538m, 5_951m],
+            }
+        );
+
+        AnchoredStandIns
+            .CapitalImprovements.Presented.PresenceOf(statement, CapitalImprovements)
+            .Should()
+            .Be(PresentedLine.Presence.Presented);
+    }
+
+    // A property company's recurring improvements are never all it spends, even alone on the statement.
+    [Fact]
+    public void PresenceOf_CapitalImprovementsUnderANarrowerName_IsRefused()
+    {
+        var statement = Statement("it-10k-2025-cashflow");
+        statement.Rows.Single(row => row.Concept == CapitalImprovements).Label =
+            "Capital improvements to real estate";
+
+        AnchoredStandIns
+            .CapitalImprovements.Presented.PresenceOf(statement, CapitalImprovements)
+            .Should()
+            .Be(PresentedLine.Presence.Refused);
+    }
 }

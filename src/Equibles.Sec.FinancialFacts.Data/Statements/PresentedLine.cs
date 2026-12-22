@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 
@@ -17,6 +18,9 @@ public enum PresentedLineMeasure
 
     /// <summary>Current debt: the one debt row among the current liabilities.</summary>
     CurrentDebt,
+
+    /// <summary>Capital expenditures: the one property or development payment among the investing cash flows.</summary>
+    CapitalExpenditures,
 }
 
 /// <summary>
@@ -107,6 +111,10 @@ public sealed record PresentedLine(
         {
             PresentedLineMeasure.NoncurrentDebt => IsNoncurrentDebtLine(rows, candidates[0]),
             PresentedLineMeasure.CurrentDebt => IsCurrentDebtLine(payload, rows[candidates[0]]),
+            PresentedLineMeasure.CapitalExpenditures => IsCapitalExpendituresLine(
+                rows,
+                candidates[0]
+            ),
             _ => !HasStrayLineOfMeasure(rows, candidates[0]),
         };
         return presented ? Presence.Presented : Presence.Refused;
@@ -389,6 +397,54 @@ public sealed record PresentedLine(
                 )
             );
     }
+
+    private static readonly Regex NamesCapitalExpenditures = new(
+        "capital expenditure|(propert|plant|fixed asset).*equipment|equipment.*propert|fixed asset",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
+    private static readonly Regex NamesInvestedProperty = new(
+        "propert|equipment|capital exp|improvement|productive|capitali[sz]ed|real estate|building|construction|develop"
+            + "|fixed asset|plant|land\\b|software|machinery|vessel|aircraft|oil|mineral|rental",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
+    private static readonly Regex NamesReceipt = new(
+        "proceed|sale|dispos|insurance|reimburse|held.for.sale",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant
+    );
+
+    // The line stands among the investing cash flows under a name of all capital expenditures, with no other payment
+    // for property or development beside it, zero or not: property companies state recurring improvements beside what
+    // they buy and build, so a narrower name or a second line means it is a part.
+    private static bool IsCapitalExpendituresLine(List<ReportedStatementRow> rows, int at)
+    {
+        var start = rows.FindIndex(row =>
+            IsCashFlowTotal(row, "NetCashProvidedByUsedInOperatingActivities")
+        );
+        var end = rows.FindLastIndex(row =>
+            IsCashFlowTotal(row, "NetCashProvidedByUsedInInvestingActivities")
+        );
+        return start >= 0
+            && start < at
+            && at < end
+            && NamesCapitalExpenditures.IsMatch(rows[at].Label ?? "")
+            && !Enumerable
+                .Range(start + 1, end - start - 1)
+                .Any(i =>
+                    i != at
+                    && IsLine(rows[i])
+                    && $"{rows[i].Concept} {rows[i].Label}" is var name
+                    && NamesInvestedProperty.IsMatch(name)
+                    && !NamesReceipt.IsMatch(name)
+                );
+    }
+
+    // Continuing operations' totals share the prefix.
+    private static bool IsCashFlowTotal(ReportedStatementRow row, string prefix) =>
+        IsLine(row)
+        && row.Taxonomy == UsGaap
+        && row.Concept?.StartsWith(prefix, StringComparison.Ordinal) == true;
 
     private static bool IsDebtRow(ReportedStatementRow row) =>
         IsDebtConcept(row) && HasNonzeroValue(row);
