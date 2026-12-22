@@ -244,13 +244,16 @@ public class FredReleaseCalendarImportService : IImporter
                 .Dates.Where(date => date >= today)
                 .Union(history.Where(date => date < today))
                 .ToHashSet();
-            foreach (var date in stored[releaseId])
-            {
-                if (wanted.Remove(date.Date) || schedule.Dates.Contains(date.Date))
-                    continue;
-                if ((date.Date >= today || listing.IsCarriedForward) && schedule.Covers(date.Date))
-                    removed.Add(date);
-            }
+            removed.AddRange(
+                stored[releaseId]
+                    .Where(date =>
+                        (date.Date >= today || listing.IsCarriedForward)
+                        && !wanted.Contains(date.Date)
+                        && !schedule.Dates.Contains(date.Date)
+                        && schedule.Covers(date.Date)
+                    )
+            );
+            wanted.ExceptWith(stored[releaseId].Select(date => date.Date));
             added.AddRange(
                 wanted.Select(date => new FredReleaseDate
                 {
