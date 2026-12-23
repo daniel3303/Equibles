@@ -17,6 +17,9 @@ public sealed class TableOpeningNotes(IReadOnlyList<string> lines)
     // How far a stored start line may stand from the passage's real one.
     private const int StartLineSlack = 100;
 
+    // Fewer characters of cells than this could stand in many tables.
+    private const int MinCellChars = 40;
+
     private static readonly Regex Markup = new(
         @"!\[[^\]]*\]\([^)]*\)|</?[A-Za-z][^>]*>|<[!?][^>]*>",
         RegexOptions.Compiled | RegexOptions.CultureInvariant
@@ -142,10 +145,28 @@ public sealed class TableOpeningNotes(IReadOnlyList<string> lines)
                 linesPastEnd++;
         }
 
-        if (NearestMatch(text.ToString(), sought, expected) is not { } match)
+        var searched = text.ToString();
+        var match = NearestMatch(searched, sought, expected);
+        var skipped = 0;
+        if (match == null)
+        {
+            // A cut inside a tag or an entity leaves a scrap of it at either end of the chunk, which
+            // the text here does not hold, so the cells between the outer pipes decide.
+            skipped = Math.Max(0, sought.IndexOf('|'));
+            var end = sought.LastIndexOf('|');
+            if (end <= above.Length || end - skipped < MinCellChars)
+                return null;
+            match = NearestMatch(searched, sought[skipped..(end + 1)], expected);
+        }
+        if (match is not { } found)
             return null;
-        var position = match + above.Length;
+
+        var intoMatch = above.Length - skipped;
+        var position = found + Math.Max(0, intoMatch);
         var line = starts.FindLastIndex(start => start <= position);
+        // Every row opens with a pipe, so text ahead of one belongs to an earlier line, not found here.
+        if (intoMatch < 0 && position == starts[line])
+            return null;
         return (first + line, position > starts[line]);
     }
 

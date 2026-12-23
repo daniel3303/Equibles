@@ -271,11 +271,33 @@ public class TableOpeningNotesTests
 
         chunks
             .Skip(1)
-            .Should()
-            .OnlyContain(chunk =>
+            .Select(chunk =>
                 Note(text.ToString().Split('\n'), chunk.Content, chunk.StartLineNumber)
-                    .Contains("     5 │ | Holding<br>name | Shares &amp; units | Value |")
+            )
+            .Should()
+            .AllSatisfy(note =>
+                note.Should()
+                    .Contain("     5 │ | Holding<br>name | Shares &amp; units | Value |")
+                    .And.NotContain("uncertain")
             );
+    }
+
+    [Fact]
+    public void Above_ChunkCutInsideATag_IsFoundByItsCells()
+    {
+        string[] lines =
+        [
+            "Intro <b>note</b>",
+            "| Holding | Shares | Value |",
+            "| --- | --- | --- |",
+            "| Smith<br>Class A | 1,000,000 | 2,000,000 |",
+            "| Jones<br>Class A | 3,000,000 | 4,000,000 |",
+        ];
+        const string cells =
+            "Class A | 1,000,000 | 2,000,000 |\n| Jones Class A | 3,000,000 | 4,000,000 |";
+
+        Note(lines, "br>" + cells, 4).Should().Contain("     2 │ | Holding | Shares | Value |");
+        Note(lines, "/b> | Holding | Shares | Value | | Smith " + cells, 1).Should().BeNull();
     }
 
     private static string Note(string[] lines, string content, int startLine) =>
