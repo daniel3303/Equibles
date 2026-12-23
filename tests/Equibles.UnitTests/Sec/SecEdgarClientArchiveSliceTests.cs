@@ -632,6 +632,9 @@ public class SecEdgarClientArchiveSliceTests
     {
         var signal = OpenSignal();
         IDisposable freshWork = null;
+        var indexAsked = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously
+        );
         using var handler = new Handler
         {
             Respond = request =>
@@ -640,6 +643,7 @@ public class SecEdgarClientArchiveSliceTests
                     return Document();
                 if (!request.Fresh)
                     freshWork = signal.EnterFreshWork();
+                indexAsked.TrySetResult();
                 return Json(Index(Cik, [new(First, "2024-02-10")]));
             },
         };
@@ -647,6 +651,9 @@ public class SecEdgarClientArchiveSliceTests
 
         var slice = BuildClient(handler)
             .EnumerateArchiveSlice(Selection, Wide with { Gate = permit }, new(), new Storage());
+        // Wait for the index request first: a fixed wait alone raced a busy test host. The
+        // wait after it gives a slice that did not pause the time to ask for the document.
+        await indexAsked.Task.WaitAsync(TimeSpan.FromMinutes(1));
         await Task.Delay(500);
         handler.Requests.Should().ContainSingle();
         slice.IsCompleted.Should().BeFalse();
