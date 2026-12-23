@@ -12,7 +12,7 @@ namespace Equibles.Sec.FinancialFacts.HostedService;
 
 /// <summary>
 /// Reads each recent earnings release once per matcher version for the statement figures it
-/// states before the 10-Q or 10-K. A release with no reading at the current version qualifies,
+/// states before the 10-Q or 10-K, and each older one for the fourth quarter it states. A release with no reading at the current version qualifies,
 /// so raising <see cref="Data.Models.ReleaseStatementRead.CurrentMatcherVersion"/> re-reads the
 /// window.
 /// </summary>
@@ -50,7 +50,11 @@ public class ReleaseStatementsWorker : BaseScraperWorker
     protected override async Task DoWork(CancellationToken stoppingToken)
     {
         var batchSize = Math.Max(1, _options.BatchSize);
-        var since = DateOnly.FromDateTime(DateTime.UtcNow).AddDays(-_options.LookbackDays);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var figuresSince = today.AddDays(-_options.LookbackDays);
+        var since = today.AddDays(
+            -Math.Max(_options.LookbackDays, _options.StatedQuarterLookbackDays)
+        );
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -75,7 +79,7 @@ public class ReleaseStatementsWorker : BaseScraperWorker
                 stoppingToken.ThrowIfCancellationRequested();
                 try
                 {
-                    figures += await reader.Read(release, stoppingToken);
+                    figures += await reader.Read(release, stoppingToken, figuresSince);
                     _backoff.Succeeded(release.Id);
                     failuresInARow = 0;
                 }

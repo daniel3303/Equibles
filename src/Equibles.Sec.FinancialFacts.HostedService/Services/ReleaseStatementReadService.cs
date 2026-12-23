@@ -14,7 +14,8 @@ namespace Equibles.Sec.FinancialFacts.HostedService.Services;
 
 /// <summary>
 /// Reads one earnings release for the statement figures it states ahead of the periodic report
-/// and replaces the release's stored reading. The matcher's inputs are what the company had on
+/// and for the fourth quarter's earnings per share, which no periodic report states, and replaces
+/// the release's stored reading. The matcher's inputs are what the company had on
 /// file before the release: its consolidated periodic-report facts and the lines of its
 /// as-filed primary statements. Purely local, no model and no EDGAR.
 /// </summary>
@@ -43,24 +44,39 @@ public class ReleaseStatementReadService
         _fileManager = fileManager;
     }
 
-    /// <summary>Reads the release and stores the reading; returns the figures placed.</summary>
-    public async Task<int> Read(Document release, CancellationToken cancellationToken)
+    /// <summary>
+    /// Reads the release and stores the reading; returns the figures placed, the stated fourth
+    /// quarter counted as one. A release filed before <paramref name="figuresSince"/> places no
+    /// statement figures, since periodic reports cover them, unless its last reading did.
+    /// </summary>
+    public async Task<int> Read(
+        Document release,
+        CancellationToken cancellationToken,
+        DateOnly? figuresSince = null
+    )
     {
+        var stale = await _readRepository
+            .GetByDocumentId(release.Id)
+            .ToListAsync(cancellationToken);
         var bytes = await _fileManager.GetContent(release.Content);
         var text = bytes is { Length: > 0 } ? Encoding.UTF8.GetString(bytes) : string.Empty;
 
         var filed = release.ReportingDate;
         var since = filed.AddMonths(-MonthsOnFile);
-        var figures = ReleaseStatementMatcher.Match(
-            text,
-            filed,
-            await FactsOnFile(release.EquityIssuerId, since, filed, cancellationToken),
-            await FiledLines(release.EquityIssuerId, since, filed, cancellationToken)
-        );
+        var placesFigures =
+            figuresSince is not { } cutoff
+            || filed >= cutoff
+            || stale.Any(read => read.FigureCount > 0);
+        IReadOnlyList<ReleaseFigure> figures = placesFigures
+            ? ReleaseStatementMatcher.Match(
+                text,
+                filed,
+                await FactsOnFile(release.EquityIssuerId, since, filed, cancellationToken),
+                await FiledLines(release.EquityIssuerId, since, filed, cancellationToken)
+            )
+            : [];
+        var quarter = ReleaseFourthQuarterReader.Read(text, filed);
 
-        var stale = await _readRepository
-            .GetByDocumentId(release.Id)
-            .ToListAsync(cancellationToken);
         _readRepository.Delete(stale);
         _readRepository.Add(
             new ReleaseStatementRead
@@ -86,11 +102,29 @@ public class ReleaseStatementReadService
                         SourceLabel = figure.SourceLabel,
                     })
                     .ToList(),
+                StatedQuarter = quarter == null ? null : Stated(release, quarter),
             }
         );
         await _readRepository.SaveChanges();
-        return figures.Count;
+        return figures.Count + (quarter == null ? 0 : 1);
     }
+
+    private static ReleaseStatedQuarter Stated(Document release, ReleaseFourthQuarter quarter) =>
+        new()
+        {
+            EquityIssuerId = release.EquityIssuerId,
+            DocumentId = release.Id,
+            FiledDate = release.ReportingDate,
+            PeriodEnd = quarter.PeriodEnd,
+            BasicEps = quarter.BasicEps,
+            DilutedEps = quarter.DilutedEps,
+            YearBasicEps = quarter.YearBasicEps,
+            YearDilutedEps = quarter.YearDilutedEps,
+            Income = quarter.Income,
+            YearIncome = quarter.YearIncome,
+            SourceLine = quarter.SourceLine,
+            SourceRow = quarter.SourceRow,
+        };
 
     private async Task<List<OnFileFact>> FactsOnFile(
         Guid issuerId,
