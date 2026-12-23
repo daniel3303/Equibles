@@ -7,15 +7,15 @@ namespace Equibles.UnitTests.EquityMarkets;
 public class FirdsIssuerDisagreementTests
 {
     private const string Aktor = "213800SNEJL2ZM642D98";
-    private const string Ellaktor = "213800LNWF1WPJ3CH702";
+    private const string Intracom = "213800LNWF1WPJ3CH702";
     private const string Trastor = "213800U7SBKWW79CBG88";
     private const string Reporter = "213800D1EI4B9WTWWD28";
 
     [Fact]
     public void AgreedIssuerBypassesTheDecisionEvenWhenItsMetadataWouldExcludeIt()
     {
-        var line = Share("GRS432003028", Ellaktor);
-        var agency = Agency(line, Ellaktor, "GB", "FUND");
+        var line = Share("GRS432003028", Intracom);
+        var agency = Agency(line, Intracom, "GB", "FUND");
         agency.RegistrationStatus = "DUPLICATE";
 
         Assert.False(FirdsIssuerDisagreement.Applies(line, agency));
@@ -37,12 +37,12 @@ public class FirdsIssuerDisagreementTests
     [Fact]
     public void AktorWaitsUntilTheOtherCompanyHasAShareNamedByBoth()
     {
-        var line = Share("GRS432003028", Ellaktor);
+        var line = Share("GRS432003028", Intracom);
         var register = Register(line);
         var agency = Agency(line, Aktor);
         Assert.Null(FirdsIssuerDisagreement.Resolve(line, register, agency));
         var decision = FirdsIssuerDisagreement.Resolve(
-            line, register, agency, new Dictionary<string, string> { [Ellaktor] = "GRS087003000" }
+            line, register, agency, new Dictionary<string, string> { [Intracom] = "GRS087003000" }
         );
         Assert.Equal(Aktor, decision.Winner.LegalEntityIdentifier);
         Assert.Equal("other-share-named-by-both", decision.Reason);
@@ -50,7 +50,7 @@ public class FirdsIssuerDisagreementTests
         Assert.Same(register, decision.RegisterIssuer);
         Assert.Null(FirdsIssuerDisagreement.Resolve(line, register, agency, new Dictionary<string, string>
         {
-            [Ellaktor] = "GRS087003000",
+            [Intracom] = "GRS087003000",
             [Aktor] = "GRS487003006",
         }));
     }

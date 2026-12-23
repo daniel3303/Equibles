@@ -12,6 +12,7 @@ internal static class EquityDirectoryListingInputValidator
                 input.ConfirmedIssuerByBothSources
                 || input.DelistedOn.HasValue
                 || input.ReplacesIsin != null
+                || input.IsinSupersedesRecorded
                 || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
                 || !InternationalSecurityIdentifiers.IsValidLei(input.LegalEntityIdentifier)
             )

@@ -112,8 +112,6 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         issuer.NameAliases = NameAliases(issuer, input);
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
-        if (listing != null && (input.ProvisionalIssuer || !listing.Active && input.ConfirmedIssuerByBothSources))
-            await EquityDirectoryIssuerDisagreement.CheckExisting(evidence, listing, input, cancellationToken);
         var retired = input.DelistedOn.HasValue;
         // The register's terminated record and a live line of the share on the venue disagree: a suspension, a return
         // or a reused code, never a delisting to record.
@@ -121,6 +119,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             throw new InvalidDataException(
                 "A line the register records as terminated is still listed on this venue."
             );
+        if (listing != null && (input.ProvisionalIssuer || !listing.Active && input.ConfirmedIssuerByBothSources))
+            await EquityDirectoryIssuerDisagreement.CheckExisting(evidence, listing, input, cancellationToken);
         // A home line is offered the presentation only in the pass that makes it presentable (created, re-admitted or
         // verified), so a company already presented beside its home line is never moved by a later pass.
         var presentable =

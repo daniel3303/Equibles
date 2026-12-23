@@ -120,6 +120,65 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         };
 
     [Fact]
+    public async Task AgreementOnAnotherIssuerWithdrawsOnlyTheProvisionallyAdmittedLine()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(services.GetRequiredService<IServiceScopeFactory>());
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.ProvisionalIssuer = true;
+        var id = await importer.ImportListing(provisional);
+        var otherVenue = Listing(ticker: "ALTA");
+        otherVenue.MarketIdentifierCode = "XPAR";
+        otherVenue.SourceUrl = "https://live.euronext.com/en/product/equities/PTALT0AE0002-XPAR";
+        otherVenue.LegalEntityIdentifier = provisional.LegalEntityIdentifier;
+        var otherId = await importer.ImportListing(otherVenue);
+
+        var consensus = Listing();
+        consensus.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        consensus.ConfirmedIssuerByBothSources = true;
+        Assert.Equal(id, await importer.ImportListing(consensus));
+        consensus.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        consensus.PayloadJson = JsonSerializer.Serialize(new { consensus.LegalEntityIdentifier });
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(consensus));
+        provisional.RejoinsWithdrawnLine = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(provisional));
+
+        var lines = await DbContext.Set<EquityListing>().AsNoTracking().ToDictionaryAsync(line => line.Id);
+        Assert.False(lines[id].Active);
+        Assert.False(lines[id].IsDirectoryListed);
+        Assert.Null(lines[id].DelistedOn);
+        Assert.True(lines[otherId].Active);
+        Assert.Equal(lines[id].EquitySecurityId, lines[otherId].EquitySecurityId);
+        var issuer = await DbContext.Set<EquityIssuer>().AsNoTracking().Include(row => row.Presentation).SingleAsync();
+        Assert.Equal(provisional.LegalEntityIdentifier, issuer.LegalEntityIdentifier);
+        Assert.Equal(otherId, issuer.Presentation.EquityListingId);
+    }
+
+    [Fact]
+    public async Task AgreementOnAnotherIssuerLeavesAnEarlierAgreedLineActive()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(services.GetRequiredService<IServiceScopeFactory>());
+        var agreed = Listing();
+        agreed.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        var id = await importer.ImportListing(agreed);
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.ProvisionalIssuer = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(provisional));
+        var consensus = Listing();
+        consensus.ConfirmedIssuerByBothSources = true;
+        consensus.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(consensus));
+
+        var listing = await DbContext.Set<EquityListing>().AsNoTracking().SingleAsync();
+        Assert.Equal(id, listing.Id);
+        Assert.True(listing.Active);
+        Assert.True(listing.IsDirectoryListed);
+    }
+
+    [Fact]
     public async Task ShareAndProductCapturesOfOneVenue_WithdrawOnlyTheirOwnAbsentees()
     {
         await using var services = Services();
