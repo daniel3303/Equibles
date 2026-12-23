@@ -688,6 +688,14 @@ public static class EquityMarketCatalog
             .SelectMany(market => market.MarketIdentifierCodes),
     ];
 
+    // The venue codes of the markets that trade in the US under a stored country of their own: FINRA reports their lines,
+    // while every read of the SEC directory's "US" listings leaves them out.
+    public static readonly IReadOnlyList<string> UsOverTheCounterCodes =
+    [
+        .. All.Where(market => market.ShownCountryCode == "US" && market.CountryCode != "US")
+            .SelectMany(market => market.MarketIdentifierCodes),
+    ];
+
     // The venue codes of the markets a bare ticker names after the US.
     public static readonly IReadOnlyList<string> BareTickerCodes =
     [

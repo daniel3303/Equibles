@@ -334,6 +334,7 @@ public class EquityMarketCatalogTests
         market.CountryCode.Should().Be("QY");
         market.ShownCountryCode.Should().Be("US");
         EquityMarketCatalog.BareTickerCodes.Should().Equal("OTCM");
+        EquityMarketCatalog.UsOverTheCounterCodes.Should().Equal("OTCM");
         EquityMarketCatalog.NeverPresentingCodes.Should().Equal("OTCM");
         EquityMarketCatalog.IssuingCountriesHomedOutsideFirds.Should().NotContain("QY");
         EquityMarketCatalog.CodesAllowingRequestedLinesElsewhere.Should().Contain("OTCM");
