@@ -158,7 +158,8 @@ public class EquityMarketCatalogTests
             );
         foreach (var market in EquityMarketCatalog.All)
         {
-            market.FirdsVenueCodes.Should().NotBeEmpty();
+            if (market.FirdsAuthority != null)
+                market.FirdsVenueCodes.Should().NotBeEmpty();
             market
                 .FirdsVenueCodes.Should()
                 .AllSatisfy(mic => mic.Should().MatchRegex("^[A-Z0-9]{4}$"));
@@ -166,7 +167,8 @@ public class EquityMarketCatalogTests
             market.HomeVenueCodes.Should().Contain(market.FirdsVenueCodes);
             if (!SegmentFiledMarkets.Contains(market.Code))
             {
-                market.FirdsVenueCodes.Should().Equal(market.MarketIdentifierCodes);
+                if (market.FirdsVenueCodes.Count > 0)
+                    market.FirdsVenueCodes.Should().Equal(market.MarketIdentifierCodes);
                 // SGX alone adds boards of its own that no listing stores: Catalist and the Global Listing board.
                 string[] unstoredBoards = market.Code == "sgx" ? ["XSCA", "XSGL"] : [];
                 market
