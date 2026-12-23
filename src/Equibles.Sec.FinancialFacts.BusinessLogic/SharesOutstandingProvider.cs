@@ -149,6 +149,43 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         CancellationToken cancellationToken
     )
     {
+        var (version, covers) = await ReadShareCountInputsVersion(stock, cancellationToken);
+        // The weighted averages decide the count only where a cover page is doubted, so the probe
+        // stays at one statement on the facts everywhere else.
+        var scale = await new CoverPageShareScaleReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).Read(
+            stock.Id,
+            covers,
+            await LoadEffectiveSplits(stock, CurrentUtcDay(), cancellationToken),
+            cancellationToken
+        );
+        return scale.WeightedAverages.Count == 0
+            ? version
+            : Convert.ToHexString(
+                SHA256.HashData(
+                    JsonSerializer.SerializeToUtf8Bytes(
+                        new
+                        {
+                            version,
+                            weightedAverages = scale
+                                .WeightedAverages.OrderBy(
+                                    average => average.AccessionNumber,
+                                    StringComparer.Ordinal
+                                )
+                                .ThenBy(average => average.Shares),
+                        }
+                    )
+                )
+            );
+    }
+
+    private async Task<(
+        string Version,
+        List<FiledShareStatement> Covers
+    )> ReadShareCountInputsVersion(EquityIssuer stock, CancellationToken cancellationToken)
+    {
         var concepts = ShareConcepts();
         var members = _financialFactRepository.GetDimensionMembers();
         var facts = await _financialFactRepository
@@ -192,6 +229,36 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                     .ToList(),
             })
             .ToListAsync(cancellationToken);
+        var covers = CoverPageShareScaleReader.OnePerFiling(
+            facts
+                .Where(fact =>
+                    fact.Taxonomy == FactTaxonomy.Dei
+                    && fact.Value > 0
+                    && CurrentShareEvidenceDates.IsEligible(
+                        new FinancialFact
+                        {
+                            PeriodEnd = fact.PeriodEnd,
+                            FiledDate = fact.FiledDate,
+                            Document =
+                                fact.FilingForm == null
+                                    ? null
+                                    : new Document
+                                    {
+                                        DocumentType = fact.FilingForm,
+                                        ReportingForDate = fact.ReportingFor.Value,
+                                    },
+                        }
+                    )
+                )
+                .Select(fact => new CoverPageShareScaleReader.CoverPageCount(
+                    fact.AccessionNumber,
+                    fact.PeriodEnd,
+                    fact.FiledDate,
+                    fact.Value,
+                    fact.DimensionsKey,
+                    fact.Members.Select(member => (member.Axis, member.Member)).ToList()
+                ))
+        );
 
         if (_beneficialOwnershipFilingRepository != null && _documentRepository != null)
         {
@@ -234,23 +301,29 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                             doc.Items,
                         })
                         .ToListAsync(cancellationToken);
-                    return Convert.ToHexString(
-                        SHA256.HashData(
-                            JsonSerializer.SerializeToUtf8Bytes(
-                                new
-                                {
-                                    facts,
-                                    supplements,
-                                    closingDocs,
-                                }
+                    return (
+                        Convert.ToHexString(
+                            SHA256.HashData(
+                                JsonSerializer.SerializeToUtf8Bytes(
+                                    new
+                                    {
+                                        facts,
+                                        supplements,
+                                        closingDocs,
+                                    }
+                                )
                             )
-                        )
+                        ),
+                        covers
                     );
                 }
             }
         }
 
-        return Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(facts)));
+        return (
+            Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(facts))),
+            covers
+        );
     }
 
     // The shares on the most-recently-filed consolidated cover-page fact, or null when the issuer
@@ -616,25 +689,29 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         );
         var perClass = await GetLatestPerClass(stock, coverPageConceptIds, cancellationToken);
 
-        SharesFact periodicFact;
         // The more-recently-filed figure wins; a same-filing tie keeps the consolidated total,
         // which is the entity figure directly (#5158).
-        if (perClass != null && (consolidated == null || perClass.Filed > consolidated.Filed))
+        var cover =
+            perClass != null && (consolidated == null || perClass.Filed > consolidated.Filed)
+                ? perClass
+                : consolidated;
+        SharesFact periodicFact;
+        if (cover != null)
         {
-            periodicFact = perClass;
-        }
-        else if (consolidated != null)
-        {
-            var collapse = await EvaluateCoverPageCollapse(
-                stock,
-                consolidated,
-                coverPageConceptIds,
-                cancellationToken
-            );
-            // Not collapsed → the cover page stands. Collapsed with a grounded correction → the
-            // correction. Collapsed without one → abstain, so the caller's fallback source (the
-            // price feed's listed-security count) stands and nothing propagates a contested figure.
-            periodicFact = collapse.Collapsed ? collapse.Correction : consolidated;
+            periodicFact = await AtProvenScale(stock, cover, cancellationToken);
+            if (periodicFact != null && ReferenceEquals(periodicFact, consolidated))
+            {
+                var collapse = await EvaluateCoverPageCollapse(
+                    stock,
+                    consolidated,
+                    coverPageConceptIds,
+                    cancellationToken
+                );
+                // Not collapsed → the cover page stands. Collapsed with a grounded correction → the
+                // correction. Collapsed without one → abstain, so the caller's fallback source (the
+                // price feed's listed-security count) stands and nothing propagates a contested figure.
+                periodicFact = collapse.Collapsed ? collapse.Correction : consolidated;
+            }
         }
         else
         {
@@ -663,6 +740,36 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         );
         return postClosing ?? periodicFact;
     }
+
+    // The cover-page count at the scale the issuer's other filed counts prove, or null, as for a
+    // collapse nothing corrects, where they contradict it without proving one.
+    private async Task<SharesFact> AtProvenScale(
+        EquityIssuer stock,
+        SharesFact cover,
+        CancellationToken cancellationToken
+    )
+    {
+        var scale = await ReadCoverPageShareScale(stock, cancellationToken);
+        var shares = scale.Read(
+            new FiledShareStatement(cover.AccessionNumber, cover.AsOf, cover.Filed, cover.Shares)
+        );
+        return shares == cover.Shares ? cover
+            : shares is { } proven ? cover with { Shares = (long)proven }
+            : null;
+    }
+
+    private async Task<CoverPageShareScale> ReadCoverPageShareScale(
+        EquityIssuer stock,
+        CancellationToken cancellationToken
+    ) =>
+        await new CoverPageShareScaleReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).Read(
+            stock.Id,
+            await LoadEffectiveSplits(stock, CurrentUtcDay(), cancellationToken),
+            cancellationToken
+        );
 
     // Effective-dated post-closing share count from a Schedule 13D/13G filing carrying an explicit,
     // cover-percent-verified issuer-supplied basic common share count. Prefilters candidate rows
