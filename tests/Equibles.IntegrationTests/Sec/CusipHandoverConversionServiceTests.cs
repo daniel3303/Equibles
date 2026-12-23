@@ -532,6 +532,47 @@ public class CusipHandoverConversionServiceTests : IAsyncLifetime
         await AssertASecondPassWritesNothing();
     }
 
+    [Theory]
+    [InlineData("a number the main share already holds")]
+    [InlineData("a wrong alias")]
+    public async Task Convert_FirstPassLeftNoStampedAlias_TheNextOneIsLarge(string first)
+    {
+        const int later = CusipHandoverConversionService.FirstPassIssuers + 1;
+        var wrongAlias = first == "a wrong alias";
+        var company = Renamed(sameNumber: !wrongAlias);
+        if (wrongAlias)
+        {
+            const string rights = "000009118";
+            _seed.Add(new EquityIssuerCusipAlias { EquityIssuerId = company.Id, Cusip = rights });
+            Span(rights, "RTS", new(2017, 7, 3), new(2017, 9, 1));
+            Registration(company, "RTS", "Rights to receive one share", new(2017, 8, 1));
+        }
+        else
+            Claim(company, "OLD", company.Old);
+        await SaveSeedAndJudge();
+        (await Convert()).Should().Be(1);
+        await using (var read = Read())
+            (await read.Set<EquityIssuerCusipAlias>().AnyAsync()).Should().BeFalse();
+        _seed.Clear();
+        for (var number = 0; number < later; number++)
+        {
+            var next = Renamed();
+            Claim(next, "OLD", next.Old);
+        }
+        await SaveSeedAndJudge();
+        await FinishWork();
+
+        (await Convert()).Should().Be(later);
+    }
+
+    private static FilingData BankruptcyReport() =>
+        new()
+        {
+            Form = "8-K",
+            FilingDate = OldLast,
+            Items = "1.03,9.01",
+        };
+
     private sealed class Clock : TimeProvider
     {
         private DateTimeOffset _now = new(2026, 11, 30, 6, 0, 0, TimeSpan.Zero);

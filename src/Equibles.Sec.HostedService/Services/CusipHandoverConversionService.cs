@@ -30,6 +30,9 @@ public class CusipHandoverConversionService
     /// <summary>The <see cref="BackfillState"/> row that says when the last pass started.</summary>
     public const string PassStateName = "Ftd.CusipHandoverConversion";
 
+    /// <summary>The <see cref="BackfillState"/> row that says a pass has moved an issuer's numbers.</summary>
+    public const string MovedStateName = "Ftd.CusipHandoverConversion.Moved";
+
     /// <summary>
     /// The worker's cycles can follow each other within seconds, so this leaves a day to look at one
     /// batch before the next; it is under 24 hours so that a daily cycle never just misses it.
@@ -109,12 +112,9 @@ public class CusipHandoverConversionService
         state.LastFullRescanAt = now;
         await states.SaveChanges();
 
-        // Only this service stamps an alias with the rule's version.
-        var convertedBefore = await scope
-            .ServiceProvider.GetRequiredService<EquityIssuerRepository>()
-            .GetCusipAliases()
-            .AnyAsync(alias => alias.RuleVersion != null, cancellationToken);
-        var pass = new Pass(convertedBefore ? IssuersPerPass : FirstPassIssuers);
+        // Not every kind of move leaves a trace in the identity rows, so the first one leaves a mark.
+        var movedBefore = await states.GetByName(MovedStateName) != null;
+        var pass = new Pass(movedBefore);
         foreach (var (issuerId, numbers) in proven)
             await Attempt(
                 pass,
@@ -159,8 +159,12 @@ public class CusipHandoverConversionService
             return;
         try
         {
-            if (await convert())
-                pass.Moved.Add(issuerId);
+            if (!await convert())
+                return;
+            pass.Moved.Add(issuerId);
+            if (!pass.IsMarked)
+                await MarkMoved();
+            pass.IsMarked = true;
         }
         catch (Exception ex) when (!cancellationToken.IsCancellationRequested)
         {
@@ -172,6 +176,20 @@ public class CusipHandoverConversionService
             pass.Failure ??= ex;
             pass.Failed.Add(issuerId);
         }
+    }
+
+    private async Task MarkMoved()
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var states = scope.ServiceProvider.GetRequiredService<BackfillStateRepository>();
+        states.Add(
+            new BackfillState
+            {
+                Name = MovedStateName,
+                LastFullRescanAt = _timeProvider.GetUtcNow().UtcDateTime,
+            }
+        );
+        await states.SaveChanges();
     }
 
     // A converted or withdrawn number leaves its verdict behind, so only one still held as it was
@@ -486,11 +504,14 @@ public class CusipHandoverConversionService
         IReadOnlyList<string> Ciks
     );
 
-    private sealed class Pass(int limit)
+    private sealed class Pass(bool movedBefore)
     {
+        private readonly int _limit = movedBefore ? IssuersPerPass : FirstPassIssuers;
+
+        public bool IsMarked { get; set; } = movedBefore;
         public HashSet<Guid> Moved { get; } = [];
         public HashSet<Guid> Failed { get; } = [];
         public Exception Failure { get; set; }
-        public bool IsFull => Moved.Count + Failed.Count >= limit;
+        public bool IsFull => Moved.Count + Failed.Count >= _limit;
     }
 }
