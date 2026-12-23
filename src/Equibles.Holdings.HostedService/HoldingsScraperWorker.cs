@@ -290,7 +290,7 @@ public class HoldingsScraperWorker : BaseScraperWorker
         var realRows = rows.Where(r =>
                 r.FileName != Holdings.Data.Models.ProcessedDataSet.BackfillGuardFileName
                 && r.FileName != Holdings.Data.Models.ProcessedDataSet.RescanPendingFileName
-                && r.FileName != Holdings.Data.Models.ProcessedDataSet.RealtimeReplayPendingFileName
+                && !Holdings.Data.Models.ProcessedDataSet.RealtimeReplayMarkers.Contains(r.FileName)
             )
             .ToList();
 
@@ -358,10 +358,11 @@ public class HoldingsScraperWorker : BaseScraperWorker
             cancellationToken
         );
         var rows = await dataSets.GetAll().ToListAsync(cancellationToken);
-        var pending = rows.FirstOrDefault(r =>
-            r.FileName == Holdings.Data.Models.ProcessedDataSet.RealtimeReplayPendingFileName
-        );
-        if (pending == null)
+        var pending = rows.Where(r =>
+                Holdings.Data.Models.ProcessedDataSet.RealtimeReplayMarkers.Contains(r.FileName)
+            )
+            .ToList();
+        if (pending.Count == 0)
             return;
 
         var latestBulkEnd = rows.Where(r =>
@@ -385,7 +386,8 @@ public class HoldingsScraperWorker : BaseScraperWorker
             .GetAll()
             .Where(f => f.CreationTime >= since)
             .ExecuteDeleteAsync(cancellationToken);
-        dataSets.Delete(pending);
+        foreach (var marker in pending)
+            dataSets.Delete(marker);
         await dataSets.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
 

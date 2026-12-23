@@ -12,11 +12,14 @@ public class ProcessedDataSetRepository : BaseRepository<ProcessedDataSet>
     public virtual Task QueueRealtimeReplay(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.RealtimeReplayPendingFileName, cancellationToken);
 
-    // When the pending bulk replay first changed holdings; null while none is pending.
+    public Task QueueRescanRealtimeReplay(CancellationToken cancellationToken) =>
+        QueueMarker(ProcessedDataSet.RescanRealtimeReplayPendingFileName, cancellationToken);
+
+    // When the pending replay was first queued, by a bulk import or a rescan; null while none is.
     public Task<DateTime?> GetRealtimeReplayQueuedAt(CancellationToken cancellationToken) =>
-        GetByFileName(ProcessedDataSet.RealtimeReplayPendingFileName)
-            .Select(row => (DateTime?)row.CreationTime)
-            .FirstOrDefaultAsync(cancellationToken);
+        GetAll()
+            .Where(row => ProcessedDataSet.RealtimeReplayMarkers.Contains(row.FileName))
+            .MinAsync(row => (DateTime?)row.CreationTime, cancellationToken);
 
     public Task QueueCoverageAudit(CancellationToken cancellationToken) =>
         QueueMarker(ProcessedDataSet.CoverageAuditPendingFileName, cancellationToken);

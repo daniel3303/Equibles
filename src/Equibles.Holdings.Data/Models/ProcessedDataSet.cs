@@ -22,6 +22,17 @@ public class ProcessedDataSet
     // the completed bulk pass reopens the newer realtime filings.
     public const string RealtimeReplayPendingFileName = "__realtime-replay-pending__";
 
+    // The same replay owed by a CUSIP rescan alone. It keeps a row of its own because a rescan
+    // leaves every issuer but its own complete, while a bulk import can leave any of them partial.
+    public const string RescanRealtimeReplayPendingFileName = "__rescan-realtime-replay-pending__";
+
+    /// <summary>Either marker: both owe the same replay of the filings newer than the last archive.</summary>
+    public static readonly string[] RealtimeReplayMarkers =
+    [
+        RealtimeReplayPendingFileName,
+        RescanRealtimeReplayPendingFileName,
+    ];
+
     public const string CoverageAuditPendingFileName = "__source-coverage-pending__";
 
     // Its CreationTime is when the last source coverage audit finished.
