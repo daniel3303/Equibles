@@ -485,17 +485,21 @@ public static class RevenueTotalProof
             .SelectMany(filing => filing.Select(fact => new Statement(filing, fact)))
             .ToLookup(s => (s.Filing.Key.IssuerId, s.Filing.Key.Unit, s.Fact.FinancialConceptId));
         // Holding one period can break another, so the rule runs until a pass holds nothing. It only
-        // removes, so the loop ends.
-        while (true)
-        {
-            var parts = kept
+        // removes, so the loop ends. An endless loop that returns from inside is valid here, but the test
+        // run's coverage tool rewrites its Release build into a program the runtime rejects.
+        for (var held = Held(); held.Count > 0; held = Held())
+            foreach (var filing in held)
+                kept.Remove(filing);
+        return [.. kept.Values];
+
+        HashSet<RevenueFiling> Held() =>
+            kept
                 .Values.SelectMany(claim =>
                     claim.PartConceptIds.Select(tag =>
                         (claim.Filing.IssuerId, claim.Filing.Unit, Tag: tag)
                     )
                 )
-                .Distinct();
-            var held = parts
+                .Distinct()
                 .SelectMany(part =>
                     byTag[part]
                         .Select(s => (s.Filing.Key.Start, s.Filing.Key.End))
@@ -503,11 +507,6 @@ public static class RevenueTotalProof
                         .SelectMany(period => Broken(part, period.Start, period.End))
                 )
                 .ToHashSet();
-            if (held.Count == 0)
-                return [.. kept.Values];
-            foreach (var filing in held)
-                kept.Remove(filing);
-        }
 
         // The claims to hold inside one period the part's tag states, none when it is corrected whole.
         List<RevenueFiling> Broken(
