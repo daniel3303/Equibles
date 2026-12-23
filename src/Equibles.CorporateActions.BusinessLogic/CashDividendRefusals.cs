@@ -46,6 +46,7 @@ internal static class CashDividendRefusals
         refusal.PaymentDate = dividend.PaymentDate;
         refusal.Kinds = dividend.Kinds;
         refusal.ReturnOfCapitalPerShare = dividend.ReturnOfCapitalPerShare;
+        refusal.InKindPerShare = dividend.InKindPerShare;
         (refusal.PreviousCloseDate, refusal.PreviousClose) = previousClose;
         return true;
     }
@@ -61,6 +62,8 @@ internal static class CashDividendRefusals
             Source = row.Source,
             Kinds = row.Kinds,
             ReturnOfCapitalPerShare = row.ReturnOfCapitalPerShare,
+            // A capture states the form of payment only with the kinds.
+            InKindPerShare = row.Kinds == CashDividendKinds.None ? null : row.InKindPerShare,
         };
 
     public static CapturedDividend AsCaptured(CashDividendRefusal row) =>
@@ -74,5 +77,6 @@ internal static class CashDividendRefusals
             Source = row.Source,
             Kinds = row.Kinds,
             ReturnOfCapitalPerShare = row.ReturnOfCapitalPerShare,
+            InKindPerShare = row.InKindPerShare,
         };
 }

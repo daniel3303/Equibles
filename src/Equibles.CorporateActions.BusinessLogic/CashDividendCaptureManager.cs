@@ -238,6 +238,7 @@ public class CashDividendCaptureManager
                     Source = dividend.Source,
                     Kinds = dividend.Kinds,
                     ReturnOfCapitalPerShare = dividend.ReturnOfCapitalPerShare,
+                    InKindPerShare = dividend.InKindPerShare,
                 };
                 ApplyConversion(row, dividend.Conversion);
                 _dividendRepository.Add(row);
@@ -542,8 +543,8 @@ public class CashDividendCaptureManager
     }
 
     // Stated kinds replace the stored ones with the capital part they measure, and never touch the price adjustment,
-    // which depends on the amount alone. A capture that states none keeps the stored ones unless it changes the amount
-    // they described.
+    // which depends on the amount alone. A capture that states none keeps the stored ones, and the form of payment
+    // established beside them, unless it changes the amount they described.
     private static bool ApplyStatedKinds(
         CashDividend match,
         CapturedDividend dividend,
@@ -553,9 +554,16 @@ public class CashDividendCaptureManager
     {
         if (dividend.Kinds == CashDividendKinds.None)
         {
-            if (!amountChanged || match.Kinds == CashDividendKinds.None)
+            if (
+                !amountChanged
+                || (match.Kinds == CashDividendKinds.None && match.InKindPerShare == null)
+            )
                 return false;
-            (match.Kinds, match.ReturnOfCapitalPerShare) = (CashDividendKinds.None, null);
+            (match.Kinds, match.ReturnOfCapitalPerShare, match.InKindPerShare) = (
+                CashDividendKinds.None,
+                null,
+                null
+            );
             return true;
         }
         // The row may keep an amount a rounding source holds a fraction off the classifying one's: a payment that is
@@ -564,9 +572,24 @@ public class CashDividendCaptureManager
             dividend.ReturnOfCapitalPerShare == dividend.AmountPerShare
                 ? keptAmount
                 : Math.Min(dividend.ReturnOfCapitalPerShare ?? 0m, keptAmount);
-        if (match.Kinds == dividend.Kinds && match.ReturnOfCapitalPerShare == capital)
+        // Kinds stated without the form leave a payment established as cash; they replace a part in shares, since the
+        // kinds no longer name one.
+        var inKind =
+            dividend.InKindPerShare == dividend.AmountPerShare ? keptAmount
+            : dividend.InKindPerShare is { } stated ? Math.Min(stated, keptAmount - capital)
+            : amountChanged || match.InKindPerShare > 0 ? null
+            : match.InKindPerShare;
+        if (
+            match.Kinds == dividend.Kinds
+            && match.ReturnOfCapitalPerShare == capital
+            && match.InKindPerShare == inKind
+        )
             return false;
-        (match.Kinds, match.ReturnOfCapitalPerShare) = (dividend.Kinds, capital);
+        (match.Kinds, match.ReturnOfCapitalPerShare, match.InKindPerShare) = (
+            dividend.Kinds,
+            capital,
+            inKind
+        );
         return true;
     }
 
@@ -667,6 +690,10 @@ public class CashDividendCaptureManager
             ReturnOfCapitalPerShare = classified
                 ? dividends.Sum(dividend => dividend.ReturnOfCapitalPerShare ?? 0m)
                 : null,
+            InKindPerShare =
+                classified && dividends.Any(dividend => dividend.InKindPerShare != null)
+                    ? dividends.Sum(dividend => dividend.InKindPerShare ?? 0m)
+                    : null,
             Conversion = dividends.First().Conversion is { } conversion
                 ? new CashDividendConversion
                 {
@@ -702,14 +729,17 @@ public class CashDividendCaptureManager
         );
     }
 
-    // The capital part is stated with the kinds and lies within the amount; a source that classifies nothing states
-    // neither.
+    // The capital part is stated with the kinds, and so is a part in shares, which only its own kind names; together
+    // they lie within the amount. A source that classifies nothing states neither.
     private static bool IsConsistentlyClassified(CapturedDividend dividend) =>
         dividend.Kinds == CashDividendKinds.None
-            ? dividend.ReturnOfCapitalPerShare == null
+            ? dividend.ReturnOfCapitalPerShare == null && dividend.InKindPerShare == null
             : dividend.ReturnOfCapitalPerShare is { } capital
                 && capital >= 0
-                && capital <= dividend.AmountPerShare;
+                && (dividend.InKindPerShare ?? 0m) >= 0
+                && capital + (dividend.InKindPerShare ?? 0m) <= dividend.AmountPerShare
+                && dividend.Kinds.HasFlag(CashDividendKinds.DistributionInShares)
+                    == dividend.InKindPerShare > 0;
 
     // Components summed into one payment keep a date only when every stated one agrees.
     private static DateOnly? SharedDate(IEnumerable<DateOnly?> dates)
