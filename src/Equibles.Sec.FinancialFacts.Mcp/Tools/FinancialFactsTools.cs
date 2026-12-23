@@ -56,6 +56,7 @@ public class FinancialFactsTools
     private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
+    private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
 
     // The document repository is optional: a host without the filings module has no stored
@@ -75,9 +76,11 @@ public class FinancialFactsTools
         IEnumerable<IStandInFactSource> standInSources = null,
         FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
         IAnnualFinancialFactsReader annualFactsReader = null,
-        ReportedFinancialStatementRepository reportedStatementRepository = null
+        ReportedFinancialStatementRepository reportedStatementRepository = null,
+        RevenueTotalsOptIn revenueTotalsOptIn = null
     )
     {
+        _revenueTotalsOptIn = revenueTotalsOptIn;
         _reportedStatementRepository = reportedStatementRepository;
         _annualFactsReader = annualFactsReader;
         _netIncomeFactsReader = netIncomeFactsReader;
@@ -103,7 +106,8 @@ public class FinancialFactsTools
             _standInSources,
             financialConceptCalculationRepository,
             annualFactsReader,
-            reportedStatementRepository
+            reportedStatementRepository,
+            revenueTotalsOptIn
         );
     }
 
@@ -275,6 +279,7 @@ public class FinancialFactsTools
                 if (BankTopLine.IsRevenue(conceptRefs))
                 {
                     revenueTotals = await RevenueTotalFacts.Load(
+                        _revenueTotalsOptIn,
                         _financialFactRepository,
                         _financialConceptRepository,
                         [stock.Id]

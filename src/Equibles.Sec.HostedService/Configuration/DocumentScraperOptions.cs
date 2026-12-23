@@ -54,16 +54,23 @@ public class DocumentScraperOptions
     // drains as a rolling backfill instead of one monster cycle.
     public int MaxReconciliationsPerCycle { get; set; } = 400;
 
-    // A departed filer (an EDGAR filer whose presentation listing no longer trades) that was
-    // never enumerated gets one history pass, so its filing list and readers answer. A pass reads
-    // a whole company's history, and every stored filing feeds the chunk and embedding queues,
-    // so passes run after the cycle's live work, at most this many per due cycle. Zero, the
-    // default, leaves the lane off.
+    // A departed filer (an EDGAR filer whose presentation listing no longer trades) gets a history
+    // pass when it was never enumerated, and a refresh for each day that turns final until its grace
+    // days are read, so its filing list and readers answer. A first pass reads a whole company's
+    // history, and every stored filing feeds the chunk and embedding queues, so passes run after the
+    // cycle's live work, at most this many per due cycle. Zero, the default, leaves the lane off.
     public int MaxDepartedFilerPassesPerCycle { get; set; }
 
     // Minimum minutes between cycles that run departed filer passes; cycles otherwise run every
     // few seconds, which would make the cap no pace at all.
     public int DepartedFilerPassIntervalMinutes { get; set; } = 15;
+
+    // The percentage of departed filer passes kept for filers that were never enumerated while
+    // refreshes of the others wait too; either kind takes every pass when the other has none. Half
+    // by default: every filer in its grace days wants a refresh a day, which alone can exceed what
+    // the lane reads, while a skipped refresh only arrives later, since the next one reads it all.
+    // 100 stops refreshes until every filer had its first pass; 0 is the reverse.
+    public int DepartedFilerFirstPassSharePercent { get; set; } = 50;
 
     // A departed filer's filings are read through its delisting date plus this many days, which
     // covers the merger close, the last insider reports and the deregistration notices. A CIK

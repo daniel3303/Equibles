@@ -33,6 +33,18 @@ public class EquityHomeMarketTests
         bool home
     ) => EquityHomeMarket.HomeListing().Compile()(Listing(null, "CA", state)).Should().Be(home);
 
+    // Nokia on Xetra: an EEA share on an EEA market, quoted there without the company asking.
+    [Fact]
+    public void HomeListing_SecondLine_IsNeverHome()
+    {
+        var line = Listing("FI0009000681", "DE", null);
+        EquityHomeMarket.HomeListing().Compile()(line).Should().BeTrue();
+
+        line.IsSecondLine = true;
+
+        EquityHomeMarket.HomeListing().Compile()(line).Should().BeFalse();
+    }
+
     private static EquityListing Listing(string isin, string market, string state)
     {
         var issuer = new EquityIssuer { Name = "Test plc", StateOfIncorporation = state };
