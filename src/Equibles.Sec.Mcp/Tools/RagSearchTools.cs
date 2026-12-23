@@ -18,6 +18,7 @@ using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Mcp.Contracts;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 using ModelContextProtocol.Server;
 
@@ -58,6 +59,9 @@ public class RagSearchTools
     // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
     private readonly IRetiredTickerSource _retiredTickers;
 
+    // Optional: without the fund directory a fund's ticker searches its registrant's filings as a whole.
+    private readonly FundSeriesRepository _fundSeriesRepository;
+
     // The excerpt link builder and listing filing source are optional by design — no framework
     // registration exists, and the container falls back to null on deployments without a public
     // viewer or non-US filing registers.
@@ -71,9 +75,11 @@ public class RagSearchTools
         ILogger<RagSearchTools> logger,
         IDocumentExcerptLinkBuilder excerptLinkBuilder = null,
         IListingFilingSource listingFilingSource = null,
-        IRetiredTickerSource retiredTickers = null
+        IRetiredTickerSource retiredTickers = null,
+        FundSeriesRepository fundSeriesRepository = null
     )
     {
+        _fundSeriesRepository = fundSeriesRepository;
         _retiredTickers = retiredTickers;
         _ragManager = ragManager;
         _secDocumentService = secDocumentService;
@@ -96,7 +102,7 @@ public class RagSearchTools
         )]
             string query,
         [Description(
-            "Stock ticker, or MIC:TICKER for a non-US listing (XPAR:AIR); omit to search every company"
+            "Stock ticker, or MIC:TICKER for a non-US listing (XPAR:AIR); omit to search every company. A fund's ticker searches that fund's parts of its trust's reports first"
         )]
             string ticker = null,
         [Description("Excerpts to return (default 5, max 500)")] int maxResults = 5,
@@ -151,25 +157,39 @@ public class RagSearchTools
                 if (parsedTickers != null)
                     return "ticker and excludeTickers cannot be combined.";
 
-                (_, _, filer, _, retired, var filerError) = await ResolveFiler(
+                (var stock, var venue, filer, _, retired, var filerError) = await ResolveFiler(
                     ticker,
                     RetiredTickerRead.FilingSearch
                 );
                 if (filerError != null)
                     return filerError;
 
+                var fund =
+                    venue == null && retired == null ? await ResolveFund(ticker, stock.Id) : null;
                 outcome = await SearchOrTimeoutFault(
                     () =>
-                        _ragManager.SearchRelevantChunksByCompanyDetailed(
-                            query,
-                            filer,
-                            maxResults,
-                            parsedTypes,
-                            ToDateOnly(startDate),
-                            ToDateOnly(endDate),
-                            broadenSparseResults: true,
-                            match: searchMatch
-                        ),
+                        fund == null
+                            ? _ragManager.SearchRelevantChunksByCompanyDetailed(
+                                query,
+                                filer,
+                                maxResults,
+                                parsedTypes,
+                                ToDateOnly(startDate),
+                                ToDateOnly(endDate),
+                                broadenSparseResults: true,
+                                match: searchMatch
+                            )
+                            : _ragManager.SearchRelevantChunksByFundDetailed(
+                                query,
+                                filer,
+                                fund,
+                                maxResults,
+                                parsedTypes,
+                                ToDateOnly(startDate),
+                                ToDateOnly(endDate),
+                                broadenSparseResults: true,
+                                match: searchMatch
+                            ),
                     scoped: true,
                     match: searchMatch,
                     query: query
@@ -765,6 +785,15 @@ public class RagSearchTools
             )
         );
     }
+
+    // The one fund the asked ticker is a share class of, read before the ticker gives way to its registrant's.
+    private async Task<string> ResolveFund(string ticker, Guid issuerId) =>
+        _fundSeriesRepository == null
+            ? null
+            : await _fundSeriesRepository
+                .ResolveListedClassTicker(ticker, issuerId)
+                .Select(series => series.SeriesId)
+                .FirstOrDefaultAsync();
 
     private static bool TryParseTickers(
         IReadOnlyCollection<string> tickers,

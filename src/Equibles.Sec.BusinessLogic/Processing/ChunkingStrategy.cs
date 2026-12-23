@@ -145,7 +145,13 @@ public class ChunkingStrategy
         return bracket >= 0 && text[from + bracket] == '<' ? from + bracket : -1;
     }
 
-    public string CleanText(string text)
+    /// <summary>Part of a chunk's text, read the way the chunk itself was.</summary>
+    public static string ReadPiece(string text, int start, int end) =>
+        Clean(ReopenTables(new TableCutPoints(text).DepthAt(start)) + text[start..end]);
+
+    public string CleanText(string text) => Clean(text);
+
+    private static string Clean(string text)
     {
         if (string.IsNullOrWhiteSpace(text))
         {

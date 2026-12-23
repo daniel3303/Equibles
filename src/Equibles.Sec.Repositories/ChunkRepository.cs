@@ -62,7 +62,38 @@ public class ChunkRepository : BaseRepository<Chunk>
         int? commandTimeoutSeconds = null,
         CancellationToken cancellationToken = default
     ) =>
+        HybridSearch(
+            fund: null,
+            searchText,
+            maxResults,
+            ticker,
+            excludeTickers,
+            documentId,
+            documentTypes,
+            startDate,
+            endDate,
+            conjunctive,
+            commandTimeoutSeconds,
+            cancellationToken
+        );
+
+    // The same search among the passages one fund's search may return; a null fund leaves it open.
+    public virtual Task<List<Chunk>> HybridSearch(
+        FundPassageScope fund,
+        string searchText,
+        int maxResults,
+        string ticker = null,
+        IReadOnlyCollection<string> excludeTickers = null,
+        Guid? documentId = null,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        bool conjunctive = true,
+        int? commandTimeoutSeconds = null,
+        CancellationToken cancellationToken = default
+    ) =>
         SearchIndex(
+            fund,
             ParadeDbJsonQuery.Parse(
                 BoundSearchText(searchText),
                 lenient: true,
@@ -105,7 +136,35 @@ public class ChunkRepository : BaseRepository<Chunk>
         int? commandTimeoutSeconds = null,
         CancellationToken cancellationToken = default
     ) =>
+        PhraseSearch(
+            fund: null,
+            phrase,
+            maxResults,
+            ticker,
+            excludeTickers,
+            documentId,
+            documentTypes,
+            startDate,
+            endDate,
+            commandTimeoutSeconds,
+            cancellationToken
+        );
+
+    public virtual Task<List<Chunk>> PhraseSearch(
+        FundPassageScope fund,
+        string phrase,
+        int maxResults,
+        string ticker = null,
+        IReadOnlyCollection<string> excludeTickers = null,
+        Guid? documentId = null,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        int? commandTimeoutSeconds = null,
+        CancellationToken cancellationToken = default
+    ) =>
         SearchIndex(
+            fund,
             PhraseClause(phrase),
             maxResults,
             ticker,
@@ -148,6 +207,7 @@ public class ChunkRepository : BaseRepository<Chunk>
         ParadeDbJsonQuery.Term(nameof(Chunk.Ticker), ticker.ToLowerInvariant());
 
     private async Task<List<Chunk>> SearchIndex(
+        FundPassageScope fund,
         ParadeDbJsonQuery textClause,
         int maxResults,
         string ticker,
@@ -178,6 +238,19 @@ public class ChunkRepository : BaseRepository<Chunk>
 
         if (documentId.HasValue)
             clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), documentId.Value));
+
+        // A fund's own passages are few and known, so the index ranks those alone.
+        if (fund?.OwnChunkIds is { } ownChunkIds)
+        {
+            if (ownChunkIds.Count == 0)
+                return [];
+            clauses.Add(
+                ParadeDbJsonQuery.TermSet(
+                    nameof(Chunk.Id),
+                    ownChunkIds.Select(id => (object)id).ToArray()
+                )
+            );
+        }
 
         // Term sets filter without adding metadata relevance scores to the text ranking.
         if (documentTypes is { Count: > 0 })
@@ -247,6 +320,7 @@ public class ChunkRepository : BaseRepository<Chunk>
                 DbContext,
                 query,
                 maxResults,
+                fund,
                 ticker,
                 startDate,
                 endDate,
@@ -297,7 +371,30 @@ public class ChunkRepository : BaseRepository<Chunk>
     // large filer's whole corpus. It is never used for an UNSCOPED search, because generating
     // tsvectors over the whole Chunk table would recreate the very unbounded work this degrade
     // exists to avoid - hence the refusal in BuildScopedFallbackQuery rather than a silent scan.
+    public virtual Task<List<Chunk>> HybridSearchScopedFallback(
+        string searchText,
+        int maxResults,
+        string ticker = null,
+        Guid? documentId = null,
+        IReadOnlyCollection<DocumentType> documentTypes = null,
+        DateOnly? startDate = null,
+        DateOnly? endDate = null,
+        CancellationToken cancellationToken = default
+    ) =>
+        HybridSearchScopedFallback(
+            fund: null,
+            searchText,
+            maxResults,
+            ticker,
+            documentId,
+            documentTypes,
+            startDate,
+            endDate,
+            cancellationToken
+        );
+
     public virtual async Task<List<Chunk>> HybridSearchScopedFallback(
+        FundPassageScope fund,
         string searchText,
         int maxResults,
         string ticker = null,
@@ -319,7 +416,8 @@ public class ChunkRepository : BaseRepository<Chunk>
                     documentId,
                     documentTypes,
                     startDate,
-                    endDate
+                    endDate,
+                    fund
                 )
                 .ToListAsync(cancellationToken);
         }
@@ -336,7 +434,8 @@ public class ChunkRepository : BaseRepository<Chunk>
         Guid? documentId = null,
         IReadOnlyCollection<DocumentType> documentTypes = null,
         DateOnly? startDate = null,
-        DateOnly? endDate = null
+        DateOnly? endDate = null,
+        FundPassageScope fund = null
     )
     {
         // The scope is the whole safety argument for this query, so an unscoped call is refused
@@ -370,6 +469,9 @@ public class ChunkRepository : BaseRepository<Chunk>
 
         if (documentId.HasValue)
             query = query.Where(c => c.DocumentId == documentId.Value);
+
+        if (fund != null)
+            query = fund.Apply(query, DbContext);
 
         query = query.Where(c =>
             EF.Functions.ToTsVector("english", c.Content)

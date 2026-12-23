@@ -1,0 +1,376 @@
+using System.Text;
+using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
+using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.BusinessLogic;
+using Equibles.Media.Data.Models;
+using Equibles.Sec.BusinessLogic.Search;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.Data.Models.Chunks;
+using Equibles.Sec.Mcp.Tools;
+using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
+using NSubstitute;
+using Pgvector;
+using File = Equibles.Media.Data.Models.File;
+
+namespace Equibles.IntegrationTests.Sec;
+
+/// <summary>
+/// A search about one fund of a report that covers two, in every route a search can take. The second of the report's
+/// passages holds the end of the first fund and the start of the second; the last is shared by both.
+/// </summary>
+[Collection(ParadeDbCollection.Name)]
+public class FundPassageSearchTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+{
+    private const string Growth = "S000000001";
+    private const string Value = "S000000002";
+    private const string Trust = "TRST";
+    private const string Model = "test-model";
+
+    private const string GrowthFee =
+        "Growth Fund\n\nThe management fee is 0.10% of growth assets.\n\n";
+    private const string GrowthHolding = "Alpha was the largest holding of the year.\n\n";
+    private const string ValueFee =
+        "Value Fund\n\nThe management fee is 0.90% of value assets.\n\n";
+    private const string ValueHolding = "Beta was the largest holding of the year.\n\n";
+    private const string Notes = "Notes\n\nThe management fee is paid monthly by the trust.\n";
+
+    [Fact]
+    public async Task Search_OneFund_ReturnsItsPassagesThenTheSharedOnesAndNeverASiblings()
+    {
+        await SeedReport();
+
+        var growth = await Search("management fee", Growth);
+        var value = await Search("management fee", Value);
+
+        growth.Select(chunk => chunk.Index).Should().Equal(0, 3);
+        growth[0].Content.Should().Contain("0.10%");
+        value.Select(chunk => chunk.Index).Should().Equal(1, 3);
+        value[0].Content.Should().Contain("0.90%").And.NotContain("Alpha");
+    }
+
+    [Fact]
+    public async Task Search_PassageAcrossTwoFunds_CountsForBothAndIsCutAtTheBoundary()
+    {
+        await SeedReport();
+
+        var growth = (await Search("largest holding", Growth)).Should().ContainSingle().Subject;
+        var value = (await Search("value assets", Value)).Should().ContainSingle().Subject;
+
+        growth.Index.Should().Be(1);
+        growth.Content.Should().Be(GrowthHolding.Trim());
+        growth.StartLineNumber.Should().Be(5);
+        value.Id.Should().Be(growth.Id);
+        value.Content.Should().Be(ValueFee.Trim());
+        value.StartLineNumber.Should().Be(7);
+        (await DbContext.Set<Chunk>().AsNoTracking().SingleAsync(chunk => chunk.Id == value.Id))
+            .Content.Should()
+            .Be((GrowthHolding + ValueFee).Trim(), "the stored passage stays as it is");
+    }
+
+    [Fact]
+    public async Task Search_Phrase_LeavesOutAPassageThatHoldsItInTheSiblingsPart()
+    {
+        await SeedReport();
+
+        var growth = await Search("the management fee is", Growth, SearchMatch.Phrase);
+
+        growth.Select(chunk => chunk.Index).Should().Equal(0, 3);
+        (await Search("0.90% of value assets", Growth, SearchMatch.Phrase)).Should().BeEmpty();
+        (await Search("0.90% of value assets", Value, SearchMatch.Phrase))
+            .Should()
+            .ContainSingle()
+            .Which.Content.Should()
+            .Be(ValueFee.Trim());
+    }
+
+    [Fact]
+    public async Task Search_NoFund_ReturnsWhatItReturnedBeforeTheFundsWereKnown()
+    {
+        await SeedReport(withFunds: false);
+        var before = await Search("management fee", fundSeriesId: null);
+        await AddFunds(await DbContext.Set<Document>().SingleAsync());
+
+        var after = await Search("management fee", fundSeriesId: null);
+
+        before.Select(chunk => chunk.Index).Should().BeEquivalentTo([0, 1, 3]);
+        after
+            .Select(chunk => (chunk.Id, chunk.Content))
+            .Should()
+            .Equal(before.Select(chunk => (chunk.Id, chunk.Content)));
+    }
+
+    [Fact]
+    public async Task Search_FundWithNoKnownPart_ReturnsWhatItsRegistrantsSearchReturns()
+    {
+        await SeedReport(withFunds: false);
+
+        (await Search("management fee", Growth))
+            .Select(chunk => chunk.Id)
+            .Should()
+            .Equal((await Search("management fee", fundSeriesId: null)).Select(chunk => chunk.Id));
+    }
+
+    [Fact]
+    public async Task Search_ReportOfOtherFundsOnly_IsLeftOut()
+    {
+        var issuer = await SeedReport();
+        var other = AddDocument(issuer, "The management fee of another fund.\n");
+        AddChunk(other, 0, 0, 36);
+        DbContext.Add(Declared(other, "S000000003", "Income Fund"));
+        await DbContext.SaveChangesAsync();
+
+        (await Search("management fee", Growth))
+            .Should()
+            .OnlyContain(chunk => chunk.DocumentId != other.Id);
+        (await Search("management fee", fundSeriesId: null))
+            .Should()
+            .Contain(chunk => chunk.DocumentId == other.Id);
+    }
+
+    [Fact]
+    public async Task FullTextFallbackAndVectorSearch_StayInTheSameScopeAsTheIndex()
+    {
+        await SeedReport();
+        var chunks = await DbContext.Set<Chunk>().OrderBy(chunk => chunk.Index).ToListAsync();
+        DbContext.AddRange(
+            chunks.Select(chunk => new Embedding
+            {
+                ChunkId = chunk.Id,
+                Model = Model,
+                Vector = new Vector(new ReadOnlyMemory<float>([1f, 0f, 0f])),
+                VectorDimension = 3,
+            })
+        );
+        await DbContext.SaveChangesAsync();
+        var ownIds = await new DocumentFundSectionRepository(DbContext).GetChunkIds(Growth, 10);
+        var own = FundPassageScope.Own(Growth, ownIds);
+        var rest = FundPassageScope.WithoutSiblings(Growth);
+
+        ownIds.Should().BeEquivalentTo([chunks[0].Id, chunks[1].Id]);
+        (await Index(own)).Should().BeEquivalentTo([0, 1]);
+        (await Fallback(own)).Should().BeEquivalentTo([0, 1]);
+        (await Vectors(own)).Should().BeEquivalentTo([0, 1]);
+        (await Index(rest)).Should().BeEquivalentTo([0, 3]);
+        (await Fallback(rest)).Should().BeEquivalentTo([0, 3]);
+        (await Vectors(rest)).Should().BeEquivalentTo([0, 3]);
+
+        async Task<IEnumerable<int>> Index(FundPassageScope fund) =>
+            (
+                await new ChunkRepository(DbContext).HybridSearch(fund, "management fee", 10, Trust)
+            ).Select(chunk => chunk.Index);
+
+        async Task<IEnumerable<int>> Fallback(FundPassageScope fund) =>
+            (
+                await new ChunkRepository(DbContext).HybridSearchScopedFallback(
+                    fund,
+                    "management fee",
+                    10,
+                    Trust
+                )
+            ).Select(chunk => chunk.Index);
+
+        async Task<IEnumerable<int>> Vectors(FundPassageScope fund) =>
+            (
+                await new EmbeddingRepository(DbContext).SearchSimilarChunks(
+                    fund,
+                    [1f, 0f, 0f],
+                    Model,
+                    10,
+                    Trust
+                )
+            ).Select(id => chunks.Single(chunk => chunk.Id == id).Index);
+    }
+
+    [Fact]
+    public async Task SearchDocuments_FundTicker_NamesTheFundOfEachExcerpt()
+    {
+        await SeedReport();
+
+        var fund = await Tools().SearchDocuments("management fee", "VALUX");
+        var market = await Tools().SearchDocuments("management fee");
+
+        fund.Should().Contain("**Excerpt 2 (line ~7) — Value Fund:**").And.Contain("0.90%");
+        fund.Should().Contain("**Excerpt 4 (line ~13) — not tied to one fund:**");
+        fund.Should().NotContain("Growth Fund").And.NotContain("0.10%").And.NotContain("Alpha");
+        market.Should().Contain("**Excerpt 1 (line ~1) — Growth Fund:**");
+        market.Should().Contain("**Excerpt 2 (line ~5) — Growth Fund; Value Fund:**");
+    }
+
+    private async Task<List<Chunk>> Search(
+        string query,
+        string fundSeriesId,
+        SearchMatch match = SearchMatch.Ranked
+    ) =>
+        await HybridChunkSearcherFactory
+            .Bm25Only(DbContext, Passages())
+            .Search(query, 10, Trust, match: match, fundSeriesId: fundSeriesId);
+
+    private FundPassages Passages() =>
+        new(
+            new DocumentFundSectionRepository(DbContext),
+            new DocumentRepository(DbContext),
+            Files(),
+            NullLogger<FundPassages>()
+        );
+
+    private RagSearchTools Tools() =>
+        new(
+            new RagManager(
+                HybridChunkSearcherFactory.Bm25Only(DbContext, Passages()),
+                new EquityIssuerRepository(DbContext),
+                NullLogger<RagManager>(),
+                fundPassages: Passages()
+            ),
+            new SecDocumentService(
+                new DocumentRepository(DbContext),
+                NullLogger<SecDocumentService>()
+            ),
+            new EquityIssuerRepository(DbContext),
+            new DocumentRepository(DbContext),
+            Files(),
+            ErrorManager,
+            NullLogger<RagSearchTools>(),
+            fundSeriesRepository: new FundSeriesRepository(DbContext)
+        );
+
+    private static IFileManager Files()
+    {
+        var files = Substitute.For<IFileManager>();
+        files.GetContent(Arg.Any<File>()).Returns(call => call.Arg<File>().FileContent.Bytes);
+        return files;
+    }
+
+    private async Task<EquityIssuer> SeedReport(bool withFunds = true)
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: Trust,
+            Name: "Example Trust",
+            Cik: "0000012345",
+            SecondaryTickers: ["GRWAX", "VALUX"]
+        );
+        DbContext.Add(issuer);
+        DbContext.AddRange(
+            Directory(issuer, Growth, "Growth Fund", "GRWAX"),
+            Directory(issuer, Value, "Value Fund", "VALUX")
+        );
+        var document = AddDocument(
+            issuer,
+            GrowthFee + GrowthHolding + ValueFee + ValueHolding + Notes
+        );
+        var start = 0;
+        var index = 0;
+        foreach (var piece in new[] { GrowthFee, GrowthHolding + ValueFee, ValueHolding, Notes })
+        {
+            AddChunk(document, index++, start, start + piece.Length);
+            start += piece.Length;
+        }
+        await DbContext.SaveChangesAsync();
+        if (withFunds)
+            await AddFunds(document);
+        return issuer;
+    }
+
+    private async Task AddFunds(Document document)
+    {
+        var boundary = (GrowthFee + GrowthHolding).Length;
+        DbContext.AddRange(
+            Declared(document, Growth, "Growth Fund"),
+            Declared(document, Value, "Value Fund"),
+            new DocumentFundSection
+            {
+                DocumentId = document.Id,
+                SeriesId = Growth,
+                StartPosition = 0,
+                EndPosition = boundary,
+            },
+            new DocumentFundSection
+            {
+                DocumentId = document.Id,
+                SeriesId = Value,
+                StartPosition = boundary,
+                EndPosition = boundary + (ValueFee + ValueHolding).Length,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+    }
+
+    private static DocumentFundSeries Declared(Document document, string seriesId, string name) =>
+        new()
+        {
+            DocumentId = document.Id,
+            SeriesId = seriesId,
+            Name = name,
+        };
+
+    private static FundSeries Directory(
+        EquityIssuer issuer,
+        string seriesId,
+        string name,
+        string ticker
+    ) =>
+        new()
+        {
+            IdentityKey = $"cs:{issuer.Id}:{seriesId}",
+            Slug = $"fund-{seriesId.ToLowerInvariant()}",
+            EquityIssuerId = issuer.Id,
+            RegistrantCik = issuer.Cik,
+            SeriesId = seriesId,
+            SeriesName = name,
+            ClassTickers = [ticker],
+            LatestNportFilingId = Guid.NewGuid(),
+            LatestReportPeriodDate = new DateOnly(2026, 8, 31),
+            LatestFilingDate = new DateOnly(2026, 10, 30),
+        };
+
+    private Document AddDocument(EquityIssuer issuer, string text)
+    {
+        var content = new FileContent { Bytes = Encoding.UTF8.GetBytes(text) };
+        var file = new File
+        {
+            Name = "report",
+            Extension = "txt",
+            ContentType = "text/plain",
+            Size = content.Bytes.Length,
+            FileContent = content,
+        };
+        content.FileId = file.Id;
+        var document = new Document
+        {
+            EquityIssuerId = issuer.Id,
+            Issuer = issuer,
+            Content = file,
+            ContentId = file.Id,
+            DocumentType = DocumentType.NCsr,
+            ReportingDate = new DateOnly(2026, 11, 6),
+            ReportingForDate = new DateOnly(2026, 8, 31),
+            LineCount = text.Count(character => character == '\n'),
+        };
+        DbContext.AddRange(file, document);
+        return document;
+    }
+
+    private void AddChunk(Document document, int index, int start, int end)
+    {
+        var text = Encoding.UTF8.GetString(document.Content.FileContent.Bytes);
+        DbContext.Add(
+            new Chunk
+            {
+                DocumentId = document.Id,
+                Document = document,
+                Index = index,
+                StartPosition = start,
+                EndPosition = end,
+                StartLineNumber = text[..start].Count(character => character == '\n') + 1,
+                Content = text[start..end].Trim(),
+                DocumentType = document.DocumentType,
+                Ticker = Trust,
+                ReportingDate = document.ReportingDate.ToDateTime(
+                    TimeOnly.MinValue,
+                    DateTimeKind.Utc
+                ),
+            }
+        );
+    }
+}

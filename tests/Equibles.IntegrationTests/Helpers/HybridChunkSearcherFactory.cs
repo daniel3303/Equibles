@@ -14,7 +14,10 @@ namespace Equibles.IntegrationTests.Helpers;
 /// </summary>
 public static class HybridChunkSearcherFactory
 {
-    public static HybridChunkSearcher Bm25Only(EquiblesFinancialDbContext dbContext)
+    public static HybridChunkSearcher Bm25Only(
+        EquiblesFinancialDbContext dbContext,
+        FundPassages fundPassages = null
+    )
     {
         return new HybridChunkSearcher(
             new ChunkRepository(dbContext),
@@ -22,7 +25,8 @@ public static class HybridChunkSearcherFactory
             embeddingClient: null,
             Options.Create(new HybridSearchOptions { Enabled = false }),
             Options.Create(new EmbeddingConfig()),
-            NullLogger<HybridChunkSearcher>.Instance
+            NullLogger<HybridChunkSearcher>.Instance,
+            fundPassages
         );
     }
 }
