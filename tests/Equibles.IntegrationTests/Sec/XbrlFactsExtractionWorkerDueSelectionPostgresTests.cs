@@ -26,7 +26,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
         await SeedCapturedFiling("ALONE", "0001193125-26-157099");
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext).GetByXbrlStatus(XbrlCaptureStatus.Captured),
-            DbContext.Set<FinancialFactsSyncStatus>()
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            DbContext.Set<IssuerSecurityRegistration>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())
@@ -58,7 +59,8 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
 
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
-            DbContext.Set<FinancialFactsSyncStatus>()
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            DbContext.Set<IssuerSecurityRegistration>()
         );
 
         (await due.Select(d => d.Id).ToListAsync()).Should().Equal(live.Id);
@@ -91,12 +93,50 @@ public class XbrlFactsExtractionWorkerDueSelectionPostgresTests : ParadeDbMcpTes
 
         var due = XbrlFactsExtractionWorker.SelectDueDocuments(
             new DocumentRepository(DbContext),
-            DbContext.Set<FinancialFactsSyncStatus>()
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            DbContext.Set<IssuerSecurityRegistration>()
         );
 
         (await due.Select(d => d.Id).ToListAsync())
             .Should()
             .BeEquivalentTo([annual.Id, interim.Id, esef.Id, esefInterim.Id]);
+    }
+
+    // The title test translates, and picks an 8-K no other replay reaches while its neighbours stay put.
+    [Fact]
+    public async Task SelectDueDocuments_FilingBehindAStoredRightTitle_IsDue()
+    {
+        var right = await SeedCapturedFiling("RIGHT", "0000000009-26-000001");
+        var share = await SeedCapturedFiling("SHARE", "0000000010-26-000001");
+        foreach (
+            var (document, title) in new[]
+            {
+                (right, "Rights to Purchase Preferred Stock"),
+                (share, "Common Stock"),
+            }
+        )
+        {
+            document.XbrlFactsVersion = XbrlFactExtractionService.RightTitleReplayVersion - 1;
+            DbContext.Add(
+                new IssuerSecurityRegistration
+                {
+                    EquityIssuerId = document.EquityIssuerId,
+                    TradingSymbol = "ACME",
+                    Title = title,
+                    AccessionNumber = document.AccessionNumber,
+                    FiledDate = document.ReportingDate,
+                }
+            );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var due = XbrlFactsExtractionWorker.SelectDueDocuments(
+            new DocumentRepository(DbContext),
+            DbContext.Set<FinancialFactsSyncStatus>(),
+            DbContext.Set<IssuerSecurityRegistration>()
+        );
+
+        (await due.Select(d => d.Id).ToListAsync()).Should().Equal(right.Id);
     }
 
     [Fact]

@@ -77,6 +77,11 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
+      Include="../Equibles.UnitTests/TestAssets/Sec/AttachedRights/*.gz"
+      Link="TestAssets/Sec/AttachedRights/%(Filename)%(Extension)"
+      CopyToOutputDirectory="PreserveNewest"
+    />
+    <Content
       Include="../Equibles.UnitTests/TestAssets/Sec/Nport/*.txt"
       Link="TestAssets/Sec/Nport/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
