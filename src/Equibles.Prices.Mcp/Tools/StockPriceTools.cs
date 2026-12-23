@@ -557,15 +557,18 @@ public class StockPriceTools
                             ? (DateOnly?)gap
                             : null;
                     if (missing is { } missingDate)
-                        reportedGaps.Add($"{rowSymbol} on {McpFormat.Invariant(missingDate, "yyyy-MM-dd")}");
-                    var previousClose = venueSessionSkipped || missing != null
-                        ? null
-                        : DayChangeBasis(
-                            price,
-                            previous,
-                            comparableWindow.SplitBoundaryDate,
-                            listing.Venue != null
+                        reportedGaps.Add(
+                            $"{rowSymbol} on {McpFormat.Invariant(missingDate, "yyyy-MM-dd")}"
                         );
+                    var previousClose =
+                        venueSessionSkipped || missing != null
+                            ? null
+                            : DayChangeBasis(
+                                price,
+                                previous,
+                                comparableWindow.SplitBoundaryDate,
+                                listing.Venue != null
+                            );
                     changeAcrossSplit |=
                         previousClose == null
                         && previous != null
@@ -676,7 +679,9 @@ public class StockPriceTools
                 if (reportedGaps.Count > 0)
                 {
                     result.AppendLine();
-                    result.AppendLine($"Sessions with no verified close: {string.Join(", ", reportedGaps)}.");
+                    result.AppendLine(
+                        $"Sessions with no verified close: {string.Join(", ", reportedGaps)}."
+                    );
                 }
 
                 if (gapped)
@@ -888,14 +893,12 @@ public class StockPriceTools
 
         var venues = latest
             .Values.Where(selection => selection.Listing.Venue is { Active: true })
-            .Select(selection =>
-                new LatestCloseSessions(
-                    selection.Listing.Venue.Id,
-                    selection.Listing.Venue.MarketIdentifierCode,
-                    selection.Price.Date,
-                    selection.Previous?.Date
-                )
-            )
+            .Select(selection => new LatestCloseSessions(
+                selection.Listing.Venue.Id,
+                selection.Listing.Venue.MarketIdentifierCode,
+                selection.Price.Date,
+                selection.Previous?.Date
+            ))
             .DistinctBy(listing => listing.ListingId)
             .ToList();
         return venues.Count == 0
