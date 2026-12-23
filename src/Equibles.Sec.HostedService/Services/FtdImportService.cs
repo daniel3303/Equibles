@@ -776,10 +776,7 @@ public class FtdImportService
 
     /// <summary>The symbol as <see cref="FailToDeliverCusipSpan.Symbol"/> keys it: upper case,
     /// A-Z and 0-9 only, matching the claim-side <c>regexp_replace</c> that dates claims.</summary>
-    internal static string SpanSymbol(string symbol) =>
-        string.Concat(
-            symbol.ToUpperInvariant().Where(c => c is (>= 'A' and <= 'Z') or (>= '0' and <= '9'))
-        );
+    internal static string SpanSymbol(string symbol) => TickerNormalizer.ArchiveSymbol(symbol);
 
     private async Task WidenSpans(
         IReadOnlyCollection<FailToDeliverCusipSpan> spans,
@@ -1519,6 +1516,17 @@ public class FtdImportService
     {
         var half = frontier.Day > 1 ? "b" : "a";
         return $"cnsfails{frontier:yyyyMM}{half}.zip";
+    }
+
+    /// <summary>
+    /// Whether a sweep whose frontier is <paramref name="frontier"/> read the whole archive: only
+    /// files the SEC may not have published yet are left. A frontier no file name matches says nothing.
+    /// </summary>
+    internal static bool IsArchiveReadThrough(DateTime frontier)
+    {
+        var fileNames = GetFileNames(OldestAvailableDate);
+        var index = fileNames.IndexOf(FileNameOf(frontier));
+        return index >= 0 && fileNames.Skip(index + 1).All(IsRecentFtdFile);
     }
 
     internal static bool SweepHasBacklog(IReadOnlyList<string> requested, string lastCompleted) =>
