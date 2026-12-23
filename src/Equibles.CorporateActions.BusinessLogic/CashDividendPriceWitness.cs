@@ -17,10 +17,13 @@ internal sealed class CashDividendPriceWitness
     private const decimal ClosingPaymentCeiling = 1.5m;
     private const decimal ClosingPaymentRemainder = 0.5m;
 
+    private readonly string _currency;
     private readonly IReadOnlyList<(DateOnly Date, decimal Close)> _closes;
 
-    private CashDividendPriceWitness(IReadOnlyList<(DateOnly Date, decimal Close)> closes) =>
-        _closes = closes;
+    private CashDividendPriceWitness(
+        string currency,
+        IReadOnlyList<(DateOnly Date, decimal Close)> closes
+    ) => (_currency, _closes) = (currency, closes);
 
     public static async Task<CashDividendPriceWitness> Read(
         CashDividendRepository repository,
@@ -30,7 +33,7 @@ internal sealed class CashDividendPriceWitness
     )
     {
         if (exDates.Count == 0)
-            return new CashDividendPriceWitness([]);
+            return new CashDividendPriceWitness(listing.TradingCurrency, []);
         const int window = CashDividendRepository.PriceWitnessWindowDays;
         var rows = await repository
             .GetTradedPrices(
@@ -44,6 +47,7 @@ internal sealed class CashDividendPriceWitness
         // Dividends are stored in major units and closes in the unit the line is quoted in.
         var unit = listing.QuoteUnitMultiplier ?? 1m;
         return new CashDividendPriceWitness(
+            listing.TradingCurrency,
             rows.Select(row => (row.Date, row.Close * unit)).ToList()
         );
     }
@@ -53,9 +57,16 @@ internal sealed class CashDividendPriceWitness
     public static bool IsJudged(CashDividendSource source) =>
         source is CashDividendSource.ChartFeed or CashDividendSource.External;
 
-    /// <summary>The close that rules the payment out; null where the prices allow it or do not reach it.</summary>
-    public (DateOnly Date, decimal Close)? Contradiction(DateOnly exDate, decimal amount)
+    /// <summary>The close that rules the payment out; null where the prices allow it, do not reach it, or are in another
+    /// currency than the payment, which makes the two numbers incomparable.</summary>
+    public (DateOnly Date, decimal Close)? Contradiction(
+        DateOnly exDate,
+        decimal amount,
+        string currency
+    )
     {
+        if (currency != _currency)
+            return null;
         const int window = CashDividendRepository.PriceWitnessWindowDays;
         var next = FirstFrom(exDate);
         if (next == 0 || _closes[next - 1].Date < exDate.AddDays(-window))

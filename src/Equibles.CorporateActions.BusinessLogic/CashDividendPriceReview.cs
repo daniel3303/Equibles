@@ -161,7 +161,7 @@ public class CashDividendPriceReview
         var refused = new List<CashDividend>();
         foreach (var row in suspects)
         {
-            if (prices.Contradiction(row.ExDate, row.AmountPerShare) is not { } close)
+            if (prices.Contradiction(row.ExDate, row.AmountPerShare, row.Currency) is not { } close)
                 continue;
             CashDividendRefusals.Keep(
                 _dividendRepository,
