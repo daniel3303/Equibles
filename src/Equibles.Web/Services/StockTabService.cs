@@ -58,6 +58,7 @@ public class StockTabService
     private readonly FinancialConceptAnchorRepository _financialConceptAnchorRepository;
     private readonly FinancialConceptCalculationRepository _financialConceptCalculationRepository;
     private readonly ReportedFinancialStatementRepository _reportedStatementRepository;
+    private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
     private readonly IReadOnlyList<IStandInFactSource> _standInSources;
 
     // Data before the configured sync floor is partial — the scrapers only
@@ -106,9 +107,11 @@ public class StockTabService
         FinancialConceptAnchorRepository financialConceptAnchorRepository = null,
         IEnumerable<IStandInFactSource> standInSources = null,
         ReportedFinancialStatementRepository reportedStatementRepository = null,
-        FinancialConceptCalculationRepository financialConceptCalculationRepository = null
+        FinancialConceptCalculationRepository financialConceptCalculationRepository = null,
+        RevenueTotalsOptIn revenueTotalsOptIn = null
     )
     {
+        _revenueTotalsOptIn = revenueTotalsOptIn;
         _reportedStatementRepository = reportedStatementRepository;
         _financialConceptAnchorRepository = financialConceptAnchorRepository;
         _financialConceptCalculationRepository = financialConceptCalculationRepository;
@@ -896,6 +899,7 @@ public class StockTabService
         if (statementLines.Any(line => BankTopLine.IsRevenue(line.Concepts)))
             facts = (
                 await RevenueTotalFacts.Load(
+                    _revenueTotalsOptIn,
                     _financialFactRepository,
                     _financialConceptRepository,
                     [stock.Id]
