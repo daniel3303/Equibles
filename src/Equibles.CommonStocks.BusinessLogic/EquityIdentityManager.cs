@@ -293,19 +293,14 @@ public class EquityIdentityManager
                 .ToListAsync()
         );
 
-        var recorded = 0;
-        foreach (var cusip in candidates.Where(c => !taken.Contains(c)))
-        {
-            _commonStockRepository.AddCusipAlias(
-                new EquityIssuerCusipAlias { EquityIssuerId = commonStock.Id, Cusip = cusip }
-            );
-            recorded++;
-        }
-
-        if (recorded == 0)
+        var untaken = candidates.Where(c => !taken.Contains(c)).ToList();
+        if (untaken.Count == 0)
         {
             return 0;
         }
+
+        await AddRetiredCusips(commonStock, untaken);
+        var recorded = untaken.Count;
 
         var resolvedBefore = await ResolveCusips(commonStock.Id);
         await _commonStockRepository.SaveChanges();
@@ -1290,8 +1285,30 @@ public class EquityIdentityManager
                 .AnyAsync(listing => listing.Cusip.ToUpper() == normalized);
         if (!alreadyClaimed)
         {
+            await AddRetiredCusips(commonStock, [normalized]);
+        }
+    }
+
+    // Records which security carried each number and when the fails archive saw it trade. The proof
+    // stays empty: this caller has not judged the number with the handover rule.
+    private async Task AddRetiredCusips(
+        EquityIssuer commonStock,
+        IReadOnlyCollection<string> cusips
+    )
+    {
+        var settled = await _commonStockRepository.GetCusipSettlementDates(cusips);
+        foreach (var cusip in cusips)
+        {
+            var dates = settled.GetValueOrDefault(cusip);
             _commonStockRepository.AddCusipAlias(
-                new EquityIssuerCusipAlias { EquityIssuerId = commonStock.Id, Cusip = normalized }
+                new EquityIssuerCusipAlias
+                {
+                    EquityIssuerId = commonStock.Id,
+                    Cusip = cusip,
+                    EquitySecurityId = commonStock.Presentation.Listing.Security.Id,
+                    FirstSettledOn = dates?.FirstSettledOn,
+                    LastSettledOn = dates?.LastSettledOn,
+                }
             );
         }
     }
