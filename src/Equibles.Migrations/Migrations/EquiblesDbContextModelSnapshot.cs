@@ -1018,6 +1018,8 @@ namespace Equibles.Migrations.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("Cusip");
+
                     b.HasIndex("EquityIssuerId");
 
                     b.HasIndex("Isin")
