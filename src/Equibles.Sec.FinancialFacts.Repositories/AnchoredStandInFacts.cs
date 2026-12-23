@@ -1025,6 +1025,7 @@ public static class AnchoredStandInFacts
         var issuers = issuerIds.ToList();
         var statements = await financialFactRepository
             .GetReportedStatements()
+            .OfTheCompany()
             .Where(s =>
                 issuers.Contains(s.EquityIssuerId)
                 && s.Kind == kind
