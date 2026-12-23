@@ -160,6 +160,9 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
             ShareCountEvidence = StockSplitShareCountEvidence.Confirmed,
             ShareCountEvidenceAsOf = new DateOnly(2019, 9, 30),
             ShareCountEvidenceTime = applied,
+            PerShareEvidence = StockSplitPerShareEvidence.Moved,
+            PerShareEvidenceAsOf = new DateOnly(2020, 7, 9),
+            PerShareEvidenceTime = applied,
         };
         var retiredRow = await DbContext.Set<EquityIssuer>().SingleAsync(row => row.Id == retired);
         retiredRow.LegalEntityIdentifier = "5493001NTNQJDH60PM02";
@@ -200,10 +203,13 @@ public class EquityIssuerMergeTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var movedSplit = await DbContext.Set<StockSplit>().SingleAsync(row => row.Id == split.Id);
         movedSplit.EquityIssuerId.Should().Be(survivor.Id);
         movedSplit.PriceAdjustmentAppliedTime.Should().Be(applied);
-        // The share-count verdict was judged against the retired issuer's counts, so it is judged again.
+        // Both verdicts were judged against the retired issuer's filings, so they are judged again.
         movedSplit.ShareCountEvidence.Should().BeNull();
         movedSplit.ShareCountEvidenceAsOf.Should().BeNull();
         movedSplit.ShareCountEvidenceTime.Should().BeNull();
+        movedSplit.PerShareEvidence.Should().BeNull();
+        movedSplit.PerShareEvidenceAsOf.Should().BeNull();
+        movedSplit.PerShareEvidenceTime.Should().BeNull();
         (await DbContext.Set<CompanyFilingSyncState>().SingleAsync())
             .EquityIssuerId.Should()
             .Be(survivor.Id);

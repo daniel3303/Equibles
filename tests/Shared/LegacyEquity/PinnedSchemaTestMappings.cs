@@ -75,6 +75,11 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidenceAsOf);
         builder.Entity<StockSplit>().Ignore(split => split.ShareCountEvidenceTime);
 
+        // Added by 20261222232335_SplitPerShareEvidence.
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidence);
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceAsOf);
+        builder.Entity<StockSplit>().Ignore(split => split.PerShareEvidenceTime);
+
         // Added by 20261014214216_DocumentAcceptedAt.
         builder.Entity<Document>().Ignore(document => document.AcceptedAt);
 
