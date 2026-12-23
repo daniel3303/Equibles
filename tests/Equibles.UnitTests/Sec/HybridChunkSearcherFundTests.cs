@@ -33,12 +33,13 @@ public sealed class HybridChunkSearcherFundTests : IDisposable
         new DbContextOptionsBuilder<EquiblesFinancialDbContext>()
             .UseInMemoryDatabase(Guid.NewGuid().ToString())
             .Options,
-        [
+        new IModuleConfiguration[]
+        {
             new CommonStocksModuleConfiguration(),
             new MediaModuleConfiguration(),
             new SecModuleConfiguration(),
             new IgnoreVectors(),
-        ]
+        }
     );
     private readonly FundChunkRepository _chunks = new();
     private readonly IFileManager _files = Substitute.For<IFileManager>();
