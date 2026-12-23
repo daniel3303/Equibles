@@ -348,23 +348,33 @@ public class FinancialFactsTools
                 // A year a later annual report restates under another tag shows that report's figure
                 // (LaterReportRevenue), read after the quarters are worked out so they keep the year as
                 // its own report filed it. A form filter and the as-originally-reported reading ask for
-                // filed figures, and a host that states annual figures its own way decides this itself.
+                // filed figures, and a host that states annual figures its own way says whether its rows do.
+                var restatedYears = new HashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
                 if (
-                    _annualFactsReader == null
+                    _annualFactsReader is null or { ReadsLaterReports: true }
+                    && statedAnnual == null
                     && formFilter == null
                     && !asOriginallyReported
                     && BankTopLine.IsRevenue(conceptRefs)
                 )
+                {
+                    var filed = picked.ToHashSet<FinancialFact>(ReferenceEqualityComparer.Instance);
                     picked = await LaterReportRevenueFacts.Replace(
-                        _reportedStatementRepository,
+                        _financialFactRepository,
+                        _reportedStatementRepository?.GetAll(),
                         picked,
-                        facts,
+                        conceptPriority.Keys.ToList(),
                         conceptsById
                     );
+                    restatedYears.UnionWith(picked.Where(f => !filed.Contains(f)));
+                }
                 // The stated annual rows replace the picked ones after the quarters are worked out, so every quarter
                 // stays the facts'; the coverage the note judges is then the history shown.
                 if (annualMetric is { } replacedMetric)
+                {
                     picked = annual.ReplaceAnnual(stock.Id, replacedMetric, picked);
+                    restatedYears.UnionWith(picked.Where(annual.IsRestated));
+                }
                 var aliasLatestPeriodEnd =
                     statedAnnual != null
                         ? picked.Count == 0
@@ -510,17 +520,32 @@ public class FinancialFactsTools
                     table += $"\n_{OwnersProfitSign.NegatedNote}_\n";
                     notes.Add(OwnersProfitSignCardNote);
                 }
-                // A host stating or withholding the year shows another annual figure than the filed one the
-                // fourth quarter is worked out from, so the quarters need not add up to the year shown.
+                // A host stating or withholding the year, or a later report restating it, shows another annual
+                // figure than the filed one the fourth quarter is worked out from, so the quarters need not add up
+                // to the year shown.
                 if (shown.Any(derived.Contains))
                 {
-                    var yearOverridden = statedAnnual != null;
+                    var yearOverridden =
+                        statedAnnual != null
+                        || shown.Any(f =>
+                            derived.Contains(f)
+                            && restatedYears.Any(year =>
+                                year.PeriodStart <= f.PeriodStart && year.PeriodEnd >= f.PeriodEnd
+                            )
+                        );
                     table += yearOverridden ? DerivedFromFiledYearFootnote : DerivedFootnote;
                     notes.Add(
                         yearOverridden
                             ? DerivedFromFiledYearFootnoteCardText
                             : DerivedFootnoteCardText
                     );
+                }
+                var shownRestated = shown.Where(restatedYears.Contains).ToList();
+                if (shownRestated.Count > 0)
+                {
+                    var note = RestatedYearNote(shownRestated);
+                    table += $"\n_{note}_\n";
+                    notes.Add(note);
                 }
                 // The rows keep the filer's tagged figure; a gross profit that is the period's
                 // operating income is named, and the statement shows the derived figure.
@@ -1045,6 +1070,20 @@ public class FinancialFactsTools
 
     private static string StandInFootnoteCardText(AnchoredStandIn standIn) =>
         standIn.Marker + " marks " + standIn.Describes + ".";
+
+    // Its quarters stay on their own reports, so the rows shown need not add up.
+    private static string RestatedYearNote(IReadOnlyCollection<FinancialFact> years)
+    {
+        var ends = string.Join(
+            ", ",
+            years
+                .Select(f => f.PeriodEnd.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
+                .Order()
+        );
+        return years.Count == 1
+            ? $"The year ended {ends} is as a later annual report states it; its quarters are not restated with it and may not add up to it."
+            : $"The years ended {ends} are as later annual reports state them; their quarters are not restated with them and may not add up to them.";
+    }
 
     private const string DerivedMarker = "(derived)";
 

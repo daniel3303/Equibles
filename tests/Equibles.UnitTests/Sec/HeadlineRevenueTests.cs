@@ -68,6 +68,96 @@ public class HeadlineRevenueTests
             .Should()
             .BeNull();
 
+    // The filer's own total is no larger in the newest year, where the other line is nil, but is in the prior one.
+    [Fact]
+    public void Find_TheFilersOwnTotalIsLargerInAnyYear_LeavesNoHeadline() =>
+        Find(
+                Total(Contract, 70, 61),
+                Row("OperatingLeaseLeaseIncome", 0, 29),
+                Total("TotalRevenuesAndOther", 70, 90),
+                Row("CostOfRevenue", 63, 51)
+            )
+            .Should()
+            .BeNull();
+
+    // A revenue line can carry a cost word in its name, and not every renderer marks the filer's total.
+    [Theory]
+    [InlineData("ResearchGrantRevenue", "TotalRevenues", false)]
+    [InlineData("OperatingLeaseLeaseIncome", "TotalRevenues", true)]
+    [InlineData("OperatingLeaseLeaseIncome", "TotalNetSales", true)]
+    public void Find_AnUnmarkedLargerTotalUnderTheFilersOwnTag_LeavesNoHeadline(
+        string other,
+        string total,
+        bool contractIsMarked
+    )
+    {
+        var contract = Row(Contract, 70, 61);
+        contract.IsTotal = contractIsMarked;
+
+        Find(contract, Row(other, 30, 29), Row(total, 100, 90), Row("CostOfRevenue", 63, 51))
+            .Should()
+            .BeNull();
+    }
+
+    // Sales, less excise taxes, are net sales: a total below the first cost and above the first result.
+    [Fact]
+    public void Find_ATotalLessTheTaxesAboveIt_IsTheHeadline() =>
+        Find(
+                Row(ContractWithTax, 100, 90),
+                Row("ExciseAndSalesTaxes", 10, 9),
+                Total(Contract, 90, 81),
+                Row("CostOfRevenue", 63, 51),
+                Total("GrossProfit", 27, 30)
+            )
+            .Should()
+            .Be(Contract);
+
+    // A broker's or a shipowner's other income stands among the lines its total adds up; it is no result.
+    [Theory]
+    [InlineData("OtherIncomeLoss")]
+    [InlineData("NoninterestIncomeOtherOperatingIncome")]
+    [InlineData("IncomeLossFromEquityMethodInvestments")]
+    public void Find_OtherIncomeAboveTheMarkedTotal_LeavesTheTotalTheHeadline(string other) =>
+        Find(
+                Row("BrokerageCommissionsRevenue", 70, 61),
+                Row(other, 9, 7),
+                Row("InterestExpense", 6, 4),
+                Total("RevenuesNetOfInterestExpense", 73, 64),
+                Row("LaborAndRelatedExpense", 40, 38),
+                Total("ProfitLoss", 33, 26)
+            )
+            .Should()
+            .Be("RevenuesNetOfInterestExpense");
+
+    // What follows the statement's first result is another section, a business held for sale.
+    [Theory]
+    [InlineData("IncomeLossFromContinuingOperations")]
+    [InlineData("GrossProfit")]
+    [InlineData("OperatingIncomeLoss")]
+    [InlineData("NetIncomeLoss")]
+    public void Find_ARevenueTotalBelowTheFirstResult_IsNeverTheHeadline(string result) =>
+        Find(
+                Total("Revenues", 100, 90),
+                Row("CostOfRevenue", 63, 51),
+                Total(result, 37, 39),
+                Total(Contract, 22, 20),
+                Row("CostsAndExpenses", 15, 14)
+            )
+            .Should()
+            .Be("Revenues");
+
+    // Two streams and a third that starts this year: 70 + 30 is 100 by chance, and 61 + 29 is no zero.
+    [Fact]
+    public void Find_TheLinesAboveAddUpInOneYearOnly_LeavesNoHeadline() =>
+        Find(
+                Row("OperatingLeaseLeaseIncome", 70, 61),
+                Row("InvestmentAdvisoryFees", 30, 29),
+                Row(Contract, 100, 0),
+                Row("CostOfRevenue", 63, 51)
+            )
+            .Should()
+            .BeNull();
+
     [Theory]
     [InlineData("LeaseIncome")]
     [InlineData("SomethingUnheardOf")]

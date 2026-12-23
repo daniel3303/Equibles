@@ -6,10 +6,31 @@ namespace Equibles.Sec.FinancialFacts.Data.Statements;
 /// The row an income statement itself presents as the company's revenue. A tag alone does not say it:
 /// one filer's contract revenue is its top line and another's is one product of several. The layout
 /// says it in three shapes: a revenue tag on a total line, a revenue tag on the line the ones above
-/// add up to, or a revenue tag alone above the first cost. Any other layout says nothing.
+/// add up to, or a revenue tag alone above the first cost. Any other layout says nothing, and nothing
+/// below the statement's first result is its top line.
 /// </summary>
 public static class HeadlineRevenue
 {
+    // Words the name of a result carries: what follows the first one is another section (a business
+    // held for sale, a parent's own accounts), whose revenue is not the company's.
+    private static readonly string[] ResultWords =
+    [
+        "GrossProfit",
+        "GrossMargin",
+        "IncomeLoss",
+        "ProfitLoss",
+        "NetIncome",
+        "NetLoss",
+        "OperatingIncome",
+        "OperatingLoss",
+        "OperatingProfit",
+        "IncomeFromOperations",
+        "LossFromOperations",
+        "BeforeIncomeTax",
+        "BeforeTax",
+        "EarningsPerShare",
+    ];
+
     // Words the name of a cost or income concept carries. A line whose name carries none is taken for
     // revenue, so an unknown line beside the revenue tag makes the statement say nothing.
     private static readonly string[] CostOrIncomeWords =
@@ -56,20 +77,21 @@ public static class HeadlineRevenue
             .ToList();
         var firstCost = rows.FindIndex(IsCostOrIncome);
         var top = firstCost < 0 ? rows : rows[..firstCost];
+        var firstResult = rows.FindIndex(Math.Max(firstCost, 0), IsResult);
+        var face = firstResult < 0 ? rows : rows[..firstResult];
 
         var step = CalculationBlock.StepOf([
             .. top.SelectMany(row => row.Values).Select(value => value ?? 0m),
         ]);
-        var totals = rows.Where(row => row.IsTotal)
+        var totals = face.Where(row => row.IsTotal)
             .Concat(top.Where((_, index) => AddsUp(top, index, step)))
             .ToHashSet();
         var headline =
-            rows.LastOrDefault(row => IsRevenue(row) && totals.Contains(row))
+            face.LastOrDefault(row => IsRevenue(row) && totals.Contains(row))
             ?? (top.Count == 1 && IsOnlyRevenue(rows, top[0]) ? top[0] : null);
-        // A larger revenue total under the filer's own tag is the top line, and this row a part of it.
-        return
-            headline != null
-            && totals.Any(row => IsOwnRevenue(row) && ValueOf(row) > ValueOf(headline))
+        // Larger revenue under the filer's own tag, in any year and marked a total or not, is the top
+        // line, and this row a part of it.
+        return headline != null && face.Exists(row => IsOwnRevenue(row) && IsLarger(row, headline))
             ? null
             : headline;
     }
@@ -90,26 +112,39 @@ public static class HeadlineRevenue
             );
 
     private static bool IsOwnRevenue(ReportedStatementRow row) =>
-        !IsRevenue(row)
-        && row.Concept?.Contains("Revenue", StringComparison.Ordinal) == true
-        && !row.Concept.Contains("Cost", StringComparison.Ordinal);
+        !IsRevenue(row) && (IsNamedRevenue(row) || (Names(row, "Sales") && !IsCostOrIncome(row)));
+
+    // A line named as revenue is revenue whatever else its name carries (a research grant), unless
+    // the name says the cost of it.
+    private static bool IsNamedRevenue(ReportedStatementRow row) =>
+        IsRevenue(row) || (Names(row, "Revenue") && !Names(row, "Cost"));
 
     private static bool IsCostOrIncome(ReportedStatementRow row) =>
-        !IsRevenue(row)
-        && Array.Exists(
-            CostOrIncomeWords,
-            word => row.Concept?.Contains(word, StringComparison.Ordinal) == true
-        );
+        !IsNamedRevenue(row) && Array.Exists(CostOrIncomeWords, word => Names(row, word));
 
-    // Whether two or more lines directly above the row add up to it in every column it states, but
-    // for printed rounding: half a step a figure.
+    // Other income and a share of an associate's income are lines of their own, often above the total,
+    // not what the statement comes to.
+    private static bool IsResult(ReportedStatementRow row) =>
+        !IsNamedRevenue(row)
+        && !Names(row, "EquityMethod")
+        && !Names(row, "Other")
+        && Array.Exists(ResultWords, word => Names(row, word));
+
+    private static bool Names(ReportedStatementRow row, string word) =>
+        row.Concept?.Contains(word, StringComparison.Ordinal) == true;
+
+    // Whether two or more lines directly above the row add up to it in every column it states, a
+    // stated zero included, but for printed rounding: half a step a figure. A blank cell proves
+    // nothing, and no figure is read from it.
     private static bool AddsUp(List<ReportedStatementRow> rows, int index, decimal step)
     {
         var columns = Enumerable
             .Range(0, rows[index].Values.Count)
-            .Where(column => rows[index].Values[column] is not (null or 0m))
+            .Where(column => rows[index].Values[column] != null)
             .ToList();
-        for (var start = index - 2; columns.Count > 0 && start >= 0; start--)
+        if (columns.TrueForAll(column => rows[index].Values[column] == 0m))
+            return false;
+        for (var start = index - 2; start >= 0; start--)
         {
             var parts = rows[start..index];
             var tolerance = step * (parts.Count + 1) / 2m;
@@ -127,6 +162,8 @@ public static class HeadlineRevenue
     private static decimal At(ReportedStatementRow row, int column) =>
         column < row.Values.Count ? row.Values[column] ?? 0m : 0m;
 
-    private static decimal ValueOf(ReportedStatementRow row) =>
-        row.Values.Find(value => value != null) ?? 0m;
+    private static bool IsLarger(ReportedStatementRow row, ReportedStatementRow than) =>
+        Enumerable
+            .Range(0, row.Values.Count)
+            .Any(column => row.Values[column] is { } value && value > At(than, column));
 }

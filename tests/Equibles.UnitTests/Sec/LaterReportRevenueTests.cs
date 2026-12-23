@@ -79,6 +79,8 @@ public class LaterReportRevenueTests
     [InlineData("part-year-column")]
     [InlineData("no-scale")]
     [InlineData("own-year")]
+    [InlineData("other-weeks")]
+    [InlineData("printed-to-the-thousand")]
     public void Replace_TheFigureIsNotTheHeadlinesOwnCellForThePeriod_KeepsTheYear(string shape)
     {
         var statement = Statement(Second, 80m);
@@ -106,6 +108,14 @@ public class LaterReportRevenueTests
             case "no-scale":
                 column.Scale = null;
                 break;
+            // 53 weeks are 371 days, and the year has 365.
+            case "other-weeks":
+                column.Duration = "53 Weeks Ended";
+                break;
+            case "printed-to-the-thousand":
+                statement.Payload.Rows[0].Values[1] = 80.123m;
+                _second.Value = 80_490_000m;
+                break;
             // An amendment of the year itself is no later report's comparative.
             case "own-year":
                 statement.Payload.Columns.RemoveAt(0);
@@ -114,6 +124,49 @@ public class LaterReportRevenueTests
         }
 
         Read([_second], statement).Should().BeSameAs(_shown);
+    }
+
+    // The cell is the fact's own to what the statement prints: thousands here, millions above.
+    [Theory]
+    [InlineData(80.123, 80_123_400, 80_123_400)]
+    [InlineData(80.123, 80_124_000, 100_000_000)]
+    [InlineData(80, 80_400_000, 80_400_000)]
+    [InlineData(80, 80_600_000, 100_000_000)]
+    public void Replace_AFigureTheCellRounds_IsItsOwnWithinWhatTheStatementPrints(
+        decimal printed,
+        int stated,
+        int expected
+    )
+    {
+        _second.Value = stated;
+
+        Read([_second], Statement(Second, printed)).Value.Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData("52 Weeks Ended", 364, true)]
+    [InlineData("53 Weeks Ended", 371, true)]
+    [InlineData("52 Weeks Ended", 371, false)]
+    public void Replace_AColumnStatedInWeeks_IsTheYearOfThatManyWeeks(
+        string duration,
+        int days,
+        bool replaced
+    )
+    {
+        _shown.PeriodStart = _second.PeriodStart = _shown.PeriodEnd.AddDays(1 - days);
+        var statement = Statement(Second, 80m);
+        statement.Payload.Columns[1].Duration = duration;
+
+        Read([_second], statement).Value.Should().Be(replaced ? 80_000_000m : 100_000_000m);
+    }
+
+    // A business reclassified as discontinued can leave a nil line; the year keeps the revenue it had.
+    [Fact]
+    public void Replace_TheReportPresentsAZero_KeepsTheYear()
+    {
+        _second.Value = 0m;
+
+        Read([_second], Statement(Second, 0m)).Should().BeSameAs(_shown);
     }
 
     // A brewer presents sales before and after excise tax: the report states today's figure too.
@@ -240,6 +293,7 @@ public class LaterReportRevenueTests
 
     private static PresentedIncomeStatement Statement(string accession, decimal prior) =>
         new(
+            Issuer,
             accession,
             ReportedStatementKind.Income,
             Position: 3,

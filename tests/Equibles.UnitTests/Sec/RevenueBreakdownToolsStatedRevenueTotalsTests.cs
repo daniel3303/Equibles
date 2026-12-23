@@ -71,6 +71,24 @@ public class RevenueBreakdownToolsStatedRevenueTotalsTests
     }
 
     [Fact]
+    public void StatedRevenueTotals_AYearALaterReportRestates_IsTheTotalOfItsOwnReport()
+    {
+        var totals = RevenueBreakdownTools.StatedRevenueTotals(
+            Issuer,
+            Filed(),
+            Stated(
+                AnnualFactsMetric.Revenue,
+                Figure(2025, 70m) with
+                {
+                    InOwnReport = Figure(2025, 90m),
+                }
+            )
+        );
+
+        totals[(new DateOnly(2025, 12, 31), "USD")].Value.Should().Be(90m);
+    }
+
+    [Fact]
     public void StatedRevenueTotals_TwoFiguresOnOnePeriod_TakesTheHostsFirstEvenWithoutAFiledDate()
     {
         // A figure naming no filing has no date to rank by, and none stands in for it: the host's order decides.

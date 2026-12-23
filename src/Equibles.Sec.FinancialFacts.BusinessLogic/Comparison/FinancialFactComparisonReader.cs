@@ -444,28 +444,21 @@ public class FinancialFactComparisonReader
     }
 
     // A year a later annual report restates under another tag reads that report's figure, as GetFinancialFact shows it
-    // (LaterReportRevenue). A host that states annual figures its own way decides this itself.
+    // (LaterReportRevenue). A host that states annual figures its own way says whether they do.
     private async Task<Dictionary<Guid, FinancialFact>> WithLaterReports(
         Dictionary<Guid, FinancialFact> best,
         List<Guid> conceptIds,
         IReadOnlyDictionary<Guid, FinancialConceptAliases.ConceptRef> conceptsById
     )
     {
-        if (_annualFactsReader != null || _reportedStatementRepository == null || best.Count == 0)
+        if (_annualFactsReader is { ReadsLaterReports: false })
             return best;
-        // Every fiscal stamp: a report stamps its comparatives into its own year, outside the slice compared.
-        var periodEnds = best.Values.Select(f => f.PeriodEnd).Distinct().ToList();
-        var stated = await _financialFactRepository
-            .GetConsolidatedByIssuerIds(best.Keys.ToList())
-            .Where(f =>
-                conceptIds.Contains(f.FinancialConceptId) && periodEnds.Contains(f.PeriodEnd)
-            )
-            .ToListAsync();
         return (
             await LaterReportRevenueFacts.Replace(
-                _reportedStatementRepository,
+                _financialFactRepository,
+                _reportedStatementRepository?.GetAll(),
                 best.Values,
-                RevenueSlices.Without(stated),
+                conceptIds,
                 conceptsById
             )
         ).ToDictionary(f => f.EquityIssuerId);

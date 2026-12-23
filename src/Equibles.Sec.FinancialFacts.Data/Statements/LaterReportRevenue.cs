@@ -1,3 +1,4 @@
+using System.Globalization;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using ConceptRef = Equibles.Sec.FinancialFacts.Data.Statements.FinancialConceptAliases.ConceptRef;
@@ -62,13 +63,13 @@ public static class LaterReportRevenue
     )
     {
         var headlines = statements
-            .GroupBy(statement => statement.AccessionNumber)
+            .GroupBy(statement => (statement.EquityIssuerId, statement.AccessionNumber))
             .Select(filing => (filing.Key, Headline: HeadlineOf(filing)))
             .Where(filing => filing.Headline.Row != null)
             .ToDictionary(filing => filing.Key, filing => filing.Headline);
         var proven = candidates
             .Where(f =>
-                headlines.TryGetValue(f.AccessionNumber, out var headline)
+                headlines.TryGetValue((f.EquityIssuerId, f.AccessionNumber), out var headline)
                 && conceptsById.TryGetValue(f.FinancialConceptId, out var concept)
                 && FilerStatementLines.ConceptOf(headline.Row) is { } row
                 && (row.Taxonomy, row.Tag) == (concept.Taxonomy, concept.Tag)
@@ -89,6 +90,8 @@ public static class LaterReportRevenue
                 later == null
                 || later.FinancialConceptId == year.FinancialConceptId
                 || later.Value == year.Value
+                // A nil line in a later report is no restated revenue.
+                || later.Value == 0m
             )
                 return null;
             // A report that states the shown figure too restates nothing: it presents two measures (a
@@ -121,6 +124,7 @@ public static class LaterReportRevenue
     }
 
     // The row's cell for the fact's exact period, as a comparative: the statement also states a later year.
+    // The cell is the fact's own within half of the last digit the row prints.
     private static bool IsOwnCell(
         FinancialFact fact,
         ReportedStatementPayload statement,
@@ -128,11 +132,31 @@ public static class LaterReportRevenue
     ) =>
         OffStatementFigures.ColumnFor(statement, fact.PeriodStart, fact.PeriodEnd) is { } index
         && statement.Columns[index] is { Scale: { } scale and > 0 } column
+        && !StatesOtherWeeks(column, fact)
         && string.Equals(column.Currency, fact.Unit, StringComparison.OrdinalIgnoreCase)
         && index < row.Values.Count
         && row.Values[index] is { } value
-        && Math.Abs(value * scale - fact.Value) <= scale / 2m
+        && Math.Abs(value * scale - fact.Value) <= scale * PrintedStep(row) / 2m
         && statement.Columns.Exists(other => other.PeriodEnd > fact.PeriodEnd);
+
+    // Decimals a row prints narrow its cells; round figures never widen them past the column's scale.
+    private static decimal PrintedStep(ReportedStatementRow row)
+    {
+        var step = 1m;
+        while (step > SmallestPrintedStep && row.Values.Exists(value => (value ?? 0m) % step != 0m))
+            step /= 10m;
+        return step;
+    }
+
+    private const decimal SmallestPrintedStep = 0.000001m;
+
+    // The column matcher allows days a length in months cannot tell; a length in weeks tells a year of
+    // 52 from one of 53.
+    private static bool StatesOtherWeeks(ReportedStatementColumn column, FinancialFact fact) =>
+        column.Duration?.Split(' ') is [var count, "Weeks", ..]
+        && int.TryParse(count, NumberStyles.None, CultureInfo.InvariantCulture, out var weeks)
+        && weeks
+            != (int)Math.Round((fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber + 1) / 7m);
 
     private static bool IsYear(FinancialFact fact) =>
         fact.FiscalPeriod == SecFiscalPeriod.FullYear
