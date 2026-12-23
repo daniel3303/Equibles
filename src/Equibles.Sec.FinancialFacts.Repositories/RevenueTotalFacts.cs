@@ -54,8 +54,7 @@ public static class RevenueTotalFacts
         var history = await financialFactRepository
             .GetConsolidatedByIssuerIds(issuerIds)
             .Where(f =>
-                revenueIds.Contains(f.FinancialConceptId)
-                && f.PeriodType == FactPeriodType.Duration
+                revenueIds.Contains(f.FinancialConceptId) && f.PeriodType == FactPeriodType.Duration
             )
             .ToListAsync(cancellationToken);
         var competing = RevenueTotalProof.Competing(history);

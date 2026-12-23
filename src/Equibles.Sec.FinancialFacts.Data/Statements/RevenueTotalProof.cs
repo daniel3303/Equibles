@@ -129,7 +129,10 @@ public static class RevenueTotalProof
             .Where(f => conceptsById.ContainsKey(f.FinancialConceptId))
             .ToLookup(f => OperandByTag[conceptsById[f.FinancialConceptId]], f => f.Value);
         // The bank rule sums these two wherever one filing states both.
-        if (operands.Contains(Operand.NetInterestIncome) && operands.Contains(Operand.NoninterestIncome))
+        if (
+            operands.Contains(Operand.NetInterestIncome)
+            && operands.Contains(Operand.NoninterestIncome)
+        )
             return null;
 
         var candidates = filing
@@ -160,7 +163,10 @@ public static class RevenueTotalProof
         var parts = candidates.Where(c => c.Rank < winner.Rank).ToList();
         if (
             parts.Any(c => IsNetOfInterest(c.Fact))
-            || (total < part && candidates.Any(c => c.Fact.Value == total && IsNetOfInterest(c.Fact)))
+            || (
+                total < part
+                && candidates.Any(c => c.Fact.Value == total && IsNetOfInterest(c.Fact))
+            )
         )
             return null;
 

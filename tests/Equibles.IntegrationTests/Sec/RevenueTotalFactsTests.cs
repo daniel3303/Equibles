@@ -65,7 +65,11 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
 
         var totals = await Load(repository, issuer);
 
-        totals.Claims.Should().ContainSingle().Which.Filing.AccessionNumber.Should().Be(FirstAnnual);
+        totals
+            .Claims.Should()
+            .ContainSingle()
+            .Which.Filing.AccessionNumber.Should()
+            .Be(FirstAnnual);
     }
 
     [Fact]
@@ -162,9 +166,21 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         var first = ("0000950170-24-069354", new DateOnly(2024, 6, 5), SecFiscalPeriod.Q1);
         var second = ("0000950170-24-104054", new DateOnly(2024, 9, 5), SecFiscalPeriod.Q2);
         var third = ("0000950170-24-133682", new DateOnly(2024, 12, 5), SecFiscalPeriod.Q3);
-        var firstComparative = ("0000950170-25-082338", new DateOnly(2025, 6, 5), SecFiscalPeriod.Q1);
-        var secondComparative = ("0000950170-25-113837", new DateOnly(2025, 9, 9), SecFiscalPeriod.Q2);
-        var thirdComparative = ("0001193125-25-312757", new DateOnly(2025, 12, 9), SecFiscalPeriod.Q3);
+        var firstComparative = (
+            "0000950170-25-082338",
+            new DateOnly(2025, 6, 5),
+            SecFiscalPeriod.Q1
+        );
+        var secondComparative = (
+            "0000950170-25-113837",
+            new DateOnly(2025, 9, 9),
+            SecFiscalPeriod.Q2
+        );
+        var thirdComparative = (
+            "0001193125-25-312757",
+            new DateOnly(2025, 12, 9),
+            SecFiscalPeriod.Q3
+        );
         Period(first, Start, may, null, 285_471);
         Period(second, Start, august, null, 602_644);
         Period(second, new(2024, 5, 4), august, null, 317_173);
@@ -172,9 +188,29 @@ public class RevenueTotalFactsTests(ParadeDbFixture fixture) : ParadeDbMcpTestBa
         Period(third, new(2024, 8, 3), november, null, 318_628);
         Period(firstComparative, Start, may, 228_727, 285_471, 138_980, 146_491, null, 2_233);
         Period(secondComparative, Start, august, 499_089, 602_644, 290_865, 311_779, null, 4_719);
-        Period(secondComparative, new(2024, 5, 4), august, 270_361, 317_173, 151_885, 165_288, null, 2_486);
+        Period(
+            secondComparative,
+            new(2024, 5, 4),
+            august,
+            270_361,
+            317_173,
+            151_885,
+            165_288,
+            null,
+            2_486
+        );
         Period(thirdComparative, Start, november, 772_589, 921_272, 452_010, 469_262, null, 14_006);
-        Period(thirdComparative, new(2024, 8, 3), november, 273_501, 318_628, 161_145, 157_483, null, 9_287);
+        Period(
+            thirdComparative,
+            new(2024, 8, 3),
+            november,
+            273_501,
+            318_628,
+            161_145,
+            157_483,
+            null,
+            9_287
+        );
         foreach (
             var (accession, filed) in new[]
             {

@@ -30,14 +30,12 @@ public class RevenueTotalProofTests
 
     private static readonly Guid Issuer = Guid.NewGuid();
 
-    private static readonly Dictionary<
-        Guid,
-        (FactTaxonomy Taxonomy, string Tag)
-    > ConceptsById = RevenueTotalProof
-        .RevenueConcepts.Select(c => (c.Taxonomy, c.Tag))
-        .Concat(RevenueTotalProof.EvidencePairs)
-        .Distinct()
-        .ToDictionary(_ => Guid.NewGuid());
+    private static readonly Dictionary<Guid, (FactTaxonomy Taxonomy, string Tag)> ConceptsById =
+        RevenueTotalProof
+            .RevenueConcepts.Select(c => (c.Taxonomy, c.Tag))
+            .Concat(RevenueTotalProof.EvidencePairs)
+            .Distinct()
+            .ToDictionary(_ => Guid.NewGuid());
 
     private static readonly Dictionary<Guid, int> RevenuePriority = RevenueTotalProof
         .RevenueConcepts.Select((c, rank) => (Id: Id(c.Tag, c.Taxonomy), Rank: rank))
@@ -586,7 +584,13 @@ public class RevenueTotalProofTests
     public void Settle_APartOfTheYearIsUnproven_HoldsTheYear()
     {
         DateOnly start = new(2024, 2, 3);
-        var year = Claimed("0000950170-25-046044", start, new(2025, 1, 31), 1_154_442_000, 1_362_935_000);
+        var year = Claimed(
+            "0000950170-25-046044",
+            start,
+            new(2025, 1, 31),
+            1_154_442_000,
+            1_362_935_000
+        );
         var nineMonths = Claimed(
             "0001193125-25-312757",
             start,
