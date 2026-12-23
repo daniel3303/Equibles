@@ -32,6 +32,8 @@ public class EquityMarketDirectoryImporter(
 {
     internal static readonly TimeSpan ReverificationInterval = TimeSpan.FromDays(30);
 
+    public bool HasDirectorySource(EquityMarket market) => FindSource(market) != null;
+
     public async Task<EquityMarketDirectoryImportResult> Import(
         EquityMarket market,
         CancellationToken cancellationToken
@@ -39,9 +41,7 @@ public class EquityMarketDirectoryImporter(
     {
         ArgumentNullException.ThrowIfNull(market);
         var source =
-            sources.FirstOrDefault(candidate =>
-                candidate.SourceKey == market.DirectorySource && candidate.Supports(market)
-            )
+            FindSource(market)
             ?? throw new InvalidOperationException(
                 $"No directory source serves {market.Code} ({market.DirectorySource ?? "none"})."
             );
@@ -54,6 +54,11 @@ public class EquityMarketDirectoryImporter(
             cancellationToken
         );
     }
+
+    private IEquityMarketDirectorySource FindSource(EquityMarket market) =>
+        sources.FirstOrDefault(candidate =>
+            candidate.SourceKey == market.DirectorySource && candidate.Supports(market)
+        );
 
     // Whether the market's venue publishes a list of exchange-traded products a pass reads.
     public bool HasProductSource(EquityMarket market) =>
@@ -126,33 +131,37 @@ public class EquityMarketDirectoryImporter(
                 return result;
             }
         }
+        var registerLed = !products && sourceKey == EquityMarketCatalog.RegisterDirectorySource;
         var snapshot = await capture(cancellationToken);
         result.Listings = snapshot.Rows.Count;
         result.Excluded = snapshot.Excluded;
         var ended = products
             ? await EndedCommoditiesAndNotes(market, snapshot.Rows, cancellationToken)
             : [];
-        var snapshotId = await snapshotManager.Reconcile(
-            new EquityDirectorySnapshotInput
-            {
-                Source = sourceKey,
-                EvidenceSource = snapshot.EvidenceSource,
-                SourceRecordKey = snapshot.SourceUrl.AbsoluteUri,
-                PayloadJson = snapshot.PayloadJson,
-                ObservedAt = snapshot.CapturedAt,
-                MarketCountryCode = market.CountryCode,
-                MarketIdentifierCodes = market.MarketIdentifierCodes,
-                ExchangeTradedProducts = products,
-                ProvesNoListing = snapshot.ProvesNoListing,
-                ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
-                MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
-                Listings = snapshot
-                    .Rows.Where(row => !ended.Contains(row.Isin))
-                    .Select(ListingKey)
-                    .ToList(),
-            },
-            cancellationToken
-        );
+        // A missing second statement says nothing about a register line's departure.
+        Guid? snapshotId = registerLed
+            ? null
+            : await snapshotManager.Reconcile(
+                new EquityDirectorySnapshotInput
+                {
+                    Source = sourceKey,
+                    EvidenceSource = snapshot.EvidenceSource,
+                    SourceRecordKey = snapshot.SourceUrl.AbsoluteUri,
+                    PayloadJson = snapshot.PayloadJson,
+                    ObservedAt = snapshot.CapturedAt,
+                    MarketCountryCode = market.CountryCode,
+                    MarketIdentifierCodes = market.MarketIdentifierCodes,
+                    ExchangeTradedProducts = products,
+                    ProvesNoListing = snapshot.ProvesNoListing,
+                    ExtendedSessionMarketIdentifierCodes = EquityMarketCatalog.ExtendedSessionCodes,
+                    MarketCurrencies = EquityMarketCatalog.MarketCurrencies,
+                    Listings = snapshot
+                        .Rows.Where(row => !ended.Contains(row.Isin))
+                        .Select(ListingKey)
+                        .ToList(),
+                },
+                cancellationToken
+            );
         var preparer = new EquityMarketDirectoryRowPreparer(gleifClient, scopeFactory);
         foreach (var row in snapshot.Rows)
         {
@@ -196,7 +205,10 @@ public class EquityMarketDirectoryImporter(
                         now,
                         cancellationToken
                     );
-                if (admission == null)
+                if (
+                    admission == null
+                    || registerLed && (admission.Requested || row.SourceListingIdentifier == null)
+                )
                 {
                     result.Skipped++;
                     continue;
@@ -625,6 +637,9 @@ public class EquityMarketDirectoryImporter(
             ProvenIssuerId = disputed?.IssuerId,
             SourceSecurityIdentifier = row.SourceSecurityIdentifier,
             SourceListingIdentifier = row.SourceListingIdentifier,
+            TakeSuspendedRegisterTicker =
+                sourceKey == EquityMarketCatalog.RegisterDirectorySource
+                && row.TakeSuspendedRegisterTicker,
             IssuerName = confirmedIssuer.LegalName ?? product.Name ?? row.Name,
             IssuerNameAliases = new[] { row.Name, product.Name }
                 .Concat(product.NameAliases)
@@ -647,6 +662,11 @@ public class EquityMarketDirectoryImporter(
             // A row the home rule admitted may take its company's presentation from a line of its share in another
             // country, such as a requested line admitted before this home market joined the catalog.
             HomeListing = !exchangeTradedProduct && !requestedLine,
+            ListedOn =
+                sourceKey == EquityMarketCatalog.RegisterDirectorySource
+                && firds.FirstTradeDate is { } first
+                    ? DateOnly.FromDateTime(first)
+                    : null,
             ExtendedSessionMarketIdentifierCodes = [.. EquityMarketCatalog.ExtendedSessionCodes],
             MarketCurrencies = new(EquityMarketCatalog.MarketCurrencies, StringComparer.Ordinal),
             TradingCurrency = quoted ? currency : null,

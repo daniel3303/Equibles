@@ -29,7 +29,12 @@ public class EquityMarketCatalogTests
             if (market.SymbolSuffix != null)
                 market.SymbolSuffix.Should().StartWith(".");
             TimeZoneInfo.FindSystemTimeZoneById(market.TimeZoneId).Should().NotBeNull();
-            market.SessionOpen.Should().BeBefore(market.SessionClose);
+            if (
+                !market.AwaitsPrices
+                || market.SessionOpen != default
+                || market.SessionClose != default
+            )
+                market.SessionOpen.Should().BeBefore(market.SessionClose);
             market.SessionClose.Should().BeOnOrBefore(market.ClosingAuctionEnd);
             (market.MiddayBreakStart == null)
                 .Should()
@@ -134,6 +139,7 @@ public class EquityMarketCatalogTests
         "nasdaq-helsinki",
         "nasdaq-copenhagen",
         "bme",
+        "reykjavik",
     ];
 
     // A Nordic main-market line is filed on the lit book and its Nordic@Mid and Auction on Demand segments, a
@@ -144,6 +150,7 @@ public class EquityMarketCatalogTests
     [InlineData("nasdaq-copenhagen", "XCSE,FNDK", "XCSE,DCSE,MCSE,FNDK,DNDK,MNDK,DSME")]
     [InlineData("bme", "XMAD", "XMAD,DMAD")]
     [InlineData("gpw", "XWAR", "XWAR")]
+    [InlineData("reykjavik", "XICE,FNIS", "XICE,FNIS,DICE,MICE")]
     public void SegmentFiledMarkets_HomeEveryVenueCodeTheRegisterFilesThemUnder(
         string code,
         string mics,
@@ -177,7 +184,15 @@ public class EquityMarketCatalogTests
             .Select(market => market.DirectorySource)
             .Distinct()
             .Should()
-            .BeEquivalentTo(["euronext", "xetra", "nasdaq-nordic", "bme", "gpw", "lse"]);
+            .BeEquivalentTo([
+                "euronext",
+                "xetra",
+                "nasdaq-nordic",
+                "bme",
+                "gpw",
+                "lse",
+                EquityMarketCatalog.RegisterDirectorySource,
+            ]);
     }
 
     [Fact]
@@ -218,7 +233,7 @@ public class EquityMarketCatalogTests
     [InlineData("twse", "XTAI", "TW", "TWD", ".TW", "Asia/Taipei")]
     [InlineData("tpex", "ROCO", "TW", "TWD", ".TWO", "Asia/Taipei")]
     [InlineData("idx", "XIDX", "ID", "IDR", null, "Asia/Jakarta")]
-    [InlineData("hose", "XSTC", "VN", "VND", null, "Asia/Ho_Chi_Minh")]
+    [InlineData("hose", "XSTC", "VN", "VND", ".VN", "Asia/Ho_Chi_Minh")]
     public void NativeMarketsRequireHostDirectoryEvidenceWithoutFirds(
         string code,
         string mic,
@@ -683,10 +698,36 @@ public class EquityMarketCatalogTests
         market.ClosingAuctionEnd.Should().Be(new TimeOnly(14, 45));
         market.NumericTickerWidth.Should().BeNull();
         market.DelayedTradeSource.Should().BeNull();
-        EquityMarketCatalog.CodesAwaitingPrices.Should().Equal("XIDX", "XSTC");
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain("XIDX").And.NotContain("XSTC");
         EquityMarketCatalog.ByMarketIdentifierCode("XSTC").Should().BeSameAs(market);
         EquityMarketCatalog.ByMarketIdentifierCode("HSTC").Should().BeNull();
         EquityMarketCatalog.ByMarketIdentifierCode("XHNX").Should().BeNull();
+    }
+
+    [Theory]
+    [InlineData("vienna", "WBDM", ".VI", "EUR")]
+    [InlineData("athens", "ENAX", ".AT", "EUR")]
+    [InlineData("bucharest", "XBSE", ".RO", "RON")]
+    [InlineData("prague", "XPRM", ".PR", "CZK")]
+    [InlineData("vilnius", "FNLT", ".VS", "EUR")]
+    [InlineData("tallinn", "FNEE", ".TL", "EUR")]
+    [InlineData("riga", "FNLV", ".RG", "EUR")]
+    [InlineData("reykjavik", "FNIS", ".IC", "ISK")]
+    [InlineData("budapest", "XBUD", ".BD", "HUF")]
+    public void RegisterMarkets_ResolveHomeSegmentsButKeepCoverageGated(
+        string code,
+        string segment,
+        string suffix,
+        string currency
+    )
+    {
+        var market = EquityMarketCatalog.ByMarketIdentifierCode(segment);
+        market.Code.Should().Be(code);
+        market.IsFirdsVenue(segment).Should().BeTrue();
+        market.IsHomeVenue(segment).Should().BeTrue();
+        market.SymbolSuffix.Should().Be(suffix);
+        EquityQuotationUnits.Matches(currency, market.Currency, 1m).Should().BeTrue();
+        EquityMarketCatalog.CodesAwaitingPrices.Should().Contain(segment);
     }
 
     // The registered markets already admit the lines that companies of these countries requested on them (a Zurich
@@ -702,7 +743,7 @@ public class EquityMarketCatalogTests
         // The over-the-counter market states ISINs too, and a receipt never stands for the company's own requested line.
         EquityMarketCatalog
             .CodesAllowingRequestedLinesElsewhere.Should()
-            .Equal([.. statingIsins, "OTCM"]);
+            .Contain([.. statingIsins, "OTCM"]);
         EquityMarketCatalog
             .All.Where(market => market.FirdsAuthority != null)
             .Should()

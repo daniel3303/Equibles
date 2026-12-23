@@ -21,11 +21,11 @@ public class FundScoringManagerShouldDeleteStaleScoreTests
         (bool)Method.Invoke(null, [result, has13FSnapshots]);
 
     [Fact]
-    public void UncertifiedSplitPrices_DeletesPreviouslyPublishedScore()
+    public void UncertifiedSplitPrices_WithSnapshots_LeavesTheScoreToWhatItMeasured()
     {
         ShouldDelete(new BacktestResult { HasUncertifiedSplitPrices = true }, true)
             .Should()
-            .BeTrue();
+            .BeFalse("a split of this week refuses today's window, not the one scored before it");
     }
 
     [Fact]
