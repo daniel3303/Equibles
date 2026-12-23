@@ -115,15 +115,13 @@ public class NportFilingProcessor : IssuerFeedFilingProcessor<NportFiling, Nport
         return entity;
     }
 
-    // Returns null when the line has neither a name, a value nor a derivative contract — NPORT pads
-    // some sections with empty placeholder entries. A contract worth zero on the report date is
-    // still held, and its name is often "N/A" because the contract section describes it.
+    // Returns null when the line has neither a name nor a value — NPORT pads some sections with
+    // empty placeholder entries.
     private static NportHolding ParseHolding(XElement element, int position)
     {
         var name = Clean(Val(element, "name"));
         var valueUsd = ParseDecimal(Val(element, "valUSD"));
-        var derivatives = NportDerivativeParser.Parse(element, position);
-        if (name == null && valueUsd == 0 && derivatives.Count == 0)
+        if (name == null && valueUsd == 0)
             return null;
 
         var identifiers = El(element, "identifiers");
@@ -148,7 +146,7 @@ public class NportFilingProcessor : IssuerFeedFilingProcessor<NportFiling, Nport
             IssuerCategory = Truncate(ParseIssuerCategory(element), 16),
             InvestmentCountry = Truncate(Clean(Val(element, "invCountry")), 8),
             LendingCashCollateralValue = ParseCashCollateral(element),
-            Derivatives = derivatives,
+            Derivatives = NportDerivativeParser.Parse(element, position),
         };
     }
 

@@ -247,22 +247,6 @@ public class NportDerivativeParserTests
         credit.PayFixedRate.Should().Be(5m);
     }
 
-    // The recorded swap with its value set to zero, as a contract struck on the report date is.
-    [Fact]
-    public void NamelessContractWorthZero_IsStillAHolding()
-    {
-        var text = Read(LeveragedFund)
-            .Replace("<valUSD>827542074.16000068</valUSD>", "<valUSD>0.00000000</valUSD>");
-
-        var filing = Parse(XDocument.Parse(text).Root);
-
-        filing.Holdings.Should().HaveCount(12);
-        filing.ReportedHoldingCount.Should().Be(12);
-        var swap = filing.Holdings.Single(h => h.ValueUsd == 0);
-        swap.Name.Should().BeNull();
-        swap.Derivatives.Single().NotionalAmount.Should().Be(10572460016.63999557m);
-    }
-
     // No recording has an "OTH" contract with a list of notionals or two counterparties, so this
     // follows the form's schema.
     [Fact]
