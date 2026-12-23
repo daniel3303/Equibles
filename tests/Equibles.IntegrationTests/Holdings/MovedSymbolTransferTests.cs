@@ -366,14 +366,16 @@ public class MovedSymbolTransferTests : IAsyncLifetime
         // that ended and belongs to its last trust.
         var (etc, sprott) = await SeedUrnm();
         await SeedReport("OTHR", "S000066760", "1452937", null, new(2024, 8, 31));
-        await Save(Fund(etc, "S000066759", "URNM", new DateOnly(2022, 2, 28)));
+        // The earlier trust's other fund, which holds the same issuer number.
+        await SeedClaim(etc, "OTHR", "301505707");
+        await Save(Fund(etc, "S000066759", "URNM", new DateOnly(2022, 5, 31)));
         await using (var seed = FreshContext())
             await seed.Set<EquityListing>()
                 .Where(listing =>
                     listing.Ticker == "URNM" && listing.Security.EquityIssuerId == etc
                 )
                 .ExecuteUpdateAsync(set =>
-                    set.SetProperty(listing => listing.DelistedOn, new DateOnly(2022, 4, 22))
+                    set.SetProperty(listing => listing.DelistedOn, new DateOnly(2022, 5, 31))
                 );
         var holding = await SeedHolding(etc, "URNM", "301505715", new(2021, 12, 31));
 
@@ -388,7 +390,10 @@ public class MovedSymbolTransferTests : IAsyncLifetime
     {
         // The new trust's own price history begins after the old number last settled, the shape
         // of a symbol another company used first.
-        var (_, sprott) = await SeedUrnm(pricedSince: new DateOnly(2022, 8, 1));
+        var (_, sprott) = await SeedUrnm(
+            pricedSince: new DateOnly(2022, 6, 1),
+            newNumberSince: new DateOnly(2022, 6, 2)
+        );
         var holding = await SeedHolding(sprott, "URNM", "301505715", new(2021, 12, 31));
         await using (var move = FreshContext())
             await move.Set<EquityListingCusipEvidence>()
@@ -409,7 +414,10 @@ public class MovedSymbolTransferTests : IAsyncLifetime
 
     // The uranium fund that left Exchange Traded Concepts Trust for Sprott's in April 2022, with
     // its new number already on the new trust and the old one left behind.
-    private async Task<(Guid Etc, Guid Sprott)> SeedUrnm(DateOnly? pricedSince = null)
+    private async Task<(Guid Etc, Guid Sprott)> SeedUrnm(
+        DateOnly? pricedSince = null,
+        DateOnly? newNumberSince = null
+    )
     {
         var etc = await SeedIssuer("Exchange Traded Concepts Trust", "1452937", gone: "URNM");
         var sprott = await SeedIssuer(
@@ -418,10 +426,11 @@ public class MovedSymbolTransferTests : IAsyncLifetime
             lists: "URNM",
             pricedSince: pricedSince
         );
+        var since = newNumberSince ?? new DateOnly(2022, 4, 26);
         await SeedClaim(etc, "URNM", "301505715", new(2019, 12, 6), new(2022, 4, 25));
-        await SeedClaim(sprott, "URNM", "85208P303", new(2022, 4, 26), new(2026, 11, 23));
+        await SeedClaim(sprott, "URNM", "85208P303", since, new(2026, 11, 23));
         await SeedSpan("301505715", "URNM", new(2019, 12, 6), new(2022, 4, 25));
-        await SeedSpan("85208P303", "URNM", new(2022, 4, 26), new(2026, 11, 23));
+        await SeedSpan("85208P303", "URNM", since, new(2026, 11, 23));
         await SeedReport("URNM", "S000066759", "1452937", Lei, new(2021, 8, 31));
         await SeedReport("URNM", "S000075060", "1728683", Lei, new(2023, 12, 31));
         return (etc, sprott);
