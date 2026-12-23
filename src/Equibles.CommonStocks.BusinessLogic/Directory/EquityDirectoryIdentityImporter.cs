@@ -68,13 +68,31 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             input,
             cancellationToken
         );
-        var issuer = await ResolveIssuer(
-            issuers,
-            input,
-            sourceIdentifier,
-            instruments.IssuerIds,
-            cancellationToken
-        );
+        EquityIssuer issuer;
+        try
+        {
+            issuer = await ResolveIssuer(
+                issuers,
+                input,
+                sourceIdentifier,
+                instruments.IssuerIds,
+                cancellationToken
+            );
+            if (
+                issuer?.LegalEntityIdentifier != null
+                && input.LegalEntityIdentifier != null
+                && issuer.LegalEntityIdentifier != input.LegalEntityIdentifier
+            )
+                throw new InvalidDataException(
+                    "Directory source conflicts with the issuer's legal identity."
+                );
+        }
+        catch (InvalidDataException) when (input.ConfirmedIssuerByBothSources)
+        {
+            if (await EquityDirectoryIssuerDisagreement.Withdraw(issuers, listings, evidence, input, cancellationToken))
+                await transaction.CommitAsync(cancellationToken);
+            throw;
+        }
         if (issuer == null)
         {
             issuer = new EquityIssuer
@@ -88,20 +106,14 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         else
         {
             await issuers.LockIssuerForDirectoryWrite(issuer.Id, cancellationToken);
-            if (
-                issuer.LegalEntityIdentifier != null
-                && input.LegalEntityIdentifier != null
-                && issuer.LegalEntityIdentifier != input.LegalEntityIdentifier
-            )
-                throw new InvalidDataException(
-                    "Directory source conflicts with the issuer's legal identity."
-                );
             issuer.LegalEntityIdentifier ??= input.LegalEntityIdentifier;
             issuer.Name = Name(issuer, input);
         }
         issuer.NameAliases = NameAliases(issuer, input);
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
+        if (listing != null && (input.ProvisionalIssuer || !listing.Active && input.ConfirmedIssuerByBothSources))
+            await EquityDirectoryIssuerDisagreement.CheckExisting(evidence, listing, input, cancellationToken);
         var retired = input.DelistedOn.HasValue;
         // The register's terminated record and a live line of the share on the venue disagree: a suspension, a return
         // or a reused code, never a delisting to record.
@@ -137,7 +149,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         // refuses the write, or two sources disagreeing on a unit would end each other's line every pass.
         var requoted = owners
             .Where(row =>
-                input.DirectorySnapshotId.HasValue
+                !input.ProvisionalIssuer
+                && input.DirectorySnapshotId.HasValue
                 && row.EquitySecurityId == security.Id
                 && EquityDirectoryInstrumentIdentity.QuotedInAnotherUnit(row, input)
             )
@@ -252,6 +265,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                     SourceRecordId = recordId,
                 }
             );
+        if (created && input.ProvisionalIssuer)
+            await EquityDirectoryIssuerDisagreement.Record(evidence, listing, input, recordId, cancellationToken);
         instruments.Bind(issuers, listing, recordId);
         await issuers.SaveChanges();
         await transaction.CommitAsync(cancellationToken);

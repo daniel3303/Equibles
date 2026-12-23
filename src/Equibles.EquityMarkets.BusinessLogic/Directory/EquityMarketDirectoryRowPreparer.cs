@@ -7,6 +7,7 @@ using Equibles.EquityMarkets.Data.Models;
 using Equibles.EquityMarkets.Repositories;
 using Equibles.Integrations.Gleif;
 using Equibles.Integrations.Gleif.Models;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
 namespace Equibles.EquityMarkets.BusinessLogic.Directory;
@@ -148,6 +149,12 @@ public class EquityMarketDirectoryRowPreparer(
                 receiptIssuer = await gleifClient.GetIssuerForLei(firds.Lei, cancellationToken);
             }
         }
+        var resolution = !products
+            && !admission.Requested
+            && FirdsIssuerDisagreement.Enabled
+            && FirdsIssuerDisagreement.Applies(firds, issuer)
+                ? await ResolveDisagreement(firds, issuer, now, cancellationToken)
+                : null;
         return EquityMarketDirectoryImporter.CreateInput(
             market,
             sourceKey,
@@ -163,7 +170,48 @@ public class EquityMarketDirectoryRowPreparer(
             receiptIssuer,
             registrar,
             admission.Requested,
-            disputed
+            disputed,
+            resolution
         );
     }
+
+    private async Task<FirdsIssuerResolution> ResolveDisagreement(
+        FirdsInstrumentRecord line,
+        GleifIssuerIdentity agency,
+        DateTime now,
+        CancellationToken token
+    )
+    {
+        var register = await gleifClient.GetIssuerForLei(line.Lei, token);
+        var decision = FirdsIssuerDisagreement.Resolve(line, register, agency);
+        if (decision != null || agency.RelatedIsinCount != agency.RelatedIsins.Count)
+            return decision;
+
+        using var scope = scopeFactory.CreateScope();
+        var group = line.Cfi[..2];
+        var records = scope.ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>();
+        var relevant = records.GetLive(now).Where(row => row.Mic == row.RelevantTradingVenue);
+        var siblings = await relevant
+            .Where(row =>
+                row.Isin != line.Isin
+                && row.Cfi.StartsWith(group)
+                && (row.Lei == line.Lei || row.Lei == agency.LegalEntityIdentifier)
+                && !relevant.Any(other => other.Isin == row.Isin && other.Lei != row.Lei)
+            )
+            .Select(row => new { row.Isin, row.Lei })
+            .Distinct()
+            .ToListAsync(token);
+        if (siblings.Any(row => row.Lei == line.Lei))
+        {
+            register = await gleifClient.ReadIsinsForIssuer(register, token);
+            if (register.RelatedIsinCount != register.RelatedIsins.Count)
+                return null;
+        }
+        var agreed = siblings
+            .Where(row => (row.Lei == line.Lei ? register : agency).RelatedIsins.Contains(row.Isin))
+            .GroupBy(row => row.Lei)
+            .ToDictionary(rows => rows.Key, rows => rows.Min(row => row.Isin), StringComparer.Ordinal);
+        return FirdsIssuerDisagreement.Resolve(line, register, agency, agreed);
+    }
+
 }

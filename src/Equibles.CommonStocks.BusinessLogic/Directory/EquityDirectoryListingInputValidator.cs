@@ -6,6 +6,18 @@ internal static class EquityDirectoryListingInputValidator
 {
     public static void Validate(EquityDirectoryListingInput input)
     {
+        if (
+            input is { ProvisionalIssuer: true }
+            && (
+                input.ConfirmedIssuerByBothSources
+                || input.DelistedOn.HasValue
+                || input.ReplacesIsin != null
+                || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
+                || !InternationalSecurityIdentifiers.IsValidLei(input.LegalEntityIdentifier)
+            )
+        )
+            throw new InvalidDataException("A provisional issuer requires a live share and one exact legal entity.");
+
         if (input == null)
             throw Invalid();
         if (!Source(input) || !Instruments(input) || !LegalIdentity(input))

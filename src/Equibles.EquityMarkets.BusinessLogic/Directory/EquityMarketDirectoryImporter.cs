@@ -492,7 +492,8 @@ public class EquityMarketDirectoryImporter(
         GleifIssuerIdentity receiptIssuer = null,
         ReceiptRegistrarEvidence registrar = null,
         bool requestedLine = false,
-        DisputedIssuerEvidence disputed = null
+        DisputedIssuerEvidence disputed = null,
+        FirdsIssuerResolution resolution = null
     )
     {
         ArgumentNullException.ThrowIfNull(market);
@@ -514,7 +515,9 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "A disputed issuer requires another register naming the issuer the security is verified under."
             );
-        var issuerLei = disputed?.IssuerLine.Lei ?? firds.Lei;
+        if (resolution != null && (exchangeTradedProduct || requestedLine || !FirdsIssuerDisagreement.Applies(firds, issuer)))
+            throw new InvalidDataException("Issuer disagreement can be decided only for a homed share.");
+        var issuerLei = resolution?.Winner.LegalEntityIdentifier ?? disputed?.IssuerLine.Lei ?? firds.Lei;
         if (
             firdsIssuer != null
             && (
@@ -571,7 +574,7 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "A receipt issuer requires the company FIRDS names beside a registrar GLEIF maps the ISIN to."
             );
-        var confirmedIssuer = subFund ?? receiptIssuer ?? firdsIssuer ?? issuer;
+        var confirmedIssuer = resolution?.Winner ?? subFund ?? receiptIssuer ?? firdsIssuer ?? issuer;
         if (
             row.SourceUrl == null
             || product.SourceUrl != row.SourceUrl
@@ -618,7 +621,7 @@ public class EquityMarketDirectoryImporter(
             // A source keyed on its register's LEI is keyed on the one that decided, so the disputed LEI keeps naming only
             // the issuer it already names for the source.
             SourceIssuerIdentifier =
-                disputed != null && product.SourceIssuerIdentifier == firds.Lei
+                (disputed != null || resolution != null) && product.SourceIssuerIdentifier == firds.Lei
                     ? issuerLei
                     : product.SourceIssuerIdentifier,
             // The write refuses the row unless the security still resolves to the issuer the evidence names.
@@ -631,12 +634,18 @@ public class EquityMarketDirectoryImporter(
                 .Where(name => !string.IsNullOrWhiteSpace(name))
                 .ToList(),
             LegalEntityIdentifier = confirmedIssuer.LegalEntityIdentifier,
+            ProvisionalIssuer = resolution != null,
+            ConfirmedIssuerByBothSources = !exchangeTradedProduct
+                && !requestedLine
+                && issuer.LegalEntityIdentifier != null
+                && issuer.LegalEntityIdentifier == firds.Lei,
             // A fund issuer's GLEIF ISINs are its sibling funds (an umbrella lists every sub-fund), and a registrar's
             // are other companies' receipts, never this line's own securities, so such a line claims only its ISIN.
             RelatedIsins =
                 firdsIssuer == null
                 && subFund == null
                 && receiptIssuer == null
+                && resolution == null
                 && !exchangeTradedProduct
                     ? issuer.RelatedIsins
                     : [row.Isin],
@@ -678,6 +687,16 @@ public class EquityMarketDirectoryImporter(
                     },
                     Issuer = issuer,
                     FirdsIssuer = firdsIssuer,
+                    IssuerDisagreement = resolution == null
+                        ? null
+                        : new
+                        {
+                            Lei = resolution.Winner.LegalEntityIdentifier,
+                            resolution.Reason,
+                            resolution.OtherIsin,
+                            resolution.RegisterIssuer,
+                            FirdsIssuerDisagreement.MappingVersion,
+                        },
                     SubFund = subFund,
                     SubFundUmbrella = subFundUmbrella,
                     ReceiptIssuer = receiptIssuer,
