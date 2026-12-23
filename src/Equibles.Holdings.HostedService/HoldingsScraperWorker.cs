@@ -123,6 +123,9 @@ public class HoldingsScraperWorker : BaseScraperWorker
         CoverageAuditDueAt = null;
         await ApplyPendingCusipRescan(stoppingToken);
 
+        // Before the transfer, so a claim that was never the fund's is not moved with its own.
+        await WithdrawReusedSymbolClaims(stoppingToken);
+
         // Before label convergence and the walk, so both find a fund's positions under the
         // issuer that lists it today.
         await TransferListedCusips(stoppingToken);
@@ -391,6 +394,22 @@ public class HoldingsScraperWorker : BaseScraperWorker
             "Bulk replay finished; reopened realtime filings from {From:yyyy-MM-dd}",
             replayFrom
         );
+    }
+
+    private async Task WithdrawReusedSymbolClaims(CancellationToken cancellationToken)
+    {
+        try
+        {
+            await using var scope = ScopeFactory.CreateAsyncScope();
+            await scope
+                .ServiceProvider.GetRequiredService<ReusedSymbolClaimService>()
+                .Reconcile(cancellationToken);
+        }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            // Maintenance, not ingestion: the next cycle reads the claims again.
+            Logger.LogWarning(exception, "Reused-symbol claim pass failed");
+        }
     }
 
     private async Task TransferListedCusips(CancellationToken cancellationToken)

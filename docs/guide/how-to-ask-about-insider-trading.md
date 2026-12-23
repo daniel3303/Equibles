@@ -14,7 +14,7 @@ Name a company and ask about its insider activity:
 - "What insider buying and selling has there been at AAPL recently?"
 - "Have any Tesla executives sold shares in the last few months?"
 
-The assistant calls the `GetInsiderTransactions` tool and replies with recent purchases, sales, and awards from Forms 4 and 5 — each with the insider's name and role, the transaction type, the number of shares and price, and the holding left afterward. Form 3 supplies initial ownership rather than a transaction.
+The assistant calls the `GetInsiderTransactions` tool and replies with recent purchases, sales, and awards from Forms 4 and 5 — each with the insider's name and role, the transaction type, the number of shares and price, and the holding left afterward. When one sale is reported in many pieces, the reply can quote the day's total, average price and value, which the tool works out over every matching transaction. Form 3 supplies initial ownership rather than a transaction.
 
 ## Ask who owns what
 
