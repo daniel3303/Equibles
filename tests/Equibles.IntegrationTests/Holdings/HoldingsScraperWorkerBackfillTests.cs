@@ -33,9 +33,19 @@ public class HoldingsScraperWorkerBackfillTests : ParadeDbMcpTestBase
     public HoldingsScraperWorkerBackfillTests(ParadeDbFixture fixture)
         : base(fixture) { }
 
-    [Fact]
-    public async Task BackfillProcessedDataSets_EmptyTableMultipleFiles_SeedsAllExceptLast()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task BackfillProcessedDataSets_NoLedgerMultipleFiles_SeedsAllExceptLast(
+        bool rescanCatchUpRow
+    )
     {
+        if (rescanCatchUpRow)
+        {
+            await using var seed = Fixture.CreateDbContext();
+            seed.Add(new ProcessedDataSet { FileName = ProcessedDataSet.RescanCatchUpFileName });
+            await seed.SaveChangesAsync();
+        }
         var fileNames = new List<string>
         {
             "2024q1_form13f.zip",
@@ -75,6 +85,7 @@ public class HoldingsScraperWorkerBackfillTests : ParadeDbMcpTestBase
         var rows = await verify.Set<ProcessedDataSet>().AsNoTracking().ToListAsync();
 
         rows.Select(r => r.FileName)
+            .Where(name => name != ProcessedDataSet.RescanCatchUpFileName)
             .Should()
             .BeEquivalentTo("2024q1_form13f.zip", "2024q2_form13f.zip", "2024q3_form13f.zip");
     }

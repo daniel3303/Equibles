@@ -130,5 +130,14 @@ internal sealed class PinnedSchemaTestMappings : IModuleConfiguration
         builder
             .Entity<EquityIssuerPresentation>()
             .Ignore(presentation => presentation.PreviousEquityListingId);
+
+        // Added by 20261222235339_AddCusipHandoverVerdict.
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.Security);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.EquitySecurityId);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.FirstSettledOn);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.LastSettledOn);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.ProofKind);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.ProofSource);
+        builder.Entity<EquityIssuerCusipAlias>().Ignore(alias => alias.RuleVersion);
     }
 }

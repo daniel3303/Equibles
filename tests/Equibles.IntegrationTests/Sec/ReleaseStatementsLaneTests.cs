@@ -131,52 +131,113 @@ public class ReleaseStatementsLaneTests : ParadeDbMcpTestBase
             );
     }
 
+    /// <summary>
+    /// The replay over releases read before this rule: the preliminary figures they placed, under the
+    /// matcher of their day, answer as they did.
+    /// </summary>
     [Fact]
-    public async Task Read_ReleaseBeforeTheFigureWindow_PlacesFiguresOnlyWhereItsLastReadingDid()
+    public async Task ReadStatedQuarter_ReleaseReadUnderAnOlderMatcher_LeavesItsFiguresAsTheyAre()
     {
         var stock = await SeedCompanyOnFile();
-        var release = await SeedRelease(stock, CareTrustRelease.IncomeStatement);
-        var afterIt = ReleaseFiled.AddDays(1);
+        var release = await SeedRelease(
+            stock,
+            CareTrustRelease.IncomeStatement + "\n\n" + YearEndReleases.Caris,
+            new DateOnly(2026, 2, 26)
+        );
+        await Reader().Read(release, CancellationToken.None);
+        await SetVersions(release, matcher: 1, statedQuarter: 0);
+        // The figure as the older matcher placed it, which the present one would replace.
+        await DbContext
+            .Set<ReleaseStatementFigure>()
+            .ExecuteUpdateAsync(f => f.SetProperty(figure => figure.Value, 1m));
+        DbContext.ChangeTracker.Clear();
+        var before = await DbContext
+            .Set<ReleaseStatementFigure>()
+            .AsNoTracking()
+            .OrderBy(f => f.Id)
+            .ToListAsync();
 
-        (await Reader().Read(release, CancellationToken.None, afterIt)).Should().Be(0);
+        (await Reader().ReadStatedQuarter(release, CancellationToken.None)).Should().BeTrue();
+        (await Reader().ReadStatedQuarter(release, CancellationToken.None)).Should().BeTrue();
 
-        var placed = await Reader().Read(release, CancellationToken.None, ReleaseFiled);
-        placed.Should().BePositive();
-        (await Reader().Read(release, CancellationToken.None, afterIt)).Should().Be(placed);
+        DbContext.ChangeTracker.Clear();
+        var after = await DbContext
+            .Set<ReleaseStatementFigure>()
+            .AsNoTracking()
+            .OrderBy(f => f.Id)
+            .ToListAsync();
+        after.Should().BeEquivalentTo(before);
+        var read = await DbContext
+            .Set<ReleaseStatementRead>()
+            .Include(r => r.StatedQuarter)
+            .SingleAsync();
+        read.MatcherVersion.Should().Be(1);
+        read.FigureCount.Should().Be(before.Count);
+        read.StatedQuarterVersion.Should().Be(ReleaseStatementRead.CurrentStatedQuarterVersion);
+        read.StatedQuarter.DilutedEps.Should().Be(0.28m);
     }
 
     [Fact]
-    public async Task Unread_OffersAReleaseUntilItIsReadAtTheCurrentVersion()
+    public async Task ReadStatedQuarter_ReleaseNeverRead_PlacesNoFigureAndLeavesItsFiguresToRead()
+    {
+        var stock = await SeedCompanyOnFile();
+        var release = await SeedRelease(stock, CareTrustRelease.IncomeStatement);
+
+        (await Reader().ReadStatedQuarter(release, CancellationToken.None)).Should().BeFalse();
+
+        (await DbContext.Set<ReleaseStatementFigure>().AnyAsync()).Should().BeFalse();
+        (await Unread(ReleaseFiled)).Should().Equal(release.Id);
+    }
+
+    [Fact]
+    public async Task Unread_OffersAReleaseForWhatItsReadingLacks()
     {
         var stock = await SeedCompanyOnFile();
         var fresh = await SeedRelease(stock, CareTrustRelease.IncomeStatement);
-        var readAlready = await SeedRelease(stock, "Read under the current rule.");
-        var readUnderAnOlderRule = await SeedRelease(stock, "Read under an older rule.");
-        var beforeTheWindow = await SeedRelease(stock, "Too old.", new DateOnly(2026, 5, 5));
-        await Reader().Read(readAlready, CancellationToken.None);
-        await Reader().Read(readUnderAnOlderRule, CancellationToken.None);
-        await DbContext
-            .Set<ReleaseStatementRead>()
-            .Where(r => r.DocumentId == readUnderAnOlderRule.Id)
-            .ExecuteUpdateAsync(r =>
-                r.SetProperty(
-                    read => read.MatcherVersion,
-                    ReleaseStatementRead.CurrentMatcherVersion - 1
-                )
-            );
+        var readInFull = await SeedRelease(stock, "Read in full.");
+        var olderMatcher = await SeedRelease(stock, "Read by the older matcher, quarter included.");
+        var quarterMissing = await SeedRelease(stock, "Read before the quarter was.");
+        var olderQuarterOnly = await SeedRelease(
+            stock,
+            "Older, its quarter read.",
+            new DateOnly(2026, 2, 26)
+        );
+        var olderUnread = await SeedRelease(stock, "Older, unread.", new DateOnly(2026, 2, 27));
+        await SeedRelease(stock, "Too old.", new DateOnly(2023, 5, 5));
+        foreach (var release in new[] { readInFull, olderMatcher, quarterMissing })
+            await Reader().Read(release, CancellationToken.None);
+        await Reader().ReadStatedQuarter(olderQuarterOnly, CancellationToken.None);
+        await SetVersions(
+            olderMatcher,
+            matcher: 1,
+            statedQuarter: ReleaseStatementRead.CurrentStatedQuarterVersion
+        );
+        await SetVersions(quarterMissing, matcher: 1, statedQuarter: 0);
 
-        var unread = await ReleaseStatementsWorker
+        (await Unread(new DateOnly(2026, 7, 8)))
+            .Should()
+            .BeEquivalentTo([fresh.Id, quarterMissing.Id, olderUnread.Id]);
+    }
+
+    private async Task<List<Guid>> Unread(DateOnly figuresSince) =>
+        await ReleaseStatementsWorker
             .Unread(
                 new DocumentRepository(DbContext),
                 new ReleaseStatementReadRepository(DbContext),
-                new DateOnly(2026, 7, 8)
+                new DateOnly(2023, 12, 18),
+                figuresSince
             )
             .Select(d => d.Id)
             .ToListAsync();
 
-        unread.Should().BeEquivalentTo([fresh.Id, readUnderAnOlderRule.Id]);
-        unread.Should().NotContain(beforeTheWindow.Id);
-    }
+    private async Task SetVersions(Document release, int matcher, int statedQuarter) =>
+        await DbContext
+            .Set<ReleaseStatementRead>()
+            .Where(r => r.DocumentId == release.Id)
+            .ExecuteUpdateAsync(r =>
+                r.SetProperty(read => read.MatcherVersion, matcher)
+                    .SetProperty(read => read.StatedQuarterVersion, statedQuarter)
+            );
 
     [Fact]
     public async Task GetUncovered_PeriodicReportCoversThePeriod_StopsServingTheRelease()

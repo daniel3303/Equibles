@@ -46,35 +46,23 @@ public class ReleaseStatementReadService
 
     /// <summary>
     /// Reads the release and stores the reading; returns the figures placed, the stated fourth
-    /// quarter counted as one. A release filed before <paramref name="figuresSince"/> places no
-    /// statement figures, since periodic reports cover them, unless its last reading did.
+    /// quarter counted as one.
     /// </summary>
-    public async Task<int> Read(
-        Document release,
-        CancellationToken cancellationToken,
-        DateOnly? figuresSince = null
-    )
+    public async Task<int> Read(Document release, CancellationToken cancellationToken)
     {
         var stale = await _readRepository
             .GetByDocumentId(release.Id)
             .ToListAsync(cancellationToken);
-        var bytes = await _fileManager.GetContent(release.Content);
-        var text = bytes is { Length: > 0 } ? Encoding.UTF8.GetString(bytes) : string.Empty;
+        var text = await TextOf(release);
 
         var filed = release.ReportingDate;
         var since = filed.AddMonths(-MonthsOnFile);
-        var placesFigures =
-            figuresSince is not { } cutoff
-            || filed >= cutoff
-            || stale.Any(read => read.FigureCount > 0);
-        IReadOnlyList<ReleaseFigure> figures = placesFigures
-            ? ReleaseStatementMatcher.Match(
-                text,
-                filed,
-                await FactsOnFile(release.EquityIssuerId, since, filed, cancellationToken),
-                await FiledLines(release.EquityIssuerId, since, filed, cancellationToken)
-            )
-            : [];
+        var figures = ReleaseStatementMatcher.Match(
+            text,
+            filed,
+            await FactsOnFile(release.EquityIssuerId, since, filed, cancellationToken),
+            await FiledLines(release.EquityIssuerId, since, filed, cancellationToken)
+        );
         var quarter = ReleaseFourthQuarterReader.Read(text, filed);
 
         _readRepository.Delete(stale);
@@ -84,6 +72,7 @@ public class ReleaseStatementReadService
                 EquityIssuerId = release.EquityIssuerId,
                 DocumentId = release.Id,
                 MatcherVersion = ReleaseStatementRead.CurrentMatcherVersion,
+                StatedQuarterVersion = ReleaseStatementRead.CurrentStatedQuarterVersion,
                 FigureCount = figures.Count,
                 Figures = figures
                     .Select(figure => new ReleaseStatementFigure
@@ -107,6 +96,39 @@ public class ReleaseStatementReadService
         );
         await _readRepository.SaveChanges();
         return figures.Count + (quarter == null ? 0 : 1);
+    }
+
+    /// <summary>
+    /// Reads only the fourth quarter the release states and returns whether it states one. The
+    /// statement figures already placed, and the version they were read at, stay as they are.
+    /// </summary>
+    public async Task<bool> ReadStatedQuarter(Document release, CancellationToken cancellationToken)
+    {
+        var read = await _readRepository
+            .GetByDocumentId(release.Id)
+            .Include(r => r.StatedQuarter)
+            .FirstOrDefaultAsync(cancellationToken);
+        var quarter = ReleaseFourthQuarterReader.Read(await TextOf(release), release.ReportingDate);
+        if (read == null)
+        {
+            read = new ReleaseStatementRead
+            {
+                EquityIssuerId = release.EquityIssuerId,
+                DocumentId = release.Id,
+            };
+            _readRepository.Add(read);
+        }
+
+        read.StatedQuarter = quarter == null ? null : Stated(release, quarter);
+        read.StatedQuarterVersion = ReleaseStatementRead.CurrentStatedQuarterVersion;
+        await _readRepository.SaveChanges();
+        return quarter != null;
+    }
+
+    private async Task<string> TextOf(Document release)
+    {
+        var bytes = await _fileManager.GetContent(release.Content);
+        return bytes is { Length: > 0 } ? Encoding.UTF8.GetString(bytes) : string.Empty;
     }
 
     private static ReleaseStatedQuarter Stated(Document release, ReleaseFourthQuarter quarter) =>
