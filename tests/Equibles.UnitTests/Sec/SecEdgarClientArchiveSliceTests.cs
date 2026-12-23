@@ -284,9 +284,9 @@ public class SecEdgarClientArchiveSliceTests
         storage.Stored.Should().Equal(Second, First, Third);
     }
 
-    // Eight live requests start before the slice and again inside each of its responses. Five fit a
-    // second, so some always wait when the slice asks next: its retry and the asset its storage
-    // fetches included.
+    // Live requests start before the slice and again inside each of its responses, enough to fill two
+    // of the limiter's windows of five. So some are waiting whenever the slice asks, its retry and
+    // the asset its storage fetches included, and the last one leaves no slot free beside it.
     [Fact]
     public async Task ArchiveSlice_UrgentWaiterWinsEveryRequestAndRetry()
     {
@@ -298,12 +298,12 @@ public class SecEdgarClientArchiveSliceTests
 
         // Live work runs in its own context, not in the one the slice's requests carry.
         var liveContext = ExecutionContext.Capture();
-        void StartLive() =>
+        void StartLive(int count) =>
             ExecutionContext.Run(
                 liveContext,
                 _ =>
                 {
-                    foreach (var index in Enumerable.Range(0, 8))
+                    foreach (var index in Enumerable.Range(0, count))
                     {
                         Interlocked.Increment(ref liveWaiting);
                         live.Add(liveClient.GetDocumentFileBytes("1", "0-0-0", $"live{index}"));
@@ -323,7 +323,7 @@ public class SecEdgarClientArchiveSliceTests
                 }
 
                 archiveSaw.Add((request.Filename, Volatile.Read(ref liveWaiting)));
-                StartLive();
+                StartLive(9);
                 if (request.Filename == IndexFile)
                     return Json(Index(Cik, [new(First, "2024-02-10")]));
                 if (request.Filename != First + ".txt" || throttled)
@@ -343,7 +343,7 @@ public class SecEdgarClientArchiveSliceTests
             },
         };
 
-        StartLive();
+        StartLive(10);
         var run = await archiveClient.EnumerateArchiveSlice(Selection, Wide, new(), storage);
         await Task.WhenAll(live);
 
