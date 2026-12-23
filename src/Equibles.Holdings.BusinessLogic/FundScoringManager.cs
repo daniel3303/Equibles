@@ -26,6 +26,14 @@ public class FundScoringManager
     public const string DefaultBenchmark = "SPY";
     public const int DefaultWindowYears = 3;
 
+    /// <summary>
+    /// The worker cycle that records when a scoring round last went through its whole list and
+    /// scored somebody. A new calculation version starts without one: its first round can take
+    /// many cycles, and until it is through the scores of that version are only a part.
+    /// </summary>
+    public static string RoundName(int windowYears, string benchmarkTicker) =>
+        $"Fund scoring v{FundScore.CurrentCalculationVersion} {TickerNormalizer.NormalizeDashListed(benchmarkTicker)} {windowYears}y";
+
     // Annualised compounding can saturate to decimal.MaxValue on degenerate inputs; numeric(18,4)
     // tops out far below that, so anything past this magnitude isn't a storable (or meaningful) score.
     private const decimal MaxStorableMagnitude = 9_999_999_999_999m;
