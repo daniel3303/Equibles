@@ -28,6 +28,11 @@ public class BcrpSeriesImportService : IImporter
     // A daily series whose newest value is older than its re-read window has stopped.
     private const int DiscontinuedAfterDays = RevisionWindowDays;
 
+    // How a renamed series is told from another one: a week of daily quotes never repeats another series' to the last
+    // decimal, and a quarter of the days may differ because the bank corrects the values it first states.
+    private const int MinimumMatchingValues = 5;
+    private const decimal MinimumMatchingShare = 0.75m;
+
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IHttpClientFactory _httpFactory;
     private readonly ILogger<BcrpSeriesImportService> _logger;
@@ -119,11 +124,27 @@ public class BcrpSeriesImportService : IImporter
             ),
             today
         );
-        // One code a call, so the answer holds that series alone, under the name the bank gives it.
-        if (answered is not [var answer] || answer.Name != registered.PublisherName)
+        // One code a call, so the answer holds that series alone.
+        if (answered is not [var answer])
             throw new InvalidDataException(
                 $"The BCRP answered {string.Join(", ", answered.Select(a => $"'{a.Name}'"))} for {registered.Code}."
             );
+        var stored = await observationRepo
+            .GetBySeries(series, from, DateOnly.MaxValue)
+            .ToDictionaryAsync(observation => observation.Date, cancellationToken);
+        if (answer.Name != registered.PublisherName)
+        {
+            if (!RepeatsStoredValues(answer, stored.Values))
+                throw new InvalidDataException(
+                    $"The BCRP answered '{answer.Name}' for {registered.Code}, registered as '{registered.PublisherName}', and its values do not show the same series."
+                );
+            _logger.LogWarning(
+                "The BCRP renamed series {SeriesId} from '{RegisteredName}' to '{AnsweredName}'; its values match the stored ones, so it is imported",
+                registered.SeriesId,
+                registered.PublisherName,
+                answer.Name
+            );
+        }
         // A day stated without a value before the series' first value is a day before the series began, never stored.
         var firstValued = answer
             .Points.Where(point => point.Value != null)
@@ -137,6 +158,7 @@ public class BcrpSeriesImportService : IImporter
         var (added, revised) = await Store(
             observationRepo,
             series,
+            stored,
             points,
             from,
             cancellationToken
@@ -154,20 +176,34 @@ public class BcrpSeriesImportService : IImporter
         );
     }
 
+    // Whether an answer under another name is still the stored series: the bank renames a series without changing its
+    // values. Only distinct values count toward the minimum, so a flat stretch shared by two series proves nothing.
+    private static bool RepeatsStoredValues(
+        BcrpAnsweredSeries answer,
+        IEnumerable<FredObservation> stored
+    )
+    {
+        var held = stored
+            .Where(observation => observation.Value != null)
+            .Select(observation => new IndicatorPoint(observation.Date, observation.Value))
+            .ToList();
+        var matching = held.Intersect(answer.Points).ToList();
+        return matching.Select(point => point.Value).Distinct().Count() >= MinimumMatchingValues
+            && matching.Count >= held.Count * MinimumMatchingShare;
+    }
+
     // Applies the points of the window [from, today] and the series' first and last days with a value in the caller's
     // one save, so a stop between saves never leaves a bound naming an emptied day. A day stated without a value is
     // stored without one, as FRED's missing days are, and clears a value stored for it.
     private static async Task<(int Added, int Revised)> Store(
         FredObservationRepository observationRepo,
         FredSeries series,
+        IReadOnlyDictionary<DateOnly, FredObservation> stored,
         IReadOnlyList<IndicatorPoint> points,
         DateOnly from,
         CancellationToken cancellationToken
     )
     {
-        var stored = await observationRepo
-            .GetBySeries(series, from, DateOnly.MaxValue)
-            .ToDictionaryAsync(observation => observation.Date, cancellationToken);
         int added = 0,
             revised = 0;
         var valued = stored
