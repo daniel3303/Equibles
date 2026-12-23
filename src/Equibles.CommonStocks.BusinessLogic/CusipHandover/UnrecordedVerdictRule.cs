@@ -209,10 +209,10 @@ public sealed class UnrecordedVerdictRule
         {
             if (figures.Contradicted)
                 return CusipHandoverReason.HoldersDoNotContinue;
-            if (holders.IsUsedLate)
-                return CusipHandoverReason.LateUse;
             if (holders.AreHeldTogether)
                 return CusipHandoverReason.HeldTogether;
+            if (holders.IsUsedLate)
+                return CusipHandoverReason.LateUse;
         }
         if (verdict.WaitsFor == CusipHolderCondition.None)
             return null;
@@ -265,7 +265,7 @@ public sealed class UnrecordedVerdictRule
     // What the documents say. The holders are weighed where the verdict is used.
     private UnrecordedVerdict JudgeOne(UnrecordedVerdictCase judged, Round round)
     {
-        var (issuerId, cusip, symbol, old, _) = judged;
+        var (issuerId, cusip, symbol, old, _, _) = judged;
         var issuer = _evidence.Issuers[issuerId];
         var archive = _evidence.Archive;
         var statements = _evidence.Statements;

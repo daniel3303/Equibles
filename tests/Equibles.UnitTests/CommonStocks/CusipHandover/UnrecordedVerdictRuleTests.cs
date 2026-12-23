@@ -256,17 +256,68 @@ public class UnrecordedVerdictRuleTests
     }
 
     [Theory]
-    [InlineData(true, false, CusipHandoverReason.LateUse)]
-    [InlineData(false, true, CusipHandoverReason.HeldTogether)]
+    [InlineData(false, true, CusipHandoverReason.LateUse)]
+    [InlineData(true, false, CusipHandoverReason.HeldTogether)]
+    [InlineData(true, true, CusipHandoverReason.HeldTogether)]
     public void Judge_OldNumberStaysInUse_IsUndecided(
-        bool late,
         bool together,
+        bool late,
         CusipHandoverReason reason
     )
     {
-        Holders(new(Continue, late, together));
+        Holders(new(Continue, together, late));
 
         Should(CusipHandoverOutcome.Undecided, reason);
+    }
+
+    // A class of shares folded into a receipt that already traded: the holders pass every bar, and only
+    // the receipt's earlier filers tell.
+    [Theory]
+    [InlineData(42, CusipHandoverOutcome.Undecided, CusipHandoverReason.HeldTogether)]
+    [InlineData(4, CusipHandoverOutcome.Proven, CusipHandoverReason.CoverPages)]
+    public void Judge_HoldersContinueIntoANumberAlreadyInUse_IsUndecided(
+        int filersEarlier,
+        CusipHandoverOutcome outcome,
+        CusipHandoverReason reason
+    )
+    {
+        // Five filers keep their count, and the rest hold round lots, which prove nothing.
+        static IReadOnlyDictionary<string, long> Filers(int count, int first = 0) =>
+            Enumerable
+                .Range(first, count)
+                .ToDictionary(filer => $"{filer}", filer => filer < 5 ? 1003L + filer : 500);
+        var quarters = UnrecordedCusipRule.ComparedQuarters(
+            new(2025, 9, 30),
+            new(2025, 12, 10),
+            new(2025, 12, 31)
+        );
+        int[] old = [98, 101, 106, 1, 1, 0, 0];
+        int[] next = [36, filersEarlier, 41, 118, 128, 141, 146];
+        if (filersEarlier < 5)
+            next[0] = 0;
+        var continuity = HolderContinuity.Compare(
+            quarters.Zip(old).ToDictionary(pair => pair.First, pair => Filers(pair.Second)),
+            // 92 of the 106 go on to the next number.
+            quarters
+                .Zip(next)
+                .ToDictionary(
+                    pair => pair.First,
+                    pair =>
+                        pair.First == quarters[3]
+                            ? Filers(92).Concat(Filers(26, 200)).ToDictionary()
+                            : Filers(pair.Second)
+                ),
+            quarters[2],
+            quarters[3],
+            quarters
+        );
+        _lists[OwnCik] = List(OwnCik);
+        Holders(new(continuity.Read, continuity.AreHeldTogether, continuity.IsUsedLate));
+
+        Should(outcome, reason).Bar.Should().Be(CusipHolderBar.CancelledShare);
+        (continuity.Read.Common, continuity.Read.SameCount).Should().Be((92, 5));
+        continuity.Read.ShownForSuccession.Should().BeTrue();
+        continuity.Read.CancelledShare.Should().Be(CancelledShareBar.Passed);
     }
 
     [Fact]

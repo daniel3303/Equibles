@@ -531,15 +531,26 @@ public class CusipCandidateVerdictService(
                 .ToListAsync(cancellationToken)
         ).ToLookup(split => split.EquityIssuerId);
 
-        CusipRatioExplanation? Explain(CusipHandoverCandidate candidate, string ratio)
+        // A split counts anywhere between the quarter-ends around the change and those the holders are
+        // read at: a filer can still report the old number after it.
+        CusipRatioExplanation? Explain(
+            CusipHandoverCandidate candidate,
+            CusipHolderContinuity row,
+            string ratio
+        )
         {
             if (ratio == null)
                 return null;
+            var (from, through) = (row.QuarterBefore, row.QuarterAfter);
+            if (row.ReadsMoved && row.MovedOn == row.QuarterBefore)
+                from = from.AddDays(1).AddMonths(-3).AddDays(-1);
+            else if (row.ReadsMoved)
+                through = row.MovedOn.Value;
             if (
                 splits[candidate.EquityIssuerId]
                     .Any(split =>
-                        split.EffectiveDate > candidate.QuarterBefore
-                        && split.EffectiveDate <= candidate.QuarterAfter
+                        split.EffectiveDate > from
+                        && split.EffectiveDate <= through
                         && split.Denominator > 0
                         && HolderRatio.Is(ratio, split.Numerator / split.Denominator)
                     )
@@ -577,12 +588,13 @@ public class CusipCandidateVerdictService(
                 .FirstOrDefault(row => row.ComparedCusip == candidate.NextCusipAtQuarterAfter);
             if (row == null)
                 continue;
-            var explanation = Explain(candidate, row.Ratio);
+            var figures = FiguresRead(row);
+            var explanation = Explain(candidate, row, figures.Ratio);
             holders[candidate.Id] = (
                 new UnrecordedHolders(
-                    new(row.Before, row.After, row.Common, row.SameCount, row.AtRatio, row.Ratio),
-                    row.IsUsedLate,
+                    figures,
                     row.AreHeldTogether,
+                    row.IsUsedLate,
                     explanation != null
                 ),
                 explanation
@@ -590,6 +602,18 @@ public class CusipCandidateVerdictService(
         }
         return holders;
     }
+
+    private static HolderContinuityFigures FiguresRead(CusipHolderContinuity row) =>
+        row.ReadsMoved
+            ? new(
+                row.MovedBefore.Value,
+                row.MovedAfter.Value,
+                row.MovedCommon.Value,
+                row.MovedSameCount.Value,
+                row.MovedAtRatio.Value,
+                row.MovedRatio
+            )
+            : new(row.Before, row.After, row.Common, row.SameCount, row.AtRatio, row.Ratio);
 
     // Figures of another window or an earlier calculation stand for nothing until they are redone.
     private static bool IsPresent(CusipHolderContinuity row, CusipHandoverCandidate candidate) =>

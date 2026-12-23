@@ -174,6 +174,28 @@ public class CusipCandidateVerdictServiceTests(ParadeDbFixture fixture) : IAsync
     }
 
     [Theory]
+    [InlineData(false, CusipHandoverReason.HoldersDoNotContinue)]
+    [InlineData(true, CusipHandoverReason.OwnershipFilings)]
+    public async Task Refresh_HoldersMovedAQuarterLate_JudgesThePairTheRowReads(
+        bool readsMoved,
+        CusipHandoverReason reason
+    )
+    {
+        await Change<CusipHolderContinuity>(row =>
+        {
+            (row.Before, row.After, row.Common, row.SameCount) = (400, 400, 100, 0);
+            row.ReadsMoved = readsMoved;
+            row.MovedOn = new(2023, 3, 31);
+            (row.MovedBefore, row.MovedAfter, row.MovedCommon) = (20, 20, 15);
+            (row.MovedSameCount, row.MovedAtRatio) = (10, 0);
+        });
+
+        await Refresh();
+
+        (await Verdict()).Reason.Should().Be(reason);
+    }
+
+    [Theory]
     [InlineData("window")]
     [InlineData("start")]
     [InlineData("version")]
