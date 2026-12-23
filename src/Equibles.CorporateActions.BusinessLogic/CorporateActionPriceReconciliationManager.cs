@@ -15,6 +15,10 @@ namespace Equibles.CorporateActions.BusinessLogic;
 [Service]
 public class CorporateActionPriceReconciliationManager
 {
+    // How long a split counts as new. The provider restates a history within days of the split, so one it still
+    // refuses after this is left to the fair order.
+    private const int NewSplitDays = 14;
+
     private readonly StockSplitRepository _splitRepository;
     private readonly CashDividendRepository _dividendRepository;
     private readonly EquityIssuerRepository _stockRepository;
@@ -38,6 +42,7 @@ public class CorporateActionPriceReconciliationManager
     /// Both action types retain their exact captured listing; unknown ownership remains unresolved.
     /// Actions stay pending through their effective date so the provider history is not stamped
     /// before that session has settled and incorporated the adjustment.
+    /// A capped selection takes the series in turn, after those with a new split in up to half its places.
     /// </summary>
     public Task<PendingPriceReconciliationSelection> SelectPendingSeries(
         int maxPerCycle,
@@ -74,7 +79,10 @@ public class CorporateActionPriceReconciliationManager
             IsolationLevel.ReadCommitted,
             cancellationToken
         );
-        var cursor = await GetCursorForUpdate(cancellationToken);
+        var cursor = await GetCursorForUpdate(
+            CorporateActionPriceReconciliationCursor.DefaultName,
+            cancellationToken
+        );
         var splits = await LoadPendingSplits(settledBefore, cancellationToken, served: served);
         var dividends = await LoadPendingDividends(
             settledBefore,
@@ -94,16 +102,24 @@ public class CorporateActionPriceReconciliationManager
                 key.EquityListingId
             ))
             .ToList();
-        var fairOrder = RotateAfterCursor(pendingSeries, cursor);
-        var selected = maxPerCycle > 0 ? fairOrder.Take(maxPerCycle).ToList() : fairOrder;
-
-        if (selected.Count > 0)
+        var newSplits = await TakeNewSplits(
+            pendingSeries,
+            maxPerCycle / 2,
+            settledBefore,
+            cancellationToken
+        );
+        var fairOrder = RotateAfterCursor(pendingSeries.Except(newSplits).ToList(), cursor);
+        if (maxPerCycle > 0)
+            fairOrder = fairOrder.Take(maxPerCycle - newSplits.Count).ToList();
+        if (fairOrder.Count > 0)
         {
-            var last = selected[^1];
-            cursor.LastEquityListingId = last.EquityListingId;
+            cursor.LastEquityListingId = fairOrder[^1].EquityListingId;
             cursor.UpdatedAt = DateTime.UtcNow;
-            await _cursorRepository.SaveChanges();
         }
+
+        var selected = newSplits.Concat(fairOrder).ToList();
+        if (selected.Count > 0)
+            await _cursorRepository.SaveChanges();
 
         await transaction.CommitAsync(cancellationToken);
 
@@ -145,21 +161,58 @@ public class CorporateActionPriceReconciliationManager
             .ToList();
     }
 
-    private async Task<CorporateActionPriceReconciliationCursor> GetCursorForUpdate(
+    /// <summary>
+    /// The series with a new split, whose readers see no price before it until it is certified. Each gets one such turn a
+    /// day, whatever came of it, so a split the provider keeps refusing cannot hold the places; the fair order still
+    /// reaches it.
+    /// </summary>
+    private async Task<List<PendingPriceReconciliationSeries>> TakeNewSplits(
+        IReadOnlyList<PendingPriceReconciliationSeries> pendingSeries,
+        int places,
+        DateOnly settledBefore,
         CancellationToken cancellationToken
     )
     {
-        var cursor = await _cursorRepository.GetForUpdate(
-            CorporateActionPriceReconciliationCursor.DefaultName,
+        var newSince = settledBefore.AddDays(-NewSplitDays);
+        var waiting = pendingSeries
+            .Where(series => series.Splits.Any(split => split.EffectiveDate >= newSince))
+            .ToList();
+        if (places <= 0 || waiting.Count == 0)
+            return [];
+
+        // Every selection locks the fair order's row first, so no two can add this one together.
+        var cursor = await GetCursorForUpdate(
+            CorporateActionPriceReconciliationCursor.NewSplitsName,
             cancellationToken
         );
+        // The caller's day, never the clock's: a cycle that asks again after midnight still belongs to the day it started,
+        // whose newest splits are not eligible for it yet.
+        var day = settledBefore.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        if (cursor.UpdatedAt > day)
+            return [];
+        var last = cursor.UpdatedAt == day ? cursor.LastEquityListingId : null;
+        var taken = waiting
+            .Where(series => last == null || series.EquityListingId.CompareTo(last.Value) > 0)
+            .Take(places)
+            .ToList();
+        if (taken.Count > 0)
+        {
+            cursor.LastEquityListingId = taken[^1].EquityListingId;
+            cursor.UpdatedAt = day;
+        }
+        return taken;
+    }
+
+    private async Task<CorporateActionPriceReconciliationCursor> GetCursorForUpdate(
+        string name,
+        CancellationToken cancellationToken
+    )
+    {
+        var cursor = await _cursorRepository.GetForUpdate(name, cancellationToken);
         if (cursor != null)
             return cursor;
 
-        cursor = new CorporateActionPriceReconciliationCursor
-        {
-            Name = CorporateActionPriceReconciliationCursor.DefaultName,
-        };
+        cursor = new CorporateActionPriceReconciliationCursor { Name = name };
         _cursorRepository.Add(cursor);
         await _cursorRepository.SaveChanges();
         return cursor;
