@@ -30,9 +30,10 @@ internal sealed class DocumentTable
     private readonly int? _firstFigureRow;
     private readonly List<int> _opening = [];
     private readonly bool _openingCapped;
+    private readonly HashSet<string> _openingTexts = [];
 
-    // Rows without figures below the opening rows, and whether each is a label or names a period.
-    private readonly SortedDictionary<int, (bool IsLabel, bool NamesPeriod)> _textRows = [];
+    // Rows without figures below the opening rows, and whether each is a label or starts a section.
+    private readonly SortedDictionary<int, (bool IsLabel, bool StartsSection)> _textRows = [];
 
     public DocumentTable(IReadOnlyList<string> lines, int firstRow)
     {
@@ -69,6 +70,7 @@ internal sealed class DocumentTable
             }
 
             NamesColumns |= cells.Skip(1).Any(cell => cell.Length > 0);
+            _openingTexts.Add(string.Join('|', filled));
             chars += lines[row].Length;
             _openingCapped |= _opening.Count == MaxOpeningRows || chars > MaxOpeningChars;
             if (!_openingCapped)
@@ -86,7 +88,7 @@ internal sealed class DocumentTable
 
     /// <summary>
     /// The rows a reader who starts at <paramref name="row"/> has not seen: the opening rows above
-    /// it, then the nearest heading and the nearest heading that names a period. A row cut in its
+    /// it, then the nearest label and the nearest start of a section. A row cut in its
     /// middle counts as not seen.
     /// </summary>
     public (IReadOnlyList<int> Rows, bool HeaderUncertain) RowsAbove(int row, bool cutMidRow)
@@ -97,7 +99,7 @@ internal sealed class DocumentTable
         var pastOpening = _firstFigureRow < row;
         var uncertain =
             (FirstRowLeftOut is { } leftOut && Unseen(leftOut))
-            || (pastOpening && (_opening.Count == 0 || !NamesColumns));
+            || (_firstFigureRow <= row && (_opening.Count == 0 || !NamesColumns));
         if (!pastOpening)
             return (rows.ToList(), uncertain);
 
@@ -105,7 +107,7 @@ internal sealed class DocumentTable
         var nearest = new[]
         {
             above.Cast<int?>().FirstOrDefault(key => _textRows[key.Value].IsLabel),
-            above.Cast<int?>().FirstOrDefault(key => _textRows[key.Value].NamesPeriod),
+            above.Cast<int?>().FirstOrDefault(key => _textRows[key.Value].StartsSection),
         };
         var chars = 0;
         foreach (var heading in nearest.OfType<int>())
@@ -141,7 +143,7 @@ internal sealed class DocumentTable
         }
     }
 
-    private static (bool IsLabel, bool NamesPeriod) Classify(
+    private (bool IsLabel, bool StartsSection) Classify(
         List<string> cells,
         List<string> filled,
         string line
@@ -152,10 +154,12 @@ internal sealed class DocumentTable
             line.Length <= MaxLabelChars
             && filled.Distinct().Count() == 1
             && filled[0].Any(char.IsLetterOrDigit);
-        var namesPeriod = isLabel
+        // Column heads set again further down head a new section, whether or not they name a period.
+        var startsSection = isLabel
             ? Period.IsMatch(filled[0])
-            : cells.Skip(1).Count(cell => cell.Length > 0 && Period.IsMatch(cell)) >= 2;
-        return (isLabel, namesPeriod);
+            : _openingTexts.Contains(string.Join('|', filled))
+                || cells.Skip(1).Count(cell => Period.IsMatch(cell)) >= 2;
+        return (isLabel, startsSection);
     }
 
     /// <summary>

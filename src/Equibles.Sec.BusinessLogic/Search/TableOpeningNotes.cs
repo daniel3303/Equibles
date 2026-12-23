@@ -68,7 +68,9 @@ public sealed class TableOpeningNotes(IReadOnlyList<string> lines)
                 $" Header uncertain: the rows that name its period and columns could not be established, so read from line {firstRow + 1} with ReadDocumentLines."
             );
         if (unprinted.Count > 0)
-            note.Append(" Its opening rows and nearest heading above this text:");
+            note.Append(
+                " Its opening rows and the nearest headings above this text (one may cover only the rows right below it):"
+            );
         else if (rows.Count > 0)
             note.Append(" Its opening rows are printed above.");
         note.AppendLine("_");
