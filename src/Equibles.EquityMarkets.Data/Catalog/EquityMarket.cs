@@ -36,6 +36,12 @@ public sealed record EquityMarket(
     // The first pass after opening verifies the lines.
     public bool AwaitsPrices { get; init; }
 
+    // The usual week can guide dated close reads outside calendar coverage. It never proves a market is open.
+    public bool UseRegularWeekOutsideCalendar { get; init; }
+
+    // A staged market has no settlement window until its regular session has been established.
+    public bool HasSessionTimes => SessionOpen < SessionClose && SessionClose <= ClosingAuctionEnd;
+
     // Set where a line of the market is never a company's main one, whatever happens to its other lines: a receipt trades
     // a different unit from the share it stands for, so its price and counts never speak for the company.
     public bool NeverPresents { get; init; }

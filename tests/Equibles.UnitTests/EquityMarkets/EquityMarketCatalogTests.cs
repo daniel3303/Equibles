@@ -85,6 +85,8 @@ public class EquityMarketCatalogTests
         market.SymbolSuffix.Should().BeNull();
         market.FirdsAuthority.Should().BeNull();
         market.FirdsVenueCodes.Should().BeEmpty();
+        market.HasSessionTimes.Should().BeFalse();
+        market.UseRegularWeekOutsideCalendar.Should().BeFalse();
     }
 
     [Fact]
