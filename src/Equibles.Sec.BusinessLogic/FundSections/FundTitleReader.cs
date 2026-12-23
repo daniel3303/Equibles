@@ -55,11 +55,12 @@ internal sealed class FundTitleReader
             : null;
     }
 
-    /// <summary>The fund whose name the key has at this position, or null.</summary>
-    public int? NamedAt(string key, int position)
+    /// <summary>The first fund the key names from this position on, within the reach; or null.</summary>
+    public int? FirstNamed(string key, int position, int reach)
     {
-        var name = LongestAt(key, position);
-        return name.Key == null ? null : name.Fund;
+        var next = key.AsSpan(position, Math.Min(reach, key.Length - position))
+            .IndexOfAny(_anyName);
+        return next < 0 ? null : LongestAt(key, position + next).Fund;
     }
 
     /// <summary>
