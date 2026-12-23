@@ -54,7 +54,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
                 new[] { Filing(version, form, filed) }.AsQueryable(),
-                checkpoints.AsQueryable()
+                checkpoints.AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
             )
             .Should()
             .HaveCount(due ? 1 : 0);
@@ -69,7 +70,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
                 {
                     Filing(XbrlFactExtractionService.TargetedReplayFloor, "TenQ", "2024-05-01"),
                 }.AsQueryable(),
-                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
             )
             .Should()
             .ContainSingle();
@@ -100,7 +102,11 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         };
 
         XbrlFactsExtractionWorker
-            .SelectDueDocuments(new[] { document }.AsQueryable(), checkpoints.AsQueryable())
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                checkpoints.AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
+            )
             .Should()
             .HaveCount(due ? 1 : 0);
     }
@@ -130,7 +136,11 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         };
 
         XbrlFactsExtractionWorker
-            .SelectDueDocuments(new[] { document }.AsQueryable(), checkpoints.AsQueryable())
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                checkpoints.AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
+            )
             .Should()
             .HaveCount(due ? 1 : 0);
     }
@@ -165,7 +175,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
                 documents.AsQueryable(),
-                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
             )
             .Where(document => document.EquityIssuerId == IssuerId)
             .Should()
@@ -181,7 +192,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
                 new[] { document }.AsQueryable(),
-                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
             )
             .Should()
             .BeEmpty();
@@ -223,7 +235,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
                 new[] { document }.AsQueryable(),
-                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
             )
             .Should()
             .HaveCount(due ? 1 : 0);
@@ -261,7 +274,8 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
                 new[] { stale, read }.AsQueryable(),
-                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
             )
             .Should()
             .Equal(stale);
@@ -287,10 +301,60 @@ public class XbrlFactsExtractionWorkerSelectDueDocumentsTests
         XbrlFactsExtractionWorker
             .SelectDueDocuments(
                 new[] { document }.AsQueryable(),
-                Array.Empty<FinancialFactsSyncStatus>().AsQueryable()
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                Array.Empty<IssuerSecurityRegistration>().AsQueryable()
             )
             .Should()
             .BeEmpty();
+    }
+
+    // The filing behind a stored 12(b) row naming a right re-reads once, whatever its form or age; one behind any
+    // other title, or stored for another issuer, stays put.
+    [Theory]
+    [InlineData(
+        XbrlFactExtractionService.RightTitleReplayVersion - 1,
+        "Rights to Purchase Preferred Stock",
+        true,
+        true
+    )]
+    [InlineData(XbrlFactExtractionService.RightTitleReplayVersion - 1, "Common Stock", true, false)]
+    [InlineData(
+        XbrlFactExtractionService.RightTitleReplayVersion - 1,
+        "Rights to Purchase Preferred Stock",
+        false,
+        false
+    )]
+    [InlineData(
+        XbrlFactExtractionService.RightTitleReplayVersion,
+        "Rights to Purchase Preferred Stock",
+        true,
+        false
+    )]
+    public void SelectDueDocuments_FilingBehindAStoredRightTitle_IsReplayed(
+        int version,
+        string title,
+        bool ofTheSameIssuer,
+        bool due
+    )
+    {
+        var document = Filing(version, "EightK", "2019-03-01");
+        document.AccessionNumber = "0001193125-19-000001";
+        var registration = new IssuerSecurityRegistration
+        {
+            EquityIssuerId = ofTheSameIssuer ? IssuerId : Guid.NewGuid(),
+            TradingSymbol = "ACME",
+            Title = title,
+            AccessionNumber = document.AccessionNumber,
+        };
+
+        XbrlFactsExtractionWorker
+            .SelectDueDocuments(
+                new[] { document }.AsQueryable(),
+                Array.Empty<FinancialFactsSyncStatus>().AsQueryable(),
+                new[] { registration }.AsQueryable()
+            )
+            .Should()
+            .HaveCount(due ? 1 : 0);
     }
 
     private static Document Filing(int version, string form, string filed) =>

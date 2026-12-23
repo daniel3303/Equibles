@@ -22,6 +22,9 @@
     <None Update="Fred/Fixtures/*.html">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
+    <None Update="Fred/Fixtures/*.pdf">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
     <None Update="GovernmentContracts/Fixtures/*">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
     </None>
@@ -144,6 +147,7 @@
     <Compile Include="../Shared/NativeListingSeed.cs" Link="Helpers/NativeListingSeed.cs" />
     <Compile Include="../Shared/EquityIssuerSeed.cs" Link="Helpers/EquityIssuerSeed.cs" />
     <Compile Include="../Shared/CareTrustRelease.cs" Link="Helpers/CareTrustRelease.cs" />
+    <Compile Include="../Shared/YearEndReleases.cs" Link="Helpers/YearEndReleases.cs" />
     <Compile
       Include="../Shared/FinancialDimensionSeed.cs"
       Link="Helpers/FinancialDimensionSeed.cs"
