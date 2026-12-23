@@ -127,6 +127,18 @@ public class FinancialFactsModuleConfiguration : Equibles.Data.IFinancialModule
             .WithMany()
             .HasForeignKey(figure => figure.EquityIssuerId)
             .OnDelete(DeleteBehavior.Restrict);
+        builder
+            .Entity<ReleaseStatedQuarter>()
+            .HasOne(quarter => quarter.Read)
+            .WithOne(read => read.StatedQuarter)
+            .HasForeignKey<ReleaseStatedQuarter>(quarter => quarter.ReleaseStatementReadId)
+            .OnDelete(DeleteBehavior.Cascade);
+        builder
+            .Entity<ReleaseStatedQuarter>()
+            .HasOne<EquityIssuer>()
+            .WithMany()
+            .HasForeignKey(quarter => quarter.EquityIssuerId)
+            .OnDelete(DeleteBehavior.Restrict);
 
         builder
             .Entity<FinancialFactsSyncStatus>()

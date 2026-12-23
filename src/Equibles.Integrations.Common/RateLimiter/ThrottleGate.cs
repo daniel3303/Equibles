@@ -41,6 +41,9 @@ public sealed class ThrottleGate
         _ceiling = ceiling;
     }
 
+    /// <summary>The clock the closures and deadlines are measured on, for a caller's own waits to share.</summary>
+    public TimeProvider Time => _time;
+
     // Callers parked at the gate right now, so a test can tell a caller that waits from one that is about to send.
     internal int Waiting => Volatile.Read(ref _waiting);
 
