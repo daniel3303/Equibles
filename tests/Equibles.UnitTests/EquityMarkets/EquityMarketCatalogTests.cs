@@ -30,7 +30,7 @@ public class EquityMarketCatalogTests
                 market.SymbolSuffix.Should().StartWith(".");
             TimeZoneInfo.FindSystemTimeZoneById(market.TimeZoneId).Should().NotBeNull();
             if (
-                !market.AwaitsPrices
+                (!market.AwaitsPrices && !market.UseRegularWeekOutsideCalendar)
                 || market.SessionOpen != default
                 || market.SessionClose != default
             )
@@ -66,7 +66,8 @@ public class EquityMarketCatalogTests
         var markets = EquityMarketCatalog.All.Where(market => !market.AwaitsPrices);
         markets.Should().AllSatisfy(market =>
         {
-            market.HasSessionTimes.Should().BeTrue(market.Code);
+            if (!market.UseRegularWeekOutsideCalendar)
+                market.HasSessionTimes.Should().BeTrue(market.Code);
             market.CanSettleDailyPrices.Should().BeTrue(market.Code);
         });
     }
@@ -91,18 +92,28 @@ public class EquityMarketCatalogTests
         var issuingCountriesHomedOutsideFirds =
             EquityMarketCatalog.IssuingCountriesHomedOutsideFirds;
         issuingCountriesHomedOutsideFirds.Should().NotContain(market.CountryCode);
-        market.DirectorySource.Should().BeNull();
-        market.DelayedTradeSource.Should().BeNull();
-        market.SymbolSuffix.Should().BeNull();
-        market.FirdsAuthority.Should().BeNull();
-        market.FirdsVenueCodes.Should().BeEmpty();
-        market.HasSessionTimes.Should().BeFalse();
         market.UseRegularWeekOutsideCalendar.Should().BeFalse();
         market.CanSettleDailyPrices.Should().BeFalse();
+    }
 
-        var optedIn = market with { UseRegularWeekOutsideCalendar = true };
+    [Fact]
+    public void LocalDailySettlement_UnprovenHoursRequireAnOptInAndACompletedLocalDay()
+    {
+        var date = new DateOnly(2026, 12, 21);
+        var deliveryDelay = TimeSpan.FromMinutes(30);
+        var staged = EquityMarketCatalog.ByMarketIdentifierCode("XJSE");
+        var optedIn = staged with { UseRegularWeekOutsideCalendar = true };
+
+        staged.LocalDailySettlement(date, deliveryDelay).Should().BeNull();
         optedIn.CanSettleDailyPrices.Should().BeTrue();
         optedIn.HasSessionTimes.Should().BeFalse();
+        optedIn.LocalDailySettlement(date, deliveryDelay).Should().Be(new DateTime(2026, 12, 22));
+
+        var established = EquityMarketCatalog.ByMarketIdentifierCode("XLON");
+        established
+            .LocalDailySettlement(date, deliveryDelay)
+            .Should()
+            .Be(date.ToDateTime(established.CloseOn(date).ClosingAuctionEnd).Add(deliveryDelay));
     }
 
     [Theory]

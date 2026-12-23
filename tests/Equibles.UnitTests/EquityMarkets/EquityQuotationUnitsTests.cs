@@ -40,6 +40,7 @@ public class EquityQuotationUnitsTests
     [InlineData("gbp")]
     [InlineData("ZAC")]
     [InlineData("kwf")]
+    [InlineData("ZZZ")]
     [InlineData("")]
     [InlineData(null)]
     public void UnknownTokens_NeverGuessAScale(string token)
