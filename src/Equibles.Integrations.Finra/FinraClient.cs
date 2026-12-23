@@ -56,6 +56,7 @@ public class FinraClient : IFinraClient
         "daysToCoverQuantity",
         "changePercent",
         "marketClassCode",
+        "stockSplitFlag",
     ];
 
     private static readonly IRateLimiter RateLimiter = new Common.RateLimiter.RateLimiter(

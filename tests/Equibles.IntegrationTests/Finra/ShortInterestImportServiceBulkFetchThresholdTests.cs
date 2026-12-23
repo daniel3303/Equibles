@@ -69,7 +69,8 @@ public class ShortInterestImportServiceBulkFetchThresholdTests : ParadeDbMcpTest
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquityIssuerRepository), new EquityIssuerRepository(DbContext)),
             (typeof(EquityListingRepository), new EquityListingRepository(DbContext)),
-            (typeof(ShortInterestRepository), new ShortInterestRepository(DbContext))
+            (typeof(ShortInterestRepository), new ShortInterestRepository(DbContext)),
+            OverTheCounterLineSeed.Registration(DbContext)
         );
         var sut = new ShortInterestImportService(
             scopeFactory,
@@ -82,7 +83,8 @@ public class ShortInterestImportServiceBulkFetchThresholdTests : ParadeDbMcpTest
             ),
             Options.Create(
                 new WorkerOptions { TickersToSync = [], MinSyncDate = DateTime.UtcNow.AddDays(-90) }
-            )
+            ),
+            new OverTheCounterUnlistedLines()
         );
 
         await sut.Import(CancellationToken.None);
