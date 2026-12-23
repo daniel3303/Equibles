@@ -9367,6 +9367,9 @@ namespace Equibles.Migrations.Migrations
                     b.Property<int>("MatcherVersion")
                         .HasColumnType("integer");
 
+                    b.Property<int>("StatedQuarterVersion")
+                        .HasColumnType("integer");
+
                     b.HasKey("Id");
 
                     b.HasIndex("DocumentId")
