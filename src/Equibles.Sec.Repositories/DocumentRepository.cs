@@ -229,6 +229,74 @@ public class DocumentRepository : BaseRepository<Document>
         return documents.SingleOrDefault();
     }
 
+    /// <summary>
+    /// Chunked documents whose chunks an earlier chunker wrote, newest filing first, apart from
+    /// those whose replay failed since <paramref name="retryFailedBefore"/>. The order is
+    /// IX_Document_ChunkReplay's.
+    /// </summary>
+    public IQueryable<Document> GetPendingChunkReplay(DateTime retryFailedBefore) =>
+        GetAll()
+            .Where(d =>
+                d.ChunkedAt != null
+                && d.ChunkerVersion < Document.CurrentChunkerVersion
+                && (d.ChunkReplayFailedAt == null || d.ChunkReplayFailedAt < retryFailedBefore)
+            )
+            .OrderBy(d => d.ChunkerVersion)
+            .ThenByDescending(d => d.ReportingDate)
+            .ThenBy(d => d.Id);
+
+    /// <summary>
+    /// Claims one chunked document for the current transaction while its text is still
+    /// <paramref name="contentId"/> and its chunks are an earlier chunker's; null otherwise, and
+    /// null while another writer holds it.
+    /// </summary>
+    public async Task<Document> GetForChunkReplay(
+        Guid documentId,
+        Guid contentId,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var documents = await GetDbSet()
+            .FromSqlInterpolated(
+                $"""
+                SELECT d.*
+                FROM "Document" AS d
+                WHERE d."Id" = {documentId}
+                  AND d."ContentId" = {contentId}
+                  AND d."ChunkedAt" IS NOT NULL
+                  AND d."ChunkerVersion" < {Document.CurrentChunkerVersion}
+                FOR UPDATE OF d SKIP LOCKED
+                """
+            )
+            .Include(d => d.Issuer)
+                .ThenInclude(i => i.Presentation)
+                    .ThenInclude(p => p.Listing)
+            .AsSingleQuery()
+            .ToListAsync(cancellationToken);
+
+        return documents.SingleOrDefault();
+    }
+
+    /// <summary>
+    /// Records that replaying a document's chunks failed, and answers whether it had failed before.
+    /// </summary>
+    public async Task<bool> PersistChunkReplayFailure(
+        Guid documentId,
+        DateTime failedAt,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var failedBefore = await GetAll()
+            .AnyAsync(d => d.Id == documentId && d.ChunkReplayFailedAt != null, cancellationToken);
+        await GetAll()
+            .Where(d => d.Id == documentId)
+            .ExecuteUpdateAsync(
+                s => s.SetProperty(x => x.ChunkReplayFailedAt, failedAt),
+                cancellationToken
+            );
+        return failedBefore;
+    }
+
     public IQueryable<Document> GetByXbrlStatus(XbrlCaptureStatus status)
     {
         return GetAll().Where(d => d.XbrlStatus == status);

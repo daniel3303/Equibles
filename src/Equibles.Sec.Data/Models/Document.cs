@@ -95,6 +95,26 @@ public class Document
     public const int MaxChunkAttempts = 5;
 
     /// <summary>
+    /// Version of the chunker that wrote this document's chunks, stamped as they commit. 0 for
+    /// those written before versions were kept. Chunked documents below
+    /// <see cref="CurrentChunkerVersion"/> have their stored text cut again, and their chunks
+    /// replaced where they come out different.
+    /// </summary>
+    public int ChunkerVersion { get; set; }
+
+    /// <summary>
+    /// Current chunker version. Bump it with a change to where text is cut or how a chunk's text
+    /// is cleaned: the whole corpus is then compared again.
+    /// </summary>
+    public const int CurrentChunkerVersion = 1;
+
+    /// <summary>
+    /// When cutting this document again last failed; its chunks are then still the ones
+    /// <see cref="ChunkerVersion"/> names. Null once a chunker has committed its chunks.
+    /// </summary>
+    public DateTime? ChunkReplayFailedAt { get; set; }
+
+    /// <summary>
     /// Version of the HTML-normalization and Markdown-conversion pipeline that produced
     /// <see cref="Content"/>. Existing rows default to 0; the backfill re-fetches their EDGAR
     /// submission and replaces the stored text when this is below

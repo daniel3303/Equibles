@@ -33,7 +33,7 @@
       CopyToOutputDirectory="PreserveNewest"
     />
     <Content
-      Include="../Equibles.UnitTests/TestAssets/Sec/8k-cover-rename-aomc.htm"
+      Include="../Equibles.UnitTests/TestAssets/Sec/8k-cover-rename-aomc.htm;../Equibles.UnitTests/TestAssets/Sec/annual-report-exhibit-index.txt"
       Link="TestAssets/Sec/%(Filename)%(Extension)"
       CopyToOutputDirectory="PreserveNewest"
     />

@@ -25,7 +25,7 @@ public class DocumentProcessorWorker : BaseScraperWorker
     // The embedding frontier lives on the worker (a singleton) because the DocumentManager is
     // re-resolved from a fresh scope per batch. Chunking no longer needs a frontier: its partial
     // pending index makes every FIFO lookup bounded by the actual backlog.
-    private readonly BackfillCursor _embeddingCursor = new("chunk-embedding");
+    private readonly BackfillCursor _embeddingCursor = new(DocumentManager.EmbeddingCursorName);
     private readonly BackfillCursor _archiveEmbeddingCursor = new("archive-chunk-embedding");
 
     public DocumentProcessorWorker(

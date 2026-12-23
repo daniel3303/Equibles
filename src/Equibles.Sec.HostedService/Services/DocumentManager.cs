@@ -13,6 +13,9 @@ namespace Equibles.Sec.HostedService.Services;
 [Service]
 public class DocumentManager
 {
+    // The live embedding lane's frontier, by which other lanes find the chunks it has yet to embed.
+    internal const string EmbeddingCursorName = "chunk-embedding";
+
     private const int DefaultLoadSize = 1024;
 
     private readonly DocumentRepository _documentRepository;

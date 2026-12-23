@@ -36,6 +36,17 @@ public class SecModuleConfiguration : Equibles.Data.IFinancialModule
                 .HasDatabaseName("IX_Document_PendingChunking")
                 .HasFilter("\"ChunkedAt\" IS NULL")
                 .IsCreatedConcurrently();
+            // The chunk replay seeks the documents of an earlier chunker, newest filing first.
+            b.HasIndex(e => new
+                {
+                    e.ChunkerVersion,
+                    e.ReportingDate,
+                    e.Id,
+                })
+                .IsDescending(false, true, false)
+                .HasDatabaseName("IX_Document_ChunkReplay")
+                .HasFilter("\"ChunkedAt\" IS NOT NULL")
+                .IsCreatedConcurrently();
             // The trading-arrangement reader seeks one report form's unread documents, newest
             // first. Built concurrently because the scraper writes this table continuously.
             b.HasIndex(e => new

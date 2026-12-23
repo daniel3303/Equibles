@@ -5,6 +5,7 @@ using Equibles.Sec.BusinessLogic.Embeddings;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Data.Models.Chunks;
 using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -89,6 +90,29 @@ public class DocumentProcessor : IDocumentProcessor
 
     public Task ProcessDocument(Document document, CancellationToken cancellationToken = default) =>
         ChunkDocument(document);
+
+    public async Task<List<ChunkInfo>> SplitDocument(Document document) =>
+        _chunkingStrategy.SplitIntoChunks(await GetDocumentContent(document));
+
+    public async Task ReplaceChunks(
+        Document document,
+        List<ChunkInfo> passages,
+        CancellationToken cancellationToken = default
+    )
+    {
+        await _chunkRepository
+            .GetAll()
+            .Where(chunk => chunk.DocumentId == document.Id)
+            .ExecuteDeleteAsync(cancellationToken);
+        AddChunks(document, passages);
+        await ConfirmChunks(document);
+    }
+
+    public Task ConfirmChunks(Document document)
+    {
+        StampVersion(document);
+        return _chunkRepository.SaveChanges();
+    }
 
     public async Task GenerateEmbeddings(List<Chunk> chunks, CancellationToken cancellationToken)
     {
@@ -183,11 +207,13 @@ public class DocumentProcessor : IDocumentProcessor
         if (string.IsNullOrWhiteSpace(content))
         {
             _logger.LogWarning("Document {DocumentId} has no content", document.Id);
+            StampVersion(document);
             await MarkChunked(document);
             return;
         }
 
-        var chunks = CreateChunks(document, content);
+        var chunks = AddChunks(document, _chunkingStrategy.SplitIntoChunks(content));
+        StampVersion(document);
         await MarkChunked(document);
         _logger.LogInformation(
             "Created {ChunkCount} chunks for document {DocumentId}",
@@ -206,12 +232,11 @@ public class DocumentProcessor : IDocumentProcessor
         return Encoding.UTF8.GetString(await _fileManager.GetContent(document.Content));
     }
 
-    private List<Chunk> CreateChunks(Document document, string content)
+    private List<Chunk> AddChunks(Document document, List<ChunkInfo> chunkInfos)
     {
         var allChunks = new List<Chunk>();
         var currentTime = DateTime.UtcNow;
 
-        var chunkInfos = _chunkingStrategy.SplitIntoChunks(content);
         for (var i = 0; i < chunkInfos.Count; i++)
         {
             var chunk = new Chunk
@@ -240,6 +265,12 @@ public class DocumentProcessor : IDocumentProcessor
         }
 
         return allChunks;
+    }
+
+    private static void StampVersion(Document document)
+    {
+        document.ChunkerVersion = Document.CurrentChunkerVersion;
+        document.ChunkReplayFailedAt = null;
     }
 
     private async Task MarkChunked(Document document)
