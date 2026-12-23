@@ -75,11 +75,9 @@ public class CusipHandoverFilingLists
         foreach (var cik in ciks)
         {
             var filings = await _secEdgarClient.GetCompanyFilings(cik);
-            foreach (var filing in filings.Where(IsReport))
-            {
-                if (first == null || filing.FilingDate < first)
-                    first = filing.FilingDate;
-            }
+            var earliest = filings.Where(IsReport).Min(filing => (DateOnly?)filing.FilingDate);
+            if (first == null || earliest < first)
+                first = earliest;
         }
         return first;
     }

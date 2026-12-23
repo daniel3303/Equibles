@@ -205,12 +205,11 @@ public class CusipHandoverVerdictService
         var decisions = JudgeAll(evidence, cases);
         for (var read = 0; read < MaximumListReads; read++)
         {
-            var from = decisions.Values.Min(decision => decision.BankruptcyListNeededFrom);
-            if (from == null)
+            if (decisions.Values.Min(decision => decision.BankruptcyListNeededFrom) is not { } from)
                 break;
             var list = await Read(
                 pass,
-                () => _filingLists.ReadBankruptcies(ciks, from.Value),
+                () => _filingLists.ReadBankruptcies(ciks, from),
                 evidence.IssuerId
             );
             if (list == null)

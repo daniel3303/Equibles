@@ -246,14 +246,14 @@ public static class CusipHandoverRule
     {
         var day = last.AddDays(-WindowDays);
         var siblings = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var other in evidence.OwnCusips.Where(other => other != cusip))
+        var tradedThen = evidence.OwnCusips.Where(other =>
+            other != cusip
+            && evidence
+                .Archive.OfCusip(other)
+                .Any(span => span.First <= day && day <= span.Last && span.Symbol != symbol)
+        );
+        foreach (var other in tradedThen)
         {
-            if (
-                !evidence
-                    .Archive.OfCusip(other)
-                    .Any(span => span.First <= day && day <= span.Last && span.Symbol != symbol)
-            )
-                continue;
             var reading = CusipClassReading.Read(evidence, other);
             if (reading.IsCommon)
                 siblings[other] = reading.Letter;
@@ -268,15 +268,14 @@ public static class CusipHandoverRule
             .Keys.SelectMany(evidence.Archive.OfCusip)
             .Select(span => span.Symbol)
             .ToHashSet(StringComparer.Ordinal);
-        foreach (var registration in evidence.Registrations.Values)
+        var onSamePage = evidence.Registrations.Values.Where(registration =>
+            registration.Symbol != symbol
+            && registration.Symbol != mainSymbol
+            && registration.AccessionNumber == own.AccessionNumber
+            && !traded.Contains(registration.Symbol)
+        );
+        foreach (var registration in onSamePage)
         {
-            if (
-                registration.Symbol == symbol
-                || registration.Symbol == mainSymbol
-                || registration.AccessionNumber != own.AccessionNumber
-                || traded.Contains(registration.Symbol)
-            )
-                continue;
             var reading = CusipClassReading.OfSymbol(evidence, registration.Symbol);
             if (reading.IsCommon)
                 siblings[registration.Symbol] = reading.Letter;
@@ -429,10 +428,10 @@ public static class CusipHandoverRule
         {
             CusipHandoverReason? failure = null;
             // A number that keeps the symbol comes before one that changed both at once.
-            foreach (var hop in next.OrderBy(span => line.Contains(span.Symbol) ? 0 : 1))
+            var hops = next.Where(span => span.Symbol != mainSymbol)
+                .OrderBy(span => line.Contains(span.Symbol) ? 0 : 1);
+            foreach (var hop in hops)
             {
-                if (hop.Symbol == mainSymbol)
-                    continue;
                 var keepsSymbol = line.Contains(hop.Symbol);
                 if (!keepsSymbol && renamesLeft < 1)
                 {
@@ -634,14 +633,15 @@ public static class CusipHandoverRule
             .OwnCusips.Concat(evidence.Archive.OfSymbol(mainSymbol).Select(span => span.Cusip))
             .Where(other => other != cusip && other != evidence.MainCusip)
             .Distinct(StringComparer.Ordinal);
-        foreach (var span in numbers.SelectMany(evidence.Archive.OfCusip))
+        var endedTogether = numbers
+            .SelectMany(evidence.Archive.OfCusip)
+            .Where(span =>
+                span.Symbol != symbol
+                && Near(span.Last, last)
+                && span.First <= last.AddDays(-WindowDays)
+            );
+        foreach (var span in endedTogether)
         {
-            if (
-                span.Symbol == symbol
-                || !Near(span.Last, last)
-                || span.First > last.AddDays(-WindowDays)
-            )
-                continue;
             var stated = evidence
                 .Statements.By(evidence.IssuerId, span.Symbol)
                 .Where(date => date >= span.First && date <= span.Last)
