@@ -1,8 +1,10 @@
 using System.Net;
+using System.Text.RegularExpressions;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Fred.Data;
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.HostedService;
 using Equibles.Fred.HostedService.Bcrp;
 using Equibles.Fred.Repositories;
 using Equibles.IntegrationTests.Helpers;
@@ -14,7 +16,8 @@ namespace Equibles.IntegrationTests.Fred;
 
 /// <summary>
 /// The BCRP's answers as served on 2026-12-11: gold's first days in January 1997 and silver's newest days, whose last two
-/// the bank had not filled in yet. A series' history is read once, then only its recent weeks.
+/// the bank had not filled in yet. A series' history is read once, then only its recent weeks. Gold's December 2026
+/// answer was recorded on 2026-12-23, after the bank had renamed the series.
 /// </summary>
 public class BcrpSeriesImportServiceTests : IDisposable
 {
@@ -25,7 +28,14 @@ public class BcrpSeriesImportServiceTests : IDisposable
     private readonly FredObservationRepository _observationRepo;
     private readonly BcrpSeriesImportService _sut;
     private readonly List<Uri> _requested = [];
-    private string _gold = Fixture("bcrp-gold-1997-01.json");
+    private readonly FixedTime _time = new(Now);
+    private readonly ILogger<BcrpSeriesImportService> _logger = Substitute.For<
+        ILogger<BcrpSeriesImportService>
+    >();
+
+    // Recorded before the bank renamed the series, so it is served under the name the bank gives it now.
+    private string _gold = Fixture("bcrp-gold-1997-01.json")
+        .Replace("Oro (Londres,", "Oro (LBMA,", StringComparison.Ordinal);
     private string _silver = Fixture("bcrp-silver-2026-12.json");
 
     public BcrpSeriesImportServiceTests()
@@ -48,9 +58,9 @@ public class BcrpSeriesImportServiceTests : IDisposable
         _sut = new BcrpSeriesImportService(
             scopeFactory,
             httpFactory,
-            Substitute.For<ILogger<BcrpSeriesImportService>>(),
+            _logger,
             errorReporter,
-            new FixedTime(Now)
+            _time
         );
     }
 
@@ -219,9 +229,148 @@ public class BcrpSeriesImportServiceTests : IDisposable
         (await Observations(BcrpSeries.Gold)).Should().BeEmpty();
     }
 
+    // The bank's own answer, on a database that holds nothing to compare it with.
+    [Fact]
+    public async Task Import_FirstReadsGoldUnderTheNameTheBankGivesIt()
+    {
+        _time.Now = AfterRename;
+        _gold = Fixture("bcrp-gold-2026-12.json");
+
+        await _sut.Import(CancellationToken.None);
+
+        (await Observations(BcrpSeries.Gold)).Should().HaveCount(17);
+    }
+
+    // Stored until 17 December, with the 15th still carrying the 14th's value the bank first stated for it.
+    [Fact]
+    public async Task Import_KeepsImportingASeriesTheBankRenames()
+    {
+        _time.Now = AfterRename;
+        await HoldGold(point =>
+            point.Date == new DateOnly(2026, 12, 15) ? point with { Value = 3665.16m } : point
+        );
+        _gold = RenamedGold();
+
+        await _sut.Import(CancellationToken.None);
+
+        var gold = await Observations(BcrpSeries.Gold);
+        gold.Should().HaveCount(17);
+        gold.Single(o => o.Date == new DateOnly(2026, 12, 15)).Value.Should().Be(3701.85m);
+        gold.Single(o => o.Date == new DateOnly(2026, 12, 18)).Value.Should().Be(3657.58m);
+        (await _seriesRepo.GetBySeriesId(BcrpSeries.Gold).SingleAsync())
+            .ObservationEnd.Should()
+            .Be(new DateOnly(2026, 12, 18));
+        _logger
+            .ReceivedCalls()
+            .Select(call => call.GetArguments())
+            .Where(arguments => arguments[0] is LogLevel.Warning)
+            .Select(arguments => arguments[2]!.ToString())
+            .Should()
+            .ContainSingle()
+            .Which.Should()
+            .Contain("Oro (LBMA,")
+            .And.Contain("Oro (LBMA PM,");
+    }
+
+    [Fact]
+    public async Task Import_RefusesAnotherSeriesOverTheStoredDays()
+    {
+        await HoldGold();
+        _gold = _silver;
+
+        await ImportLeavesGoldAsItIs();
+    }
+
+    // Half the days repeat the stored values: too many to be chance, too few to be the same series.
+    [Fact]
+    public async Task Import_RefusesAnUnknownNameWhenTooManyValuesDiffer()
+    {
+        _time.Now = AfterRename;
+        await HoldGold(point =>
+            point.Date.Day % 2 == 0 ? point with { Value = point.Value + 1 } : point
+        );
+        _gold = RenamedGold();
+
+        await ImportLeavesGoldAsItIs();
+    }
+
+    [Fact]
+    public async Task Import_RefusesAnUnknownNameWhenTooFewDaysAreStored()
+    {
+        _time.Now = AfterRename;
+        await HoldGold(point => point.Date < new DateOnly(2026, 12, 14) ? null : point);
+        _gold = RenamedGold();
+
+        await ImportLeavesGoldAsItIs();
+    }
+
+    // Two series that stand still at one value agree on every day without being the same.
+    [Fact]
+    public async Task Import_RefusesAnUnknownNameWhenTheValuesNeverMove()
+    {
+        _time.Now = AfterRename;
+        await HoldGold(point => point with { Value = 3700m });
+        _gold = Regex.Replace(RenamedGold(), @"\[""[\d.]+""\]", @"[""3700""]");
+
+        await ImportLeavesGoldAsItIs();
+    }
+
+    private static readonly DateTimeOffset AfterRename = new(2026, 12, 23, 12, 0, 0, TimeSpan.Zero);
+
+    // The recorded answer under a name no registered series carries, as the next rename will read.
+    private static string RenamedGold() =>
+        Fixture("bcrp-gold-2026-12.json")
+            .Replace("Oro (LBMA,", "Oro (LBMA PM,", StringComparison.Ordinal);
+
+    // Stores the recorded answer's days until 17 December, each as `held` leaves it, or not at all when it gives none.
+    private async Task HoldGold(Func<IndicatorPoint, IndicatorPoint> held = null)
+    {
+        var points = BcrpSeriesSources
+            .Parse(Fixture("bcrp-gold-2026-12.json"), new DateOnly(2026, 12, 23))
+            .Single()
+            .Points.Where(point => point.Date <= new DateOnly(2026, 12, 17))
+            .Select(held ?? (point => point))
+            .Where(point => point != null)
+            .ToList();
+        var series = _seriesRepo.Add(
+            new FredSeries
+            {
+                SeriesId = BcrpSeries.Gold,
+                Title = "Gold",
+                ObservationStart = points[0].Date,
+                ObservationEnd = points[^1].Date,
+            }
+        );
+        foreach (var point in points)
+        {
+            _observationRepo.Add(
+                new FredObservation
+                {
+                    FredSeries = series,
+                    FredSeriesId = series.Id,
+                    Date = point.Date,
+                    Value = point.Value,
+                }
+            );
+        }
+        await _seriesRepo.SaveChanges();
+    }
+
+    private async Task ImportLeavesGoldAsItIs()
+    {
+        var before = (await Observations(BcrpSeries.Gold)).Select(o => (o.Date, o.Value)).ToList();
+
+        await _sut.Import(CancellationToken.None);
+
+        (await Observations(BcrpSeries.Gold)).Select(o => (o.Date, o.Value)).Should().Equal(before);
+        (await Observations(BcrpSeries.Silver)).Should().HaveCount(10);
+    }
+
     private sealed class FixedTime(DateTimeOffset now) : TimeProvider
     {
-        public override DateTimeOffset GetUtcNow() => now;
+        public DateTimeOffset Now { get; set; } = now;
+
+        public override DateTimeOffset GetUtcNow() => Now;
     }
 
     private sealed class AddressHandler(Func<Uri, string> body) : HttpMessageHandler
