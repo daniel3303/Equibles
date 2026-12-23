@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
@@ -21,6 +22,7 @@ public partial class ListedCusipTransferService
     private sealed record ProvenNumber(
         RecordedNumber Number,
         MovedSymbolVerdict Verdict,
+        Destination Destination,
         string ToIssuerName
     )
     {
@@ -28,6 +30,17 @@ public partial class ListedCusipTransferService
     }
 
     private sealed record NumberMove(int Positions, int Queued, int Occupied);
+
+    /// <summary>What becomes of each stored position when a number moves.</summary>
+    /// <param name="Removed">Old rows the owner has no room for, rebuilt by their filing.</param>
+    /// <param name="Replays">The filings that rebuild them.</param>
+    /// <param name="Occupied">Positions that would be lost, so the whole number stays.</param>
+    private sealed record MovePlan(
+        List<StoredPosition> Moving,
+        List<StoredPosition> Removed,
+        List<HoldingsReplayQueue.Filing> Replays,
+        int Occupied
+    );
 
     /// <summary>Where a number's positions go, and the label an import would give them there.</summary>
     /// <param name="Ticker">The claim's symbol, spelled as the destination lists it.</param>
@@ -50,8 +63,6 @@ public partial class ListedCusipTransferService
     )
     {
         public HoldingsReplayQueue.Filing Filing => new(AccessionNumber, Cik, FilingDate);
-
-        public bool CanBeImportedAgain => Key.FilingType == FilingType.Form13F && Filing.CanBeRead;
     }
 
     private sealed record PositionKey(
@@ -77,15 +88,16 @@ public partial class ListedCusipTransferService
 
         var merges = await CountMerges(proven, cancellationToken);
         var labels = await ReadLabels(proven, cancellationToken);
+        var movable = await WithoutOccupied(proven, labels, cancellationToken);
         var destinations = new HashSet<(Guid, string)>();
         var claims = 0;
         var positions = 0;
         var queued = 0;
-        var occupied = 0;
+        var occupied = movable.Occupied;
         var failed = 0;
         foreach (
-            var number in proven
-                .OrderBy(number => number.ToIssuerId)
+            var number in movable
+                .Numbers.OrderBy(number => number.ToIssuerId)
                 .ThenBy(number => number.Verdict.Symbol, StringComparer.Ordinal)
                 .ThenBy(number => number.Verdict.FirstSettledOn)
         )
@@ -95,7 +107,13 @@ public partial class ListedCusipTransferService
             NumberMove moved;
             try
             {
-                moved = await MoveNumber(number, proven, merges, labels, cancellationToken);
+                moved = await MoveNumber(
+                    number,
+                    movable.Numbers,
+                    merges,
+                    labels,
+                    cancellationToken
+                );
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -121,15 +139,7 @@ public partial class ListedCusipTransferService
             if (moved.Occupied > 0)
             {
                 occupied += moved.Occupied;
-                if (Said.TryAdd($"occupied|{number.Number.EquityIssuerId}|{cusip}", 0))
-                    _logger.LogWarning(
-                        "Moved symbols: {Symbol} {Cusip} stays on {Issuer}, {Occupied} stored position(s) could not follow it to {ToIssuer}",
-                        symbol,
-                        cusip,
-                        number.Number.IssuerName,
-                        moved.Occupied,
-                        number.ToIssuerName
-                    );
+                LogOccupied(number, moved.Occupied);
                 continue;
             }
             destinations.Add((number.ToIssuerId, symbol));
@@ -156,6 +166,54 @@ public partial class ListedCusipTransferService
                 queued
             );
         return new Result(destinations.Count, claims, positions, occupied, failed, queued);
+    }
+
+    private void LogOccupied(ProvenNumber number, int occupied)
+    {
+        var (issuerId, cusip) = (number.Number.EquityIssuerId, number.Number.Cusip);
+        if (Said.TryAdd($"occupied|{issuerId}|{cusip}", 0))
+            _logger.LogWarning(
+                "Moved symbols: {Symbol} {Cusip} stays on {Issuer}, {Occupied} stored position(s) could not follow it to {ToIssuer}",
+                number.Verdict.Symbol,
+                cusip,
+                number.Number.IssuerName,
+                occupied,
+                number.ToIssuerName
+            );
+    }
+
+    // Read before any number moves: which filings a move sends to another import depends on which
+    // numbers of the same label stay behind. The move plans again under its locks.
+    private async Task<(List<ProvenNumber> Numbers, int Occupied)> WithoutOccupied(
+        List<ProvenNumber> proven,
+        ILookup<(Guid IssuerId, string Cusip), string> labels,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var dbContext = scope.ServiceProvider.GetRequiredService<EquiblesFinancialDbContext>();
+        if (dbContext.Database.IsRelational())
+            dbContext.Database.SetCommandTimeout(TimeSpan.FromMinutes(10));
+        var movable = new List<ProvenNumber>();
+        var occupied = 0;
+        foreach (var number in proven)
+        {
+            var plan = await PlanMove(
+                dbContext,
+                number.Number,
+                number.Destination,
+                labels,
+                cancellationToken
+            );
+            if (plan.Occupied == 0)
+            {
+                movable.Add(number);
+                continue;
+            }
+            occupied += plan.Occupied;
+            LogOccupied(number, plan.Occupied);
+        }
+        return (movable, occupied);
     }
 
     private async Task<List<ProvenNumber>> JudgeNumbers(
@@ -201,6 +259,7 @@ public partial class ListedCusipTransferService
             .. proven.Select(number => new ProvenNumber(
                 number.Number,
                 number.Verdict,
+                DestinationOf(facts, number.Verdict),
                 names.GetValueOrDefault(number.Verdict.ToIssuerId.Value)
             )),
         ];
@@ -324,7 +383,7 @@ public partial class ListedCusipTransferService
     // Null when the proof, read again under the locks, no longer stands.
     private async Task<NumberMove> MoveNumber(
         ProvenNumber move,
-        List<ProvenNumber> proven,
+        List<ProvenNumber> movable,
         Dictionary<Guid, int> mergesSeen,
         ILookup<(Guid IssuerId, string Cusip), string> labels,
         CancellationToken cancellationToken
@@ -365,6 +424,48 @@ public partial class ListedCusipTransferService
             return null;
 
         var destination = DestinationOf(facts, verdict);
+        var plan = await PlanMove(dbContext, number, destination, labels, cancellationToken);
+        if (plan.Occupied > 0)
+            return new NumberMove(0, 0, plan.Occupied);
+        var (moving, removed, replays, _) = plan;
+        var dates = moving
+            .Concat(removed)
+            .Select(position => position.Key.ReportDate)
+            .Distinct()
+            .ToList();
+        // Read while the number still resolves as it did when an import stored its positions.
+        replays.AddRange(
+            await MergedWithStayingNumbers(
+                dbContext,
+                issuers,
+                move,
+                movable,
+                verdict.FirstSettledOn,
+                moving,
+                cancellationToken
+            )
+        );
+
+        if (!await Record(dbContext, number, verdict, destination, cancellationToken))
+            return null;
+        await RemovePositions(dbContext, removed, cancellationToken);
+        await Relocate(dbContext, moving, destination, cancellationToken);
+        var queued = await HoldingsReplayQueue.Enqueue(dbContext, replays, cancellationToken);
+        // The move and its rebuild intent commit together, as a fund's transfer.
+        await HoldingsRollupRefresher.MarkAumSnapshotsDirty(dbContext, dates, cancellationToken);
+        if (transaction != null)
+            await transaction.CommitAsync(cancellationToken);
+        return new NumberMove(moving.Count, queued, 0);
+    }
+
+    private async Task<MovePlan> PlanMove(
+        EquiblesFinancialDbContext dbContext,
+        RecordedNumber number,
+        Destination destination,
+        ILookup<(Guid IssuerId, string Cusip), string> labels,
+        CancellationToken cancellationToken
+    )
+    {
         // A position of the number the owner already holds under another label would sit beside a
         // moved one, and a replay would meet two and refuse the filing.
         var strays = 0;
@@ -377,18 +478,18 @@ public partial class ListedCusipTransferService
             strays += await Positions(dbContext, destination.IssuerId, label)
                 .CountAsync(holding => holding.Cusip.ToUpper() == number.Cusip, cancellationToken);
         if (strays > 0)
-            return new NumberMove(0, 0, strays);
+            return new MovePlan([], [], [], strays);
 
         var stored = new List<StoredPosition>();
         foreach (
-            var label in labels[(fromIssuerId, number.Cusip)]
+            var label in labels[(number.EquityIssuerId, number.Cusip)]
                 .Append(number.ListedTicker)
                 .Append(null)
                 .Distinct()
         )
             stored.AddRange(
                 await Project(
-                        Positions(dbContext, fromIssuerId, label)
+                        Positions(dbContext, number.EquityIssuerId, label)
                             .Where(holding => holding.Cusip.ToUpper() == number.Cusip)
                     )
                     .ToListAsync(cancellationToken)
@@ -420,36 +521,23 @@ public partial class ListedCusipTransferService
                 continue;
             }
             var other = held[position.Key];
-            if (!position.CanBeImportedAgain || !other.CanBeImportedAgain)
+            if (!IsRebuiltByOneImport(position, other))
                 blocked++;
             removed.Add(position);
             replays.Add(position.Filing);
             replays.Add(other.Filing);
         }
-        if (blocked > 0)
-            return new NumberMove(0, 0, blocked);
-
-        if (!await Record(dbContext, number, verdict, destination, cancellationToken))
-            return null;
-        await RemovePositions(dbContext, removed, cancellationToken);
-        await Relocate(dbContext, moving, destination, cancellationToken);
-        replays.AddRange(
-            await MergedWithStayingNumbers(
-                dbContext,
-                move,
-                proven,
-                verdict.FirstSettledOn,
-                moving,
-                cancellationToken
-            )
-        );
-        var queued = await HoldingsReplayQueue.Enqueue(dbContext, replays, cancellationToken);
-        // The move and its rebuild intent commit together, as a fund's transfer.
-        await HoldingsRollupRefresher.MarkAumSnapshotsDirty(dbContext, dates, cancellationToken);
-        if (transaction != null)
-            await transaction.CommitAsync(cancellationToken);
-        return new NumberMove(moving.Count, queued, 0);
+        return new MovePlan(moving, removed, replays, blocked);
     }
+
+    // An import adds up lines of one filing only. Across two, an add-on amendment replaces the
+    // position it overlaps, so one of the holder's two would be lost for good. And the recovery
+    // closes a report from before the history floor without storing anything.
+    private bool IsRebuiltByOneImport(StoredPosition position, StoredPosition other) =>
+        position.Key.FilingType == FilingType.Form13F
+        && position.Filing.CanBeRead
+        && position.AccessionNumber == other.AccessionNumber
+        && position.Key.ReportDate >= _corpusCoverage.MinSyncDate;
 
     // An import labels a position with its claim's symbol, or with nothing when that symbol is the
     // issuer's main one.
@@ -603,45 +691,65 @@ public partial class ListedCusipTransferService
         );
     }
 
-    // While both numbers sat under one label, an import stored a manager's two lines as one
+    // While both numbers resolved to one label, an import stored a manager's two lines as one
     // position under either number. Where another number of the label stays behind, only the filing
-    // says which shares are whose.
+    // says which shares are whose. A label is what the importer's own resolution gives, however
+    // the number is held: a retired number and the issuer's main security share having none.
     private static async Task<List<HoldingsReplayQueue.Filing>> MergedWithStayingNumbers(
         EquiblesFinancialDbContext dbContext,
+        EquityIssuerRepository issuers,
         ProvenNumber move,
-        List<ProvenNumber> proven,
+        List<ProvenNumber> movable,
         DateOnly firstSettledOn,
         List<StoredPosition> moved,
         CancellationToken cancellationToken
     )
     {
-        if (move.Number.HeldAs != HeldAs.ListedClaim)
-            return [];
-        var (issuerId, label) = (move.Number.EquityIssuerId, move.Number.ListedTicker);
-        var leaving = proven
-            .Where(other => other.ToIssuerId == move.ToIssuerId)
-            .Select(other => other.Number.Id)
-            .ToList();
-        var anyStays = await dbContext
-            .Set<EquityListingCusipEvidence>()
-            .AnyAsync(
-                claim =>
-                    claim.EquityIssuerId == issuerId
-                    && claim.ListedTicker == label
-                    && !leaving.Contains(claim.Id),
+        var issuerId = move.Number.EquityIssuerId;
+        var resolved = CusipResolution.Resolve(
+            await CusipResolution.Load(
+                issuers,
+                issuers.GetAll().Where(issuer => issuer.Id == issuerId),
+                null,
                 cancellationToken
-            );
-        if (!anyStays)
+            ),
+            []
+        );
+        if (!resolved.TryGetValue(move.Number.Cusip, out var target))
             return [];
-        var staying = await Project(
-                Positions(dbContext, issuerId, label)
-                    .Where(holding =>
-                        holding.FilingType == FilingType.Form13F
-                        && holding.ReportDate >= firstSettledOn
-                        && holding.ManagerEntries.Count > 1
-                    )
+        var leaving = movable
+            .Where(other =>
+                other.Number.EquityIssuerId == issuerId && other.Destination == move.Destination
             )
-            .ToListAsync(cancellationToken);
+            .Select(other => other.Number.Cusip)
+            .Append(move.Number.Cusip)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!resolved.Any(other => other.Value == target && !leaving.Contains(other.Key)))
+            return [];
+        var labels = new List<string> { target.ListedTicker };
+        // A position of the main symbol can still carry it as a label until labels converge.
+        if (target.ListedTicker == null)
+            labels.Add(
+                await dbContext
+                    .Set<EquityIssuer>()
+                    .Where(issuer => issuer.Id == issuerId)
+                    .Select(issuer => issuer.Presentation.Listing.Ticker)
+                    .SingleAsync(cancellationToken)
+            );
+        var staying = new List<StoredPosition>();
+        foreach (var label in labels.Distinct())
+            staying.AddRange(
+                await Project(
+                        Positions(dbContext, issuerId, label)
+                            .Where(holding =>
+                                holding.FilingType == FilingType.Form13F
+                                && holding.ReportDate >= firstSettledOn
+                                && holding.ManagerEntries.Count > 1
+                                && holding.Cusip.ToUpper() != move.Number.Cusip
+                            )
+                    )
+                    .ToListAsync(cancellationToken)
+            );
         return
         [
             .. moved

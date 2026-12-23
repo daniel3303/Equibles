@@ -6,6 +6,7 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.Configuration;
 using Equibles.Core.Contracts;
 using Equibles.Data;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService.Services;
 using Equibles.Holdings.Repositories;
@@ -328,7 +329,14 @@ public class MovedSymbolTransferTests : IAsyncLifetime
             Quarter,
             filingType: FilingType.Schedule13G
         );
-        await SeedHolding(sprott, "URNM", "85208P303", Quarter, filingType: FilingType.Schedule13G);
+        await SeedHolding(
+            sprott,
+            "URNM",
+            "85208P303",
+            Quarter,
+            filingType: FilingType.Schedule13G,
+            accession: stake.AccessionNumber
+        );
         var free = await SeedHolding(etc, "URNM", "301505715", Quarter);
 
         (await Transfer()).Should().Be(new Result(0, 0, 0, 1));
@@ -338,6 +346,143 @@ public class MovedSymbolTransferTests : IAsyncLifetime
         (await Reload(free)).EquityIssuerId.Should().Be(etc);
         (await Queued()).Should().BeEmpty();
         Warnings().Should().ContainSingle().Which.Should().Contain("URNM 301505715 stays");
+    }
+
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, "2022-07-01")]
+    public async Task Transfer_OneImportCannotAddTheTwoPositionsUp_KeepsTheWholeNumber(
+        bool sameFiling,
+        string historyFloor
+    )
+    {
+        // Two filings: an add-on amendment replaces the position it overlaps. One filing from
+        // before the history floor: the recovery closes it without storing it.
+        var (etc, sprott) = await SeedUrnm();
+        var old = await SeedHolding(etc, "URNM", "301505715", Quarter);
+        var added = await SeedHolding(
+            sprott,
+            "URNM",
+            "85208P303",
+            Quarter,
+            accession: sameFiling ? old.AccessionNumber : null
+        );
+        var free = await SeedHolding(etc, "URNM", "301505715", Quarter, _otherHolder);
+        DateTime? floor = historyFloor == null ? null : DateTime.Parse(historyFloor);
+
+        (await Transfer(floor)).Should().Be(new Result(0, 0, 0, 1));
+        (await Transfer(floor)).Should().Be(new Result(0, 0, 0, 1));
+
+        (await Reload(old)).EquityIssuerId.Should().Be(etc);
+        (await Reload(free)).EquityIssuerId.Should().Be(etc);
+        (await Reload(added)).Shares.Should().Be(100);
+        (await Queued()).Should().BeEmpty();
+        Warnings().Should().ContainSingle().Which.Should().Contain("URNM 301505715 stays");
+    }
+
+    [Fact]
+    public async Task Transfer_RetiredNumberMergedWithTheMainSecurity_ReadsBothFilingsAgain()
+    {
+        // A retired number and the main security both resolve to no label, so an import stored a
+        // manager's two lines as one position under either number.
+        var edgar = await SeedIssuer("Quality EDGAR Solutions, LLC", "1387131", gone: "GRNY");
+        await SeedIssuer("Tidal Trust III", "1722388", lists: "GRNY");
+        await using (var seed = FreshContext())
+            await seed.Set<EquitySecurity>()
+                .Where(security =>
+                    security.EquityIssuerId == edgar
+                    && security.Listings.Any(listing => listing.Ticker != "GRNY")
+                )
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(security => security.Cusip, "74736A103")
+                );
+        await Save(new EquityIssuerCusipAlias { EquityIssuerId = edgar, Cusip = "886364231" });
+        await SeedSpan("886364231", "GRNY", new(2024, 11, 8), new(2026, 11, 23));
+        await SeedReport(
+            "GRNY",
+            "S000088227",
+            "1722388",
+            "2549006IMQU1DGTKW325",
+            new(2025, 10, 31)
+        );
+        var quarter = new DateOnly(2026, 3, 31);
+        var moved = await SeedHolding(edgar, null, "886364231", quarter, lines: 2);
+        var staying = await SeedHolding(edgar, null, "74736A103", quarter, _otherHolder, lines: 2);
+        await SeedHolding(edgar, null, "74736A103", quarter.AddMonths(-3));
+
+        (await Transfer()).Should().Be(new Result(1, 1, 1, 0, Queued: 2));
+
+        (await Queued())
+            .Should()
+            .BeEquivalentTo([
+                (moved.AccessionNumber, StoredReplay),
+                (staying.AccessionNumber, StoredReplay),
+            ]);
+    }
+
+    [Fact]
+    public async Task Transfer_SecuritysOwnNumberMergedWithAClaimThatStays_ReadsBothFilingsAgain()
+    {
+        // The security resolves to its one symbol, the label of the claim beside it.
+        var neos = await SeedIssuer("NEOS ETF Trust", "1848758", gone: "AAPY");
+        await SeedIssuer("Kurv ETF Trust", "1782952", lists: "AAPY");
+        await using (var seed = FreshContext())
+            await seed.Set<EquitySecurity>()
+                .Where(security =>
+                    security.EquityIssuerId == neos
+                    && security.Listings.Any(listing => listing.Ticker == "AAPY")
+                )
+                .ExecuteUpdateAsync(set =>
+                    set.SetProperty(security => security.Cusip, "500948500")
+                );
+        await SeedClaim(neos, "AAPY", "78433H725");
+        await SeedSpan("78433H725", "AAPY", new(2023, 11, 1), new(2024, 11, 18));
+        await SeedSpan("500948500", "AAPY", new(2024, 11, 19), new(2026, 11, 23));
+        await SeedReport("AAPY", "S000086185", "1782952", "529900MPX9WJ8C4Z3I63", new(2025, 5, 31));
+        var quarter = new DateOnly(2024, 12, 31);
+        var moved = await SeedHolding(neos, "AAPY", "500948500", quarter, lines: 2);
+        var staying = await SeedHolding(neos, "AAPY", "78433H725", quarter, _otherHolder, lines: 2);
+
+        (await Transfer()).Should().Be(new Result(1, 1, 1, 0, Queued: 2));
+
+        (await Queued())
+            .Should()
+            .BeEquivalentTo([
+                (moved.AccessionNumber, StoredReplay),
+                (staying.AccessionNumber, StoredReplay),
+            ]);
+    }
+
+    [Fact]
+    public async Task Reconcile_NumberOfAnotherIssuersFundNotMovedYet_IsNotWithdrawn()
+    {
+        // The transfer failed or held the number back this cycle, and the old issuer's own
+        // listing looks like one another company used first.
+        var (etc, _) = await SeedUrnm();
+        await SeedClaim(etc, "URNM", "30151E104", new(2022, 6, 2), new(2026, 11, 23));
+        Guid listingId;
+        await using (var seed = FreshContext())
+        {
+            var listing = await seed.Set<EquityListing>()
+                .SingleAsync(row => row.Ticker == "URNM" && row.Security.EquityIssuerId == etc);
+            listing.IsReferenceListed = true;
+            listing.PriceHistoryBackfilled = true;
+            listingId = listing.Id;
+            await seed.SaveChangesAsync();
+        }
+        await Save(FirstPrice(listingId, "URNM", new DateOnly(2022, 6, 1)));
+        var holding = await SeedHolding(etc, "URNM", "301505715", new(2021, 12, 31));
+
+        await new ReusedSymbolClaimService(
+            ScopeFactory(),
+            Substitute.For<ILogger<ReusedSymbolClaimService>>()
+        ).Reconcile(CancellationToken.None);
+
+        (await Reload(holding)).EquityIssuerId.Should().Be(etc);
+        await using var read = FreshContext();
+        (await read.Set<EquityListingCusipEvidence>().AnyAsync(e => e.Cusip == "301505715"))
+            .Should()
+            .BeTrue();
     }
 
     [Fact]
@@ -460,24 +605,31 @@ public class MovedSymbolTransferTests : IAsyncLifetime
         await Save(issuer);
         if (pricedSince is { } since)
             await Save(
-                new EquityDailyStockPrice
-                {
-                    EquityListingId = issuer
+                FirstPrice(
+                    issuer
                         .Securities.SelectMany(security => security.Listings)
                         .Single(listing => listing.Ticker == lists)
                         .Id,
-                    SourceTicker = lists,
-                    Date = since,
-                    Open = 25,
-                    High = 25,
-                    Low = 25,
-                    Close = 25,
-                    AdjustedClose = 25,
-                    Volume = 1_000,
-                }
+                    lists,
+                    since
+                )
             );
         return issuer.Id;
     }
+
+    private static EquityDailyStockPrice FirstPrice(Guid listingId, string ticker, DateOnly date) =>
+        new()
+        {
+            EquityListingId = listingId,
+            SourceTicker = ticker,
+            Date = date,
+            Open = 25,
+            High = 25,
+            Low = 25,
+            Close = 25,
+            AdjustedClose = 25,
+            Volume = 1_000,
+        };
 
     private async Task<Guid> SeedClaim(
         Guid issuerId,
@@ -575,7 +727,8 @@ public class MovedSymbolTransferTests : IAsyncLifetime
         DateOnly reportDate,
         InstitutionalHolder holder = null,
         FilingType filingType = FilingType.Form13F,
-        int lines = 1
+        int lines = 1,
+        string accession = null
     )
     {
         var holding = new InstitutionalHolding
@@ -590,7 +743,7 @@ public class MovedSymbolTransferTests : IAsyncLifetime
             FilingType = filingType,
             Cusip = cusip,
             ListedTicker = ticker,
-            AccessionNumber = $"0001960144-26-{++_filings:D6}",
+            AccessionNumber = accession ?? $"0001960144-26-{++_filings:D6}",
         };
         for (var line = 0; line < lines; line++)
             holding.ManagerEntries.Add(new HoldingManagerEntry { Shares = 100 / lines });
@@ -642,10 +795,14 @@ public class MovedSymbolTransferTests : IAsyncLifetime
             )
             .Select(call => call.GetArguments()[2]!.ToString());
 
-    private Task<Result> Transfer() =>
-        new ListedCusipTransferService(ScopeFactory(), _logger, []).Transfer(
-            CancellationToken.None
-        );
+    private Task<Result> Transfer(DateTime? historyFloor = null) =>
+        new ListedCusipTransferService(
+            ScopeFactory(),
+            _logger,
+            new HoldingsCorpusCoverage(
+                Options.Create(new WorkerOptions { MinSyncDate = historyFloor })
+            )
+        ).Transfer(CancellationToken.None);
 
     private EquiblesFinancialDbContext FreshContext()
     {

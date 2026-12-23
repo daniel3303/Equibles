@@ -139,14 +139,15 @@ public class ReusedSymbolClaimService(
             .ToList();
         if (claims.Count == 0)
             return null;
-        // A fund that changed trust keeps its earlier numbers, and its new listing's prices can
-        // start after they stopped settling, which looks like an earlier user.
+        // A number with a proven owner is nobody's leftover. On the owner it is an earlier number of
+        // a fund that changed trust, whose new prices can start after it stopped settling. On
+        // another issuer it waits there for the transfer, which may have failed this cycle.
         var facts = await MovedSymbolNumbers.Load(
             dbContext,
             [.. claims.Select(claim => claim.Cusip)],
             cancellationToken
         );
-        claims.RemoveAll(claim => MovedSymbolRule.OwnerOf(facts, claim.Cusip) == issuerId);
+        claims.RemoveAll(claim => MovedSymbolRule.OwnerOf(facts, claim.Cusip) != null);
         if (claims.Count == 0)
             return null;
 

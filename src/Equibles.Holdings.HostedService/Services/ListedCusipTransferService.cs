@@ -3,6 +3,7 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Data;
+using Equibles.Holdings.BusinessLogic;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -138,16 +139,19 @@ public partial class ListedCusipTransferService
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ListedCusipTransferService> _logger;
+    private readonly HoldingsCorpusCoverage _corpusCoverage;
     private readonly IReadOnlyList<IListedCusipTransferVeto> _vetoes;
 
     public ListedCusipTransferService(
         IServiceScopeFactory scopeFactory,
         ILogger<ListedCusipTransferService> logger,
+        HoldingsCorpusCoverage corpusCoverage,
         IEnumerable<IListedCusipTransferVeto> vetoes = null
     )
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _corpusCoverage = corpusCoverage;
         _vetoes = vetoes?.ToList() ?? [];
     }
 
