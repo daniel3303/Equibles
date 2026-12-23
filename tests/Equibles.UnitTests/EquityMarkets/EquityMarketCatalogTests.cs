@@ -30,7 +30,9 @@ public class EquityMarketCatalogTests
                 market.SymbolSuffix.Should().StartWith(".");
             TimeZoneInfo.FindSystemTimeZoneById(market.TimeZoneId).Should().NotBeNull();
             if (
-                !market.AwaitsPrices || market.SessionOpen != default || market.SessionClose != default
+                !market.AwaitsPrices
+                || market.SessionOpen != default
+                || market.SessionClose != default
             )
                 market.SessionOpen.Should().BeBefore(market.SessionClose);
             market.SessionClose.Should().BeOnOrBefore(market.ClosingAuctionEnd);

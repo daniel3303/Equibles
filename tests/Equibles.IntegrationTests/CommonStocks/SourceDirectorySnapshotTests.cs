@@ -182,8 +182,8 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .SingleAsync(row => row.Id == id);
         listing.Active.Should().BeTrue();
         listing.DelistedOn.Should().BeNull();
-        listing.SourceIdentifiers
-            .Should()
+        listing
+            .SourceIdentifiers.Should()
             .ContainSingle(row => row.IsDirectoryListed)
             .Which.Source.Should().Be(official.Source);
     }

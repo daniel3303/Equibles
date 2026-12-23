@@ -200,7 +200,9 @@ internal sealed class EquityDirectoryInstrumentIdentity(
                 && !listingIdentifier.Listing.SourceIdentifiers.Any(claim =>
                     claim.IsDirectoryListed && claim.Source != input.Source
                 )
-                && !security.Listings.Any(row => row.Active && row.Id != listingIdentifier.Listing.Id);
+                && !security.Listings.Any(row =>
+                    row.Active && row.Id != listingIdentifier.Listing.Id
+                );
         return EquityDirectoryIsinReissue.Proves(security.Isin, input.Isin)
             || input.IsinSupersedesRecorded
                 && security.Isin != null
