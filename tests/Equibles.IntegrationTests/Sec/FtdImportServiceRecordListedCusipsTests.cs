@@ -263,6 +263,94 @@ public class FtdImportServiceRecordListedCusipsTests : IAsyncLifetime
     private const string EarlierCusip = "74051N102";
     private const string OwnCusip = "69344A719";
 
+    [Theory]
+    [InlineData(CusipWithdrawalProof.LaterUser, 0)]
+    [InlineData(CusipWithdrawalProof.OwnershipNamesOther, 0)]
+    [InlineData(CusipWithdrawalProof.BeforeFirstReport, 0)]
+    [InlineData(CusipWithdrawalProof.InDoubt, 1)]
+    public async Task RecordListedCusips_PairJudgedAnotherSecuritys_IsNotRecordedAgain(
+        CusipWithdrawalProof proof,
+        int expected
+    )
+    {
+        var checkmate = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CMPI",
+            Name: "Checkmate Pharmaceuticals, Inc.",
+            Cik: "1651431",
+            Cusip: "162818108",
+            SecondaryTickers: ["CORV"],
+            ReferenceTickers: ["CORV"]
+        );
+        await Save(checkmate, Judged(checkmate.Id, proof));
+
+        var recorded = await InvokeRecordListedCusips(
+            BuildService(),
+            Candidates(checkmate.Id, "CORV", "22026V105")
+        );
+
+        recorded.Should().Be(expected);
+        (await FreshContext().Set<EquityListingCusipEvidence>().CountAsync()).Should().Be(expected);
+    }
+
+    [Theory]
+    [InlineData(CusipWithdrawalProof.BeforeFirstReport, false)]
+    [InlineData(CusipWithdrawalProof.InDoubt, true)]
+    public async Task SeedInactiveCusips_PairJudgedAnotherSecuritys_IsNotRecordedAgain(
+        CusipWithdrawalProof proof,
+        bool expected
+    )
+    {
+        var requestedAt = DateTime.UtcNow.AddMinutes(-2);
+        var delistedOn = new DateOnly(2020, 5, 28);
+        var sweepStartedAt = requestedAt.AddMinutes(1);
+        var checkmate = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "CMPI",
+            Name: "Checkmate Pharmaceuticals, Inc.",
+            Cik: "1651431",
+            Cusip: "162818108"
+        );
+        var listing = new EquityListingRetirementEvidence
+        {
+            EquityIssuerId = checkmate.Id,
+            ListedTicker = "CORV",
+            DelistedOn = delistedOn,
+            HistoricalCusipBackfillRequestedAt = requestedAt,
+            HistoricalCusipBackfillCandidates = ["22026V105"],
+            HistoricalCusipBackfillCandidateOn = delistedOn,
+            HistoricalCusipBackfillSweepStartedAt = sweepStartedAt,
+        };
+        await Save(checkmate, listing, Judged(checkmate.Id, proof));
+        var method = typeof(FtdImportService).GetMethod(
+            "SeedInactiveCusips",
+            BindingFlags.NonPublic | BindingFlags.Instance
+        )!;
+        var matches = new Dictionary<Guid, (string Cusip, DateOnly SettlementDate)>
+        {
+            [listing.Id] = ("22026V105", delistedOn),
+        };
+
+        await (Task<int>)
+            method.Invoke(BuildService(), [matches, sweepStartedAt, CancellationToken.None])!;
+
+        await using var read = FreshContext();
+        (await read.Set<EquityListingCusipEvidence>().AnyAsync()).Should().Be(expected);
+        // Settled, so the next sweep does not offer it again.
+        (await read.Set<EquityListingRetirementEvidence>().SingleAsync())
+            .HistoricalCusipBackfillAmbiguous.Should()
+            .Be(!expected);
+    }
+
+    private static CusipHandoverVerdict Judged(Guid issuerId, CusipWithdrawalProof proof) =>
+        new()
+        {
+            EquityIssuerId = issuerId,
+            ListedTicker = "CORV",
+            Cusip = "22026V105",
+            Verdict = CusipHandoverOutcome.Undecided,
+            Reason = CusipHandoverReason.NoHandover,
+            WithdrawalProof = proof,
+        };
+
     [Fact]
     public async Task RecordListedCusips_EarlierUserAndTheFundsOwnNumber_RecordsTheOwnAlone()
     {

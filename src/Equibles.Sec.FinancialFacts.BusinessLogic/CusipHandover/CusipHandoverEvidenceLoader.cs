@@ -6,13 +6,11 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Holdings.Repositories;
 using Equibles.Sec.Data.Models;
-using Equibles.Sec.FinancialFacts.BusinessLogic;
 using Equibles.Sec.FinancialFacts.Repositories;
-using Equibles.Sec.HostedService.Models;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 
-namespace Equibles.Sec.HostedService.Services;
+namespace Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
 /// <summary>
 /// Reads what the handover rules weigh. Small tables are read whole, so the rules can follow a
@@ -22,6 +20,9 @@ namespace Equibles.Sec.HostedService.Services;
 [Service]
 public partial class CusipHandoverEvidenceLoader
 {
+    /// <summary>8-K item 1.03, bankruptcy or receivership.</summary>
+    public const string BankruptcyItem = "1.03";
+
     private const string UnitedStates = "US";
     private const string InvestmentCompany = "investment";
     private const int SymbolsPerQuery = 900;
@@ -458,7 +459,7 @@ public partial class CusipHandoverEvidenceLoader
             {
                 document.EquityIssuerId,
                 document.ReportingDate,
-                Bankruptcy = document.Items.Contains(CusipHandoverFilingLists.BankruptcyItem),
+                Bankruptcy = document.Items.Contains(BankruptcyItem),
             })
             .Distinct()
             .ToListAsync(cancellationToken);

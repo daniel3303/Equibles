@@ -1,12 +1,11 @@
 using System.Net;
 using Equibles.CommonStocks.BusinessLogic.CusipHandover;
-using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Core.AutoWiring;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
 using Equibles.Sec.Data.Models;
-using Equibles.Sec.HostedService.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 
@@ -29,8 +28,6 @@ public class CusipHandoverVerdictService
 
     // A list read for one number can show that another it leads through needs an earlier one.
     private const int MaximumListReads = 3;
-
-    private const int BankruptcyReachDays = 400;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly CusipHandoverFilingLists _filingLists;
@@ -126,7 +123,7 @@ public class CusipHandoverVerdictService
             && pass.ConsecutiveFailedReads < ConsecutiveFailedReadsBeforeStop;
     }
 
-    private static async Task<bool> IsArchiveRead(IServiceProvider services)
+    internal static async Task<bool> IsArchiveRead(IServiceProvider services)
     {
         var cursor = await services
             .GetRequiredService<BackfillStateRepository>()
@@ -201,7 +198,10 @@ public class CusipHandoverVerdictService
             .Where(verdict => verdict.ListedTicker != AliasTicker)
             .ToDictionaryAsync(verdict => (verdict.ListedTicker, verdict.Cusip), cancellationToken);
 
-        evidence = evidence with { BankruptcyReads = EarlierReads(stored.Values) };
+        evidence = evidence with
+        {
+            BankruptcyReads = CusipHandoverStoredReads.Bankruptcies(stored.Values),
+        };
         var decisions = JudgeAll(evidence, cases);
         for (var read = 0; read < MaximumListReads; read++)
         {
@@ -289,32 +289,9 @@ public class CusipHandoverVerdictService
                         evidence,
                         row.ListedTicker,
                         row.Cusip,
-                        decisions[(row.ListedTicker, row.Cusip)].Outcome
+                        decisions[(row.ListedTicker, row.Cusip)]
                     )
             );
-
-    // A stretch checked once is read again only when it grows. One where Item 1.03 was found keeps no
-    // list of its dates, so it is read again.
-    private static List<BankruptcyListRead> EarlierReads(
-        IEnumerable<CusipHandoverVerdict> verdicts
-    ) =>
-        verdicts
-            .Where(verdict =>
-                verdict.BankruptcyOn == null
-                && verdict.BankruptcyCheckedThrough != null
-                && verdict.FirstSettledOn != null
-            )
-            .Select(verdict =>
-            {
-                var through = verdict.BankruptcyCheckedThrough.Value;
-                var reach = through.AddDays(-BankruptcyReachDays);
-                return new BankruptcyListRead(
-                    verdict.FirstSettledOn.Value > reach ? verdict.FirstSettledOn.Value : reach,
-                    through,
-                    []
-                );
-            })
-            .ToList();
 
     // A failed read leaves the fact unread, never proven absent.
     private async Task<T> Read<T>(Pass pass, Func<Task<T>> read, Guid issuerId)
@@ -341,7 +318,7 @@ public class CusipHandoverVerdictService
         }
     }
 
-    private static void Record(
+    internal static void Record(
         CusipHandoverVerdict verdict,
         CusipHandoverDecision decision,
         DateTime now
@@ -368,8 +345,7 @@ public class CusipHandoverVerdictService
     private static string Clip(string value, int length) =>
         value?.Length > length ? value[..length] : value;
 
-    // An alias resolves to the main share, so it is wrong when its own registration title and the
-    // main one's do not agree on being common stock. Only wrong ones are stored.
+    // Only wrong ones are stored.
     private async Task JudgeAliases(
         IServiceProvider services,
         CusipHandoverDirectory directory,
@@ -392,13 +368,11 @@ public class CusipHandoverVerdictService
         )
         {
             var evidence = directory.Evidence(aliases.Key);
-            var mainSymbol = TickerNormalizer.ArchiveSymbol(evidence.MainTicker);
-            var main = CusipClassReading.Registered(evidence, evidence.MainCusip, mainSymbol);
             foreach (var cusip in aliases)
             {
-                var old = CusipClassReading.Registered(evidence, cusip);
+                var decision = CusipAliasRule.Judge(evidence, cusip);
                 stored.TryGetValue((aliases.Key, cusip), out var verdict);
-                if (main == null || old == null || main.IsCommon == old.IsCommon)
+                if (decision == null)
                 {
                     if (verdict != null)
                         repository.Delete(verdict);
@@ -414,22 +388,7 @@ public class CusipHandoverVerdictService
                     };
                     repository.Add(verdict);
                 }
-                var spans = directory.Archive.OfCusip(cusip);
-                Record(
-                    verdict,
-                    new CusipHandoverDecision
-                    {
-                        Outcome = CusipHandoverOutcome.Refused,
-                        Reason = old.IsCommon
-                            ? CusipHandoverReason.MainNotCommon
-                            : CusipHandoverReason.OldNotCommon,
-                        FirstSettledOn = spans.Min(span => span.First),
-                        LastSettledOn = spans.Max(span => span.Last),
-                        OldClass = old,
-                        MainClass = main,
-                    },
-                    now
-                );
+                Record(verdict, decision, now);
             }
         }
         await repository.SaveChanges();

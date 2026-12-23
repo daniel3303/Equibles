@@ -2,6 +2,7 @@ using Equibles.CommonStocks.BusinessLogic.CusipHandover;
 using Equibles.Core.AutoWiring;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
+using Equibles.Sec.FinancialFacts.BusinessLogic.CusipHandover;
 
 namespace Equibles.Sec.HostedService.Services;
 
@@ -12,9 +13,6 @@ namespace Equibles.Sec.HostedService.Services;
 [Service]
 public class CusipHandoverFilingLists
 {
-    /// <summary>8-K item 1.03, bankruptcy or receivership.</summary>
-    public const string BankruptcyItem = "1.03";
-
     private static readonly string[] EightKForms = ["8-K", "8-K/A"];
 
     // Forms a company files as a registrant. Those others file about it, private placements and draft
@@ -85,7 +83,7 @@ public class CusipHandoverFilingLists
     private static bool ReportsBankruptcy(FilingData filing) =>
         (filing.Items ?? string.Empty)
             .Split(',', StringSplitOptions.TrimEntries)
-            .Contains(BankruptcyItem);
+            .Contains(CusipHandoverEvidenceLoader.BankruptcyItem);
 
     private static bool IsReport(FilingData filing) =>
         ReportFormFamilies.Any(family =>
