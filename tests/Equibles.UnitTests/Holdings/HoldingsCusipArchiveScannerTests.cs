@@ -45,7 +45,10 @@ public class HoldingsCusipArchiveScannerTests
                     },
                     PositionsRead: false,
                     Restated: false
-                ),
+                )
+                {
+                    UnreadCusips = new HashSet<string> { "320866106" },
+                },
             ]);
     }
 
@@ -158,6 +161,7 @@ public class HoldingsCusipArchiveScannerTests
         );
 
         affected.Single().PositionsRead.Should().BeFalse();
+        affected.Single().UnreadCusips.Should().Equal("30303M102");
     }
 
     // The importer refuses a 13F row whose period is not a quarter end, so the row never stands
