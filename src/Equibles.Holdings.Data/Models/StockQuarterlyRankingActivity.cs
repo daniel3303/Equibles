@@ -35,7 +35,8 @@ public class StockQuarterlyRankingActivity
     /// <summary>
     /// The product's <see cref="StockQuarterlyListingActivity.PriceSeriesTicker"/>, null with
     /// <see cref="EquityListingId"/>: the issuer's listing rows that no product row names belong
-    /// to its other lines.
+    /// to its other lines. Where the symbol passed from one security to another between the two
+    /// quarters, both rows name it and share that listing row's figures.
     /// </summary>
     [MaxLength(32)]
     public string ProductTicker { get; set; }

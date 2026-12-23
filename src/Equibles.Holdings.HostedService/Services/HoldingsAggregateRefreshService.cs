@@ -1097,22 +1097,49 @@ public class HoldingsAggregateRefreshService
             rows.AddRange(
                 products.Select(product =>
                 {
-                    var shares = sharesBySecurity[product.ProductTicker].ToList();
+                    var listingShares = sharesBySecurity[product.ProductTicker].ToList();
+                    var currentShares = listingShares.Sum(listing => listing.CurrentShares);
+                    var previousShares = listingShares.Sum(listing => listing.PreviousShares);
+                    var unmatchedCurrentShares = listingShares.Sum(listing =>
+                        listing.UnmatchedCurrentShares
+                    );
+                    var unmatchedPreviousShares = listingShares.Sum(listing =>
+                        listing.UnmatchedPreviousShares
+                    );
+                    // A listing row is one symbol's. Where another security held the symbol at the
+                    // previous quarter end, the filed shares are the later one's and the rest,
+                    // carried positions included, are the earlier one's.
+                    if (product.IsPredecessor)
+                    {
+                        var successor = products.SingleOrDefault(other =>
+                            !other.IsPredecessor && other.ProductTicker == product.ProductTicker
+                        );
+                        currentShares -= successor?.FiledShares ?? 0;
+                        unmatchedCurrentShares -= successor?.UnmatchedFiledShares ?? 0;
+                    }
+                    else if (
+                        products.Any(other =>
+                            other.IsPredecessor && other.ProductTicker == product.ProductTicker
+                        )
+                    )
+                    {
+                        (currentShares, previousShares) = (product.FiledShares, 0);
+                        (unmatchedCurrentShares, unmatchedPreviousShares) = (
+                            product.UnmatchedFiledShares,
+                            0
+                        );
+                    }
                     return new StockQuarterlyRankingActivity
                     {
                         EquityIssuerId = product.EquityIssuerId,
                         EquityListingId = product.EquityListingId,
                         ProductTicker = product.ProductTicker,
-                        CurrentShares = shares.Sum(listing => listing.CurrentShares),
-                        PreviousShares = shares.Sum(listing => listing.PreviousShares),
+                        CurrentShares = currentShares,
+                        PreviousShares = previousShares,
                         CurrentValue = product.CurrentValue,
                         PreviousValue = product.PreviousValue,
-                        UnmatchedCurrentShares = shares.Sum(listing =>
-                            listing.UnmatchedCurrentShares
-                        ),
-                        UnmatchedPreviousShares = shares.Sum(listing =>
-                            listing.UnmatchedPreviousShares
-                        ),
+                        UnmatchedCurrentShares = unmatchedCurrentShares,
+                        UnmatchedPreviousShares = unmatchedPreviousShares,
                         UnmatchedCurrentValue = product.UnmatchedCurrentValue,
                         UnmatchedPreviousValue = product.UnmatchedPreviousValue,
                         CurrentFilerCount = product.CurrentFilerCount,

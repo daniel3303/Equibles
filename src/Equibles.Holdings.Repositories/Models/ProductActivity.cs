@@ -9,6 +9,16 @@ public class ProductActivity
     public Guid EquityIssuerId { get; set; }
     public Guid? EquityListingId { get; set; }
     public string ProductTicker { get; set; }
+
+    /// <summary>
+    /// The security that held the symbol at the previous quarter end, where another holds it now.
+    /// Its figures are the previous positions and what the open window carries of them.
+    /// </summary>
+    public bool IsPredecessor { get; set; }
+
+    /// <summary>Shares reported for the current quarter, nothing carried forward.</summary>
+    public long FiledShares { get; set; }
+    public long UnmatchedFiledShares { get; set; }
     public long CurrentValue { get; set; }
     public long PreviousValue { get; set; }
     public long UnmatchedCurrentValue { get; set; }

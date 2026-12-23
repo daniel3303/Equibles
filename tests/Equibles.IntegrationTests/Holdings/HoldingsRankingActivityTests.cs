@@ -263,20 +263,7 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
         await using var seed = FreshContext();
         var formerTrust = Issuer("1100663", "AAXJ", products: ["AAXJ"], retired: ["EWY"]);
         var trust = Issuer("930667", "EWJ", products: ["EWJ", "EWY"]);
-        var first = new EquitySecurity { Issuer = trust, EquityIssuerId = trust.Id };
-        var former = new EquityListing
-        {
-            Security = first,
-            EquitySecurityId = first.Id,
-            Ticker = "EWY",
-            MarketCountryCode = "US",
-            IsReferenceListed = false,
-            WasReferenceListed = true,
-            Active = false,
-            DelistedOn = September.AddDays(20),
-        };
-        first.Listings.Add(former);
-        trust.Securities.Add(first);
+        var former = FormerListing(trust, "EWY", delistedOn: September.AddDays(20));
         seed.AddRange(formerTrust, trust);
         seed.AddRange(
             Position(formerTrust, "713676", June, "EWY", 9_735, 1_965_494),
@@ -302,6 +289,95 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
                 row.EquityListingId == former.Id
                 && row.CurrentShares == 352
                 && row.CurrentFilerCount == 1
+            );
+    }
+
+    // A trust ends a fund and gives its symbol to another between the two quarter ends: the earlier
+    // positions, and those the open window carries, stay with the fund they were filed for.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task RebuildQuarter_TickerReusedBetweenQuarterEnds_KeepsEachFundsOwnPositions(
+        bool endIsKnown
+    )
+    {
+        await using var seed = FreshContext();
+        var trust = Issuer("T1", "FNDA", products: ["FNDA", "FNDB"]);
+        var later = Listing(trust, "FNDB");
+        var former = FormerListing(
+            trust,
+            "FNDB",
+            delistedOn: endIsKnown ? OpenPrevious.AddDays(20) : null
+        );
+        if (!endIsKnown)
+            later.ListedOn = OpenPrevious.AddDays(45);
+        seed.Add(trust);
+        void Files(string filer, long before, long after, params DateOnly[] dates)
+        {
+            foreach (var date in dates)
+                seed.Add(Position(trust, filer, date, null, 7, 700));
+            if (before > 0)
+                seed.Add(Position(trust, filer, OpenPrevious, "FNDB", before, before * 10));
+            if (after > 0)
+                seed.Add(Position(trust, filer, OpenCurrent, "FNDB", after, after * 20));
+        }
+        Files("both", 1_000, 1_100, OpenPrevious, OpenCurrent);
+        Files("sells", 300, 0, OpenPrevious, OpenCurrent);
+        Files("buys", 0, 200, OpenPrevious, OpenCurrent);
+        Files("late", 50, 0, OpenPrevious);
+        Files("first", 0, 9, OpenCurrent);
+        await seed.SaveChangesAsync();
+
+        await BuildService().RebuildQuarterAsync(OpenCurrent, CancellationToken.None);
+
+        await using var read = FreshContext();
+        var rows = await read.Set<StockQuarterlyRankingActivity>()
+            .Where(row => row.ProductTicker == "FNDB")
+            .ToListAsync();
+        var listings = await read.Set<StockQuarterlyListingActivity>()
+            .Where(row => row.PriceSeriesTicker == "FNDB")
+            .ToListAsync();
+        rows.Should().HaveCount(4, "two funds in each lane");
+        foreach (var combined in new[] { false, true })
+        {
+            var lane = rows.Where(row => row.IsCombined == combined).ToList();
+            var ended = lane.Single(row => row.EquityListingId == former.Id);
+            var started = lane.Single(row => row.EquityListingId == later.Id);
+
+            Filers(started).Should().Be((3, 0, 2, 0), "a holder of both funds bought the new one");
+            Shares(started).Should().Be((1_309, 0, 9, 0));
+            Values(started).Should().Be((26_180, 0, 180, 0));
+
+            // The open window still carries the filer that has not filed yet; closed, it is unmatched.
+            Filers(ended).Should().Be((combined ? 1 : 0, 3, 0, 2));
+            Shares(ended).Should().Be((combined ? 50 : 0, 1_350, 0, combined ? 0 : 50));
+            Values(ended).Should().Be((combined ? 500 : 0, 13_500, 0, combined ? 0 : 500));
+
+            var symbol = listings.Single(row => row.IsCombined == combined);
+            (ended.CurrentShares + started.CurrentShares).Should().Be(symbol.CurrentShares);
+            (ended.PreviousShares + started.PreviousShares).Should().Be(symbol.PreviousShares);
+        }
+
+        static (int, int, int, int) Filers(StockQuarterlyRankingActivity row) =>
+            (
+                row.CurrentFilerCount,
+                row.PreviousFilerCount,
+                row.NewFilerCount,
+                row.SoldOutFilerCount
+            );
+        static (long, long, long, long) Shares(StockQuarterlyRankingActivity row) =>
+            (
+                row.CurrentShares,
+                row.PreviousShares,
+                row.UnmatchedCurrentShares,
+                row.UnmatchedPreviousShares
+            );
+        static (long, long, long, long) Values(StockQuarterlyRankingActivity row) =>
+            (
+                row.CurrentValue,
+                row.PreviousValue,
+                row.UnmatchedCurrentValue,
+                row.UnmatchedPreviousValue
             );
     }
 
@@ -394,6 +470,29 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
         foreach (var symbol in retired ?? [])
             Listing(issuer, symbol).Active = false;
         return issuer;
+    }
+
+    // A retired fund of the trust that used the symbol before the fund listing it today.
+    private static EquityListing FormerListing(
+        EquityIssuer trust,
+        string ticker,
+        DateOnly? delistedOn
+    )
+    {
+        var security = new EquitySecurity { Issuer = trust, EquityIssuerId = trust.Id };
+        var listing = new EquityListing
+        {
+            Security = security,
+            EquitySecurityId = security.Id,
+            Ticker = ticker,
+            MarketCountryCode = "US",
+            WasReferenceListed = true,
+            Active = false,
+            DelistedOn = delistedOn,
+        };
+        security.Listings.Add(listing);
+        trust.Securities.Add(security);
+        return listing;
     }
 
     private static EquityListing Listing(EquityIssuer issuer, string ticker) =>
