@@ -45,6 +45,7 @@ public class RevenueBreakdownTools
 
     // Optional: without it, the consolidated revenue total row is the facts'.
     private readonly IAnnualFinancialFactsReader _annualFactsReader;
+    private readonly RevenueTotalsOptIn _revenueTotalsOptIn;
 
     public RevenueBreakdownTools(
         FinancialFactRepository financialFactRepository,
@@ -53,9 +54,11 @@ public class RevenueBreakdownTools
         ErrorManager errorManager,
         ILogger<RevenueBreakdownTools> logger,
         DocumentRepository documents = null,
-        IAnnualFinancialFactsReader annualFactsReader = null
+        IAnnualFinancialFactsReader annualFactsReader = null,
+        RevenueTotalsOptIn revenueTotalsOptIn = null
     )
     {
+        _revenueTotalsOptIn = revenueTotalsOptIn;
         _annualFactsReader = annualFactsReader;
         _financialFactRepository = financialFactRepository;
         _financialConceptRepository = financialConceptRepository;
@@ -493,6 +496,7 @@ public class RevenueBreakdownTools
             priorityById == null
                 ? RevenueTotals.None
                 : await RevenueTotalFacts.Load(
+                    _revenueTotalsOptIn,
                     _financialFactRepository,
                     _financialConceptRepository,
                     [stock.Id]
