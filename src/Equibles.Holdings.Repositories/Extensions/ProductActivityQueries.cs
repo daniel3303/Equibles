@@ -100,6 +100,8 @@ public static class ProductActivityQueries
     // the filer sets are probed once per filer, not once per position. A product symbol is probed
     // as one value, issuer and ticker together: joined on the pair, the planner merged on the
     // issuer alone and compared every position of a fund trust with each of its hundreds of funds.
+    // Distinct keeps the symbols a subquery, which PostgreSQL hashes; as a plain array parameter it
+    // walked the thousands of symbols for every position.
     private static IQueryable<ProductActivity> GetProductActivity(
         this DbContext dbContext,
         DateOnly current,
@@ -134,6 +136,7 @@ public static class ProductActivityQueries
             {
                 holding.EquityIssuerId,
                 ProductTicker = EF.Parameter(productSymbols)
+                    .Distinct()
                     .Contains(holding.EquityIssuerId.ToString() + ticker)
                     ? ticker
                     : null,
