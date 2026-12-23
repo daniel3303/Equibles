@@ -64,13 +64,13 @@ public class DocumentTextTools
 
     [McpServerTool(Name = "ReadDocumentLines", Title = "Read Filing Lines", ReadOnly = true)]
     [Description(
-        "Read numbered lines from one SEC filing or earnings-call transcript. Use line numbers returned by SearchDocument or request a known range. Returns at most 2,000 lines and identifies the next startLine when truncated."
+        "Read numbered lines from one SEC filing or earnings-call transcript: line numbers from SearchDocument, or a known range. Returns at most 2,000 lines and gives the next startLine when cut."
     )]
     public Task<string> ReadDocumentLines(
-        [Description("Document ID obtained from ListFilings")] Guid documentId,
-        [Description("First line to read (1-based, inclusive)")] int startLine,
+        [Description("Document ID from ListFilings")] Guid documentId,
+        [Description("First line, 1-based")] int startLine,
         [Description(
-            "Last line to read (1-based, inclusive). At most 2,000 lines are returned per call; a longer range is truncated with a note on how to continue."
+            "Last line, inclusive; a range over 2,000 lines is cut, with a note on how to continue"
         )]
             int endLine
     )
@@ -119,6 +119,10 @@ public class DocumentTextTools
                 result.AppendLine(
                     $"{DocumentTextFormat.Header(document)} — lines {McpFormat.WholeNumber(startLine)} to {McpFormat.WholeNumber(endLine)} of {McpFormat.WholeNumber(totalLines)}:"
                 );
+                if (TableOpeningNotes.TableStartAbove(lines, startLine) is { } tableStart)
+                    result.AppendLine(
+                        $"_Line {startLine} is inside the table that begins on line {tableStart}; start there for the rows that name its period and columns._"
+                    );
                 result.AppendLine();
 
                 for (var i = startLine - 1; i < endLine; i++)

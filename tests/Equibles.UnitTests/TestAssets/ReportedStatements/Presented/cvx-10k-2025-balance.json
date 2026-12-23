@@ -1,0 +1,597 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Assets",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "AssetsAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Cash and cash equivalents",
+   "Values": [
+    6293.0,
+    6781.0
+   ],
+   "Concept": "CashAndCashEquivalentsExcludingTimeDeposits",
+   "IsTotal": false,
+   "Taxonomy": "cvx",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Time deposits",
+   "Values": [
+    4.0,
+    4.0
+   ],
+   "Concept": "TimeDepositsAtCarryingValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Marketable securities",
+   "Values": [
+    0.0,
+    0.0
+   ],
+   "Concept": "MarketableSecuritiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accounts and notes receivable (less allowance: 2025 - $176; 2024 - $259)",
+   "Values": [
+    18075.0,
+    20684.0
+   ],
+   "Concept": "AccountsNotesAndLoansReceivableNetCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Inventories:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "InventoryNetAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Crude oil and products",
+   "Values": [
+    6640.0,
+    6490.0
+   ],
+   "Concept": "InventoryFinishedGoodsAndWorkInProcess",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Chemicals",
+   "Values": [
+    571.0,
+    502.0
+   ],
+   "Concept": "EnergyRelatedInventoryChemicals",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Materials, supplies and other",
+   "Values": [
+    2500.0,
+    2082.0
+   ],
+   "Concept": "OtherInventorySupplies",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total inventories",
+   "Values": [
+    9711.0,
+    9074.0
+   ],
+   "Concept": "InventoryNet",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Prepaid expenses and other current assets",
+   "Values": [
+    4469.0,
+    4368.0
+   ],
+   "Concept": "PrepaidExpenseCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total Current Assets",
+   "Values": [
+    38552.0,
+    40911.0
+   ],
+   "Concept": "AssetsCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Long-term receivables, net (less allowances: 2025 - $216; 2024 - $352)",
+   "Values": [
+    1035.0,
+    877.0
+   ],
+   "Concept": "AccountsReceivableExcludingAccruedInterestAfterAllowanceForCreditLossNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Investments and advances",
+   "Values": [
+    43867.0,
+    47438.0
+   ],
+   "Concept": "InvestmentsInAffiliatesSubsidiariesAssociatesAndJointVentures",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Properties, plant and equipment, at cost",
+   "Values": [
+    434955.0,
+    345933.0
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetBeforeAccumulatedDepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Less: Accumulated depreciation, depletion and amortization",
+   "Values": [
+    215226.0,
+    198134.0
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAccumulatedDepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Properties, plant and equipment, net",
+   "Values": [
+    219729.0,
+    147799.0
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetAfterAccumulatedDepreciationAndAmortization",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Deferred charges and other assets",
+   "Values": [
+    16236.0,
+    14854.0
+   ],
+   "Concept": "OtherAssetsNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Goodwill",
+   "Values": [
+    4568.0,
+    4578.0
+   ],
+   "Concept": "Goodwill",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Assets held for sale",
+   "Values": [
+    25.0,
+    481.0
+   ],
+   "Concept": "DisposalGroupIncludingDiscontinuedOperationPropertyPlantAndEquipment",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total Assets",
+   "Values": [
+    324012.0,
+    256938.0
+   ],
+   "Concept": "Assets",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Liabilities and Equity",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesAndStockholdersEquityAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Short-term debt",
+   "Values": [
+    977.0,
+    4406.0
+   ],
+   "Concept": "ShortTermBorrowings",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accounts payable",
+   "Values": [
+    19280.0,
+    22079.0
+   ],
+   "Concept": "AccountsPayableCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accrued liabilities",
+   "Values": [
+    10763.0,
+    8486.0
+   ],
+   "Concept": "AccruedLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Federal and other taxes on income",
+   "Values": [
+    844.0,
+    1872.0
+   ],
+   "Concept": "AccruedIncomeTaxesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other taxes payable",
+   "Values": [
+    1523.0,
+    1715.0
+   ],
+   "Concept": "AccrualForTaxesOtherThanIncomeTaxesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total Current Liabilities",
+   "Values": [
+    33387.0,
+    38558.0
+   ],
+   "Concept": "LiabilitiesCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Long-term debt",
+   "Values": [
+    39781.0,
+    20135.0
+   ],
+   "Concept": "LongTermDebtAndCapitalLeaseObligationsIncludingCurrentMaturities",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Deferred credits and other noncurrent obligations",
+   "Values": [
+    24543.0,
+    22094.0
+   ],
+   "Concept": "ContractWithCustomerLiabilityAndOtherNoncurrentLiability",
+   "IsTotal": false,
+   "Taxonomy": "cvx",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Noncurrent deferred income taxes",
+   "Values": [
+    30014.0,
+    19137.0
+   ],
+   "Concept": "DeferredIncomeTaxLiabilitiesNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Noncurrent employee benefit plans",
+   "Values": [
+    4111.0,
+    3857.0
+   ],
+   "Concept": "PensionAndOtherPostretirementDefinedBenefitPlansLiabilitiesNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total Liabilities",
+   "Values": [
+    131836.0,
+    103781.0
+   ],
+   "Concept": "Liabilities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Preferred stock (authorized 100,000,000 shares; $1.00 par value; none issued)",
+   "Values": [
+    0.0,
+    0.0
+   ],
+   "Concept": "PreferredStockValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Common stock (authorized 6,000,000,000 shares; $0.75 par value; 2,442,676,580 shares issued at December 31, 2025 and 2024)",
+   "Values": [
+    1832.0,
+    1832.0
+   ],
+   "Concept": "CommonStockValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Capital in excess of par value",
+   "Values": [
+    33886.0,
+    21671.0
+   ],
+   "Concept": "AdditionalPaidInCapitalCommonStock",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Retained earnings",
+   "Values": [
+    205365.0,
+    205852.0
+   ],
+   "Concept": "RetainedEarningsAccumulatedDeficit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Accumulated other comprehensive losses",
+   "Values": [
+    -2464.0,
+    -2760.0
+   ],
+   "Concept": "AccumulatedOtherComprehensiveIncomeLossNetOfTax",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Deferred compensation and benefit plan trust",
+   "Values": [
+    -240.0,
+    -240.0
+   ],
+   "Concept": "CommonStockHeldInTrust",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Treasury stock, at cost (2025 - 448,260,458 shares; 2024 - 673,664,306 shares)",
+   "Values": [
+    -51929.0,
+    -74037.0
+   ],
+   "Concept": "TreasuryStockCommonValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total Chevron Corporation Stockholders\u2019 Equity",
+   "Values": [
+    186450.0,
+    152318.0
+   ],
+   "Concept": "StockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Noncontrolling interests",
+   "Values": [
+    5726.0,
+    839.0
+   ],
+   "Concept": "MinorityInterest",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total Equity",
+   "Values": [
+    192176.0,
+    153157.0
+   ],
+   "Concept": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total Liabilities and Equity",
+   "Values": [
+    324012.0,
+    256938.0
+   ],
+   "Concept": "LiabilitiesAndStockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Dec. 31, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2025-12-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2024",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2024-12-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) $ in Millions"
+}

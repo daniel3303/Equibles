@@ -1,6 +1,6 @@
 using Equibles.CommonStocks.Data.Models;
 using Equibles.FunctionalTests.Fixtures;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data.Models;
 using FluentAssertions;
 using ModelContextProtocol.Client;
 using ModelContextProtocol.Protocol;

@@ -2,9 +2,9 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -115,6 +115,98 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         (await Sut().GetLatestClosingPrices(["BP.L"]))
             .Should()
             .Contain("| XLON:BP | 2026-04-01 | 452.35 |");
+
+        // Two spellings of that listing in one batch answer one row, not the same row twice.
+        var twice = await Sut().GetLatestClosingPrices(["BP.L", "XLON:BP"]);
+        twice.Split("| XLON:BP | 2026-04-01 |").Should().HaveCount(2);
+    }
+
+    // London quotes one fund in several currencies, each line its own listing: every line reads its own series in the
+    // unit it trades in, and a line spelling a US fund's ticker leaves the bare symbol on the US fund. The closes are
+    // the 2026-12-08 prints of IE00B4L5Y983's dollar (IWDA) and pence (SWDA) lines.
+    [Fact]
+    public async Task VenueSymbol_OneFundsCurrencyLines_EachReadsInItsOwnQuoteUnit()
+    {
+        EquityIssuer usFund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "GDX",
+            Name: "VanEck Gold Miners ETF",
+            Cik: "0001137360"
+        );
+        EquityIssuer fund = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "IWDA",
+            Name: "iShares Core MSCI World UCITS ETF",
+            Isin: "IE00B4L5Y983",
+            MarketCountryCode: "GB",
+            MarketIdentifierCode: "XLON",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "USD",
+            QuoteUnitMultiplier: 1m
+        );
+        var dollars = fund.Presentation.Listing;
+        dollars.IdentitySourceUrl = "https://example.test/lse#IE00B4L5Y983-XLON-USD";
+        var pence = new EquityListing
+        {
+            Security = dollars.Security,
+            Ticker = "SWDA",
+            MarketIdentifierCode = "XLON",
+            MarketCountryCode = "GB",
+            Active = true,
+            TradingCurrency = "GBP",
+            QuoteUnitMultiplier = 0.01m,
+            IdentityState = EquityIdentityState.Verified,
+            IdentitySourceUrl = "https://example.test/lse#IE00B4L5Y983-XLON-GBX",
+        };
+        EquityIssuer londonGold = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "GDX",
+            Name: "VanEck Gold Miners UCITS ETF",
+            Isin: "IE00BQQP9F84",
+            MarketCountryCode: "GB",
+            MarketIdentifierCode: "XLON",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "USD",
+            QuoteUnitMultiplier: 1m
+        );
+        londonGold.Presentation.Listing.IdentitySourceUrl =
+            "https://example.test/lse#IE00BQQP9F84-XLON-USD";
+        DbContext.AddRange(usFund, fund, pence, londonGold);
+        DbContext.Add(PriceFor(usFund, new DateOnly(2026, 12, 8), close: 71.20m));
+        foreach (
+            var (listing, close) in new[]
+            {
+                (dollars, 138.70m),
+                (pence, 10665m),
+                (londonGold.Presentation.Listing, 88.15m),
+            }
+        )
+            DbContext.Add(
+                new EquityDailyStockPrice
+                {
+                    Listing = listing,
+                    EquityListingId = listing.Id,
+                    Date = new DateOnly(2026, 12, 8),
+                    Open = close,
+                    High = close,
+                    Low = close,
+                    Close = close,
+                    AdjustedClose = close,
+                    Volume = 19_848,
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var inPence = await Sut().GetStockPrices("XLON:SWDA", "2026-12-01", "2026-12-08");
+        inPence.Should().Contain("quoted in GBX (pence; 100 GBX = 1 GBP)");
+        inPence.Should().Contain("10665").And.NotContain("138.70");
+
+        var inDollars = await Sut().GetStockPrices("XLON:IWDA", "2026-12-01", "2026-12-08");
+        inDollars.Should().Contain("quoted in USD");
+        inDollars.Should().Contain("138.70").And.NotContain("10665");
+
+        var latest = await Sut().GetLatestClosingPrices(["XLON:IWDA", "XLON:SWDA", "GDX"]);
+        latest.Should().Contain("| XLON:IWDA | 2026-12-08 | 138.70 |");
+        latest.Should().Contain("| XLON:SWDA | 2026-12-08 | 10665.00 |");
+        latest.Should().Contain("XLON:SWDA in GBX (pence; 100 GBX = 1 GBP)");
+        latest.Should().Contain("| GDX | 2026-12-08 | 71.20 |").And.NotContain("88.15");
     }
 
     private async Task<EquityIssuer> SeedLondon(
@@ -167,7 +259,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                 EffectiveDate = new DateOnly(2026, 3, 3),
                 Numerator = 1m,
                 Denominator = 5m,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         await DbContext.SaveChangesAsync();
@@ -224,6 +316,297 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         var result = await Sut().GetStockPrices("XPAR:ZZZZ");
 
         result.Should().Contain("Listing 'XPAR:ZZZZ' not found").And.Contain("MIC:TICKER");
+    }
+
+    private EquityIssuer SeedVenue(
+        string ticker,
+        string mic,
+        string country,
+        string name,
+        string currency,
+        params (DateOnly Date, decimal Close)[] bars
+    )
+    {
+        EquityIssuer issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: ticker,
+            Name: name,
+            MarketCountryCode: country,
+            MarketIdentifierCode: mic,
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: currency,
+            QuoteUnitMultiplier: 1m
+        );
+        issuer.Presentation.Listing.IdentitySourceUrl = "https://example.test/venue-directory";
+        DbContext.Add(issuer);
+        foreach (var bar in bars)
+            DbContext.Add(
+                new EquityDailyStockPrice
+                {
+                    Listing = issuer.Presentation.Listing,
+                    EquityListingId = issuer.Presentation.Listing.Id,
+                    Date = bar.Date,
+                    Open = bar.Close,
+                    High = bar.Close,
+                    Low = bar.Close,
+                    Close = bar.Close,
+                    AdjustedClose = bar.Close,
+                    Volume = 1_000,
+                }
+            );
+        return issuer;
+    }
+
+    // A line its exchange directory withdrew keeps its stored bars; price history reads them under a notice that
+    // opens the answer, and a current-close reader refuses it but names where the history is.
+    private async Task<EquityIssuer> SeedWithdrawnLondonLine(DateOnly? delistedOn = null)
+    {
+        var issuer = SeedVenue(
+            "ABCD",
+            "XLON",
+            "GB",
+            "Withdrawn plc",
+            "GBP",
+            (new DateOnly(2025, 3, 3), 120m),
+            (new DateOnly(2025, 3, 4), 121.5m)
+        );
+        issuer.Presentation.Listing.Active = false;
+        issuer.Presentation.Listing.IsDirectoryListed = false;
+        issuer.Presentation.Listing.DelistedOn = delistedOn;
+        await DbContext.SaveChangesAsync();
+        return issuer;
+    }
+
+    [Fact]
+    public async Task WithdrawnVenueLine_PriceHistoryReadsItsStoredBarsUnderADelistedNotice()
+    {
+        await SeedWithdrawnLondonLine();
+        const string notice =
+            "_Note: XLON:ABCD is no longer listed on London Stock Exchange (XLON); its last stored session is 2025-03-04._";
+
+        var prices = await Sut().GetStockPrices("XLON:ABCD", "2025-03-01", "2025-03-31");
+        prices.Should().StartWith(notice);
+        prices.Should().Contain("Daily prices for XLON:ABCD (Withdrawn plc), quoted in GBP:");
+        prices.Should().Contain("| 2025-03-04 | 121.50 |");
+
+        (await Sut().GetStockPrices("XLON:ABCD", "2025-03-01", "2025-03-31", interval: "weekly"))
+            .Should()
+            .StartWith(notice);
+        (await Sut().GetTechnicalIndicators("XLON:ABCD", "sma(2)", "2025-03-01", "2025-03-31"))
+            .Should()
+            .StartWith(notice);
+    }
+
+    [Fact]
+    public async Task WithdrawnVenueLine_WithADelistingDate_NamesIt()
+    {
+        await SeedWithdrawnLondonLine(new DateOnly(2025, 3, 10));
+
+        (await Sut().GetStockPrices("XLON:ABCD", "2025-03-01", "2025-03-31"))
+            .Should()
+            .StartWith(
+                "_Note: XLON:ABCD is no longer listed on London Stock Exchange (XLON): it was delisted on 2025-03-10, and its last stored session is 2025-03-04._"
+            );
+    }
+
+    [Fact]
+    public async Task WithdrawnVenueLine_LatestCloseRefusesItAndPointsToPriceHistory()
+    {
+        await SeedWithdrawnLondonLine();
+
+        var latest = await Sut().GetLatestClosingPrices(["XLON:ABCD"]);
+        latest.Should().Contain("| XLON:ABCD | — | Not found |");
+        latest
+            .Should()
+            .Contain(
+                "Note: XLON:ABCD is no longer listed on London Stock Exchange (XLON); its stored daily history is available from GetStockPrices."
+            );
+        latest.Should().NotContain("121.50");
+    }
+
+    // A bare ticker only one listing abroad uses (Xetra's SXR8) reads that listing, says so, and is not unknown.
+    [Fact]
+    public async Task BareTickerListedOnlyAbroad_ReadsItsSoleListingAndSaysSo()
+    {
+        SeedVenue(
+            "SXR8",
+            "XETR",
+            "DE",
+            "iShares Core S&P 500",
+            "EUR",
+            (new DateOnly(2026, 4, 1), 612.40m)
+        );
+        await DbContext.SaveChangesAsync();
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var prices = await Sut().GetStockPrices("SXR8", "2026-03-01", "2026-04-30");
+        prices
+            .Should()
+            .Contain("Daily prices for XETR:SXR8 (iShares Core S&P 500), quoted in EUR:");
+        prices.Should().Contain("612.40");
+        prices
+            .Should()
+            .Contain(
+                "_Note: 'SXR8' has no US listing; resolved to XETR:SXR8 (iShares Core S&P 500), quoted in EUR. Pass XETR:SXR8 directly to target this exchange._"
+            );
+        outcome.Read().Should().Be(((string)null, (string)null));
+
+        var batch = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var latest = await Sut().GetLatestClosingPrices(["SXR8", "ZZZZ", "XETR:SXR8"]);
+        latest.Split("| XETR:SXR8 | 2026-04-01 | 612.40 |").Should().HaveCount(2);
+        latest.Should().Contain("| ZZZZ | — | Not found |").And.NotContain("| SXR8 |");
+        latest.Should().Contain("XETR:SXR8 in EUR");
+        latest
+            .Should()
+            .Contain(
+                "Note: bare ticker(s) with no US listing resolved to their sole covered listing outside the US: SXR8 → XETR:SXR8 (iShares Core S&P 500)."
+            );
+        batch.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.UnknownIdentifier, "ZZZZ"));
+    }
+
+    // Hong Kong pads its codes to five digits, so a bare 700 reads XHKG:00700.
+    [Fact]
+    public async Task BareNumericTicker_ReadsThePaddedHongKongListing()
+    {
+        SeedVenue(
+            "00700",
+            "XHKG",
+            "HK",
+            "Tencent Holdings",
+            "HKD",
+            (new DateOnly(2026, 4, 1), 512.50m)
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("700", "2026-03-01", "2026-04-30"))
+            .Should()
+            .Contain("Daily prices for XHKG:00700 (Tencent Holdings), quoted in HKD:")
+            .And.Contain("512.50");
+    }
+
+    // A bare ticker several listings abroad use is refused, naming each MIC:TICKER spelling.
+    [Fact]
+    public async Task BareTickerListedOnSeveralExchangesAbroad_NamesEachSpelling()
+    {
+        SeedVenue("BCP", "XLIS", "PT", "Banco Comercial Portugues", "EUR");
+        SeedVenue("BCP", "XBOM", "IN", "B.C. Power Controls", "INR");
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("BCP"))
+            .Should()
+            .Be(
+                "Stock 'BCP' not found. A bare ticker reads US listings; outside the US 'BCP' is listed as "
+                    + "XBOM:BCP (B.C. Power Controls), XLIS:BCP (Banco Comercial Portugues). "
+                    + "Pass the MIC:TICKER spelling of the one you mean."
+            );
+
+        var latest = await Sut().GetLatestClosingPrices(["BCP"]);
+        latest.Should().Contain("| BCP | — | Not found |");
+        latest
+            .Should()
+            .Contain("BCP → XBOM:BCP (B.C. Power Controls), XLIS:BCP (Banco Comercial Portugues)");
+    }
+
+    // A ticker a delisted US company held never reads a listing abroad: Foot Locker's FL is not Frontier Lithium.
+    [Fact]
+    public async Task BareTickerOfADelistedUsCompany_NeverReadsTheListingAbroad()
+    {
+        DbContext.Add(
+            Equibles.TestSupport.EquityIssuerSeed.Create(
+                Ticker: "FL",
+                Name: "Foot Locker, Inc.",
+                Cik: "0000850209",
+                Active: false,
+                DelistedOn: new DateOnly(2025, 9, 8)
+            )
+        );
+        SeedVenue(
+            "FL",
+            "XTSX",
+            "CA",
+            "Frontier Lithium Inc.",
+            "CAD",
+            (new DateOnly(2026, 4, 1), 0.82m)
+        );
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("FL", "2026-03-01", "2026-04-30"))
+            .Should()
+            .Be(
+                "Stock 'FL' not found. US listing 'FL' (Foot Locker, Inc.) was delisted on 2025-09-08. "
+                    + "Outside the US 'FL' is listed as XTSX:FL (Frontier Lithium Inc.); pass MIC:TICKER if you meant that listing."
+            );
+
+        var latest = await Sut().GetLatestClosingPrices(["FL"]);
+        latest.Should().Contain("| FL | — | Not found |").And.NotContain("| XTSX:FL |");
+        latest
+            .Should()
+            .Contain("FL → US listing 'FL' (Foot Locker, Inc.) was delisted on 2025-09-08");
+        latest.Should().Contain("FL → XTSX:FL (Frontier Lithium Inc.)");
+    }
+
+    // A former ticker of a company that still trades names its new ticker.
+    [Fact]
+    public async Task BareTickerARenamedUsCompanyLeft_NamesItsNewTicker()
+    {
+        var meta = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "META",
+            Name: "Meta Platforms, Inc.",
+            Cik: "0001326801"
+        );
+        meta.Presentation.Listing.Security.Listings.Add(
+            new EquityListing
+            {
+                Security = meta.Presentation.Listing.Security,
+                EquitySecurityId = meta.Presentation.Listing.Security.Id,
+                Ticker = "FB",
+                MarketCountryCode = "US",
+                Active = false,
+            }
+        );
+        DbContext.Add(meta);
+        await DbContext.SaveChangesAsync();
+
+        (await Sut().GetStockPrices("FB"))
+            .Should()
+            .Be(
+                "Stock 'FB' not found. US listing 'FB' is now listed as 'META' (Meta Platforms, Inc.)."
+            );
+    }
+
+    // An empty range after the newest settled bar is not missing data; one before the stored history is, and
+    // names that history; a weekend inside it says weekends have no bars.
+    [Fact]
+    public async Task GetStockPrices_EmptyRange_SaysWhereTheStoredHistoryLies()
+    {
+        var aapl = AaplStock();
+        DbContext.Add(aapl);
+        DbContext.Add(PriceFor(aapl, new DateOnly(2026, 4, 2), close: 150m));
+        DbContext.Add(PriceFor(aapl, new DateOnly(2026, 4, 6), close: 152m));
+        await DbContext.SaveChangesAsync();
+
+        var unsettled = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        (await Sut().GetStockPrices("AAPL", "2026-04-07", "2026-04-07"))
+            .Should()
+            .StartWith(
+                "No settled daily bar found for AAPL from 2026-04-07 to 2026-04-07 — the latest settled close is 2026-04-06."
+            );
+        unsettled.Read().Should().Be(((string)null, (string)null));
+
+        var before = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        (await Sut().GetStockPrices("AAPL", "2025-01-01", "2025-02-01"))
+            .Should()
+            .Be(
+                "No price data found for AAPL from 2025-01-01 to 2025-02-01 — stored daily history runs from 2026-04-02 to 2026-04-06."
+            );
+        before.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "AAPL"));
+
+        var weekend = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        (await Sut().GetStockPrices("AAPL", "2026-04-04", "2026-04-05", interval: "weekly"))
+            .Should()
+            .Be(
+                "No traded price data found for AAPL from 2026-04-04 to 2026-04-05 (stored daily history runs 2026-04-02 to 2026-04-06; weekends and market holidays have no bars)."
+            );
+        weekend.Read().Should().Be(((string)null, (string)null));
     }
 
     [Fact]
@@ -324,18 +707,38 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
     // ── GetLatestClosingPrices ──────────────────────────────────────────────────
 
     [Fact]
-    public async Task GetLatestClosingPrices_OverMaxTickers_ReturnsLimitMessage()
+    public async Task GetLatestClosingPrices_OverMaxTickers_ReadsTheFirst25AndSaysSo()
     {
         // GetLatestClosingPrices runs one DB lookup per ticker — without an upper bound an agent
-        // could trigger 25× amplification by passing a long ticker list. The tool short-
-        // circuits at >25 with a user-facing instruction to split. Pin the limit so a
-        // regression that bumps it silently can't turn this endpoint into a DB-amplification
-        // DoS vector.
+        // could trigger amplification by passing a long ticker list. The cap still bounds the
+        // lookups at 25, but the batch is answered for those instead of refused outright.
         var tickers = string.Join(",", Enumerable.Range(1, 26).Select(i => $"T{i:D3}"));
 
         var result = await Sut().GetLatestClosingPrices(tickers);
 
-        result.Should().Be("Maximum 25 tickers per request. Please split into multiple calls.");
+        result.Should().Contain("| T025 | — | Not found |");
+        result.Should().NotContain("T026");
+        result
+            .Should()
+            .Contain("only the first 25 tickers were read; ask for the other 1 in another call");
+    }
+
+    [Fact]
+    public async Task GetLatestClosingPrices_OneUnreadableSymbol_StillAnswersTheRest()
+    {
+        EquityIssuer aapl = AaplStock();
+        DbContext.Set<EquityIssuer>().Add(aapl);
+        DbContext
+            .Set<EquityDailyStockPrice>()
+            .Add(PriceFor(aapl, new DateOnly(2026, 4, 5), close: 175.50m, volume: 50_000_000));
+        await DbContext.SaveChangesAsync();
+
+        // A blank member (a stray comma) is skipped, not treated as a symbol.
+        var result = await Sut().GetLatestClosingPrices(["AAPL", "", "^GSPC"]);
+
+        result.Should().Contain("| AAPL | 2026-04-05 | 175.50 |");
+        result.Should().Contain("| ^GSPC | — | Invalid ticker |");
+        result.Should().Contain("Index symbols such as ^GSPC are not listings");
     }
 
     [Fact]
@@ -356,7 +759,6 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
     [InlineData("ſPY")]
     [InlineData("AAPL/../../x")]
     [InlineData("ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567")]
-    [InlineData("AAPL,,MSFT")]
     public async Task GetLatestClosingPrices_InvalidBatchFailsBeforeRepositoryAccess(string tickers)
     {
         var sut = new StockPriceTools(
@@ -445,7 +847,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                     EffectiveDate = splitDate,
                     Numerator = 1m,
                     Denominator = 5m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         DbContext
@@ -463,6 +865,61 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         result.Should().NotContain("| 120.00\\*");
         result.Should().Contain("latest recorded split");
         result.Should().Contain("compare only the post-split interval");
+    }
+
+    // SOXX read at its 52-week high after a split although its restated bars put it 27% below:
+    // a split the split history confirms restated no longer shortens the range. A 3-for-2 is
+    // stamped without the boundary check, so it still does.
+    [Theory]
+    [InlineData(1, 5, "| 30.00 | 20.00 |", false)]
+    [InlineData(3, 2, "| 25.00\\* | 20.00\\* |", true)]
+    public async Task GetLatestClosingPrices_SplitStampedRestatedForTheListing_CrossesOnlyAMaterialRatio(
+        int numerator,
+        int denominator,
+        string rangeCells,
+        bool splitLimited
+    )
+    {
+        EquityIssuer stock = AaplStock();
+        var splitDate = new DateOnly(2026, 8, 4);
+        DbContext.Set<EquityIssuer>().Add(stock);
+        DbContext
+            .Set<StockSplit>()
+            .Add(
+                new StockSplit
+                {
+                    EquityIssuerId = stock.Id,
+                    EquityListingId = stock.Presentation.Listing.Id,
+                    PriceSeriesTicker = "AAPL",
+                    EffectiveDate = splitDate,
+                    Numerator = numerator,
+                    Denominator = denominator,
+                    Source = StockSplitSource.ChartFeed,
+                    PriceAdjustmentAppliedTime = new DateTime(
+                        2026,
+                        8,
+                        6,
+                        0,
+                        0,
+                        0,
+                        DateTimeKind.Utc
+                    ),
+                }
+            );
+        DbContext
+            .Set<EquityDailyStockPrice>()
+            .AddRange(
+                PriceFor(stock, new DateOnly(2025, 8, 12), close: 22m),
+                PriceFor(stock, splitDate.AddDays(-1), close: 30m),
+                PriceFor(stock, splitDate, close: 20m),
+                PriceFor(stock, new DateOnly(2026, 8, 10), close: 25m)
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetLatestClosingPrices("AAPL");
+
+        result.Should().Contain(rangeCells);
+        result.Contains("latest recorded split").Should().Be(splitLimited);
     }
 
     [Theory]
@@ -485,7 +942,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
                     EffectiveDate = splitDate,
                     Numerator = 1m,
                     Denominator = 5m,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         DbContext
@@ -499,7 +956,7 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         var result = await Sut().GetLatestClosingPrices("AAPL");
 
         result.Should().Contain("| AAPL | 2026-08-04 | 20.00 | — | — |");
-        result.Should().Contain("previous session falls before that split");
+        result.Should().Contain("previous session falls before a recorded split");
     }
 
     [Fact]
@@ -571,5 +1028,57 @@ public class StockPriceToolsTests : ParadeDbMcpTestBase
         var rows = result.Split('\n').Count(line => line.StartsWith("| 2"));
         rows.Should().Be(251, "the default cap must not truncate the default 1-year window");
         result.Should().NotContain("Showing the");
+    }
+
+    [Fact]
+    public async Task GetLatestClosingPrices_SplitsCommaPackedElementsAndAcceptsCallerVenueSpellings()
+    {
+        var aapl = AaplStock();
+        DbContext.Add(aapl);
+        DbContext.Add(PriceFor(aapl, new DateOnly(2026, 4, 1), close: 210.00m));
+        SeedVenue("SAP", "XETR", "DE", "SAP SE", "EUR", (new DateOnly(2026, 4, 1), 195.20m));
+        SeedVenue(
+            "CARL-B",
+            "XCSE",
+            "DK",
+            "Carlsberg B",
+            "DKK",
+            (new DateOnly(2026, 4, 1), 850.00m)
+        );
+        SeedVenue("TOU", "XTSE", "CA", "Tourmaline Oil", "CAD", (new DateOnly(2026, 4, 1), 65.10m));
+        await DbContext.SaveChangesAsync();
+
+        var latest = await Sut()
+            .GetLatestClosingPrices(["AAPL,XETRA:SAP", "XCSE:CARL B", "XTSE:TOU.TO"]);
+
+        latest.Should().Contain("| AAPL | 2026-04-01 | 210.00 |");
+        latest.Should().Contain("| XETR:SAP | 2026-04-01 | 195.20 |");
+        latest.Should().Contain("| XCSE:CARL-B | 2026-04-01 | 850.00 |");
+        latest.Should().Contain("| XTSE:TOU | 2026-04-01 | 65.10 |");
+    }
+
+    [Fact]
+    public async Task GetLatestClosingPricesAndGetStockPrices_MarkEmptyAndMissOutcomes()
+    {
+        DbContext.Add(AaplStock());
+        await DbContext.SaveChangesAsync();
+
+        var noData = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var latestNoData = await Sut().GetLatestClosingPrices(["AAPL"]);
+        latestNoData.Should().Contain("| AAPL | — | No data |");
+        noData.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "AAPL"));
+
+        var invalid = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var invalidBatch = await Sut().GetLatestClosingPrices(["^GSPC"]);
+        invalidBatch.Should().Contain("Invalid ticker '^GSPC'");
+        invalid.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.InvalidInput, "^GSPC"));
+
+        var stockMiss = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var miss = await Sut().GetStockPrices("ZZZZ");
+        miss.Should().Contain("not found");
+        stockMiss
+            .Read()
+            .Should()
+            .Be((Equibles.Core.Contracts.AnswerOutcome.UnknownIdentifier, "ZZZZ"));
     }
 }

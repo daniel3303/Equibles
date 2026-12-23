@@ -11,7 +11,7 @@ Use the built-in Status page to confirm scrapers are running, see how much data 
 4. The **Errors** section lists the most recent errors any scraper or MCP tool has reported. Each error includes:
 
    - **Time** — when the error was first seen.
-   - **Source** — which scraper or MCP tool reported it (`HoldingsScraper`, `YahooPriceScraper`, `MCP:GetTopHolders`, etc.).
+   - **Source** — which scraper or MCP tool reported it (`HoldingsScraper`, `EquiblesPriceSync`, `MCP:GetTopHolders`, etc.).
    - **Message** — the exception or failure summary.
    - **Stack** — the full stack trace, collapsed by default; click to expand.
 

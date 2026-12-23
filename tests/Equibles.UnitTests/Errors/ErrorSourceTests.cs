@@ -14,7 +14,7 @@ public class ErrorSourceTests
     [InlineData(nameof(ErrorSource.DocumentProcessor), "DocumentProcessor")]
     [InlineData(nameof(ErrorSource.CongressScraper), "CongressScraper")]
     [InlineData(nameof(ErrorSource.FredScraper), "FredScraper")]
-    [InlineData(nameof(ErrorSource.YahooPriceScraper), "YahooPriceScraper")]
+    [InlineData(nameof(ErrorSource.EquiblesPriceSync), "EquiblesPriceSync")]
     [InlineData(nameof(ErrorSource.CftcScraper), "CftcScraper")]
     [InlineData(nameof(ErrorSource.CboeScraper), "CboeScraper")]
     [InlineData(nameof(ErrorSource.TranscriptScraper), "TranscriptScraper")]

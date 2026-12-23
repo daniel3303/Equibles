@@ -135,6 +135,9 @@ internal static class CongressionalTradeAmendmentMatcher
         var oneField = new List<int>();
         for (var i = 0; i < filing.Count; i++)
         {
+            // A report cannot disclose a trade that had not happened yet, so it filed another one.
+            if (row.TransactionDate > filing[i].FilingDate)
+                continue;
             var differences = DifferingFields(row, filing[i]);
             if (differences == 0)
                 exact.Add(i);

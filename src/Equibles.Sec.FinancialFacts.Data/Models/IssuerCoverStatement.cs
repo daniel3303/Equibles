@@ -15,6 +15,7 @@ namespace Equibles.Sec.FinancialFacts.Data.Models;
 /// </summary>
 [Index(nameof(EquityIssuerId), nameof(FiledDate))]
 [Index(nameof(DocumentId), IsUnique = true)]
+[Index(nameof(FileNumber))]
 public class IssuerCoverStatement
 {
     [DatabaseGenerated(DatabaseGeneratedOption.None)]

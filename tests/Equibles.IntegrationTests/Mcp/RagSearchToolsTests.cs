@@ -167,10 +167,14 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
             chunkContents: new[] { "We make consumer electronics.", "Smartphones drive revenue." }
         );
 
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
         var result = await Sut().SearchDocuments("blockchain cryptocurrency mining");
 
         // BM25 search returns no rows → RagManager.BuildContext returns the standard empty message.
         result.Should().Be("No relevant financial documents found.");
+        // A market-wide search names no identifier; the host still learns the search held nothing.
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, (string)null));
+        outcome.Query.Should().Be("blockchain cryptocurrency mining");
     }
 
     [Fact]
@@ -315,6 +319,98 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
 
         result.Should().Contain("Microsoft Corp (MSFT)");
         result.Should().NotContain("Apple Inc (AAPL)");
+    }
+
+    // Filters that exclude every document of the filer are not missing data: the reply says documents exist
+    // without them, as ListFilings does.
+    [Fact]
+    public async Task SearchDocuments_FiltersExcludeEveryDocument_SaysDocumentsExistWithoutThem()
+    {
+        await SeedDocumentWithChunks(
+            reportingDate: new DateOnly(2026, 3, 15),
+            chunkContents: new[] { "Cloud revenue increased." }
+        );
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await Sut()
+            .SearchDocuments("cloud revenue", "AAPL", startDate: new DateTime(2026, 6, 1));
+
+        result
+            .Should()
+            .Be(
+                "No filings match the given filters for AAPL — 1 document(s) exist without them. Relax documentTypes/startDate/endDate."
+            );
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
+
+    // A matching filing stored but not yet chunked reads now through ListFilings and ReadDocumentLines.
+    [Fact]
+    public async Task SearchDocuments_MatchingFilingNotYetIndexed_SaysItIsBeingIndexed()
+    {
+        await SeedDocumentWithChunks(
+            reportingDate: new DateOnly(2026, 7, 1),
+            documentType: DocumentType.EightK,
+            chunkContents: new[] { "Board changes." }
+        );
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await Sut()
+            .SearchDocuments(
+                "quarterly dividend",
+                "AAPL",
+                documentTypes: ["EightK", "TenQ"],
+                startDate: new DateTime(2026, 6, 1)
+            );
+
+        result.Should().StartWith("1 matching filing(s) for AAPL were recently ingested");
+        result.Should().Contain("ListFilings").And.Contain("ReadDocumentLines");
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
+
+    // Indexed filings inside the filters that do not discuss the query keep the plain empty answer.
+    [Fact]
+    public async Task SearchDocuments_IndexedFilingsInWindowWithoutAMatch_StaysNoData()
+    {
+        var (_, document, _) = await SeedDocumentWithChunks(
+            reportingDate: new DateOnly(2026, 7, 1),
+            chunkContents: new[] { "Board changes." }
+        );
+        document.ChunkedAt = DateTime.UtcNow;
+        await DbContext.SaveChangesAsync();
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await Sut()
+            .SearchDocuments("quarterly dividend", "AAPL", startDate: new DateTime(2026, 6, 1));
+
+        result.Should().Be("No relevant financial documents found.");
+        outcome.Read().Should().Be((Equibles.Core.Contracts.AnswerOutcome.NoData, "AAPL"));
+    }
+
+    // A bare ticker only a listing abroad uses names its MIC:TICKER spelling, for search and listing alike.
+    [Fact]
+    public async Task SearchDocumentsAndListFilings_BareTickerListedOnlyAbroad_NameTheMicTickerSpelling()
+    {
+        var xetra = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SXR8",
+            Name: "iShares Core S&P 500",
+            MarketCountryCode: "DE",
+            MarketIdentifierCode: "XETR",
+            IdentityState: EquityIdentityState.Verified,
+            TradingCurrency: "EUR",
+            QuoteUnitMultiplier: 1m
+        );
+        xetra.Presentation.Listing.IdentitySourceUrl = "https://example.test/xetra-directory";
+        DbContext.Add(xetra);
+        await DbContext.SaveChangesAsync();
+
+        var search = await Sut().SearchDocuments("revenue", "SXR8");
+        var list = await Sut().ListFilings("SXR8");
+
+        foreach (var reply in new[] { search, list })
+            reply
+                .Should()
+                .StartWith("Stock 'SXR8' not found.")
+                .And.Contain("listed as XETR:SXR8 (iShares Core S&P 500)");
     }
 
     [Fact]
@@ -479,12 +575,92 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
         document.Content.FileContent.Bytes = Encoding.UTF8.GetBytes("Nothing relevant here.");
         await DbContext.SaveChangesAsync();
 
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
         var result = await Sut()
             .SearchDocument("Digital Media ARR", document.Id, searchMode: "exact");
 
         // The exact-mode empty outcome is the keyword scan's message, not the semantic
         // "no matching excerpts" one — the caller can tell which mode actually ran.
         result.Should().StartWith("No matches found for \"Digital Media ARR\"");
+        result.Should().Contain("single line").And.Contain("searchMode \"semantic\"");
+        // No passage matched semantically either, so no fallback section is added.
+        result.Should().NotContain("Related passages");
+        // A readable filing that lacks the phrase is not missing data.
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
+
+    // The exact scan misses a phrase whose words the filing separates; a multi-word query then gets
+    // the semantic passages, labelled as such, after the plain miss.
+    [Fact]
+    public async Task SearchDocument_ExactModeMultiWordMiss_AppendsLabelledSemanticPassages()
+    {
+        var (_, document, _) = await SeedDocumentWithChunks(
+            chunkContents: new[]
+            {
+                "The lease agreement with DOE for the Piketon facility expires in June 2027.",
+                "Centrifuge manufacturing continued in Oak Ridge.",
+            }
+        );
+        document.Content.FileContent.Bytes = Encoding.UTF8.GetBytes(
+            "The lease agreement with DOE for the Piketon facility expires in June 2027.\nCentrifuge manufacturing continued in Oak Ridge."
+        );
+        await DbContext.SaveChangesAsync();
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await Sut()
+            .SearchDocument(
+                "lease agreement with DOE Piketon facility expires",
+                document.Id,
+                searchMode: "exact"
+            );
+
+        result
+            .Should()
+            .StartWith(
+                "No matches found for \"lease agreement with DOE Piketon facility expires\""
+            );
+        var fallback = result.IndexOf(
+            "Related passages from semantic search",
+            StringComparison.Ordinal
+        );
+        fallback.Should().BePositive();
+        result[fallback..].Should().Contain("Piketon facility expires in June 2027");
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
+
+    // A single plain word is literal by intent: its miss gets the guidance only, never semantic passages.
+    [Fact]
+    public async Task SearchDocument_ExactModeSingleWordMiss_AddsNoSemanticPassages()
+    {
+        var (_, document, _) = await SeedDocumentWithChunks(
+            chunkContents: new[] { "Goodwill impairment testing found no impairment." }
+        );
+        document.Content.FileContent.Bytes = Encoding.UTF8.GetBytes(
+            "Goodwill impairment testing found no impairment."
+        );
+        await DbContext.SaveChangesAsync();
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await Sut().SearchDocument("QuEra", document.Id, searchMode: "exact");
+
+        result.Should().StartWith("No matches found for \"QuEra\"");
+        result.Should().NotContain("Related passages");
+        outcome.Read().Should().Be(((string)null, (string)null));
+    }
+
+    [Fact]
+    public async Task SearchDocument_ExactModeUnknownDocument_IsMarkedAnUnknownIdentifier()
+    {
+        var missingId = Guid.NewGuid();
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+
+        var result = await Sut().SearchDocument("revenue", missingId, searchMode: "exact");
+
+        result.Should().Be($"Document {missingId} not found.");
+        outcome
+            .Read()
+            .Should()
+            .Be((Equibles.Core.Contracts.AnswerOutcome.UnknownIdentifier, missingId.ToString()));
     }
 
     [Fact]
@@ -554,6 +730,20 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
         // Distinguish "the filters excluded everything" from "nothing is ingested".
         result.Should().Contain("No documents match the given filters for AAPL");
         result.Should().Contain("1 document(s) exist without them");
+    }
+
+    [Fact]
+    public async Task ListFilings_FormNameWithItsFormPrefix_FiltersLikeTheBareFormName()
+    {
+        await SeedDocumentWithChunks(
+            ticker: "AAPL",
+            chunkContents: new[] { "Annual report content." }
+        );
+
+        var result = await Sut().ListFilings("AAPL", documentType: "Form 10-K");
+
+        result.Should().NotStartWith("Unknown documentType");
+        result.Should().Contain("10-K");
     }
 
     [Fact]
@@ -973,5 +1163,22 @@ public class RagSearchToolsTests : ParadeDbMcpTestBase
         page1.Should().Contain("2026-01-12");
         page2.Should().Contain("2026-01-01");
         page2.Should().NotContain("2026-01-12");
+    }
+
+    [Fact]
+    public async Task SearchDocuments_PhraseMiss_DoesNotMarkNoData()
+    {
+        var (_, document, _) = await SeedDocumentWithChunks(
+            reportingDate: new DateOnly(2026, 7, 1),
+            chunkContents: new[] { "Board changes and governance updates." }
+        );
+        document.ChunkedAt = DateTime.UtcNow;
+        await DbContext.SaveChangesAsync();
+
+        var outcome = Equibles.Core.Contracts.AnswerOutcome.Begin();
+        var result = await Sut().SearchDocuments("exact missing phrase", "AAPL", match: "phrase");
+
+        result.Should().Be("No relevant financial documents found.");
+        outcome.Read().Should().Be(((string)null, (string)null));
     }
 }

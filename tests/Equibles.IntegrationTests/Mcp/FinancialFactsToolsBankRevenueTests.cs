@@ -7,6 +7,7 @@ using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 
 namespace Equibles.IntegrationTests.Mcp;
 
@@ -23,7 +24,7 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
 
     private FinancialFactsTools FactsSut() =>
         new(
-            new FinancialFactRepository(DbContext),
+            new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
@@ -33,12 +34,13 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
 
     private FinancialStatementTools StatementSut() =>
         new(
-            new FinancialFactRepository(DbContext),
+            new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialStatementTools>()
+            NullLogger<FinancialStatementTools>(),
+            new DocumentRepository(DbContext)
         );
 
     private FinancialConcept Concept(string tag)
@@ -146,15 +148,63 @@ public class FinancialFactsToolsBankRevenueTests : ParadeDbMcpTestBase
         result.Should().NotContain("$182,000,000");
     }
 
+    // Only revenue folds, since the fold also drops revenue slices (RevenueSlices): another concept compares the figure
+    // its first tag states, as GetFinancialFact reads it, never a sibling tag's beside a zero.
+    [Fact]
+    public async Task CompareFinancialFact_AnotherConceptsFirstTagIsZero_ComparesTheFirstTag()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "CAPX",
+            Name: "Capex Example Corp",
+            Cik: "0000999001"
+        );
+        DbContext.Set<EquityIssuer>().Add(stock);
+        AddQuarter(
+            stock,
+            Concept("PaymentsToAcquirePropertyPlantAndEquipment"),
+            SecFiscalPeriod.Q2,
+            0m
+        );
+        AddQuarter(stock, Concept("PaymentsToAcquireProductiveAssets"), SecFiscalPeriod.Q2, 120m);
+        await DbContext.SaveChangesAsync();
+
+        var result = await FactsSut()
+            .CompareFinancialFact(
+                ["CAPX"],
+                "capital-expenditures",
+                fiscalYear: 2026,
+                fiscalPeriod: "Q2"
+            );
+
+        result.Should().Contain("CAPX");
+        result.Should().NotContain("$120,000,000");
+    }
+
     [Fact]
     public async Task GetFinancialStatement_RevenuesIsAFeeSlice_RevenueLineIsTheBankTopLine()
     {
         await SeedZions();
+        var report = FactDocumentSeed.Filing(
+            DbContext.Set<EquityIssuer>().Local.Single(),
+            DocumentType.TenQ,
+            "Net interest income 677 million"
+        );
+        var interest = DbContext.Set<FinancialFact>().Local.Single(f => f.Value == 677_000_000m);
+        DbContext.Add(report);
+        interest.Document = report;
+        await DbContext.SaveChangesAsync();
 
         var result = await StatementSut()
             .GetFinancialStatement("ZION", statement: "income", year: 2026, period: "Q2");
 
         result.Should().Contain("| Revenue | $1,137,000,000 | USD | Reported |");
         result.Should().Contain("| Net Interest Income | $677,000,000 |");
+        result
+            .Split('\n')
+            .Single(line => line.StartsWith("| Net Interest Income |"))
+            .Should()
+            .EndWith($"| {report.Id} |");
+        result.Split('\n').Single(line => line.StartsWith("| Revenue |")).Should().EndWith("|  |");
     }
 }

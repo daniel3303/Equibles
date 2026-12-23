@@ -1,5 +1,6 @@
 using System.Reflection;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Data;
 using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.Data.Models;
@@ -25,7 +26,7 @@ namespace Equibles.IntegrationTests.Sec;
 /// <summary>
 /// End-to-end pin of the dimensional-fact extraction path (#877): a captured
 /// gzipped inline-XBRL envelope goes in, dimensional FinancialFact rows with
-/// FinancialFactDimension children come out, and the consolidated fact in the
+/// their dimension set come out, and the consolidated fact in the
 /// same envelope is left to the Company Facts API (not persisted) once the API
 /// carries the accession; until then a 10-Q fills it. Also pins
 /// idempotency — re-extracting the same document must not duplicate rows,
@@ -55,7 +56,6 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
 
         var facts = await DbContext
             .Set<FinancialFact>()
-            .Include(f => f.Dimensions)
             .Include(f => f.FinancialConcept)
             .Where(f => f.DocumentId == document.Id)
             .ToListAsync(CancellationToken.None);
@@ -72,9 +72,18 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         fact.FiscalPeriod.Should().Be(SecFiscalPeriod.Q1);
         fact.DimensionsKey.Should().MatchRegex("^[0-9a-f]{64}$");
 
-        var dimension = fact.Dimensions.Should().ContainSingle().Subject;
-        dimension.Axis.Should().Be("srt:ProductOrServiceAxis");
-        dimension.Member.Should().Be("aapl:IPhoneMember");
+        // The combination is stored once as a set, under the key the fact carries.
+        var member = (
+            await DbContext
+                .Set<FinancialDimensionSetMember>()
+                .Where(m => m.DimensionSetKey == fact.DimensionsKey)
+                .ToListAsync(CancellationToken.None)
+        )
+            .Should()
+            .ContainSingle()
+            .Subject;
+        member.Axis.Should().Be("srt:ProductOrServiceAxis");
+        member.Member.Should().Be("aapl:IPhoneMember");
 
         // A version replay repairs derived labels without duplicating facts or dimensions.
         var factId = fact.Id;
@@ -94,13 +103,45 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         )
             .Should()
             .Be(1);
-        (
-            await DbContext
-                .Set<FinancialFactDimension>()
-                .CountAsync(d => d.FinancialFact.DocumentId == document.Id, CancellationToken.None)
-        )
+        (await DbContext.Set<FinancialDimensionSetMember>().CountAsync(CancellationToken.None))
             .Should()
             .Be(1);
+    }
+
+    [Theory]
+    [InlineData("decimals=\"-6\"", -6)]
+    [InlineData("decimals=\"INF\"", int.MaxValue)]
+    [InlineData("", null)]
+    public async Task Extract_ReportedDecimals_AreStoredAndRewrittenWithTheValue(
+        string attribute,
+        int? expected
+    )
+    {
+        var envelope = InlineEnvelope()
+            .Replace("scheme=\"cik\"", "scheme=\"http://www.sec.gov/CIK\"")
+            .Replace(
+                "contextRef=\"IPhone\" unitRef=\"usd\" decimals=\"-6\"",
+                $"contextRef=\"IPhone\" unitRef=\"usd\" {attribute}"
+            );
+        var document = await SeedDocument(envelope);
+        await SeedCompanyFactsCoverage(document);
+        var sut = BuildSut();
+
+        await sut.Extract(document, CancellationToken.None);
+
+        var fact = await DbContext
+            .Set<FinancialFact>()
+            .SingleAsync(f => f.DocumentId == document.Id && f.DimensionsKey != "");
+        fact.Decimals.Should().Be(expected);
+
+        // An update of the stored value writes the precision of the fact it came from.
+        fact.Value = 1m;
+        fact.Decimals = 2;
+        await DbContext.SaveChangesAsync();
+        await sut.Extract(document, CancellationToken.None);
+        await DbContext.Entry(fact).ReloadAsync();
+        fact.Value.Should().Be(46_222_000_000m);
+        fact.Decimals.Should().Be(expected);
     }
 
     [Theory]
@@ -195,8 +236,13 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                 .Be(2);
             (
                 await DbContext
-                    .Set<FinancialFactDimension>()
-                    .CountAsync(d => d.FinancialFact.DocumentId == document.Id)
+                    .Set<FinancialFact>()
+                    .CountAsync(f =>
+                        f.DocumentId == document.Id
+                        && DbContext
+                            .Set<FinancialDimensionSet>()
+                            .Any(set => set.Key == f.DimensionsKey)
+                    )
             )
                 .Should()
                 .Be(2);
@@ -212,7 +258,16 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
             var scopes = ServiceScopeSubstitute.Create(
                 (typeof(EquiblesFinancialDbContext), DbContext),
                 (typeof(DocumentRepository), new DocumentRepository(DbContext)),
-                (typeof(XbrlFactExtractionService), BuildSut(true))
+                (typeof(XbrlFactExtractionService), BuildSut(true)),
+                (
+                    typeof(BalanceSheetRefusalGate),
+                    new BalanceSheetRefusalGate(
+                        ServiceScopeSubstitute.Create(
+                            (typeof(EquiblesFinancialDbContext), DbContext)
+                        ),
+                        NullLogger<BalanceSheetRefusalGate>()
+                    )
+                )
             );
             var worker = new XbrlFactsExtractionWorker(
                 NullLogger<XbrlFactsExtractionWorker>(),
@@ -233,7 +288,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                         DbContext
                             .Set<Document>()
                             .Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
-                        DbContext.Set<FinancialFactsSyncStatus>()
+                        DbContext.Set<FinancialFactsSyncStatus>(),
+                        DbContext.Set<IssuerSecurityRegistration>()
                     )
                     .CountAsync()
             )
@@ -259,7 +315,8 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         context ??= DbContext;
         var scopeFactory = ServiceScopeSubstitute.Create(
             (typeof(EquiblesFinancialDbContext), context),
-            (typeof(FinancialConceptRepository), new FinancialConceptRepository(context))
+            (typeof(FinancialConceptRepository), new FinancialConceptRepository(context)),
+            (typeof(EquityListingRepository), new EquityListingRepository(context))
         );
         var fileManager = Substitute.For<IFileManager>();
         fileManager.GetContent(Arg.Any<File>()).Returns(ci => ((File)ci[0]).FileContent.Bytes);
@@ -286,7 +343,7 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     [InlineData(2, new[] { 2, 1 })]
     [InlineData(0, new[] { 3 })]
     [InlineData(-5, new[] { 3 })]
-    public async Task Extract_ConfiguredBatchSize_PersistsDimensionalAndConsolidatedFactsAndChildren(
+    public async Task Extract_ConfiguredBatchSize_PersistsDimensionalAndConsolidatedFacts(
         int? batchSize,
         int[] expectedBatches
     )
@@ -319,11 +376,15 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         (await sut.Extract(document, CancellationToken.None)).Should().Be(6);
 
         batches.FactBatchSizes.Should().Equal(expectedBatches.Concat(expectedBatches));
-        batches.DimensionBatchSizes.Should().Equal(expectedBatches);
+        // A fact is never stored before the set its key names.
+        batches
+            .InsertedTables.IndexOf(nameof(FinancialDimensionSetMember))
+            .Should()
+            .BeInRange(0, batches.InsertedTables.IndexOf(nameof(FinancialFact)) - 1);
         (await DbContext.Set<FinancialFact>().CountAsync(f => f.DocumentId == document.Id))
             .Should()
             .Be(6);
-        (await DbContext.Set<FinancialFactDimension>().CountAsync()).Should().Be(3);
+        (await DbContext.Set<FinancialDimensionSetMember>().CountAsync()).Should().Be(1);
     }
 
     [Fact]
@@ -368,6 +429,54 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
         )
             .Should()
             .Be(2);
+    }
+
+    // Both fill branches: a resolvable period refreshes fiscal labels, one without a fiscal year
+    // end updates nothing else. Either way only the same reported value takes the precision.
+    [Theory]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    public async Task Extract_ConsolidatedFillOverAnApiRow_TakesThePrecisionOnlyForTheSameValue(
+        bool withoutFiscalYearEnd,
+        bool sameValue
+    )
+    {
+        var document = await SeedDocument(
+            InlineEnvelope().Replace("scheme=\"cik\"", "scheme=\"http://www.sec.gov/CIK\"")
+        );
+        document.DocumentType = DocumentType.SixK;
+        if (withoutFiscalYearEnd)
+        {
+            document.Issuer.FiscalYearEndMonth = null;
+            document.Issuer.FiscalYearEndDay = null;
+        }
+        await DbContext.SaveChangesAsync();
+        var sut = BuildSut();
+        await sut.Extract(document, CancellationToken.None);
+        var consolidated = await DbContext
+            .Set<FinancialFact>()
+            .SingleAsync(f => f.DocumentId == document.Id && f.DimensionsKey == "");
+        consolidated.Decimals.Should().Be(-6);
+
+        // Model the API row under this natural key: no precision, its own provenance.
+        var value = sameValue ? consolidated.Value : 999m;
+        consolidated.Value = value;
+        consolidated.Decimals = null;
+        consolidated.Source = FinancialFactSource.CompanyFacts;
+        consolidated.DocumentId = null;
+        consolidated.FiscalYear = 2000;
+        await DbContext.SaveChangesAsync();
+        await sut.Extract(document, CancellationToken.None);
+        await DbContext.Entry(consolidated).ReloadAsync();
+
+        // Pins which branch ran: only the resolvable period refreshes the labels.
+        consolidated.FiscalYear.Should().Be(withoutFiscalYearEnd ? 2000 : 2025);
+        consolidated.Decimals.Should().Be(sameValue ? -6 : null);
+        consolidated.Value.Should().Be(value);
+        consolidated.Source.Should().Be(FinancialFactSource.CompanyFacts);
+        consolidated.DocumentId.Should().BeNull();
     }
 
     [Fact]
@@ -457,6 +566,162 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
                 && fact.DocumentId == document.Id
                 && fact.DimensionsKey == ""
                 && fact.AccessionNumber == Accession
+            );
+    }
+
+    // Legrand tags its fixed-asset purchases with its own concept from FY2023; the JSON years must land on the same
+    // company-specific row the inline years use, consolidated only.
+    [Fact]
+    public async Task Extract_CapturedJson_KeepsTheFilersConsolidatedConcepts()
+    {
+        var json = await System.IO.File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "legrand-2025-json-excerpt.json"
+            )
+        );
+        var document = await SeedDocument(json);
+        document.DocumentType = DocumentType.EsefAnnualReport;
+        document.XbrlType = XbrlType.JsonXbrl;
+        document.ReportingForDate = new DateOnly(2025, 12, 31);
+        document.ReportingDate = new DateOnly(2026, 4, 9);
+        document.Issuer.Cik = null;
+        document.Issuer.LegalEntityIdentifier = "969500XXRPGD7HCAFA90";
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var custom = await DbContext
+            .Set<FinancialFact>()
+            .Where(fact =>
+                fact.EquityIssuerId == document.EquityIssuerId
+                && fact.FinancialConcept.Taxonomy == FactTaxonomy.Custom
+            )
+            .OrderBy(fact => fact.PeriodEnd)
+            .Select(fact => new
+            {
+                fact.FinancialConcept.Tag,
+                fact.PeriodEnd,
+                fact.Value,
+                fact.DimensionsKey,
+            })
+            .ToListAsync();
+        custom
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    new
+                    {
+                        Tag = "legrand:AcquisitionActifsImmobilises",
+                        PeriodEnd = new DateOnly(2024, 12, 31),
+                        Value = 210300000m,
+                        DimensionsKey = "",
+                    },
+                    new
+                    {
+                        Tag = "legrand:AcquisitionActifsImmobilises",
+                        PeriodEnd = new DateOnly(2025, 12, 31),
+                        Value = 221100000m,
+                        DimensionsKey = "",
+                    },
+                },
+                options => options.WithStrictOrdering()
+            );
+    }
+
+    // Wolters Kluwer's FY2025 report tags its EPS as AED per share beside euro statements. The re-read
+    // stores euros and removes the rows an earlier read kept under the filed currency.
+    [Fact]
+    public async Task Extract_EsefPerShareInAnUnusedCurrency_StoresTheReportCurrencyAndDropsTheFiledRows()
+    {
+        var json = await System.IO.File.ReadAllTextAsync(
+            Path.Combine(
+                AppContext.BaseDirectory,
+                "TestAssets",
+                "Esef",
+                "wolterskluwer-2025-json-excerpt.json"
+            )
+        );
+        var document = await SeedDocument(json);
+        document.DocumentType = DocumentType.EsefAnnualReport;
+        document.XbrlType = XbrlType.JsonXbrl;
+        document.AccessionNumber = "724500TEM53I0U077B74-20251231-NL";
+        document.ReportingForDate = new DateOnly(2025, 12, 31);
+        document.ReportingDate = new DateOnly(2026, 3, 18);
+        document.Issuer.Cik = null;
+        document.Issuer.LegalEntityIdentifier = "724500TEM53I0U077B74";
+        await DbContext.SaveChangesAsync();
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        // The row a read before the correction stored under the filed currency.
+        var diluted = await DbContext
+            .Set<FinancialFact>()
+            .AsNoTracking()
+            .SingleAsync(f =>
+                f.EquityIssuerId == document.EquityIssuerId
+                && f.FinancialConcept.Tag == "DilutedEarningsLossPerShare"
+                && f.PeriodEnd == new DateOnly(2025, 12, 31)
+            );
+        DbContext.Add(
+            new FinancialFact
+            {
+                FinancialConceptId = diluted.FinancialConceptId,
+                DocumentId = diluted.DocumentId,
+                EquityIssuerId = diluted.EquityIssuerId,
+                Unit = "AED/shares",
+                PeriodType = diluted.PeriodType,
+                PeriodStart = diluted.PeriodStart,
+                PeriodEnd = diluted.PeriodEnd,
+                Value = diluted.Value,
+                FiscalYear = diluted.FiscalYear,
+                FiscalPeriod = diluted.FiscalPeriod,
+                Form = diluted.Form,
+                FiledDate = diluted.FiledDate,
+                AccessionNumber = diluted.AccessionNumber,
+                DimensionsKey = diluted.DimensionsKey,
+                Source = diluted.Source,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var perShare = await DbContext
+            .Set<FinancialFact>()
+            .Where(f => f.EquityIssuerId == document.EquityIssuerId && f.Unit.EndsWith("/shares"))
+            .Select(f => new
+            {
+                f.FinancialConcept.Tag,
+                f.PeriodEnd,
+                f.Unit,
+                f.Value,
+            })
+            .ToListAsync();
+        perShare.Should().NotContain(f => f.Unit == "AED/shares");
+        perShare
+            .Where(f => f.Tag == "DilutedEarningsLossPerShare")
+            .Should()
+            .BeEquivalentTo(
+                new[]
+                {
+                    new
+                    {
+                        Tag = "DilutedEarningsLossPerShare",
+                        PeriodEnd = new DateOnly(2024, 12, 31),
+                        Unit = "EUR/shares",
+                        Value = 4.52m,
+                    },
+                    new
+                    {
+                        Tag = "DilutedEarningsLossPerShare",
+                        PeriodEnd = new DateOnly(2025, 12, 31),
+                        Unit = "EUR/shares",
+                        Value = 5.64m,
+                    },
+                }
             );
     }
 
@@ -673,6 +938,226 @@ public class XbrlFactExtractionServiceExtractTests : ParadeDbMcpTestBase
     // The Chefs' Warehouse Q2 FY2026 10-Q that SEC Company Facts never processed: a 52/53-week year
     // ending in late December, the discrete quarter, the half-year, a prior-year comparative, a
     // balance-sheet instant, and a 30-day span the calendar cannot place.
+    // A covered quarterly read before precision was stored: its segment row and the total Company Facts wrote
+    // under its accession carry none. The precision replay reads it once more and both take the filing's.
+    [Fact]
+    public async Task PrecisionReplay_CoveredPeriodicReport_GivesStoredRowsThePrecisionAndNothingElse()
+    {
+        var document = await SeedSyntheticCoveredQuarter();
+        var total = await SeedCompanyFactsTotal(document, "Revenues", 80_000_000m);
+        await BuildSut().Extract(document, CancellationToken.None);
+        var segment = await DbContext
+            .Set<FinancialFact>()
+            .SingleAsync(f => f.DocumentId == document.Id && f.DimensionsKey != "");
+        segment.Decimals.Should().Be(-6);
+        total.Decimals.Should().Be(-6);
+        segment.Decimals = null;
+        total.Decimals = null;
+        document.XbrlFactsVersion = XbrlFactExtractionService.PrecisionReplayVersion - 1;
+        await DbContext.SaveChangesAsync();
+
+        var scopes = ServiceScopeSubstitute.Create(
+            (typeof(EquiblesFinancialDbContext), DbContext),
+            (typeof(DocumentRepository), new DocumentRepository(DbContext)),
+            (typeof(XbrlFactExtractionService), BuildSut()),
+            (
+                typeof(BalanceSheetRefusalGate),
+                new BalanceSheetRefusalGate(
+                    ServiceScopeSubstitute.Create((typeof(EquiblesFinancialDbContext), DbContext)),
+                    NullLogger<BalanceSheetRefusalGate>()
+                )
+            )
+        );
+        var worker = new XbrlFactsExtractionWorker(
+            NullLogger<XbrlFactsExtractionWorker>(),
+            scopes,
+            new ErrorReporter(scopes, NullLogger<ErrorReporter>()),
+            Options.Create(new XbrlFactsExtractionOptions { BatchSize = 10 })
+        );
+        await (Task)
+            typeof(XbrlFactsExtractionWorker)
+                .GetMethod("DoWork", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(worker, [CancellationToken.None])!;
+
+        await DbContext.Entry(segment).ReloadAsync();
+        await DbContext.Entry(total).ReloadAsync();
+        segment.Decimals.Should().Be(-6);
+        segment.Value.Should().Be(30_000_000m);
+        total.Decimals.Should().Be(-6);
+        total.Value.Should().Be(80_000_000m);
+        total.FiscalYear.Should().Be(2000);
+        total.FiledDate.Should().Be(new DateOnly(2000, 1, 1));
+        total.DocumentId.Should().BeNull();
+        total.Source.Should().Be(FinancialFactSource.CompanyFacts);
+        // The coverage probe, the total and the segment row: nothing duplicated or added.
+        (
+            await DbContext
+                .Set<FinancialFact>()
+                .CountAsync(f => f.EquityIssuerId == document.EquityIssuerId)
+        )
+            .Should()
+            .Be(3);
+        (await DbContext.Set<Error>().CountAsync()).Should().Be(0);
+        await DbContext.Entry(document).ReloadAsync();
+        document.XbrlFactsVersion.Should().Be(XbrlFactExtractionService.CurrentVersion);
+        (
+            await XbrlFactsExtractionWorker
+                .SelectDueDocuments(
+                    DbContext
+                        .Set<Document>()
+                        .Where(d => d.XbrlStatus == XbrlCaptureStatus.Captured),
+                    DbContext.Set<FinancialFactsSyncStatus>(),
+                    DbContext.Set<IssuerSecurityRegistration>()
+                )
+                .CountAsync()
+        )
+            .Should()
+            .Be(0);
+    }
+
+    // On a covered filing only a stored total of the same value takes the precision, a point-in-time one
+    // included: another value is left as it is, and a total with no stored row is never inserted. Stored totals
+    // are found through their document link, or through the accession when the importer stored none.
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Extract_CoveredPeriodicReport_GivesPrecisionOnlyToStoredTotalsOfTheSameValue(
+        bool linkedToDocument
+    )
+    {
+        var document = await SeedSyntheticCoveredQuarter();
+        var same = await SeedCompanyFactsTotal(
+            document,
+            "Revenues",
+            80_000_000m,
+            linkedToDocument: linkedToDocument
+        );
+        var other = await SeedCompanyFactsTotal(
+            document,
+            "NetIncomeLoss",
+            1m,
+            linkedToDocument: linkedToDocument
+        );
+        var instant = await SeedCompanyFactsTotal(
+            document,
+            "Liabilities",
+            200_000_000m,
+            instant: true,
+            linkedToDocument: linkedToDocument
+        );
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        await DbContext.Entry(same).ReloadAsync();
+        await DbContext.Entry(other).ReloadAsync();
+        same.Decimals.Should().Be(-6);
+        same.Value.Should().Be(80_000_000m);
+        await DbContext.Entry(instant).ReloadAsync();
+        instant.Decimals.Should().Be(-6);
+        instant.Value.Should().Be(200_000_000m);
+        instant.DocumentId.Should().Be(linkedToDocument ? document.Id : null);
+        other.Decimals.Should().BeNull();
+        other.Value.Should().Be(1m);
+        other.FiscalYear.Should().Be(2000);
+        (
+            await DbContext
+                .Set<FinancialFact>()
+                .CountAsync(f =>
+                    f.EquityIssuerId == document.EquityIssuerId
+                    && f.FinancialConcept.Tag == "Assets"
+                )
+        )
+            .Should()
+            .Be(0);
+        (
+            await DbContext
+                .Set<FinancialFact>()
+                .CountAsync(f =>
+                    f.EquityIssuerId == document.EquityIssuerId && f.DimensionsKey == ""
+                )
+        )
+            .Should()
+            .Be(4);
+    }
+
+    // A synthetic covered 10-Q: a consolidated total and one segment of it for the quarter, net income for the
+    // quarter and total assets and liabilities at its end, all reported to the million.
+    private async Task<Document> SeedSyntheticCoveredQuarter()
+    {
+        const string cik = "0000999001";
+        var context = (string id, string segment, string period) =>
+            $"<xbrli:context id=\"{id}\"><xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">{cik}</xbrli:identifier>{segment}</xbrli:entity><xbrli:period>{period}</xbrli:period></xbrli:context>";
+        var fact = (string tag, string contextRef, string value) =>
+            $"<ix:nonFraction name=\"us-gaap:{tag}\" contextRef=\"{contextRef}\" unitRef=\"usd\" decimals=\"-6\" scale=\"6\">{value}</ix:nonFraction>";
+        var quarter =
+            "<xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-03-31</xbrli:endDate>";
+        var envelope =
+            "<html xmlns=\"http://www.w3.org/1999/xhtml\" "
+            + "xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" "
+            + "xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" "
+            + "xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" "
+            + "xmlns:srt=\"http://fasb.org/srt/2024\" "
+            + "xmlns:ex=\"http://www.example.com/20250331\" "
+            + "xmlns:us-gaap=\"http://fasb.org/us-gaap/2024\">"
+            + "<body><div style=\"display:none\"><ix:header><ix:resources>"
+            + context("Q1", "", quarter)
+            + context(
+                "Widgets",
+                "<xbrli:segment><xbrldi:explicitMember dimension=\"srt:ProductOrServiceAxis\">ex:WidgetsMember</xbrldi:explicitMember></xbrli:segment>",
+                quarter
+            )
+            + context("End", "", "<xbrli:instant>2025-03-31</xbrli:instant>")
+            + "<xbrli:unit id=\"usd\"><xbrli:measure>iso4217:USD</xbrli:measure></xbrli:unit>"
+            + "</ix:resources></ix:header></div>"
+            + fact("Revenues", "Q1", "80")
+            + fact("Revenues", "Widgets", "30")
+            + fact("NetIncomeLoss", "Q1", "12")
+            + fact("Assets", "End", "500")
+            + fact("Liabilities", "End", "200")
+            + "</body></html>";
+        var document = await SeedDocument(envelope);
+        document.Issuer.Name = "Example Widgets Corp";
+        document.Issuer.Cik = cik;
+        document.AccessionNumber = "0000999001-25-000007";
+        await DbContext.SaveChangesAsync();
+        await SeedCompanyFactsCoverage(document);
+        return document;
+    }
+
+    // A consolidated total for the quarter, or at its end, that Company Facts wrote under the document's
+    // accession: no precision, and labels, filed date and provenance of its own. An instant is stored with its
+    // start equal to its end.
+    private async Task<FinancialFact> SeedCompanyFactsTotal(
+        Document document,
+        string tag,
+        decimal value,
+        bool instant = false,
+        bool linkedToDocument = false
+    )
+    {
+        var fact = new FinancialFact
+        {
+            EquityIssuerId = document.EquityIssuerId,
+            FinancialConcept = new FinancialConcept { Taxonomy = FactTaxonomy.UsGaap, Tag = tag },
+            DocumentId = linkedToDocument ? document.Id : null,
+            Unit = "USD",
+            PeriodType = instant ? FactPeriodType.Instant : FactPeriodType.Duration,
+            PeriodStart = instant ? new DateOnly(2025, 3, 31) : new DateOnly(2025, 1, 1),
+            PeriodEnd = new DateOnly(2025, 3, 31),
+            Value = value,
+            FiscalYear = 2000,
+            FiscalPeriod = SecFiscalPeriod.Q1,
+            Form = document.DocumentType,
+            FiledDate = new DateOnly(2000, 1, 1),
+            AccessionNumber = document.AccessionNumber,
+            DimensionsKey = "",
+            Source = FinancialFactSource.CompanyFacts,
+        };
+        DbContext.Add(fact);
+        await DbContext.SaveChangesAsync();
+        return fact;
+    }
+
     private async Task<Document> SeedChefQuarter()
     {
         var context = (string id, string period) =>

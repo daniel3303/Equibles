@@ -16,6 +16,7 @@ public class SenateAccessGate
 {
     internal const string ErrorContext = "Congress.SenateAccessDenied";
     internal static readonly TimeSpan HoldInterval = TimeSpan.FromDays(1);
+    private static readonly SemaphoreSlim RecordLock = new(1, 1);
 
     private readonly ErrorRepository _errorRepository;
     private readonly ILogger<SenateAccessGate> _logger;
@@ -29,24 +30,12 @@ public class SenateAccessGate
     // Fails open: a lookup fault attempts the fetch rather than hiding a source that recovered.
     public virtual async Task ThrowIfHeld(CancellationToken ct)
     {
-        DateTime? deniedAt;
-        try
-        {
-            var since = DateTime.UtcNow - HoldInterval;
-            deniedAt = await _errorRepository
-                .GetBySource(ErrorSource.CongressScraper)
-                .Where(error => error.Context == ErrorContext && error.CreationTime > since)
-                .MaxAsync(error => (DateTime?)error.CreationTime, ct);
-        }
-        catch (OperationCanceledException) when (ct.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Could not read the last Senate eFD denial; fetching anyway");
-            return;
-        }
+        var deniedAt = await TryFindRecentDenial(
+            _errorRepository,
+            _logger,
+            "Could not read the last Senate eFD denial; fetching anyway",
+            ct
+        );
 
         if (deniedAt is { } at)
             throw new SenateAccessDeniedException(
@@ -56,15 +45,43 @@ public class SenateAccessGate
             );
     }
 
+    private static async Task<DateTime?> TryFindRecentDenial(
+        ErrorRepository errorRepository,
+        ILogger logger,
+        string warningMessage,
+        CancellationToken ct
+    )
+    {
+        try
+        {
+            var since = DateTime.UtcNow - HoldInterval;
+            return await errorRepository
+                .GetBySource(ErrorSource.CongressScraper)
+                .Where(error => error.Context == ErrorContext && error.CreationTime > since)
+                .MaxAsync(error => (DateTime?)error.CreationTime, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            logger.LogWarning(ex, "{Message}", warningMessage);
+            return null;
+        }
+    }
+
     /// <summary>
     /// Records a denial eFD answered as one Errors row, which holds both Senate lanes; a held
-    /// attempt is only logged.
+    /// attempt or a concurrent second lane within <see cref="HoldInterval"/> is only logged.
     /// </summary>
     internal static async Task Record(
         SenateAccessDeniedException denial,
         ErrorReporter errorReporter,
         ILogger logger,
-        string lane
+        string lane,
+        ErrorRepository errorRepository = null,
+        CancellationToken ct = default
     )
     {
         if (!denial.Observed)
@@ -73,7 +90,36 @@ public class SenateAccessGate
             return;
         }
 
-        logger.LogWarning("{Lane} failed: {Reason}", lane, denial.Message);
-        await errorReporter.Report(ErrorSource.CongressScraper, ErrorContext, denial);
+        await RecordLock.WaitAsync(ct);
+        try
+        {
+            if (errorRepository != null)
+            {
+                var deniedAt = await TryFindRecentDenial(
+                    errorRepository,
+                    logger,
+                    "Could not read the last Senate eFD denial; recording anyway",
+                    ct
+                );
+
+                if (deniedAt is { } at)
+                {
+                    logger.LogInformation(
+                        "{Lane} denial already recorded at {DeniedAt:u}: {Reason}",
+                        lane,
+                        at,
+                        denial.Message
+                    );
+                    return;
+                }
+            }
+
+            logger.LogWarning("{Lane} failed: {Reason}", lane, denial.Message);
+            await errorReporter.Report(ErrorSource.CongressScraper, ErrorContext, denial);
+        }
+        finally
+        {
+            RecordLock.Release();
+        }
     }
 }

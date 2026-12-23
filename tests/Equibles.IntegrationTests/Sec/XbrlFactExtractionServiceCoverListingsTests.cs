@@ -126,6 +126,39 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             .Be(ListedSecurityType.CommonShares);
     }
 
+    // A member the cover names no registrant for is a subsidiary's or trust's security the filer registers.
+    [Fact]
+    public async Task Extract_LegalEntityRowOnACoverNamingOneRegistrant_StaysTheFilers()
+    {
+        EquityIssuer reit = SeedStock(ticker: "SOHON", cik: "1301236");
+        var envelope = CombinedCoverEnvelope(
+            "0001301236",
+            ("Pref", "8.0% Series B Preferred Stock", "SOHOB", null),
+            ("Notes", "7.0% Notes due 2030", "SOHOL", "soho:SotherlyHotelsLpMember")
+        );
+        var only = await SeedDocument(
+            reit,
+            envelope,
+            "0001193125-26-157013",
+            new DateOnly(2026, 4, 15)
+        );
+        DbContext.ChangeTracker.Clear();
+
+        await BuildSut().Extract(only, CancellationToken.None);
+
+        var registrations = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .OrderBy(row => row.TradingSymbol)
+            .Select(row => new { row.EquityIssuerId, row.TradingSymbol })
+            .ToListAsync(CancellationToken.None);
+        registrations
+            .Should()
+            .Equal(
+                new { EquityIssuerId = reit.Id, TradingSymbol = "SOHOB" },
+                new { EquityIssuerId = reit.Id, TradingSymbol = "SOHOL" }
+            );
+    }
+
     [Fact]
     public async Task Extract_FiledDotSymbol_MatchesDashTicker()
     {
@@ -199,6 +232,72 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
             .Be(1);
     }
 
+    // Reading the filing again is the whole correction of a line an earlier read named after its attached right.
+    [Theory]
+    [InlineData(
+        "regis-8k-2026-12-07.htm.gz",
+        "EightK",
+        "RGS",
+        "716643",
+        "Common Stock, $0.05 par value"
+    )]
+    [InlineData(
+        "descartes-40f-2024-01-31.htm.gz",
+        "FortyF",
+        "DSGX",
+        "1050140",
+        "Common Shares, no par value"
+    )]
+    public async Task Extract_FilingThatNamedALineAfterItsAttachedRight_RestoresTheShare(
+        string fixture,
+        string form,
+        string ticker,
+        string cik,
+        string shareTitle
+    )
+    {
+        const string RightTitle = "Rights to Purchase Preferred Stock";
+        EquityIssuer stock = SeedStock(ticker, cik);
+        var envelope = System.Text.Encoding.UTF8.GetString(
+            GzipCompressor.Decompress(
+                System.IO.File.ReadAllBytes(
+                    System.IO.Path.Combine("TestAssets", "Sec", "AttachedRights", fixture)
+                )
+            )
+        );
+        var document = await SeedDocument(
+            stock,
+            envelope,
+            accession: "0000000001-26-000003",
+            reportingDate: new DateOnly(2026, 12, 7),
+            type: DocumentType.FromValue(form)
+        );
+        stock.Presentation.Listing.Security.RegistrationType = ListedSecurityType.Rights;
+        stock.Presentation.Listing.Security.RegistrationTitle = RightTitle;
+        DbContext.Add(
+            new IssuerSecurityRegistration
+            {
+                EquityIssuerId = stock.Id,
+                TradingSymbol = ticker,
+                Title = RightTitle,
+                AccessionNumber = document.AccessionNumber,
+                FiledDate = document.ReportingDate,
+            }
+        );
+        await DbContext.SaveChangesAsync(CancellationToken.None);
+
+        await BuildSut().Extract(document, CancellationToken.None);
+
+        var row = await DbContext
+            .Set<IssuerSecurityRegistration>()
+            .AsNoTracking()
+            .SingleAsync(r => r.EquityIssuerId == stock.Id, CancellationToken.None);
+        row.Title.Should().Be(shareTitle);
+        var security = (await ReloadStock(stock)).Presentation.Listing.Security;
+        security.RegistrationType.Should().Be(ListedSecurityType.CommonShares);
+        security.RegistrationTitle.Should().Be(shareTitle);
+    }
+
     [Fact]
     public async Task Extract_AfterLegacyOwnerRetirement_PersistsNativeEvidenceAndClassification()
     {
@@ -264,12 +363,12 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         );
     }
 
-    private EquityIssuer SeedStock(string ticker)
+    private EquityIssuer SeedStock(string ticker, string cik = null)
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Ticker: ticker,
             Name: $"{ticker} Corp.",
-            Cik: ticker
+            Cik: cik ?? ticker
         );
         DbContext.Add(stock);
         return stock;
@@ -287,7 +386,8 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         EquityIssuer stock,
         string envelope,
         string accession,
-        DateOnly reportingDate
+        DateOnly reportingDate,
+        DocumentType type = null
     )
     {
         var compressed = GzipCompressor.Compress(System.Text.Encoding.UTF8.GetBytes(envelope));
@@ -312,7 +412,7 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         {
             EquityIssuerId = stock.Id,
             Content = contentFile,
-            DocumentType = DocumentType.TenQ,
+            DocumentType = type ?? DocumentType.TenQ,
             ReportingDate = reportingDate,
             ReportingForDate = reportingDate.AddMonths(-1),
             AccessionNumber = accession,
@@ -325,6 +425,45 @@ public class XbrlFactExtractionServiceCoverListingsTests : ParadeDbMcpTestBase
         DbContext.Add(document);
         await DbContext.SaveChangesAsync(CancellationToken.None);
         return document;
+    }
+
+    // A combined filing's cover: every row's context names the filer CIK on a class axis, and a
+    // co-registrant's row adds its legal-entity member.
+    private static string CombinedCoverEnvelope(
+        string filerCik,
+        params (string Context, string Title, string Symbol, string LegalEntity)[] listings
+    )
+    {
+        var contexts = string.Concat(
+            listings.Select(l =>
+                $"<xbrli:context id=\"{l.Context}\"><xbrli:entity>"
+                + $"<xbrli:identifier scheme=\"http://www.sec.gov/CIK\">{filerCik}</xbrli:identifier><xbrli:segment>"
+                + $"<xbrldi:explicitMember dimension=\"us-gaap:StatementClassOfStockAxis\">soho:{l.Context}Member</xbrldi:explicitMember>"
+                + (
+                    l.LegalEntity == null
+                        ? ""
+                        : $"<xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">{l.LegalEntity}</xbrldi:explicitMember>"
+                )
+                + "</xbrli:segment></xbrli:entity><xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate>"
+                + "<xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>"
+            )
+        );
+        var body = string.Concat(
+            listings.Select(l =>
+                $"<ix:nonNumeric name=\"dei:Security12bTitle\" contextRef=\"{l.Context}\">{l.Title}</ix:nonNumeric>"
+                + $"<ix:nonNumeric name=\"dei:TradingSymbol\" contextRef=\"{l.Context}\">{l.Symbol}</ix:nonNumeric>"
+            )
+        );
+        return "<html xmlns=\"http://www.w3.org/1999/xhtml\" "
+            + "xmlns:ix=\"http://www.xbrl.org/2013/inlineXBRL\" "
+            + "xmlns:xbrli=\"http://www.xbrl.org/2003/instance\" "
+            + "xmlns:xbrldi=\"http://xbrl.org/2006/xbrldi\" "
+            + "xmlns:dei=\"http://xbrl.sec.gov/dei/2025\">"
+            + "<body><ix:header><ix:resources>"
+            + contexts
+            + "</ix:resources></ix:header>"
+            + body
+            + "</body></html>";
     }
 
     // A minimal inline envelope whose only iXBRL content is the cover's 12(b)

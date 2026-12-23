@@ -22,6 +22,23 @@ public class ProcessedDataSet
     // the completed bulk pass reopens the newer realtime filings.
     public const string RealtimeReplayPendingFileName = "__realtime-replay-pending__";
 
+    // The same replay owed by a CUSIP rescan alone. It keeps a row of its own because a rescan
+    // leaves every issuer but its own complete, while a bulk import can leave any of them partial.
+    public const string RescanRealtimeReplayPendingFileName = "__rescan-realtime-replay-pending__";
+
+    // Its CreationTime is when the oldest scan whose realtime catch-up is unfinished completed;
+    // only a scan writes it. Every rewind sends the sweep back over days that earlier requests
+    // had seen read, and without this row they would all wait again. A rewind by a bulk import
+    // does make the requests since then wait again, since it re-reads every issuer's newer filings.
+    public const string RescanCatchUpFileName = "__rescan-catch-up-since__";
+
+    /// <summary>Either marker: both owe the same replay of the filings newer than the last archive.</summary>
+    public static readonly string[] RealtimeReplayMarkers =
+    [
+        RealtimeReplayPendingFileName,
+        RescanRealtimeReplayPendingFileName,
+    ];
+
     public const string CoverageAuditPendingFileName = "__source-coverage-pending__";
 
     // Its CreationTime is when the last source coverage audit finished.
@@ -96,8 +113,16 @@ public class ProcessedDataSet
     /// re-import re-derives the affected filings from the corrected columns.
     /// Open-quarter latency, as in version 8: realtime-swept accessions heal
     /// only when their bulk quarterly data set lands.
+    /// Version 11: recover the share count of rows filed with a zero SSHPRNAMT
+    /// beside a positive value from the voting-authority total, when that total
+    /// at the quarter price reproduces the filed value (Zeroed13FShareCountRepairer).
+    /// Stored as filed, those positions held no shares: they dropped out of the
+    /// filer's book (a $457M book read $1,955), the quarter the filer switched
+    /// read as selling every position, and a single position weighed up to
+    /// 19,678 times the book it was divided by. The re-import re-derives the
+    /// affected filings from the recovered counts.
     /// </summary>
-    public const int CurrentParserVersion = 10;
+    public const int CurrentParserVersion = 11;
 
     public Guid Id { get; set; } = Guid.NewGuid();
 

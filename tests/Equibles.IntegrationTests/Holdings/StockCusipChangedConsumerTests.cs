@@ -1,3 +1,4 @@
+using Equibles.CommonStocks.Repositories;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.HostedService;
 using Equibles.Holdings.HostedService.Consumers;
@@ -59,6 +60,7 @@ public class StockCusipChangedConsumerTests : IAsyncLifetime
         {
             var sut = new StockCusipChangedConsumer(
                 new HoldingsCusipRescanRepository(ctx),
+                new EquityIssuerRepository(ctx),
                 _signal,
                 Substitute.For<ILogger<StockCusipChangedConsumer>>()
             );
@@ -97,6 +99,7 @@ public class StockCusipChangedConsumerTests : IAsyncLifetime
         {
             var sut = new StockCusipChangedConsumer(
                 new HoldingsCusipRescanRepository(ctx),
+                new EquityIssuerRepository(ctx),
                 _signal,
                 Substitute.For<ILogger<StockCusipChangedConsumer>>()
             );
@@ -117,5 +120,39 @@ public class StockCusipChangedConsumerTests : IAsyncLifetime
         var request = await verify.Set<HoldingsCusipRescan>().SingleAsync();
         request.Cusip.Should().Be("594918104");
         request.PreviousCusip.Should().Be("abc");
+    }
+
+    // A request keeps the CUSIPs the change names, cleaned to the stored spelling; without them it
+    // is scanned for every CUSIP of its issuer.
+    [Theory]
+    [InlineData(true, new[] { "02079K107" })]
+    [InlineData(false, new string[0])]
+    public async Task Consume_StoresTheCusipsTheChangeNames(bool named, string[] stored)
+    {
+        await using (var ctx = _fixture.CreateDbContext())
+        {
+            var sut = new StockCusipChangedConsumer(
+                new HoldingsCusipRescanRepository(ctx),
+                new EquityIssuerRepository(ctx),
+                _signal,
+                Substitute.For<ILogger<StockCusipChangedConsumer>>()
+            );
+            await sut.Consume(
+                Context(
+                    new StockCusipChanged(
+                        Guid.NewGuid(),
+                        "GOOGL",
+                        null,
+                        "02079K305",
+                        named ? [" 02079k107 ", "02079K107", " "] : null
+                    )
+                )
+            );
+        }
+
+        await using var verify = _fixture.CreateDbContext();
+        ((await verify.Set<HoldingsCusipRescan>().SingleAsync()).ChangedCusips ?? [])
+            .Should()
+            .Equal(stored);
     }
 }

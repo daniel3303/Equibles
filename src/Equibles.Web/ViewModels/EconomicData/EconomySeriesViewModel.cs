@@ -17,6 +17,9 @@ public class EconomySeriesViewModel : StatsViewModel
     public string SourceName { get; set; } = "FRED";
 
     public string SourceUrl { get; set; }
+
+    // The publisher stopped updating the series; the page states it, since its latest value is not current.
+    public bool Discontinued { get; set; }
     public List<ObservationItem> Observations { get; set; } = [];
 
     public decimal? LatestValue { get; set; }

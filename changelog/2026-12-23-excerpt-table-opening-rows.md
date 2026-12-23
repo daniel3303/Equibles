@@ -1,0 +1,4 @@
+### Fixed
+
+- Name the period and columns of a filing table that a search excerpt starts inside. Filing text is cut by size, so an excerpt could begin in the middle of a table and show its figures without the rows that say what they are, next to another table of the same shape. `SearchDocuments` and `SearchDocument`, in both modes, now print the table's opening rows above such an excerpt, with their line numbers and the nearest section heading, and mark the lines left out. At most 8 opening rows of 800 characters and 400 characters of headings are added; when the rows that name the columns cannot be established, the excerpt says so and gives the table's first line.
+- Say in `ReadDocumentLines` when the requested range starts inside a table, and on which line that table begins. The lines returned are the ones asked for, as before.

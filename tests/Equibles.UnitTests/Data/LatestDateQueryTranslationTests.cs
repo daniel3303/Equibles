@@ -4,10 +4,10 @@ using Equibles.Data;
 using Equibles.Finra.Data;
 using Equibles.Finra.Repositories;
 using Equibles.Media.Data;
+using Equibles.Prices.Data;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Data;
 using Equibles.Sec.Repositories;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.UnitTests.Data;
@@ -33,7 +33,7 @@ public class LatestDateQueryTranslationTests
                 new MediaModuleConfiguration(),
                 new SecModuleConfiguration(),
                 new FinraModuleConfiguration(),
-                new YahooModuleConfiguration(),
+                new PricesModuleConfiguration(),
             }
         );
     }

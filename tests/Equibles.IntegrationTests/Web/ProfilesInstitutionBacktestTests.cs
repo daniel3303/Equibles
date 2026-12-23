@@ -2,7 +2,7 @@ using System.Net;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Holdings.Data.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
+using Equibles.Prices.Data.Models;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Web;

@@ -45,7 +45,7 @@ public class SyncDateResolverTests
     public void Resolve_DefaultLatestAndNullMinSyncDate_ReturnsBakedDefaultMinDate()
     {
         // Every domain worker that resolves its sync window through this helper
-        // (Yahoo prices, FRED, CFTC, FTD) depends on the empty-DB fallback when
+        // (daily prices, FRED, CFTC, FTD) depends on the empty-DB fallback when
         // the operator hasn't set WorkerOptions.MinSyncDate. The fallback is a
         // hard-coded `new DateOnly(2020, 1, 1)` literal — drop the constant or
         // flip the null-check inversion and a freshly-deployed instance would

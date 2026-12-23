@@ -12,6 +12,7 @@
 ## Index captures
 
 - `ctt-2022-json-excerpt.json` retains the source document metadata and unchanged facts `f-3`/`f-4` from `https://filings.xbrl.org/529900G4A1IKOKC22K56/2022-12-31/ESEF/PT/0/002367-2022-12-31.json`, captured on 2026-09-21; all other facts are omitted. The xBRL-JSON midnight instants correspond to the preceding calendar day, and `decimals` is precision, not a scaling factor.
+- `legrand-2025-json-excerpt.json` retains the source document metadata and four unchanged facts from `https://filings.xbrl.org/969500XXRPGD7HCAFA90/2025-12-31/ESEF/FR/0/Legrand-2025-12-31-1-FR.json`, captured on 2026-11-29: both consolidated `Legrand:AcquisitionActifsImmobilises` years, the 2025 `ifrs-full:CashFlowsFromUsedInInvestingActivities` fact and one dimensional filer fact; all other facts are omitted.
 - `arkema-2020-json-excerpt.json` retains the source document metadata and unchanged first fact `fact_16961` from `https://filings.xbrl.org/9695000EHMS84KKP2785/2020-12-31/ESEF/FR/0/arkema-2021-12-31AR.json`, captured on 2026-09-22; all other facts are omitted. The report declares the published 2021-02-03 candidate-recommendation document type.
 
 - Captured on 2026-09-17 with plain GETs (`Accept: application/vnd.api+json`, no cookies, no key) from `https://filings.xbrl.org/api/filings`, the JSON:API index the host publishes over the whole European corpus.
@@ -63,7 +64,7 @@
 - `bff-2025-envelope.xhtml.gz` is the complete retained XHTML envelope from the [official 1INFO report package](https://www.1info.it/PORTALE1INFO/Pdf/Pdf?pdf=167713_oneinfo.zip&data=2025&filetype=documenti&titolo=&download=1); no fixture bytes were changed.
 - Its gzip SHA-256 is `76611d4b227a25cd6fd3a5329903d03fcb52bcbdc8e24161670a47a1f96149fa`; the 34,672,821-character envelope retains the capture's existing binary-asset removal.
 - Repeated span/div layout classes and span ids dominate its size. Removing class metadata changes Markdown paragraph boundaries, so the compact retrieval copy preserves a neutral nonempty class.
-- Full original normalization produces 2,048,711 UTF-8 bytes, SHA-256 `c599cd1356a8f79910cfca43f03dd28d085bf77bd144421d17c36abf703ba474`; recovered text must match exactly, including whitespace.
+- Full original normalization produces 2,046,744 UTF-8 bytes, SHA-256 `382ad316aae77a4852b2b76f82275ac69d2fdcc42e1cf66453799591a2d44b17`; recovered text must match exactly, including whitespace.
 
 ## DFDS interim report with trailing twelve-month figures
 
@@ -124,3 +125,7 @@
 - Uncompressed fixture: 21,005,544 bytes, SHA-256 `2bb4af182eeda8fe3a780df4c7904c921cc1beee885813005b7002414f6cdf20`.
 - The `application/x.ixbrl-viewer+json` script contains 9,215,347 characters of viewer data, pushing the report above the unchanged 16 Mi-character conversion limit.
 - Tests compare every parsed Inline XBRL fact before and after retrieval compaction and verify the complete report body remains readable.
+
+## Schneider Electric FY2025 calculation linkbase
+
+- `schneider-2025-calculation/` holds the unchanged `969500A1YF1XUYYXS284-2025-12-31_cal.xml` and `969500A1YF1XUYYXS284-2025-12-31.xsd` of Schneider Electric's FY2025 ESEF package (`969500A1YF1XUYYXS284-2025-12-31-fr`, filings.xbrl.org), at their package paths. The linkbase states its summation-item arcs with the Calculations 1.1 arcrole and mixes filer and IFRS concepts, so it exercises the calculation read of the package taxonomy parser.

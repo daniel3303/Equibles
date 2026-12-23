@@ -106,4 +106,86 @@ public static class CompanyNameCasing
             name = trimmed;
         }
     }
+
+    /// <summary>
+    /// A company name reduced to uppercase letters and digits after SEC's filing suffixes, so
+    /// casing and punctuation differences never make one name look like another; empty when none.
+    /// </summary>
+    public static string ComparisonKey(string name) =>
+        string.IsNullOrWhiteSpace(name)
+            ? string.Empty
+            : string.Concat(
+                WithoutFilingSuffixes(name.Trim())
+                    .Where(char.IsLetterOrDigit)
+                    .Select(char.ToUpperInvariant)
+            );
+
+    private static readonly HashSet<string> CoverNamePlaceholderKeys = new(StringComparer.Ordinal)
+    {
+        "NA",
+        "NONE",
+        "NOTAPPLICABLE",
+        "NOCHANGE",
+        "NOCHANGES",
+        "UNCHANGED",
+        "NOTCHANGED",
+        "NOTCHANGEDSINCELASTREPORT",
+        "SAME",
+        "SAMEASABOVE",
+        "SEEABOVE",
+        "FORMERNAME",
+        "FORMERADDRESS",
+        "FORMERNAMEORFORMERADDRESS",
+        "FORMERNAMEORFORMERADDRESSIFCHANGEDSINCELASTREPORT",
+        "IFCHANGEDSINCELASTREPORT",
+    };
+
+    private static readonly Regex UsPostalCodePattern = new(
+        @",\s*(?:[A-Za-z]{2}|[A-Za-z]+(?:\s+[A-Za-z]+)?)\s+\d{5}(?:-\d{4})?\b",
+        RegexOptions.Compiled
+    );
+
+    private static readonly Regex CanadianPostalCodePattern = new(
+        @"(?:,|\s)\s*[A-Z]\d[A-Z]\s?\d[A-Z]\d\b",
+        RegexOptions.Compiled
+    );
+
+    private static readonly Regex PoBoxPattern = new(
+        @"\bP\.?\s*O\.?\s+Box\s+\d+\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled
+    );
+
+    private static readonly Regex StreetAddressPattern = new(
+        @"^\d+[A-Za-z]?(?:-\d+)?\s+[\w\s.'-]{1,60}\b(?:Street|St\.?|Avenue|Ave\.?|Boulevard|Blvd\.?|Road|Rd\.?|Drive|Dr\.?|Lane|Ln\.?|Way|Court|Ct\.?|Place|Pl\.?|Parkway|Pkwy\.?|Highway|Hwy\.?|Plaza|Circle|Trail|Terrace|Turnpike|Expressway|Freeway)\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled
+    );
+
+    private static readonly Regex SuiteOrFloorPattern = new(
+        @"(?:,|\s)\s*(?:Suite|Ste\.?|Floor|Fl\.?|Room|Rm\.?|Apt\.?|Building|Bldg\.?)\s+#?[A-Za-z0-9-]+\b",
+        RegexOptions.IgnoreCase | RegexOptions.Compiled
+    );
+
+    /// <summary>
+    /// True when a Form 8-K cover-page name field carries placeholder prose ("N/A", "Not Applicable",
+    /// "No change", caption boilerplate) or a former mailing address instead of a legal company name.
+    /// </summary>
+    public static bool IsCoverNamePlaceholderOrAddress(string value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return true;
+        var key = ComparisonKey(value);
+        if (key.Length == 0 || CoverNamePlaceholderKeys.Contains(key))
+            return true;
+        if (
+            value.Contains("former address", StringComparison.OrdinalIgnoreCase)
+            || value.Contains("if changed since last report", StringComparison.OrdinalIgnoreCase)
+        )
+            return true;
+        var trimmed = value.Trim();
+        return UsPostalCodePattern.IsMatch(trimmed)
+            || CanadianPostalCodePattern.IsMatch(trimmed)
+            || PoBoxPattern.IsMatch(trimmed)
+            || StreetAddressPattern.IsMatch(trimmed)
+            || SuiteOrFloorPattern.IsMatch(trimmed);
+    }
 }

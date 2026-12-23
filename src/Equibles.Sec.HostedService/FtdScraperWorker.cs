@@ -21,6 +21,7 @@ public class FtdScraperWorker : BaseScraperWorker
     // Staggered so the SEC scrapers don't drain the shared EDGAR request budget at
     // deploy time before the time-sensitive 13F real-time sweep (delay 0) runs.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(6);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public FtdScraperWorker(
         ILogger<FtdScraperWorker> logger,
@@ -75,6 +76,10 @@ public class FtdScraperWorker : BaseScraperWorker
         // because a fully delisted issuer never reappears in a live replay month.
         await ftdService.ReconcileRetiredSiblingCusips(stoppingToken);
 
+        // A CUSIP-less presentation whose retired predecessor ticker still holds the CUSIP takes it
+        // once stored fails spans show it trading under the new ticker after the retirement.
+        await ftdService.ReconcileRenamedPredecessorCusips(stoppingToken);
+
         // A CUSIP held by one class while the fails file shows it trading as a co-registered
         // sibling moves to that sibling; bounded to one six-month read a week.
         await ftdService.ReconcileSiblingCusipsFromArchive(stoppingToken);
@@ -82,12 +87,39 @@ public class FtdScraperWorker : BaseScraperWorker
         // And the sibling-listing sweep: secondary tickers' CUSIPs (share classes, units)
         // recorded against the exact listed symbol so 13F lines filed under them resolve.
         var listedCusipBacklog = await ftdService.BackfillListedTickerCusips(stoppingToken);
+        var listedSettlementBacklog = await ftdService.BackfillListedCusipSettlementDates(
+            stoppingToken
+        );
+
+        // Those dates decide whether a number held under a former symbol is the main share's earlier one.
+        var handoverBacklog =
+            !listedSettlementBacklog && await JudgeCusipHandovers(scope, stoppingToken);
 
         // The old data importer admitted primary symbols only. Replay a bounded, durable slice
         // until historical secondary ETF/listing FTD rows have been restored.
         var listedRecordBacklog = await ftdService.BackfillListedRecords(stoppingToken);
 
-        if (listedCusipBacklog || listedRecordBacklog)
+        if (listedCusipBacklog || listedSettlementBacklog || handoverBacklog || listedRecordBacklog)
             RequestImmediateContinuation();
+    }
+
+    // The verdicts change no identity, so a failure here must not keep the later passes from running.
+    private async Task<bool> JudgeCusipHandovers(
+        AsyncServiceScope scope,
+        CancellationToken stoppingToken
+    )
+    {
+        try
+        {
+            return await scope
+                .ServiceProvider.GetRequiredService<CusipHandoverVerdictService>()
+                .Refresh(stoppingToken);
+        }
+        catch (Exception ex) when (!stoppingToken.IsCancellationRequested)
+        {
+            Logger.LogError(ex, "FTD scraper: judging CUSIP handovers failed");
+            await ErrorReporter.Report(ErrorSource, "FtdScraper.CusipHandoverVerdicts", ex);
+            return false;
+        }
     }
 }

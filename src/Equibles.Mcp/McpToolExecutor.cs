@@ -1,5 +1,6 @@
 using System.Globalization;
 using Equibles.CommonStocks.Data.Helpers;
+using Equibles.Core.Contracts;
 using Microsoft.Extensions.Logging;
 
 namespace Equibles.Mcp;
@@ -34,10 +35,42 @@ public static class McpToolExecutor
         );
 
     // A venue symbol that reached a US-only reader is not missing; the reader covers US listings only.
-    public static string StockNotFound(string ticker) =>
+    // This is the tool's final answer and marks the call's outcome; StockNotFoundText builds the
+    // same reply for a lookup that still has a fallback to try.
+    public static string StockNotFound(string ticker)
+    {
+        AnswerOutcome.Mark(
+            EquityListingSymbol.TryParse(ticker, out _, out _)
+                ? AnswerOutcome.OutsideCoverage
+                : AnswerOutcome.UnknownIdentifier,
+            ticker
+        );
+        return StockNotFoundText(ticker);
+    }
+
+    public static string StockNotFoundText(string ticker) =>
         EquityListingSymbol.TryParse(ticker, out _, out _)
             ? EquityListingSymbol.UsOnlyNotice(ticker)
             : $"Stock '{ticker}' not found.";
+
+    // Marks the final empty outcome of a ticker lookup that returned an error message: a venue symbol
+    // sent to a US-only reader is outside coverage, an ambiguous match is left unmarked, and any other
+    // miss is an unknown identifier.
+    public static string MarkTickerResolutionError(string ticker, string error)
+    {
+        if (error == null)
+            return null;
+        if (error == EquityListingSymbol.UsOnlyNotice(ticker))
+        {
+            AnswerOutcome.Mark(AnswerOutcome.OutsideCoverage, ticker);
+            return error;
+        }
+        if (!error.EndsWith("is ambiguous.", StringComparison.Ordinal))
+        {
+            AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, ticker);
+        }
+        return error;
+    }
 
     public static string NormalizeTicker(string ticker) =>
         TickerNormalizer.NormalizeDashListed(ticker);

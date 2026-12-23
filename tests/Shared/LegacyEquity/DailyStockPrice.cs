@@ -2,7 +2,7 @@ using System.ComponentModel.DataAnnotations;
 using Equibles.CommonStocks.Data.Models;
 using Microsoft.EntityFrameworkCore;
 
-namespace Equibles.Yahoo.Data.Models;
+namespace Equibles.Prices.Data.Models;
 
 // Original exact-symbol price shape, used only by historical migration fixtures.
 public class DailyStockPrice

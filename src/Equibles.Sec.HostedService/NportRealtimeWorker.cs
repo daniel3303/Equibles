@@ -41,6 +41,7 @@ public class NportRealtimeWorker : BaseScraperWorker
     // Stagger past deploy so the initial daily-index burst doesn't collide with the other SEC
     // scrapers (and after the reprocess worker, which staggers by 5 minutes).
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(7);
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public NportRealtimeWorker(
         ILogger<NportRealtimeWorker> logger,

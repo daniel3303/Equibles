@@ -4,7 +4,7 @@ namespace Equibles.UnitTests.Sec;
 
 /// <summary>
 /// Pins the listed-security-basis test the financial-facts importer gates its unit-mismatch guard
-/// on. The guard must protect a stored (market cap, shares) pair the Yahoo importer maintains on
+/// on. The guard must protect a stored (market cap, shares) pair the price importer maintains on
 /// the listed-security basis (implied per-share price is a real quote), while still letting the
 /// EDGAR cover-page count repair stored garbage: a nominal 1/100/1000-share placeholder implies
 /// millions per share, a garbage-large count implies fractions of a cent — neither is a price a

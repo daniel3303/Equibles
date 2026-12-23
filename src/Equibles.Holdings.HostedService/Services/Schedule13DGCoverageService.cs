@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Xml;
+using Equibles.CommonStocks.BusinessLogic;
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
@@ -385,7 +386,7 @@ public class Schedule13DGCoverageService
     internal static bool IsTextForm(string formType) =>
         formType?.TrimStart().StartsWith("SC 13", StringComparison.OrdinalIgnoreCase) == true;
 
-    private static string TextFormType(FilingType filingType, bool isAmendment) =>
+    internal static string TextFormType(FilingType filingType, bool isAmendment) =>
         (filingType == FilingType.Schedule13G ? "SC 13G" : "SC 13D") + (isAmendment ? "/A" : "");
 
     // EDGAR serves most submissions as UTF-8; older filer software sends Latin-1 bytes, whose
@@ -513,13 +514,13 @@ public class Schedule13DGCoverageService
         var resolvable = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (cusips.Count > 0)
         {
-            var claims = await HoldingCusipResolution.Load(
+            var claims = await CusipResolution.Load(
                 issuers,
                 issuers.GetAll(),
                 cusips,
                 cancellationToken
             );
-            resolvable.UnionWith(HoldingCusipResolution.Resolve(claims, []).Keys);
+            resolvable.UnionWith(CusipResolution.Resolve(claims, []).Keys);
         }
 
         // Only a filing with no usable CUSIP falls back to the subject company.
@@ -617,7 +618,7 @@ public class Schedule13DGCoverageService
     }
 
     // A missing status, a server error, a throttle or a 403 (SEC's rate-limit answer) is an outage.
-    private static bool IsOutage(HttpRequestException exception) =>
+    internal static bool IsOutage(HttpRequestException exception) =>
         exception.StatusCode
             is null
                 or >= HttpStatusCode.InternalServerError

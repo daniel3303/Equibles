@@ -34,13 +34,57 @@ public class NportFundsHoldingStockToolTests : IDisposable
     public void Dispose() => _dbContext.Dispose();
 
     [Fact]
-    public async Task GetFundsHoldingStock_StockWithoutCusip_ReturnsNoCusipMessage()
+    public async Task GetFundsHoldingStock_StockWithoutCusipOrIsin_ReturnsNoIdentityMessage()
     {
         SeedStock("NOCU", cusip: null);
 
         var result = await _tools.GetFundsHoldingStock("NOCU");
 
-        result.Should().Contain("No CUSIP is on record for NOCU");
+        result.Should().Contain("No CUSIP or ISIN is on record for NOCU");
+    }
+
+    // A foreign-domiciled US listing: some filers state its CUSIP, others have none and state only
+    // its ISIN, masked as zeros or left empty. Every form is the same position, counted once.
+    [Fact]
+    public async Task GetFundsHoldingStock_ForeignIsinUsListing_ReadsCusipAndIsinOnlyLinesOnce()
+    {
+        SeedStock("LIN", LinCusip, isin: LinIsin);
+        EquityIssuer fund = SeedStock("VOO", cusip: null, cik: "0000036405");
+        AddPosition(fund, "S000000001", "Cusip Fund", LinCusip, null, 5_000m);
+        AddPosition(fund, "S000000002", "Masked Fund", "000000000", LinIsin, 4_000m);
+        AddPosition(fund, "S000000003", "Empty Fund", null, LinIsin, 3_000m);
+        AddPosition(fund, "S000000004", "Both Fund", LinCusip, LinIsin, 2_000m);
+        // A real CUSIP of another security never rides in on this ISIN.
+        AddPosition(fund, "S000000005", "Other Fund", "123456789", LinIsin, 1_000m);
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _tools.GetFundsHoldingStock("LIN");
+
+        result.Should().Contain("4 current fund positions");
+        result.Should().Contain("Cusip Fund");
+        result.Should().Contain("Masked Fund");
+        result.Should().Contain("Empty Fund");
+        result.Should().Contain("Both Fund");
+        result.Should().NotContain("Other Fund");
+    }
+
+    // A US listing whose security has no CUSIP on record is read by its ISIN alone, whatever
+    // CUSIP a filer states beside it.
+    [Fact]
+    public async Task GetFundsHoldingStock_UsListingWithIsinOnly_ReadsEveryLineCarryingTheIsin()
+    {
+        SeedStock("LIN", cusip: null, isin: LinIsin);
+        EquityIssuer fund = SeedStock("VOO", cusip: null, cik: "0000036405");
+        AddPosition(fund, "S000000001", "Stated Fund", LinCusip, LinIsin, 5_000m);
+        AddPosition(fund, "S000000002", "Masked Fund", "000000000", LinIsin, 4_000m);
+        AddPosition(fund, "S000000003", "Cusip Only Fund", LinCusip, null, 3_000m);
+        await _dbContext.SaveChangesAsync();
+
+        var result = await _tools.GetFundsHoldingStock("LIN");
+
+        result.Should().Contain("2 current fund positions");
+        result.Should().Contain("Stated Fund").And.Contain("Masked Fund");
+        result.Should().NotContain("Cusip Only Fund");
     }
 
     [Fact]
@@ -189,14 +233,41 @@ public class NportFundsHoldingStockToolTests : IDisposable
         pastEnd.Should().Contain("No results at offset 2 - only 2 current fund positions match");
     }
 
-    private EquityIssuer SeedStock(string ticker, string cusip, string cik = null)
+    private const string LinCusip = "G54950103";
+    private const string LinIsin = "IE000S9YS762";
+
+    private void AddPosition(
+        EquityIssuer fund,
+        string seriesId,
+        string seriesName,
+        string cusip,
+        string isin,
+        decimal valueUsd
+    )
+    {
+        var filing = MakeFiling(fund.Id, $"acc-{seriesId}", RecentFilingDate);
+        filing.SeriesId = seriesId;
+        filing.SeriesName = seriesName;
+        var holding = MakeHolding(cusip, valueUsd);
+        holding.Isin = isin;
+        filing.Holdings.Add(holding);
+        _dbContext.Set<NportFiling>().Add(filing);
+    }
+
+    private EquityIssuer SeedStock(
+        string ticker,
+        string cusip,
+        string cik = null,
+        string isin = null
+    )
     {
         EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
             Id: Guid.NewGuid(),
             Ticker: ticker,
             Name: ticker == "VOO" ? "Vanguard 500 Index Fund" : $"{ticker} Inc.",
             Cik: cik ?? $"00009430{Math.Abs(ticker.GetHashCode()) % 100:D2}",
-            Cusip: cusip
+            Cusip: cusip,
+            Isin: isin
         );
         _dbContext.Set<EquityIssuer>().Add(stock);
         _dbContext.SaveChanges();

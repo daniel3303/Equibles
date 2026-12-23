@@ -18,4 +18,10 @@ public class RecipientParentChoice
     /// were set aside; logged so the recipients this rule newly resolves can be audited.
     /// </summary>
     public bool ResolvedByDroppingSelfEntries { get; set; }
+
+    /// <summary>
+    /// True when the registrant is the recipient itself, by its own DUNS or UEI: SAM names no
+    /// owner, and the names are the recipient's own under other spellings or earlier names.
+    /// </summary>
+    public bool IsRecipientItself { get; set; }
 }

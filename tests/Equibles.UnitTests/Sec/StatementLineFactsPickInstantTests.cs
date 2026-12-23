@@ -89,6 +89,31 @@ public class StatementLineFactsPickInstantTests
         picked.Should().BeSameAs(yearEnd);
     }
 
+    // Ingersoll Rand's 2021 10-K tags LongTermDebt at 2,778.1M USD and, for one loan, 590.6M EUR; the statement's other
+    // line is in USD, so this one is, in whatever order the rows come.
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void PickCurrentlyReportedByConcept_OneFilingInTwoCurrencies_TakesTheStatementsOwn(
+        bool loanFirst
+    )
+    {
+        var date = new DateOnly(2021, 12, 31);
+        var line = Instant(date, 3_401_800_000m);
+        var year = Instant(date, 2_778_100_000m);
+        var loan = Instant(date, 590_600_000m);
+        loan.FinancialConceptId = year.FinancialConceptId;
+        loan.Unit = "EUR";
+
+        StatementLineFacts
+            .PickCurrentlyReportedByConcept(
+                loanFirst ? [loan, year, line] : [line, year, loan],
+                SecFiscalPeriod.FullYear
+            )[year.FinancialConceptId]
+            .Should()
+            .BeSameAs(year);
+    }
+
     private static FinancialFact Instant(DateOnly instant, decimal value)
     {
         var fact = Duration(instant, instant, value);

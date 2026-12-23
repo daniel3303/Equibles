@@ -1,13 +1,20 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using Equibles.CommonStocks.Data.Extensions;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.CorporateActions.Data;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
+using Equibles.Holdings.Repositories;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Statements;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -15,7 +22,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
 // Resolves a stock's common shares outstanding from the authoritative SEC cover-page tag
 // (dei:EntityCommonStockSharesOutstanding) the financial-facts importer already ingests, rather
-// than the per-share-class figure Yahoo returns (which understates multi-class issuers ~2x and
+// than the per-share-class figure a price feed returns (which understates multi-class issuers ~2x and
 // lags corporate actions like reverse splits). A single-class issuer reports a consolidated fact,
 // read by GetReportedSharesOutstanding, giving the current entity total (#3575). A multi-class
 // issuer reports the count only per share class (dimensional facts on a class-of-stock axis,
@@ -48,16 +55,14 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     // is replaced by the balance-sheet count that contradicted it.
     private const decimal CoverPageCollapseFactor = 5m;
 
-    // Members observed on the class-of-stock axes that are not share classes by taxonomy
-    // definition, excluded from any per-class sum: the consolidated roll-up (summing it with the
-    // classes it totals double-counts the company), treasury shares (issued but not outstanding),
-    // and the ADS listing (a different unit from the ordinary-share classes beside it).
+    // Members left out of the balance-sheet per-class sum: treasury shares, the ADS listing, and
+    // the common-stock member. On the balance sheet that member is a roll-up that rarely equals the
+    // classes beside it to the share, so the equality test of ShareClassTotal, which cover-page
+    // counts pass, cannot tell it from a class there.
     internal static readonly string[] NonClassMembers =
     [
-        "us-gaap:CommonStockMember",
-        "us-gaap:TreasuryStockMember",
-        "us-gaap:TreasuryStockCommonMember",
-        "dei:AdrMember",
+        ShareClassTotal.CommonStockMember,
+        .. ShareClassTotal.ExcludedMembers,
     ];
 
     // How far back the collapse check's history anchor looks. The anchor asks whether the issuer
@@ -71,17 +76,54 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     private readonly FinancialFactRepository _financialFactRepository;
     private readonly FinancialConceptRepository _financialConceptRepository;
     private readonly StockSplitRepository _stockSplitRepository;
+    private readonly TimeProvider _timeProvider;
+    private readonly BeneficialOwnershipFilingDetailRepository _beneficialOwnershipFilingRepository;
+    private readonly DocumentRepository _documentRepository;
+    private readonly EquityIssuerRepository _equityIssuerRepository;
+
+    // Schedule 13D/13G post-closing share-count corroboration and conflict tolerances.
+    private const int ClosingEventDateWindowDays = 7;
+    private const int ClosingFilingLagWithoutEventDateDays = 6;
+    private const int ClosingFilingAfter13DGDays = 14;
+    private const int ConflictWindowDays = 14;
+    private const double MaxConflictDivergence = 0.01;
+
+    private static readonly HashSet<string> ClosingEventItems = new(StringComparer.Ordinal)
+    {
+        "2.01",
+        "3.02",
+        "5.01",
+    };
+
+    private static readonly DocumentType[] ForeignAnnualForms =
+    [
+        DocumentType.TwentyF,
+        DocumentType.TwentyFa,
+        DocumentType.FortyF,
+        DocumentType.FortyFa,
+    ];
 
     public SharesOutstandingProvider(
         FinancialFactRepository financialFactRepository,
         FinancialConceptRepository financialConceptRepository,
-        StockSplitRepository stockSplitRepository
+        StockSplitRepository stockSplitRepository,
+        TimeProvider timeProvider = null,
+        BeneficialOwnershipFilingDetailRepository beneficialOwnershipFilingRepository = null,
+        DocumentRepository documentRepository = null,
+        EquityIssuerRepository equityIssuerRepository = null
     )
     {
         _financialFactRepository = financialFactRepository;
         _financialConceptRepository = financialConceptRepository;
         _stockSplitRepository = stockSplitRepository;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _beneficialOwnershipFilingRepository = beneficialOwnershipFilingRepository;
+        _documentRepository = documentRepository;
+        _equityIssuerRepository = equityIssuerRepository;
     }
+
+    /// <summary>The UTC day this provider uses to decide which stock splits are effective.</summary>
+    public DateOnly CurrentUtcDay() => DateOnly.FromDateTime(_timeProvider.GetUtcNow().UtcDateTime);
 
     // The current entity share count together with the filing that stated it. AsOf is the
     // instant the count was stated for (the fact's PeriodEnd), which trails the filed date —
@@ -91,8 +133,198 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         DateOnly AsOf,
         DateOnly Filed,
         DocumentType Form,
-        string AccessionNumber
+        string AccessionNumber,
+        SharesOutstandingSourceKind Source = SharesOutstandingSourceKind.PeriodicCover,
+        SharesFact SupersededPeriodic = null
     );
+
+    /// <summary>
+    /// A compact fingerprint of the inputs to the ownership share count and share-class test.
+    /// The caller adds the issuer listing graph and effective splits, and computes the count
+    /// in the same snapshot. The scope includes fallback and historical evidence for a correction,
+    /// the facts' filing dates and report periods, and the dimensions used to decide share class.
+    /// </summary>
+    public async Task<string> ReadOwnershipInputsVersion(
+        EquityIssuer stock,
+        CancellationToken cancellationToken
+    )
+    {
+        var (version, covers) = await ReadShareCountInputsVersion(stock, cancellationToken);
+        // The weighted averages decide the count only where a cover page is doubted, so the probe
+        // stays at one statement on the facts everywhere else.
+        var scale = await new CoverPageShareScaleReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).Read(
+            stock.Id,
+            covers,
+            await LoadEffectiveSplits(stock, CurrentUtcDay(), cancellationToken),
+            cancellationToken
+        );
+        return scale.WeightedAverages.Count == 0
+            ? version
+            : Convert.ToHexString(
+                SHA256.HashData(
+                    JsonSerializer.SerializeToUtf8Bytes(
+                        new
+                        {
+                            version,
+                            weightedAverages = scale
+                                .WeightedAverages.OrderBy(
+                                    average => average.AccessionNumber,
+                                    StringComparer.Ordinal
+                                )
+                                .ThenBy(average => average.Shares),
+                        }
+                    )
+                )
+            );
+    }
+
+    private async Task<(
+        string Version,
+        List<FiledShareStatement> Covers
+    )> ReadShareCountInputsVersion(EquityIssuer stock, CancellationToken cancellationToken)
+    {
+        var concepts = ShareConcepts();
+        var members = _financialFactRepository.GetDimensionMembers();
+        var facts = await _financialFactRepository
+            .GetByIssuerId(stock.Id)
+            .Where(fact => fact.Unit == SharesUnit)
+            .Join(
+                concepts,
+                fact => fact.FinancialConceptId,
+                concept => concept.Id,
+                (fact, concept) =>
+                    new
+                    {
+                        Fact = fact,
+                        concept.Taxonomy,
+                        concept.Tag,
+                    }
+            )
+            .OrderBy(row => row.Fact.Id)
+            .AsSingleQuery()
+            .Select(row => new
+            {
+                row.Fact.Id,
+                row.Fact.FinancialConceptId,
+                row.Taxonomy,
+                row.Tag,
+                row.Fact.Value,
+                row.Fact.FiledDate,
+                row.Fact.PeriodEnd,
+                row.Fact.Form,
+                row.Fact.AccessionNumber,
+                row.Fact.DimensionsKey,
+                ReportingFor = row.Fact.Document == null
+                    ? (DateOnly?)null
+                    : row.Fact.Document.ReportingForDate,
+                FilingForm = row.Fact.Document == null ? null : row.Fact.Document.DocumentType,
+                Members = members
+                    .Where(member => member.DimensionSetKey == row.Fact.DimensionsKey)
+                    .OrderBy(member => member.Axis)
+                    .ThenBy(member => member.Member)
+                    .Select(member => new { member.Axis, member.Member })
+                    .ToList(),
+            })
+            .ToListAsync(cancellationToken);
+        var covers = CoverPageShareScaleReader.OnePerFiling(
+            facts
+                .Where(fact =>
+                    fact.Taxonomy == FactTaxonomy.Dei
+                    && fact.Value > 0
+                    && CurrentShareEvidenceDates.IsEligible(
+                        new FinancialFact
+                        {
+                            PeriodEnd = fact.PeriodEnd,
+                            FiledDate = fact.FiledDate,
+                            Document =
+                                fact.FilingForm == null
+                                    ? null
+                                    : new Document
+                                    {
+                                        DocumentType = fact.FilingForm,
+                                        ReportingForDate = fact.ReportingFor.Value,
+                                    },
+                        }
+                    )
+                )
+                .Select(fact => new CoverPageShareScaleReader.CoverPageCount(
+                    fact.AccessionNumber,
+                    fact.PeriodEnd,
+                    fact.FiledDate,
+                    fact.Value,
+                    fact.DimensionsKey,
+                    fact.Members.Select(member => (member.Axis, member.Member)).ToList()
+                ))
+        );
+
+        if (_beneficialOwnershipFilingRepository != null && _documentRepository != null)
+        {
+            var canonicalCiks = CanonicalCiks(stock);
+            if (canonicalCiks.Count > 0)
+            {
+                var supplements = await _beneficialOwnershipFilingRepository
+                    .GetIssuerSuppliedShareCounts(canonicalCiks)
+                    .OrderBy(filing => filing.AccessionNumber)
+                    .Select(filing => new
+                    {
+                        filing.AccessionNumber,
+                        filing.FilingDate,
+                        filing.DateOfEvent,
+                        filing.IssuerCusip,
+                        filing.SecuritiesClassTitle,
+                        filing.IssuerSuppliedSharesOutstanding,
+                        filing.IssuerSuppliedSharesOutstandingAsOf,
+                    })
+                    .ToListAsync(cancellationToken);
+                if (supplements.Count > 0)
+                {
+                    var closingDocs = await _documentRepository
+                        .GetAll()
+                        .AsNoTracking()
+                        .Where(doc =>
+                            doc.EquityIssuerId == stock.Id
+                            && (
+                                doc.DocumentType == DocumentType.EightK
+                                || doc.DocumentType == DocumentType.EightKa
+                            )
+                            && doc.Items != null
+                        )
+                        .OrderBy(doc => doc.Id)
+                        .Select(doc => new
+                        {
+                            doc.AccessionNumber,
+                            doc.ReportingDate,
+                            doc.ReportingForDate,
+                            doc.Items,
+                        })
+                        .ToListAsync(cancellationToken);
+                    return (
+                        Convert.ToHexString(
+                            SHA256.HashData(
+                                JsonSerializer.SerializeToUtf8Bytes(
+                                    new
+                                    {
+                                        facts,
+                                        supplements,
+                                        closingDocs,
+                                    }
+                                )
+                            )
+                        ),
+                        covers
+                    );
+                }
+            }
+        }
+
+        return (
+            Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(facts))),
+            covers
+        );
+    }
 
     // The shares on the most-recently-filed consolidated cover-page fact, or null when the issuer
     // has none on record (e.g. a multi-class filer that reports the count only per share class).
@@ -149,12 +381,167 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     public async Task<long?> GetCurrentSharesOutstanding(
         EquityIssuer stock,
         CancellationToken cancellationToken = default
+    ) => (await GetCurrentSharesEvidence(stock, cancellationToken))?.Shares;
+
+    public async Task<CurrentSharesOutstanding> GetCurrentSharesEvidence(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    )
+    {
+        var today = CurrentUtcDay();
+        var cacheKey = (stock.Id, today);
+        if (_currentEvidenceByStock.TryGetValue(cacheKey, out var cached))
+            return cached;
+
+        var fact = await ResolveCurrentSharesFact(stock, cancellationToken);
+        if (fact == null)
+        {
+            _currentEvidenceByStock[cacheKey] = null;
+            return null;
+        }
+        var splits = await LoadEffectiveSplits(stock, today, cancellationToken);
+        var restated = RestateWithSplits(fact, splits);
+        long? supersededRestated =
+            fact.SupersededPeriodic != null
+                ? RestateWithSplits(fact.SupersededPeriodic, splits)
+                : null;
+        var evidence = new CurrentSharesOutstanding(
+            restated,
+            fact.AsOf,
+            fact.Filed,
+            fact.Source,
+            supersededRestated
+        );
+        _currentEvidenceByStock[cacheKey] = evidence;
+        return evidence;
+    }
+
+    public async Task<Dictionary<Guid, CurrentSharesOutstanding>> GetPostClosingShareCounts(
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (
+            _beneficialOwnershipFilingRepository == null
+            || _documentRepository == null
+            || _equityIssuerRepository == null
+            || issuerIds == null
+            || issuerIds.Count == 0
+        )
+            return [];
+
+        var distinctIds = issuerIds.Distinct().ToList();
+        var issuers = await _equityIssuerRepository
+            .GetAll()
+            .AsNoTracking()
+            .Where(issuer => distinctIds.Contains(issuer.Id))
+            .Select(issuer => new
+            {
+                issuer.Id,
+                issuer.Cik,
+                issuer.SecondaryCiks,
+                PrimaryTicker = issuer.Presentation == null
+                    ? null
+                    : issuer.Presentation.Listing.Ticker,
+            })
+            .ToListAsync(cancellationToken);
+
+        var issuersByCik = new Dictionary<string, List<EquityIssuer>>(StringComparer.Ordinal);
+        foreach (var row in issuers)
+        {
+            var ciks = new[] { row.Cik }
+                .Concat(row.SecondaryCiks ?? [])
+                .Select(CikNormalizer.Canonicalize)
+                .Where(cik => cik != null)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            if (ciks.Count == 0)
+                continue;
+            if (!string.IsNullOrWhiteSpace(row.PrimaryTicker))
+                _primaryTickerByStock[row.Id] = row.PrimaryTicker;
+            var shell = new EquityIssuer
+            {
+                Id = row.Id,
+                Cik = row.Cik,
+                SecondaryCiks = row.SecondaryCiks ?? [],
+            };
+            foreach (var cik in ciks)
+            {
+                if (!issuersByCik.TryGetValue(cik, out var list))
+                    issuersByCik[cik] = list = [];
+                list.Add(shell);
+            }
+        }
+
+        if (issuersByCik.Count == 0)
+            return [];
+
+        var today = CurrentUtcDay();
+        var matchingCiks = await _beneficialOwnershipFilingRepository
+            .GetIssuerSuppliedShareCounts(issuersByCik.Keys.ToList())
+            .Where(filing =>
+                filing.FilingDate <= today
+                && filing.IssuerSuppliedSharesOutstandingAsOf <= filing.FilingDate
+                && filing.IssuerSuppliedSharesOutstandingAsOf <= today
+            )
+            .Select(filing => filing.IssuerCik)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+        if (matchingCiks.Count == 0)
+            return [];
+
+        var candidates = matchingCiks
+            .Where(cik => cik != null && issuersByCik.ContainsKey(cik))
+            .SelectMany(cik => issuersByCik[cik])
+            .DistinctBy(issuer => issuer.Id);
+
+        var resolved = new Dictionary<Guid, CurrentSharesOutstanding>();
+        foreach (var shell in candidates)
+        {
+            var evidence = await GetCurrentSharesEvidence(shell, cancellationToken);
+            if (
+                evidence?.Source == SharesOutstandingSourceKind.PostClosingBeneficialOwnership
+                && evidence.Shares > 0
+            )
+                resolved[shell.Id] = evidence;
+        }
+        return resolved;
+    }
+
+    public async Task<long?> GetCorroboratedSharesOutstanding(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
     )
     {
         var fact = await ResolveCurrentSharesFact(stock, cancellationToken);
         if (fact == null)
             return null;
-        return await RestateToCurrentSplitBasis(stock, fact, cancellationToken);
+
+        // Two statements are needed. An issuer that never filed the cover-page tag resolves to
+        // its balance-sheet count, which would only agree with itself.
+        var coverPageConceptIds = await ResolveConceptIds(cancellationToken, FactTaxonomy.Dei);
+        var statedOnCoverPage = await _financialFactRepository
+            .GetByIssuerId(stock.Id)
+            .AnyAsync(
+                f =>
+                    coverPageConceptIds.Contains(f.FinancialConceptId)
+                    && f.AccessionNumber == fact.AccessionNumber,
+                cancellationToken
+            );
+        if (!statedOnCoverPage)
+            return null;
+
+        var balanceSheet = await GetSameFilingBalanceSheetCount(
+            stock,
+            fact.AccessionNumber,
+            cancellationToken
+        );
+        if (balanceSheet is not > 0 || balanceSheet > long.MaxValue)
+            return null;
+
+        return ShareBasisPlausibility.IsUnitMismatch(fact.Shares, (long)balanceSheet.Value)
+            ? null
+            : fact.Shares;
     }
 
     // A cover-page count is stated as-of a date inside its filing window, and the NEXT cover page
@@ -168,25 +555,45 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     // legacy null attribution): the entity total moves with the issuer's common stock, and a
     // split attributed only to a sibling listing must not rescale it. A ratio the issuer's own
     // counts contradict is a price factor, never a count change.
-    private async Task<long> RestateToCurrentSplitBasis(
+    private async Task<List<StockSplit>> LoadEffectiveSplits(
         EquityIssuer stock,
-        SharesFact fact,
+        DateOnly today,
         CancellationToken cancellationToken
     )
     {
-        var today = DateOnly.FromDateTime(DateTime.UtcNow);
-        var splits = await _stockSplitRepository
+        var primaryTicker = stock.Presentation?.Listing?.Ticker;
+        if (
+            primaryTicker == null
+            && _primaryTickerByStock.TryGetValue(stock.Id, out var cachedTicker)
+        )
+            primaryTicker = cachedTicker;
+        else if (primaryTicker == null && _equityIssuerRepository != null)
+        {
+            primaryTicker = await _equityIssuerRepository
+                .GetAll()
+                .AsNoTracking()
+                .Where(issuer => issuer.Id == stock.Id)
+                .Select(issuer =>
+                    issuer.Presentation == null ? null : issuer.Presentation.Listing.Ticker
+                )
+                .FirstOrDefaultAsync(cancellationToken);
+            _primaryTickerByStock[stock.Id] = primaryTicker;
+        }
+        return await _stockSplitRepository
             .GetEffectiveByStock(stock.Id, today)
             .Where(split =>
                 split.PriceSeriesTicker == null
-                || split.PriceSeriesTicker == stock.Presentation.Listing.Ticker
+                || (primaryTicker != null && split.PriceSeriesTicker == primaryTicker)
             )
             .Where(split =>
                 split.ShareCountEvidence == null
                 || split.ShareCountEvidence != StockSplitShareCountEvidence.Contradicted
             )
             .ToListAsync(cancellationToken);
+    }
 
+    private static long RestateWithSplits(SharesFact fact, IReadOnlyList<StockSplit> splits)
+    {
         var factor = SplitAdjustment.ShareCountFactor(fact.AsOf, splits);
         // Defensive: a corrupt split row (zero/negative numerator) zeroes the factor, and a zeroed
         // count is a worse answer than the stale one — leave the count as filed, like every other
@@ -202,6 +609,8 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         CancellationToken cancellationToken = default
     )
     {
+        if (_isForeignPrivateIssuerByStock.TryGetValue(stock.Id, out var cached))
+            return cached;
         var conceptIds = await ResolveConceptIds(cancellationToken, FactTaxonomy.Dei);
         var form = await GetLatestShareForm(stock, conceptIds, cancellationToken);
         if (form == null)
@@ -209,10 +618,13 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
             conceptIds = await ResolveConceptIds(cancellationToken);
             form = await GetLatestShareForm(stock, conceptIds, cancellationToken);
         }
-        return form == DocumentType.TwentyF
+        var isFpi =
+            form == DocumentType.TwentyF
             || form == DocumentType.TwentyFa
             || form == DocumentType.FortyF
             || form == DocumentType.FortyFa;
+        _isForeignPrivateIssuerByStock[stock.Id] = isFpi;
+        return isFpi;
     }
 
     private async Task<DocumentType> GetLatestShareForm(
@@ -221,36 +633,46 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         CancellationToken cancellationToken
     )
     {
+        var members = _financialFactRepository.GetDimensionMembers();
         return await _financialFactRepository
             .GetByIssuerId(stock.Id)
             .Where(f => conceptIds.Contains(f.FinancialConceptId) && f.Unit == SharesUnit)
             .Where(f =>
-                f.Dimensions.Count == 0
+                f.DimensionsKey == ""
                 || (
-                    f.Dimensions.Count == 1
-                    && f.Dimensions.Any(d => ClassOfStockAxes.Contains(d.Axis))
+                    members.Count(d => d.DimensionSetKey == f.DimensionsKey) == 1
+                    && members.Any(d =>
+                        d.DimensionSetKey == f.DimensionsKey && ClassOfStockAxes.Contains(d.Axis)
+                    )
                 )
             )
             .OrderByDescending(f => f.FiledDate)
-            .ThenBy(f => f.Dimensions.Count)
+            .ThenBy(f => f.DimensionsKey != "")
             .ThenByDescending(f => f.PeriodEnd)
             .Select(f => f.Form)
             .FirstOrDefaultAsync(cancellationToken);
     }
 
-    // Memoize the selected numerical evidence for this scoped instance's lifetime.
-    private readonly Dictionary<Guid, SharesFact> _currentFactByStock = [];
+    // Memoize the selected numerical evidence and FPI status for this scoped instance's lifetime.
+    private readonly Dictionary<(Guid StockId, DateOnly Day), SharesFact> _currentFactByStock = [];
+    private readonly Dictionary<
+        (Guid StockId, DateOnly Day),
+        CurrentSharesOutstanding
+    > _currentEvidenceByStock = [];
+    private readonly Dictionary<Guid, bool> _isForeignPrivateIssuerByStock = [];
+    private readonly Dictionary<Guid, string> _primaryTickerByStock = [];
 
     private async Task<SharesFact> ResolveCurrentSharesFact(
         EquityIssuer stock,
         CancellationToken cancellationToken
     )
     {
-        if (_currentFactByStock.TryGetValue(stock.Id, out var cached))
+        var key = (stock.Id, CurrentUtcDay());
+        if (_currentFactByStock.TryGetValue(key, out var cached))
             return cached;
 
         var resolved = await ResolveCurrentSharesFactUncached(stock, cancellationToken);
-        _currentFactByStock[stock.Id] = resolved;
+        _currentFactByStock[key] = resolved;
         return resolved;
     }
 
@@ -269,28 +691,405 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
 
         // The more-recently-filed figure wins; a same-filing tie keeps the consolidated total,
         // which is the entity figure directly (#5158).
-        if (perClass != null && (consolidated == null || perClass.Filed > consolidated.Filed))
-            return perClass;
-
-        if (consolidated != null)
+        var cover =
+            perClass != null && (consolidated == null || perClass.Filed > consolidated.Filed)
+                ? perClass
+                : consolidated;
+        SharesFact periodicFact;
+        if (cover != null)
         {
-            var collapse = await EvaluateCoverPageCollapse(
+            periodicFact = await AtProvenScale(stock, cover, cancellationToken);
+            if (periodicFact != null && ReferenceEquals(periodicFact, consolidated))
+            {
+                var collapse = await EvaluateCoverPageCollapse(
+                    stock,
+                    consolidated,
+                    coverPageConceptIds,
+                    cancellationToken
+                );
+                // Not collapsed → the cover page stands. Collapsed with a grounded correction → the
+                // correction. Collapsed without one → abstain, so the caller's fallback source (the
+                // price feed's listed-security count) stands and nothing propagates a contested figure.
+                periodicFact = collapse.Collapsed ? collapse.Correction : consolidated;
+            }
+        }
+        else
+        {
+            // No dei cover-page fact on record — fall back to the balance-sheet consolidated count,
+            // the best available for an issuer that never reported the authoritative cover-page tag.
+            var fallbackConceptIds = await ResolveConceptIds(cancellationToken);
+            var fallback = await GetLatestConsolidated(
                 stock,
-                consolidated,
-                coverPageConceptIds,
+                fallbackConceptIds,
                 cancellationToken
             );
-            // Not collapsed → the cover page stands. Collapsed with a grounded correction → the
-            // correction. Collapsed without one → abstain, so the caller's fallback source (the
-            // price feed's listed-security count) stands and nothing propagates a contested figure.
-            return collapse.Collapsed ? collapse.Correction : consolidated;
+            periodicFact =
+                fallback == null
+                    ? null
+                    : fallback with
+                    {
+                        Source = SharesOutstandingSourceKind.BalanceSheetFallback,
+                    };
         }
 
-        // No dei cover-page fact on record — fall back to the balance-sheet consolidated count,
-        // the best available for an issuer that never reported the authoritative cover-page tag.
-        var fallbackConceptIds = await ResolveConceptIds(cancellationToken);
-        return await GetLatestConsolidated(stock, fallbackConceptIds, cancellationToken);
+        var postClosing = await TryResolvePostClosingBeneficialOwnership(
+            stock,
+            periodicFact,
+            hasPerClassCover: perClass != null,
+            cancellationToken
+        );
+        return postClosing ?? periodicFact;
     }
+
+    // The cover-page count at the scale the issuer's other filed counts prove, or null, as for a
+    // collapse nothing corrects, where they contradict it without proving one.
+    private async Task<SharesFact> AtProvenScale(
+        EquityIssuer stock,
+        SharesFact cover,
+        CancellationToken cancellationToken
+    )
+    {
+        var scale = await ReadCoverPageShareScale(stock, cancellationToken);
+        var shares = scale.Read(
+            new FiledShareStatement(cover.AccessionNumber, cover.AsOf, cover.Filed, cover.Shares)
+        );
+        return shares == cover.Shares ? cover
+            : shares is { } proven ? cover with { Shares = (long)proven }
+            : null;
+    }
+
+    private async Task<CoverPageShareScale> ReadCoverPageShareScale(
+        EquityIssuer stock,
+        CancellationToken cancellationToken
+    ) =>
+        await new CoverPageShareScaleReader(
+            _financialFactRepository,
+            _financialConceptRepository
+        ).Read(
+            stock.Id,
+            await LoadEffectiveSplits(stock, CurrentUtcDay(), cancellationToken),
+            cancellationToken
+        );
+
+    // Effective-dated post-closing share count from a Schedule 13D/13G filing carrying an explicit,
+    // cover-percent-verified issuer-supplied basic common share count. Prefilters candidate rows
+    // before running authoritative issuer-class/ADR/CUSIP and FPI queries; enforces strict closing
+    // chronology (no pre-event or future dates) and never reverts to an older periodic count by age.
+    private async Task<SharesFact> TryResolvePostClosingBeneficialOwnership(
+        EquityIssuer stock,
+        SharesFact periodicFact,
+        bool hasPerClassCover,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            _beneficialOwnershipFilingRepository == null
+            || _documentRepository == null
+            || _equityIssuerRepository == null
+            || hasPerClassCover
+        )
+            return null;
+
+        var canonicalCiks = CanonicalCiks(stock);
+        if (canonicalCiks.Count == 0)
+            return null;
+
+        var today = CurrentUtcDay();
+        var rawCandidates = await _beneficialOwnershipFilingRepository
+            .GetIssuerSuppliedShareCounts(canonicalCiks)
+            .Where(filing =>
+                filing.FilingDate <= today
+                && filing.IssuerSuppliedSharesOutstandingAsOf <= filing.FilingDate
+                && filing.IssuerSuppliedSharesOutstandingAsOf <= today
+                && (
+                    filing.DateOfEvent == null
+                    || (
+                        filing.DateOfEvent <= filing.FilingDate
+                        && filing.DateOfEvent <= today
+                        && filing.IssuerSuppliedSharesOutstandingAsOf >= filing.DateOfEvent
+                    )
+                )
+            )
+            .Select(filing => new PostClosingCandidate(
+                filing.AccessionNumber,
+                filing.FilingDate,
+                filing.IssuerCusip,
+                filing.SecuritiesClassTitle,
+                filing.IssuerSuppliedSharesOutstanding.GetValueOrDefault(),
+                filing.IssuerSuppliedSharesOutstandingAsOf.GetValueOrDefault()
+            ))
+            .ToListAsync(cancellationToken);
+
+        var candidates = rawCandidates
+            .Where(candidate =>
+                (periodicFact == null || candidate.AsOf > periodicFact.AsOf)
+                && BeneficialOwnershipClassTitle.IsEligibleSingleClassCommon(
+                    candidate.SecuritiesClassTitle
+                )
+            )
+            .ToList();
+        if (candidates.Count == 0)
+            return null;
+
+        // Query authoritative presentation, class, ADR and CUSIP data from Postgres rather than
+        // trusting caller navigation properties that may not be loaded.
+        var issuerMeta = await _equityIssuerRepository
+            .GetAll()
+            .AsNoTracking()
+            .Where(issuer => issuer.Id == stock.Id)
+            .Select(issuer => new
+            {
+                PresentedSecurityId = issuer.Presentation == null
+                    ? (Guid?)null
+                    : issuer.Presentation.Listing.EquitySecurityId,
+                PrimaryTicker = issuer.Presentation == null
+                    ? null
+                    : issuer.Presentation.Listing.Ticker,
+                Securities = issuer
+                    .Securities.Select(security => new
+                    {
+                        security.Id,
+                        security.SecurityType,
+                        security.RegistrationType,
+                        security.RegistrationTitle,
+                        security.Cusip,
+                        HasActiveListing = security.Listings.Any(listing => listing.Active),
+                    })
+                    .ToList(),
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+        if (issuerMeta?.PresentedSecurityId == null)
+            return null;
+        if (!string.IsNullOrWhiteSpace(issuerMeta.PrimaryTicker))
+            _primaryTickerByStock[stock.Id] = issuerMeta.PrimaryTicker;
+
+        var presented = issuerMeta.Securities.FirstOrDefault(security =>
+            security.Id == issuerMeta.PresentedSecurityId.Value
+        );
+        if (
+            presented == null
+            // A new listing may still lack a classification. A known non-common unit cannot use this count.
+            || presented.SecurityType
+                is not (EquitySecurityKind.Unknown or EquitySecurityKind.OrdinaryShare)
+            || presented.RegistrationType.IsNonEquity()
+            || ListedSecurityClassifier.IsAmericanDepositary(presented.RegistrationTitle)
+        )
+            return null;
+
+        var activeCommonCount = issuerMeta.Securities.Count(security =>
+            !security.RegistrationType.IsNonEquity()
+            && security.SecurityType
+                is EquitySecurityKind.Unknown
+                    or EquitySecurityKind.OrdinaryShare
+            && !ListedSecurityClassifier.IsAmericanDepositary(security.RegistrationTitle)
+            && security.HasActiveListing
+        );
+        if (activeCommonCount > 1)
+            return null;
+
+        var presentedCusip = NormalizeCusip(presented.Cusip);
+        var otherActiveCusips = issuerMeta
+            .Securities.Where(security => security.Id != presented.Id && security.HasActiveListing)
+            .Select(security => NormalizeCusip(security.Cusip))
+            .Where(cusip => cusip != null)
+            .ToHashSet(StringComparer.Ordinal);
+
+        candidates = candidates
+            .Where(candidate =>
+            {
+                var candidateCusip = NormalizeCusip(candidate.IssuerCusip);
+                if (candidateCusip == null)
+                    return true;
+                if (
+                    presentedCusip != null
+                    && !string.Equals(candidateCusip, presentedCusip, StringComparison.Ordinal)
+                )
+                    return false;
+                return !otherActiveCusips.Contains(candidateCusip);
+            })
+            .ToList();
+        if (candidates.Count == 0)
+            return null;
+
+        // Defer FPI checks until eligible candidate rows survive class and CUSIP filtering.
+        if (await IsForeignPrivateIssuer(stock, cancellationToken))
+            return null;
+
+        // Also reject an FPI whose latest periodic filing is a 20-F/40-F even if it has no XBRL share facts.
+        var latestPeriodicForm = await _documentRepository
+            .GetAll()
+            .AsNoTracking()
+            .Where(doc =>
+                doc.EquityIssuerId == stock.Id
+                && (
+                    doc.DocumentType == DocumentType.TenK
+                    || doc.DocumentType == DocumentType.TenKa
+                    || doc.DocumentType == DocumentType.TenQ
+                    || doc.DocumentType == DocumentType.TenQa
+                    || doc.DocumentType == DocumentType.TwentyF
+                    || doc.DocumentType == DocumentType.TwentyFa
+                    || doc.DocumentType == DocumentType.FortyF
+                    || doc.DocumentType == DocumentType.FortyFa
+                )
+            )
+            .OrderByDescending(doc => doc.ReportingDate)
+            .ThenByDescending(doc => doc.Id)
+            .Select(doc => doc.DocumentType)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (latestPeriodicForm != null && ForeignAnnualForms.Contains(latestPeriodicForm))
+            return null;
+
+        var earliestCandidateAsOf = candidates.Min(candidate => candidate.AsOf);
+        var closingDocs = (
+            await _documentRepository
+                .GetAll()
+                .AsNoTracking()
+                .Where(doc =>
+                    doc.EquityIssuerId == stock.Id
+                    && (
+                        doc.DocumentType == DocumentType.EightK
+                        || doc.DocumentType == DocumentType.EightKa
+                    )
+                    && doc.ReportingDate <= today
+                    && doc.ReportingDate
+                        >= earliestCandidateAsOf.AddDays(-ClosingEventDateWindowDays)
+                    && doc.Items != null
+                )
+                .Select(doc => new
+                {
+                    doc.ReportingDate,
+                    doc.ReportingForDate,
+                    doc.Items,
+                })
+                .ToListAsync(cancellationToken)
+        ).Where(doc => HasClosingEventItem(doc.Items)).Select(doc => (FiledDate: doc.ReportingDate, EventDate: Document.StatedPeriod(doc.ReportingForDate))).Where(doc => doc.FiledDate <= today && (doc.EventDate == null || (doc.EventDate <= today && doc.EventDate <= doc.FiledDate))).ToList();
+
+        if (closingDocs.Count == 0)
+            return null;
+
+        var corroborated = candidates
+            .Where(candidate =>
+                closingDocs.Any(closing =>
+                    IsCorroboratingClosing(
+                        closing.FiledDate,
+                        closing.EventDate,
+                        candidate,
+                        periodicFact,
+                        today
+                    )
+                )
+            )
+            .ToList();
+        if (corroborated.Count == 0)
+            return null;
+
+        var latestAsOf = corroborated.Max(candidate => candidate.AsOf);
+        var latestDayCounts = corroborated
+            .Where(candidate => candidate.AsOf == latestAsOf)
+            .Select(candidate => candidate.Shares)
+            .Distinct()
+            .ToList();
+        if (latestDayCounts.Count != 1)
+            return null;
+
+        var winnerShares = latestDayCounts[0];
+        var conflictStart = latestAsOf.AddDays(-ConflictWindowDays);
+        foreach (
+            var prior in corroborated.Where(candidate =>
+                candidate.AsOf >= conflictStart && candidate.AsOf < latestAsOf
+            )
+        )
+        {
+            var separateInterveningClosing = closingDocs.Any(closing =>
+            {
+                var date = closing.EventDate ?? closing.FiledDate;
+                return date > prior.AsOf && date <= latestAsOf;
+            });
+            if (
+                !separateInterveningClosing
+                && Math.Abs((double)prior.Shares - winnerShares) / winnerShares
+                    > MaxConflictDivergence
+            )
+                return null;
+        }
+
+        var winner = corroborated
+            .Where(candidate => candidate.AsOf == latestAsOf)
+            .OrderByDescending(candidate => candidate.FilingDate)
+            .ThenByDescending(candidate => candidate.AccessionNumber, StringComparer.Ordinal)
+            .First();
+
+        return new SharesFact(
+            winner.Shares,
+            winner.AsOf,
+            winner.FilingDate,
+            DocumentType.Other,
+            winner.AccessionNumber,
+            SharesOutstandingSourceKind.PostClosingBeneficialOwnership,
+            periodicFact
+        );
+    }
+
+    private static bool IsCorroboratingClosing(
+        DateOnly closingFiledDate,
+        DateOnly? closingEventDate,
+        PostClosingCandidate candidate,
+        SharesFact periodicFact,
+        DateOnly today
+    )
+    {
+        if (closingFiledDate > today || candidate.AsOf > today || candidate.FilingDate > today)
+            return false;
+        if (closingFiledDate > candidate.FilingDate.AddDays(ClosingFilingAfter13DGDays))
+            return false;
+        if (closingEventDate is { } explicitEventDate)
+        {
+            if (explicitEventDate > today || explicitEventDate > closingFiledDate)
+                return false;
+            if (periodicFact != null && explicitEventDate <= periodicFact.AsOf)
+                return false;
+            // Enforce chronology: a share count dated before the closing event is pre-event.
+            return candidate.AsOf >= explicitEventDate
+                && candidate.AsOf <= explicitEventDate.AddDays(ClosingEventDateWindowDays);
+        }
+        if (periodicFact != null && closingFiledDate <= periodicFact.AsOf)
+            return false;
+        return candidate.AsOf >= closingFiledDate.AddDays(-ClosingFilingLagWithoutEventDateDays)
+            && candidate.AsOf <= closingFiledDate.AddDays(ClosingEventDateWindowDays);
+    }
+
+    private static string NormalizeCusip(string cusip)
+    {
+        if (string.IsNullOrWhiteSpace(cusip))
+            return null;
+        var normalized = string.Concat(
+            cusip.Trim().Where(char.IsLetterOrDigit).Select(char.ToUpperInvariant)
+        );
+        return normalized.Length >= 6 ? normalized : null;
+    }
+
+    private static bool HasClosingEventItem(string items) =>
+        !string.IsNullOrWhiteSpace(items)
+        && items
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(item => ClosingEventItems.Contains(item));
+
+    private static List<string> CanonicalCiks(EquityIssuer stock) =>
+        new[] { stock.Cik }
+            .Concat(stock.SecondaryCiks ?? [])
+            .Select(CikNormalizer.Canonicalize)
+            .Where(cik => cik != null)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+    private sealed record PostClosingCandidate(
+        string AccessionNumber,
+        DateOnly FilingDate,
+        string IssuerCusip,
+        string SecuritiesClassTitle,
+        long Shares,
+        DateOnly AsOf
+    );
 
     // Whether the latest consolidated cover-page count is a collapse artifact, and — separately —
     // whether the evidence is strong enough to state the corrected figure. NotCollapsed keeps the
@@ -438,6 +1237,7 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         // subtracted. Members that are not a share class by taxonomy definition are excluded too:
         // filers put the consolidated roll-up, treasury shares, and the ADS listing on the same
         // axis, and summing any of those with the real classes double-counts or mixes units.
+        var members = _financialFactRepository.GetDimensionMembers();
         var perClassFacts = await _financialFactRepository
             .GetByIssuerId(stock.Id)
             .Where(f =>
@@ -445,26 +1245,31 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 && f.Unit == SharesUnit
                 && f.AccessionNumber == accessionNumber
                 && f.Value >= 0
-                && f.Dimensions.Count == 1
-                && f.Dimensions.Any(d =>
-                    ClassOfStockAxes.Contains(d.Axis) && !NonClassMembers.Contains(d.Member)
+                && members.Count(d => d.DimensionSetKey == f.DimensionsKey) == 1
+                && members.Any(d =>
+                    d.DimensionSetKey == f.DimensionsKey
+                    && ClassOfStockAxes.Contains(d.Axis)
+                    && !NonClassMembers.Contains(d.Member)
                 )
             )
-            .Include(f => f.Dimensions)
             .Include(f => f.Document)
+            // Ties between same-day filings and repeated class rows resolve to the lowest fact id.
+            .OrderBy(f => f.Id)
             .ToListAsync(cancellationToken);
         if (perClassFacts.Count == 0)
             return null;
 
-        var latest = LatestDatedClassFact(perClassFacts);
+        var classOf = await ClassMembers(perClassFacts, cancellationToken);
+        var latest = LatestDatedClassFact(perClassFacts, classOf);
         if (latest == null)
             return null;
 
         var total = perClassFacts
             .Where(f =>
-                f.PeriodEnd == latest.PeriodEnd && f.Dimensions[0].Axis == latest.Dimensions[0].Axis
+                f.PeriodEnd == latest.PeriodEnd
+                && classOf[f.DimensionsKey].Axis == classOf[latest.DimensionsKey].Axis
             )
-            .GroupBy(f => f.Dimensions[0].Member)
+            .GroupBy(f => classOf[f.DimensionsKey].Member)
             .Sum(g => g.First().Value);
 
         return total > 0 ? total : null;
@@ -485,23 +1290,35 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         // The latest filing wins (FiledDate), then the most recent as-of date within it; the value
         // is a whole share count. FromValue round-trips Form back to the cached DocumentType
         // statics, so reference equality holds after materialization.
-        var match = await _financialFactRepository
+        var facts = _financialFactRepository
             .GetConsolidatedByIssuerId(stock.Id)
             .Where(CurrentShareEvidenceDates.Eligible)
-            .Where(f => conceptIds.Contains(f.FinancialConceptId) && f.Unit == SharesUnit)
-            .OrderByDescending(f => f.FiledDate)
-            .ThenByDescending(f => f.PeriodEnd)
-            .Select(f => new
-            {
-                f.Value,
-                f.PeriodEnd,
-                f.FiledDate,
-                f.Form,
-                f.AccessionNumber,
-            })
-            .FirstOrDefaultAsync(cancellationToken);
+            .Where(f => conceptIds.Contains(f.FinancialConceptId) && f.Unit == SharesUnit);
+        var match = await Latest(
+            facts.OrderByDescending(f => f.FiledDate).ThenByDescending(f => f.PeriodEnd)
+        );
         if (match == null)
             return null;
+        if (match.IsCoverPage && CurrentShareEvidenceDates.MayRepeatAnOlderCoverPage(match.Form))
+            match =
+                await Latest(
+                    NewerReportCounts(facts, stock, match.PeriodEnd, match.ReportingFor)
+                        .OrderByDescending(f => f.PeriodEnd)
+                        .ThenByDescending(f => f.FiledDate)
+                ) ?? match;
+
+        Task<CountRow> Latest(IQueryable<FinancialFact> ordered) =>
+            ordered
+                .Select(f => new CountRow(
+                    f.Value,
+                    f.PeriodEnd,
+                    f.FiledDate,
+                    f.Form,
+                    f.AccessionNumber,
+                    f.FinancialConcept.Taxonomy == FactTaxonomy.Dei,
+                    f.Document == null ? (DateOnly?)null : f.Document.ReportingForDate
+                ))
+                .FirstOrDefaultAsync(cancellationToken);
 
         // A corrupt/typo'd cover-page fact can carry a count that parses but exceeds Int64; the
         // decimal->long cast would throw, crashing the caller. Treat an unrepresentable figure as
@@ -515,6 +1332,52 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
                 match.AccessionNumber
             )
             : null;
+    }
+
+    private sealed record CountRow(
+        decimal Value,
+        DateOnly PeriodEnd,
+        DateOnly FiledDate,
+        DocumentType Form,
+        string AccessionNumber,
+        bool IsCoverPage,
+        DateOnly? ReportingFor
+    );
+
+    // The cover-page counts that replace an amendment's: stated for a later day, by the report of a
+    // later period, since an amendment corrects the report of its own period. Sibannac's 10-Q put its
+    // 60M authorized shares on the cover beside 17.5M outstanding, so such a count replaces nothing.
+    private IQueryable<FinancialFact> NewerReportCounts(
+        IQueryable<FinancialFact> counts,
+        EquityIssuer stock,
+        DateOnly amendedAsOf,
+        DateOnly? amendedPeriod
+    )
+    {
+        var sameFiling = _financialFactRepository
+            .GetConsolidatedByIssuerId(stock.Id)
+            .Where(f => f.FinancialConcept.Taxonomy == FactTaxonomy.UsGaap);
+        return counts
+            .Where(f =>
+                f.FinancialConcept.Taxonomy == FactTaxonomy.Dei && f.PeriodEnd > amendedAsOf
+            )
+            .Where(f =>
+                amendedPeriod == null
+                || f.Document == null
+                || f.Document.ReportingForDate > amendedPeriod
+            )
+            .Where(f =>
+                !sameFiling.Any(other =>
+                    other.AccessionNumber == f.AccessionNumber
+                    && other.FinancialConcept.Tag == "CommonStockSharesAuthorized"
+                    && other.Value == f.Value
+                )
+                || sameFiling.Any(other =>
+                    other.AccessionNumber == f.AccessionNumber
+                    && other.FinancialConcept.Tag == "CommonStockSharesOutstanding"
+                    && other.Value == f.Value
+                )
+            );
     }
 
     // The entity total summed across the latest filing's per-class cover-page facts and that
@@ -532,36 +1395,44 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         // Per-share-class cover-page facts only: a single explicit dimension, on a class-of-stock
         // axis. A fact dimensioned otherwise (segment/geography), on several axes, or with none is
         // excluded so only genuine per-class counts are summed.
+        var members = _financialFactRepository.GetDimensionMembers();
         var perClassFacts = await _financialFactRepository
             .GetByIssuerId(stock.Id)
             .Where(f =>
                 conceptIds.Contains(f.FinancialConceptId)
                 && f.Unit == SharesUnit
-                && f.Dimensions.Count == 1
-                && f.Dimensions.Any(d => ClassOfStockAxes.Contains(d.Axis))
+                && members.Count(d => d.DimensionSetKey == f.DimensionsKey) == 1
+                && members.Any(d =>
+                    d.DimensionSetKey == f.DimensionsKey
+                    && ClassOfStockAxes.Contains(d.Axis)
+                    && !ShareClassTotal.ExcludedMembers.Contains(d.Member)
+                )
             )
-            .Include(f => f.Dimensions)
             .Include(f => f.Document)
+            // Ties between same-day filings and repeated class rows resolve to the lowest fact id.
+            .OrderBy(f => f.Id)
             .ToListAsync(cancellationToken);
         if (perClassFacts.Count == 0)
             return null;
+        var classOf = await ClassMembers(perClassFacts, cancellationToken);
 
         // Sum across share classes from the latest filing only — pinned to that one accession,
         // as-of date and axis (a filer double-tagging the same classes on two axes must not be
         // double-counted), and grouped by class member so a restated row never double-counts a
         // class.
-        var latest = LatestDatedClassFact(perClassFacts);
+        var latest = LatestDatedClassFact(perClassFacts, classOf);
         if (latest == null)
             return null;
 
-        var total = perClassFacts
-            .Where(f =>
-                f.AccessionNumber == latest.AccessionNumber
-                && f.PeriodEnd == latest.PeriodEnd
-                && f.Dimensions[0].Axis == latest.Dimensions[0].Axis
-            )
-            .GroupBy(f => f.Dimensions[0].Member)
-            .Sum(g => g.First().Value);
+        var total = ShareClassTotal.Of(
+            perClassFacts
+                .Where(f =>
+                    f.AccessionNumber == latest.AccessionNumber
+                    && f.PeriodEnd == latest.PeriodEnd
+                    && classOf[f.DimensionsKey].Axis == classOf[latest.DimensionsKey].Axis
+                )
+                .Select(f => (classOf[f.DimensionsKey].Member, f.Value))
+        );
 
         // Same range-check: a corrupt per-class count can push the sum past Int64; degrade to null
         // rather than let the decimal->long cast throw.
@@ -578,8 +1449,12 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
 
     // Comparative classes may repeat, but a class stated only at another date cannot
     // silently disappear from the purported entity total.
-    private static FinancialFact LatestDatedClassFact(IEnumerable<FinancialFact> facts)
+    private static FinancialFact LatestDatedClassFact(
+        IEnumerable<FinancialFact> facts,
+        IReadOnlyDictionary<string, (string Axis, string Member)> classOf
+    )
     {
+        FinancialFact amended = null;
         foreach (
             var filing in facts
                 .GroupBy(f => f.AccessionNumber)
@@ -588,20 +1463,56 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
         {
             var latest = filing
                 .OrderByDescending(f => f.PeriodEnd)
-                .ThenBy(f => Array.IndexOf(ClassOfStockAxes, f.Dimensions[0].Axis))
+                .ThenBy(f => Array.IndexOf(ClassOfStockAxes, classOf[f.DimensionsKey].Axis))
                 .First();
             if (!CurrentShareEvidenceDates.IsEligible(latest))
                 continue;
-            var axisFacts = filing.Where(f => f.Dimensions[0].Axis == latest.Dimensions[0].Axis);
+            var axis = classOf[latest.DimensionsKey].Axis;
+            var axisFacts = filing.Where(f => classOf[f.DimensionsKey].Axis == axis);
             var currentMembers = axisFacts
                 .Where(f => f.PeriodEnd == latest.PeriodEnd)
-                .Select(f => f.Dimensions[0].Member)
+                .Select(f => classOf[f.DimensionsKey].Member)
                 .ToHashSet(StringComparer.Ordinal);
-            if (axisFacts.Any(f => !currentMembers.Contains(f.Dimensions[0].Member)))
+            if (axisFacts.Any(f => !currentMembers.Contains(classOf[f.DimensionsKey].Member)))
                 continue;
-            return latest;
+            if (
+                amended != null
+                && (
+                    latest.PeriodEnd <= amended.PeriodEnd
+                    || latest.Document?.ReportingForDate <= amended.Document?.ReportingForDate
+                )
+            )
+                continue;
+            if (!CurrentShareEvidenceDates.MayRepeatAnOlderCoverPage(latest.Form))
+                return latest;
+            amended = latest;
         }
-        return null;
+        return amended;
+    }
+
+    // The single (axis, member) pair of each fact's dimension set, by DimensionsKey; callers
+    // pass only facts whose set holds exactly one pair.
+    private async Task<Dictionary<string, (string Axis, string Member)>> ClassMembers(
+        IReadOnlyCollection<FinancialFact> perClassFacts,
+        CancellationToken cancellationToken
+    )
+    {
+        var keys = perClassFacts.Select(f => f.DimensionsKey).Distinct().ToArray();
+        var rows = await _financialFactRepository
+            .GetDimensionMembers()
+            .Where(d => keys.Contains(d.DimensionSetKey))
+            .Select(d => new
+            {
+                d.DimensionSetKey,
+                d.Axis,
+                d.Member,
+            })
+            .ToListAsync(cancellationToken);
+        return rows.ToDictionary(
+            row => row.DimensionSetKey,
+            row => (row.Axis, row.Member),
+            StringComparer.Ordinal
+        );
     }
 
     // The financial-concept ids the "shares-outstanding" alias resolves to, or an empty list when
@@ -609,24 +1520,22 @@ public class SharesOutstandingProvider : ISharesOutstandingProvider
     // to that source: FactTaxonomy.Dei isolates the authoritative EntityCommonStockSharesOutstanding
     // cover-page tag from the us-gaap CommonStockSharesOutstanding balance-sheet tag the alias also
     // maps.
-    private async Task<List<Guid>> ResolveConceptIds(
+    private Task<List<Guid>> ResolveConceptIds(
         CancellationToken cancellationToken,
         FactTaxonomy? taxonomy = null
-    )
+    ) => ShareConcepts(taxonomy).Select(concept => concept.Id).ToListAsync(cancellationToken);
+
+    private IQueryable<FinancialConcept> ShareConcepts(FactTaxonomy? taxonomy = null)
     {
         if (!FinancialConceptAliases.TryResolve("shares-outstanding", out var refs))
-            return [];
+            return _financialConceptRepository.GetAll().Where(_ => false);
 
-        IReadOnlyList<FinancialConceptAliases.ConceptRef> selected =
-            taxonomy == null ? refs : refs.Where(r => r.Taxonomy == taxonomy.Value).ToList();
-        if (selected.Count == 0)
-            return [];
-
-        var taxonomies = selected.Select(r => r.Taxonomy).Distinct().ToList();
-        var tags = selected.Select(r => r.Tag).ToList();
-        return await _financialConceptRepository
-            .GetMatching(taxonomies, tags)
-            .Select(c => c.Id)
-            .ToListAsync(cancellationToken);
+        var selected = taxonomy is { } chosen
+            ? refs.Where(reference => reference.Taxonomy == chosen)
+            : refs;
+        return _financialConceptRepository.GetMatching(
+            selected.Select(reference => reference.Taxonomy).Distinct().ToList(),
+            selected.Select(reference => reference.Tag).Distinct().ToList()
+        );
     }
 }

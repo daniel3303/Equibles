@@ -1,6 +1,7 @@
 using System.ComponentModel;
 using System.Globalization;
 using System.Text;
+using Equibles.CommonStocks.Data.Helpers;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CommonStocks.Repositories.Extensions;
@@ -14,6 +15,11 @@ using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.InsiderTrading.Data.Extensions;
 using Equibles.InsiderTrading.Data.Models;
+using Equibles.InsiderTrading.Mcp.Captures;
+using Equibles.InsiderTrading.Mcp.Contracts;
+using Equibles.InsiderTrading.Mcp.Models;
+using Equibles.InsiderTrading.Mcp.Paging;
+using Equibles.InsiderTrading.Mcp.Totals;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.InsiderTrading.Repositories.Models;
 using Equibles.Mcp;
@@ -32,6 +38,7 @@ public class InsiderTradingTools
     private readonly Form144FilingRepository _form144Repository;
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly StockSplitRepository _stockSplitRepository;
+    private readonly IListingInsiderSource _listingSource;
     private readonly McpToolRunner _runner;
 
     public InsiderTradingTools(
@@ -41,7 +48,8 @@ public class InsiderTradingTools
         EquityIssuerRepository commonStockRepository,
         StockSplitRepository stockSplitRepository,
         ErrorManager errorManager,
-        ILogger<InsiderTradingTools> logger
+        ILogger<InsiderTradingTools> logger,
+        IListingInsiderSource listingSource = null
     )
     {
         _transactionRepository = transactionRepository;
@@ -49,6 +57,7 @@ public class InsiderTradingTools
         _form144Repository = form144Repository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
+        _listingSource = listingSource;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
     }
 
@@ -76,6 +85,11 @@ public class InsiderTradingTools
         ["Other"] = TransactionCode.Other,
     };
 
+    // SEC code M covers both the exercise and the conversion of a derivative, and nearly every
+    // such row is an option exercise, so the bare enum name misread it as a conversion.
+    private static string TypeLabel(TransactionCode code) =>
+        code == TransactionCode.Conversion ? "Exercise/Conversion" : code.NameForHumans();
+
     private const string AcceptedTransactionTypes =
         "Buy, Sell, Award, Conversion, Exercise, TaxPayment, Expiration, Gift, Inheritance, Discretionary, Other";
 
@@ -85,41 +99,87 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get recent insider trading transactions for a stock from SEC Forms 4 and 5, newest first. Form 3 supplies initial ownership rather than a transaction. The Type column carries the SEC transaction code meaning: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Conversion, Exercise, Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are compensation or derivative mechanics — not conviction trades. The 10b5-1 column marks trades made under a pre-arranged Rule 10b5-1 plan ('-' = filing predates the 2023 checkbox). Per-row Shares/Price/Value are as filed; Owned After is the post-transaction balance restated onto today's split basis, tracked per security kind and ownership form. Supports optional date-range, transaction-type and insider-name filters to reach history beyond the newest rows. Use this to understand insider buying/selling activity."
+        "Get a stock's insider transactions, newest first. A US ticker reads SEC Forms 4 and 5 (Form 3 supplies initial ownership, not a transaction); MIC:TICKER outside the US reads the insider regimes covered for that listing, and says so where none is. SEC Type is the transaction code: 'Buy'/'Sell' are open-market purchases/sales only, while Award, Exercise/Conversion (code M, mostly option exercises; filter value Conversion), Exercise (code X), Tax Payment, Expiration, Gift, Inheritance, Discretionary and Other are pay or derivative mechanics, not conviction trades. 10b5-1 is the filing's one plan checkbox, not a mark on a trade ('-' = predates the 2023 box). Filed is the day the form reached the SEC. Shares/Price/Value are as filed; Owned After is the balance after the trade on today's split basis, per security, ownership form and Holding (the trust, LLC or fund an indirect row is held through). Buy/Sell totals of all matches stand above the rows. Continue at the offset each answer states."
     )]
     public Task<string> GetInsiderTransactions(
-        [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
+        [Description("Stock ticker, e.g. AAPL, or MIC:TICKER for a non-US listing (XTSE:RY)")]
+            string ticker,
         [Description(
-            "Maximum number of transactions to return (default: 50, max: 500; values outside 1-500 are clamped)"
+            "Transactions per page (default 50; clamped to 1-500). A page ends on a whole trade day, so it can run up to 200 rows over"
         )]
             int maxResults = 50,
+        [Description("First transaction date, YYYY-MM-DD")] string fromDate = null,
+        [Description("Last transaction date, YYYY-MM-DD")] string toDate = null,
         [Description(
-            "Only include transactions on or after this date, format yyyy-MM-dd (optional)"
-        )]
-            string fromDate = null,
-        [Description(
-            "Only include transactions on or before this date, format yyyy-MM-dd (optional)"
-        )]
-            string toDate = null,
-        [Description(
-            "Only include one transaction type: Buy, Sell, Award, Conversion, Exercise, TaxPayment, Expiration, Gift, Inheritance, Discretionary or Other (optional)"
+            "One type: Buy, Sell, Award, Conversion (SEC code M, option exercises included), Exercise (code X), TaxPayment, Expiration, Gift, Inheritance, Discretionary or Other; omit for all"
         )]
             string transactionType = null,
         [Description(
-            "Only include transactions by insiders whose SEC-filed name contains every word of this value, case-insensitive (e.g. 'Huang') (optional)"
+            "Only insiders whose SEC-filed name contains every word given, any case ('Huang')"
         )]
             string insiderName = null,
-        [Description("Number of matching transactions to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description(
+            "Transactions to skip; pass the offset the previous answer states. A page asked inside a trade day already finished starts after that day"
+        )]
+            int offset = 0,
+        [Description(
+            "Outside the US: read the regime's monthly totals per reporting body instead of transactions, paged by maxResults and offset (default false)"
+        )]
+            bool monthlyTotals = false
     )
     {
         return _runner.Execute(
             async () =>
             {
+                // A listing outside the US files no Form 4: MIC:TICKER, or a provider suffix after a plain US miss,
+                // reads the insider regimes the host covers for that listing.
+                if (ListingSymbolResolutionExtensions.TryParseCallerVenue(ticker, out _, out _))
+                {
+                    var (issuer, venue, venueError) = await _commonStockRepository.ResolveListing(
+                        ticker
+                    );
+                    if (venue == null)
+                    {
+                        // The miss is this call's final answer, so its outcome is marked here.
+                        return McpToolExecutor.MarkTickerResolutionError(ticker, venueError);
+                    }
+                    return await ReadListing(
+                        issuer,
+                        venue,
+                        maxResults,
+                        fromDate,
+                        toDate,
+                        transactionType,
+                        insiderName,
+                        offset,
+                        monthlyTotals
+                    );
+                }
+
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                {
+                    var suffixed = await _commonStockRepository.ResolveSuffixAfterUsMiss(
+                        ticker,
+                        stockError
+                    );
+                    return suffixed.Venue == null
+                        ? McpToolExecutor.MarkTickerResolutionError(ticker, stockError)
+                        : await ReadListing(
+                            suffixed.Stock,
+                            suffixed.Venue,
+                            maxResults,
+                            fromDate,
+                            toDate,
+                            transactionType,
+                            insiderName,
+                            offset,
+                            monthlyTotals
+                        );
+                }
+                if (monthlyTotals)
+                    return MonthlyTotalsOutsideUsOnly;
 
                 maxResults = McpLimit.Clamp(maxResults);
                 offset = McpLimit.ClampOffset(offset);
@@ -127,6 +187,7 @@ public class InsiderTradingTools
                 var query = _transactionRepository
                     .GetByIssuerIdWithOwner((stock).Id)
                     .ExcludeHoldings()
+                    .ExcludeRepeatedReports()
                     // Degenerate rows (zero shares AND zero resulting balance — e.g. a Form 3
                     // filed by an insider owning nothing) carry no information and would burn
                     // maxResults slots.
@@ -187,19 +248,54 @@ public class InsiderTradingTools
                     filtered = true;
                 }
 
-                var total = await query.CountAsync();
-                var transactions = await query
-                    .OrderNewestFirst()
-                    .Skip(offset)
-                    .Take(maxResults)
-                    .ToListAsync();
+                // A fund and its general partner each report one open-market trade; it is listed
+                // once. Grants and other codes keep every row, since separate insiders' equal awards
+                // match on every field. The filters come first, so asking for the fund by name still
+                // finds its report.
+                query = query.ExcludeRelatedOwnerOpenMarketDuplicates();
 
+                // One snapshot, so a price corrected between two reads cannot leave the totals
+                // disagreeing with the rows; untracked, so no row comes from an earlier read.
+                var matching = query.AsNoTracking();
+                var (totals, page, holdings) = await _transactionRepository.ReadInOneSnapshot(
+                    async _ =>
+                    {
+                        var sums = await InsiderTransactionTotals.Read(matching);
+                        var rowsRead = await InsiderTransactionPages.Read(
+                            matching,
+                            offset,
+                            maxResults
+                        );
+                        return (sums, rowsRead, await Holdings(stock.Id, rowsRead.Rows));
+                    }
+                );
+                var total = totals.Matching;
+                var transactions = page.Rows;
+
+                // An offset inside a day an earlier page finished owns no day of its own; the
+                // next page starts after that day, never at a lower offset.
+                if (transactions.Count == 0 && page.FinishedDay is { } passedDay)
+                    return $"Recent insider transactions for {stock.Name} ({stock.Presentation.Listing.Ticker}):\n"
+                        + $"_Rows {offset + 1}-{Math.Min(offset + maxResults, total)} fall inside {passedDay:yyyy-MM-dd}, a trade day an earlier page shows whole; "
+                        + (
+                            page.Start < total
+                                ? $"pass offset={page.Start} to continue._"
+                                : "no later transactions match._"
+                        );
                 if (transactions.Count == 0 && offset > 0)
                     return $"No results at offset {offset} - only {total} insider transactions match; lower offset.";
                 if (transactions.Count == 0)
-                    return filtered
+                {
+                    var none = filtered
                         ? $"No insider transactions found for {stock.Presentation.Listing.Ticker} matching the given filters."
                         : $"No insider transactions found for {stock.Presentation.Listing.Ticker}.";
+                    // A company listed outside the US too may report its insiders only there: point to those listings.
+                    var elsewhere =
+                        _listingSource == null
+                            ? null
+                            : await _listingSource.ListingsElsewhere(stock);
+                    return string.IsNullOrWhiteSpace(elsewhere) ? none : $"{none} {elsewhere}";
+                }
 
                 // Each row is an as-filed record: the per-row Shares, Price, and Value stay
                 // exactly as reported so Shares × Price = Value holds within the row (the total
@@ -221,69 +317,156 @@ public class InsiderTradingTools
                     $"Recent insider transactions for {stock.Name} ({stock.Presentation.Listing.Ticker}):"
                 );
                 sb.AppendLine(
-                    $"Showing transactions {offset + 1}-{offset + transactions.Count} of {total}"
+                    $"Showing transactions {page.Start + 1}-{page.Start + transactions.Count} of {total}"
                 );
                 sb.AppendLine(
-                    "_Shares/Price/Value are as filed; Owned After is the post-transaction balance restated onto today's split basis. Security is the filed security title (kind when the filing names none) — balances are tracked per security and ownership form (see Security/Ownership), not as one running total per insider, so an issuer with several listed securities (e.g. ordinary shares and ADS) shows separate balances. 10b5-1 '-' means the filing predates the 2023 checkbox._"
+                    "_Shares/Price/Value are as filed; Owned After is the post-transaction balance restated onto today's split basis. Security is the filed security title (kind when the filing names none) — balances are tracked per security, ownership form and holding (see Security/Ownership/Holding), not as one running total per insider, so an issuer with several listed securities (e.g. ordinary shares and ADS) shows separate balances. Holding is the vehicle an indirect row is held through as filed, such as a trust, with the footnotes or place telling apart balances filed under one name; '-' when none is named. 10b5-1 '-' means the filing predates the 2023 checkbox. A page holds whole trade days._"
                 );
+                if (page.FinishedDay is { } finishedDay)
+                    sb.AppendLine(
+                        $"_Rows {offset + 1}-{page.Start} finish {finishedDay:yyyy-MM-dd}, a trade day an earlier page shows whole._"
+                    );
+                var running = new List<string>();
+                if (page.StartsMidDay)
+                    running.Add(
+                        $"{transactions[0].TransactionDate:yyyy-MM-dd} began on an earlier page"
+                    );
+                if (page.EndsMidDay)
+                    running.Add(
+                        $"{transactions[^1].TransactionDate:yyyy-MM-dd} continues on the next"
+                    );
+                if (running.Count > 0)
+                    sb.AppendLine(
+                        $"_{string.Join(" and ", running)}: a trade day longer than {InsiderTransactionPages.WholeDayRows} rows runs across pages._"
+                    );
+                totals.AppendTo(sb);
                 sb.AppendLine();
                 sb.AppendLine(
-                    "| Date | Insider | Role | Type | Shares | Price | Value | Owned After | Security | Ownership | 10b5-1 |"
+                    "| Date | Filed | Insider | Role | Type | Shares | Price | Value | Owned After | Security | Ownership | Holding | 10b5-1 |"
                 );
                 sb.AppendLine(
-                    "|------|---------|------|------|--------|-------|-------|-------------|----------|-----------|--------|"
+                    "|------|-------|---------|------|------|--------|-------|-------|-------------|----------|-----------|---------|--------|"
                 );
-                sb.AppendRows(
-                    transactions,
-                    t =>
-                    {
-                        var role = GetRole(t.InsiderOwner);
-                        // Reserve the Buy/Sell trade labels strictly for open-market
-                        // purchases/sales; every other SEC code renders its own meaning so
-                        // comp mechanics (conversions, tax withholding, expirations) are
-                        // never mistaken for conviction trades.
-                        var type = t.TransactionCode switch
-                        {
-                            TransactionCode.Purchase => "Buy",
-                            TransactionCode.Sale => "Sell",
-                            _ => t.TransactionCode.NameForHumans(),
-                        };
+                var rows = transactions
+                    .Select(t => Row(t, splits, holdings.GetValueOrDefault(t.Id)))
+                    .ToList();
+                for (var index = 0; index < rows.Count; index++)
+                {
+                    var row = rows[index];
+                    var t = transactions[index];
+                    var security = MarkdownTable.EscapeCell(
+                        t.SecurityTitle,
+                        t.SecurityKind.NameForHumans()
+                    );
+                    var holding = MarkdownTable.EscapeCell(row.Holding, "-");
+                    sb.AppendLine(
+                        $"| {row.Date:yyyy-MM-dd} | {row.Filed:yyyy-MM-dd} | {row.Insider} | {row.Role} | {row.Type} | {row.SharesText} | {row.PriceText} | {row.ValueText} | {row.OwnedAfterText} | {security} | {row.Ownership} | {holding} | {row.Plan} |"
+                    );
+                }
 
-                        var value = t.Shares * t.PricePerShare;
-                        var ownedAfter = SplitAdjustment.AdjustShareCount(
-                            t.SharesOwnedAfter,
-                            t.TransactionDate,
-                            splits
-                        );
-                        var plan = t.IsRule10b5One switch
-                        {
-                            true => "Yes",
-                            false => "No",
-                            null => "-",
-                        };
-                        // The filed security title distinguishes several securities of the
-                        // same kind (e.g. TSM common shares vs ADS); the kind is the
-                        // fallback when a filing names no title.
-                        var security = MarkdownTable.EscapeCell(
-                            t.SecurityTitle,
-                            t.SecurityKind.NameForHumans()
-                        );
-                        return $"| {t.TransactionDate:yyyy-MM-dd} | {t.InsiderOwner.Name} | {role} | {type} | {McpFormat.WholeNumber(t.Shares)} | ${McpFormat.Invariant(t.PricePerShare, "N2")} | ${McpFormat.WholeNumber(value)} | {McpFormat.WholeNumber(ownedAfter)} | {security} | {t.OwnershipNature.NameForHumans()} | {plan} |";
-                    }
+                // The next offset is the row after this page's last whole day, which a fixed step
+                // would cut through.
+                var truncation = McpOutput.PagedTruncationNote(
+                    transactions.Count,
+                    total,
+                    page.Start
                 );
-
-                var truncation = McpOutput.PagedTruncationNote(transactions.Count, total, offset);
                 if (truncation.Length > 0)
                 {
                     sb.AppendLine();
                     sb.AppendLine(truncation);
                 }
 
+                McpResultCapture.Record(
+                    new InsiderTransactionsCapture(
+                        stock.Name,
+                        stock.Presentation.Listing.Ticker,
+                        rows,
+                        page.Start,
+                        total,
+                        page.StartsMidDay,
+                        page.EndsMidDay
+                    )
+                );
                 return sb.ToString();
             },
             "GetInsiderTransactions",
-            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, transactionType: {transactionType}, insiderName: {insiderName}, offset: {offset}"
+            $"ticker: {ticker}, fromDate: {fromDate}, toDate: {toDate}, transactionType: {transactionType}, insiderName: {insiderName}, offset: {offset}, monthlyTotals: {monthlyTotals}"
         );
+    }
+
+    // SEC Forms 4 and 5 report transactions; monthly totals per reporting body are a statement only some regimes
+    // outside the US make.
+    private const string MonthlyTotalsOutsideUsOnly =
+        "monthlyTotals reads the monthly totals a regime outside the US states for a listing written MIC:TICKER; SEC "
+        + "Forms 4 and 5 report transactions, which this call reads without it.";
+
+    // The host's source picks the regimes a listing reads and answers a listing none of them covers; without one, only
+    // US listings are covered, which is said plainly rather than answered with an empty list that would read as no
+    // dealings. Arguments are checked as the US read checks them.
+    private async Task<string> ReadListing(
+        EquityIssuer issuer,
+        EquityListing listing,
+        int maxResults,
+        string fromDate,
+        string toDate,
+        string transactionType,
+        string insiderName,
+        int offset,
+        bool monthlyTotals
+    )
+    {
+        var symbol = EquityListingSymbol.Display(listing);
+        if (_listingSource == null)
+            return NotCovered(symbol, issuer.Name, listing.MarketCountryCode);
+
+        DateOnly? fromDay = null;
+        DateOnly? toDay = null;
+        if (!string.IsNullOrWhiteSpace(fromDate))
+        {
+            if (!McpOutput.TryParseDate(fromDate, out var from))
+                return McpOutput.InvalidArgument("fromDate", fromDate, "yyyy-MM-dd");
+            fromDay = DateOnly.FromDateTime(from);
+        }
+        if (!string.IsNullOrWhiteSpace(toDate))
+        {
+            if (!McpOutput.TryParseDate(toDate, out var to))
+                return McpOutput.InvalidArgument("toDate", toDate, "yyyy-MM-dd");
+            toDay = DateOnly.FromDateTime(to);
+        }
+        if (fromDay > toDay)
+            return "fromDate must be on or before toDate.";
+
+        return await _listingSource.Read(
+            new ListingInsiderQuery(
+                issuer,
+                listing,
+                symbol,
+                McpLimit.Clamp(maxResults),
+                McpLimit.ClampOffset(offset),
+                fromDay,
+                toDay,
+                string.IsNullOrWhiteSpace(transactionType) ? null : transactionType.Trim(),
+                string.IsNullOrWhiteSpace(insiderName) ? null : insiderName.Trim(),
+                monthlyTotals
+            )
+        );
+    }
+
+    internal static string NotCovered(string symbol, string companyName, string countryCode) =>
+        $"No insider regime is covered for {symbol} ({companyName}), a listing in {CountryName(countryCode)}, so "
+        + "nothing here says whether its insiders traded. Insider transactions cover US listings (SEC Forms 4 and 5).";
+
+    private static string CountryName(string countryCode)
+    {
+        try
+        {
+            return new RegionInfo(countryCode).EnglishName;
+        }
+        catch (ArgumentException)
+        {
+            return countryCode;
+        }
     }
 
     [McpServerTool(
@@ -292,16 +475,13 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get a summary of insider ownership for a stock, ranked by total shares held. Shares come from each insider's most recent SEC Form 3/4/5 filing: the filing's closing balance per security, held directly or through each indirect vehicle the filing names (a trust, partnership or LLC, told apart by its stated nature of ownership and by which balance each trade continues), actual shares only (options and other derivative holdings are excluded), summed into Direct and Indirect columns and restated onto today's split basis, so they can differ from the raw figures in older filings. A vehicle the newest filing does not list is not counted. Former insiders may linger with stale dates or zero shares. Returns at most maxResults insiders (default 30). Use this to understand the insider ownership structure of a company; use GetInsiderTransactions for the underlying trades."
+        "Get a summary of insider ownership for a stock, ranked by total shares held, from each insider's most recent SEC Form 3/4/5: closing balances summed into Direct and Indirect columns (each trust, partnership or LLC the filing names), actual shares only (options and other derivatives excluded), on today's split basis, so they can differ from older filings' raw figures. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares. For the underlying trades use GetInsiderTransactions."
     )]
     public Task<string> GetInsiderOwnership(
-        [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
+        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Insiders to return (default 30; clamped to 1-500)")] int maxResults = 30,
         [Description(
-            "Maximum number of insiders to return (default: 30, max: 500; values outside 1-500 are clamped)"
-        )]
-            int maxResults = 30,
-        [Description(
-            "Number of ranked insiders to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Insiders to skip, for paging (max 100000). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0
     )
@@ -312,7 +492,7 @@ public class InsiderTradingTools
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 maxResults = McpLimit.Clamp(maxResults);
 
@@ -352,7 +532,7 @@ public class InsiderTradingTools
                 );
                 sb.AppendLine($"Showing {ranked.Count} insiders with most recent data");
                 sb.AppendLine(
-                    "_Each row is as-of that insider's most recent filing: the filing's closing balance per security, held directly or through each indirect vehicle it names (actual shares only), summed into Direct and Indirect and restated onto today's split basis. A vehicle the newest filing does not list is not counted. Former insiders may linger with stale dates or zero shares._"
+                    "_Each row is as-of that insider's most recent filing: the filing's closing balance per security, held directly or through each indirect vehicle it names (actual shares only), summed into Direct and Indirect and restated onto today's split basis. A vehicle the newest filing does not list is not counted. Last Transaction is the newest trade that filing reports, or Holding when it reports positions only. Former insiders may linger with stale dates or zero shares._"
                 );
                 sb.AppendLine();
                 sb.AppendLine(
@@ -365,10 +545,14 @@ public class InsiderTradingTools
                     ranked,
                     p =>
                     {
-                        var role = GetRole(p.Anchor.InsiderOwner);
-                        var lastType = p.Anchor.TransactionCode.NameForHumans();
+                        var role = InsiderRoleLabel.Of(
+                            p.Anchor.InsiderOwner,
+                            p.Anchor.OwnerRelationship
+                        );
+                        var latest = p.LatestActivity;
+                        var lastType = TypeLabel(latest.TransactionCode);
                         var total = McpFormat.WholeNumber(p.DirectShares + p.IndirectShares);
-                        return $"| {p.Anchor.InsiderOwner.Name} | {role} | {McpFormat.WholeNumber(p.DirectShares)} | {McpFormat.WholeNumber(p.IndirectShares)} | {total} | {lastType} | {p.Anchor.TransactionDate:yyyy-MM-dd} |";
+                        return $"| {p.Anchor.InsiderOwner.Name} | {role} | {McpFormat.WholeNumber(p.DirectShares)} | {McpFormat.WholeNumber(p.IndirectShares)} | {total} | {lastType} | {latest.TransactionDate:yyyy-MM-dd} |";
                     }
                 );
 
@@ -396,24 +580,14 @@ public class InsiderTradingTools
         ReadOnly = true
     )]
     [Description(
-        "Get recent proposed insider sales for a stock from SEC Form 144 notices. Each Form 144 is an affiliate's declaration of intent to sell restricted or control securities, showing the seller, their relationship to the company, the number of shares and aggregate market value to be sold, the proposed sale as a share of the issuer's current shares outstanding, the approximate sale date, the broker, and the filer's remarks (including any stated 10b5-1 plan). Results are the most recent notices first and a note flags when more exist than were returned; use fromDate/toDate to scope a period (heavy 10b5-1 filers can flood the recency window with small daily notices). A proposal may never execute; a completed sale may later appear on Form 4 or 5 only when it is reportable there."
+        "Get recent proposed insider sales for a stock from SEC Form 144 notices, newest first: an affiliate's declared intent to sell restricted or control securities, with the seller, relationship to the company, shares and aggregate market value to be sold, the sale as a share of current shares outstanding, approximate sale date, broker, and remarks (including any stated 10b5-1 plan). Use fromDate/toDate to scope a period: heavy 10b5-1 filers can crowd the newest rows with small daily notices. A proposal may never execute; a completed sale may later appear on Form 4 or 5 only when it is reportable there."
     )]
     public Task<string> GetForm144ProposedSales(
-        [Description("Company ticker symbol (e.g., AAPL, MSFT)")] string ticker,
-        [Description(
-            "Maximum number of notices to return (default: 50, max: 500; values outside 1-500 are clamped)"
-        )]
-            int maxResults = 50,
-        [Description(
-            "Optional earliest filing date to include, ISO format yyyy-MM-dd (e.g., 2025-01-01)"
-        )]
-            string fromDate = null,
-        [Description(
-            "Optional latest filing date to include, ISO format yyyy-MM-dd (e.g., 2025-12-31)"
-        )]
-            string toDate = null,
-        [Description("Number of matching notices to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description("Stock ticker, e.g. AAPL")] string ticker,
+        [Description("Notices to return (default 50; clamped to 1-500)")] int maxResults = 50,
+        [Description("Earliest filing date, YYYY-MM-DD")] string fromDate = null,
+        [Description("Latest filing date, YYYY-MM-DD")] string toDate = null,
+        [Description("Notices to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(
@@ -422,7 +596,7 @@ public class InsiderTradingTools
                 var (stock, stockError) =
                     await _commonStockRepository.ResolveByTickerIncludingDelisted(ticker);
                 if (stockError != null)
-                    return stockError;
+                    return McpToolExecutor.MarkTickerResolutionError(ticker, stockError);
 
                 var query = _form144Repository.GetByIssuerId((stock).Id);
 
@@ -553,6 +727,85 @@ public class InsiderTradingTools
     // The standard Form 144 materiality signal: the proposed sale as a share of the ISSUER
     // record's shares outstanding (the notice's own noOfUnitsOutstanding field is not trusted —
     // filers sometimes type their sale count there). "-" when the issuer share count is unknown.
+    // One transaction as the answer prints it. Shares, Price and Value stay as filed so Shares × Price = Value holds
+    // within the row; only Owned After, compared across dates and insiders, is restated onto today's split basis.
+    // The holding of each page row, resolved over its insider's whole filing: rows the page or its
+    // filters leave out, holding lines among them, still chain a vehicle's balances.
+    private async Task<Dictionary<Guid, string>> Holdings(Guid stock, List<InsiderTransaction> page)
+    {
+        var accessions = page.Select(t => t.AccessionNumber)
+            .Where(accession => accession != null)
+            .Distinct()
+            .ToList();
+        if (accessions.Count == 0)
+            return [];
+        var filings = await _transactionRepository
+            .GetByIssuerId(stock)
+            .AsNoTracking()
+            .Where(t => t.AccessionNumber != null && accessions.Contains(t.AccessionNumber))
+            .ToListAsync();
+        return filings
+            .GroupBy(t => (t.InsiderOwnerId, t.AccessionNumber, t.SecurityKind))
+            .SelectMany(filing => InsiderPositionBalances.Holdings(filing))
+            .ToDictionary(entry => entry.Key, entry => entry.Value);
+    }
+
+    private static InsiderTransactionRow Row(
+        InsiderTransaction t,
+        IReadOnlyList<StockSplit> splits,
+        string holding
+    )
+    {
+        var role = InsiderRoleLabel.Of(t.InsiderOwner, t.OwnerRelationship);
+        // Reserve the Buy/Sell trade labels strictly for open-market purchases/sales; every other SEC code renders
+        // its own meaning so comp mechanics are never mistaken for conviction trades.
+        var type = t.TransactionCode switch
+        {
+            TransactionCode.Purchase => "Buy",
+            TransactionCode.Sale => "Sell",
+            _ => TypeLabel(t.TransactionCode),
+        };
+        var value = t.Shares * t.PricePerShare;
+        var ownedAfter = SplitAdjustment.AdjustShareCount(
+            t.SharesOwnedAfter,
+            t.TransactionDate,
+            splits
+        );
+        // A filing older than the 2023 checkbox states no plan either way.
+        var plan = t.IsRule10b5One is { } planned
+            ? planned
+                ? "Yes"
+                : "No"
+            : "-";
+        // The filed security title distinguishes several securities of the same kind (e.g. TSM common shares vs
+        // ADS); the kind is the fallback when a filing names no title.
+        var security = string.IsNullOrEmpty(t.SecurityTitle)
+            ? t.SecurityKind.NameForHumans()
+            : t.SecurityTitle;
+        return new InsiderTransactionRow(
+            t.TransactionDate,
+            t.FilingDate,
+            t.InsiderOwner.Name,
+            role,
+            type,
+            t.TransactionCode is TransactionCode.Purchase or TransactionCode.Sale,
+            t.TransactionCode == TransactionCode.Purchase,
+            t.Shares,
+            McpFormat.WholeNumber(t.Shares),
+            t.PricePerShare,
+            $"${McpFormat.Invariant(t.PricePerShare, "N2")}",
+            value,
+            $"${McpFormat.WholeNumber(value)}",
+            ownedAfter,
+            McpFormat.WholeNumber(ownedAfter),
+            security,
+            t.OwnershipNature.NameForHumans(),
+            plan,
+            holding,
+            t.SecurityKind
+        );
+    }
+
     private static string FormatPercentOfOutstanding(long sharesToBeSold, long sharesOutstanding)
     {
         if (sharesOutstanding <= 0)
@@ -563,16 +816,13 @@ public class InsiderTradingTools
 
     [McpServerTool(Name = "SearchInsiders", Title = "Search Corporate Insiders", ReadOnly = true)]
     [Description(
-        "Search the tracked SEC corporate-insider set (directors, officers, 10% owners) by name. Search first requires every punctuation-independent whole query word in the filed legal name, then broadens to any whole word only when no strict row matches; a token inside a different word is not a match. Verified public-name aliases such as Jensen Huang resolve to the SEC owner identity. Returns CIK, role, latest filing company, and location, ordered by recent filing activity."
+        "Search SEC corporate insiders (directors, officers, 10% owners) by name; public-name aliases such as Jensen Huang resolve. Every whole word must match the filed legal name, or any word when none does. Returns CIK, role, latest filing company and location, most recent filers first."
     )]
     public Task<string> SearchInsiders(
-        [Description("Search query for insider name")] string query,
+        [Description("Insider name")] string query,
+        [Description("Insiders to return (default 10; clamped to 1-500)")] int maxResults = 10,
         [Description(
-            "Maximum number of results (default: 10, max: 500; values outside 1-500 are clamped)"
-        )]
-            int maxResults = 10,
-        [Description(
-            "Number of matches to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Matches to skip, for paging (max 100000, then narrow the query). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0
     )
@@ -625,7 +875,11 @@ public class InsiderTradingTools
                     insiders,
                     insider =>
                     {
-                        var role = GetRole(insider);
+                        // The role shown is the one filed at the company on the same row.
+                        var role = InsiderRoleLabel.Of(
+                            insider,
+                            latestByOwner.GetValueOrDefault(insider.Id)?.OwnerRelationship
+                        );
                         var company =
                             latestByOwner.TryGetValue(insider.Id, out var transaction)
                             && transaction.Issuer != null
@@ -654,8 +908,6 @@ public class InsiderTradingTools
             $"query: {query}, offset: {offset}"
         );
     }
-
-    private static string GetRole(InsiderOwner owner) => InsiderRoleLabel.Of(owner);
 
     // Thin forwarder so existing reflection-based normalization tests still find the method.
     private Task<(EquityIssuer Stock, string Error)> ResolveStockByTicker(string ticker) =>

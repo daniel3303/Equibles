@@ -13,11 +13,20 @@ public class RevenueBreakdownToolsBuildSegmentMarginSeriesTests
         var fy2023Start = new DateOnly(2023, 1, 1);
         var fy2024Start = new DateOnly(2024, 1, 1);
         var fy2025Start = new DateOnly(2025, 1, 1);
+        var shared = Guid.NewGuid();
+        var incomeFiling = Guid.NewGuid();
         var revenue = new AxisSeries(
             "USD",
             [fy2023, fy2024],
             [
-                new("acme:Cloud_Member", "Cloud", [100m, 200m], [fy2023Start, fy2024Start]),
+                new("acme:Cloud_Member", "Cloud", [100m, 200m], [fy2023Start, fy2024Start])
+                {
+                    DocumentIdsByPeriod =
+                    [
+                        [Guid.NewGuid()],
+                        [shared],
+                    ],
+                },
                 new("sales:SharedMember", "Shared", [50m, 50m], [fy2023Start, fy2024Start]),
                 new("acme:ZeroMember", "Zero", [0m, 0m], [fy2023Start, fy2024Start]),
             ]
@@ -26,7 +35,14 @@ public class RevenueBreakdownToolsBuildSegmentMarginSeriesTests
             "USD",
             [fy2024, fy2025],
             [
-                new("ACME:CloudMember", "Cloud", [50m, 999m], [fy2024Start, fy2025Start]),
+                new("ACME:CloudMember", "Cloud", [50m, 999m], [fy2024Start, fy2025Start])
+                {
+                    DocumentIdsByPeriod =
+                    [
+                        [shared, incomeFiling],
+                        [Guid.NewGuid()],
+                    ],
+                },
                 new("profit:SharedMember", "Shared", [20m, 20m], [fy2024Start, fy2025Start]),
                 new("acme:ZeroMember", "Zero", [10m, 10m], [fy2024Start, fy2025Start]),
             ]
@@ -43,6 +59,11 @@ public class RevenueBreakdownToolsBuildSegmentMarginSeriesTests
         result.Members.Should().ContainSingle();
         result.Members[0].Member.Should().Be("acme:Cloud_Member");
         result.Members[0].Values.Should().Equal(25m);
+        result
+            .Members[0]
+            .DocumentIdsByPeriod.Single()
+            .Should()
+            .BeEquivalentTo(new[] { shared, incomeFiling });
         result
             .Members.Should()
             .NotContain(

@@ -21,11 +21,19 @@ public sealed record EquityReferenceRule(string Table)
     // A dropped duplicate's restrict-bound children move to the survivor's row only when allowed.
     public bool RekeyDependents { get; init; }
 
+    // Under KeepSurvivor, a SQL condition on the table's own columns: when the retired row meets it and the survivor's
+    // row does not, the survivor's row is the one dropped (its dependents follow the retired row, which then moves).
+    public string PreferRetiredWhere { get; init; }
+
     // Columns that hold this table's key without a foreign key; they follow a dropped duplicate.
     public IReadOnlyList<EquityColumnReference> SoftReferences { get; init; } = [];
 
     // Rows that must never follow a merge, such as issuer-scoped prices observed on another venue.
     public bool RefuseAnyRow { get; init; }
+
+    // Rows derived from tables that follow the merge: the retired issuer's are dropped, never moved, and their builder
+    // derives the survivor's again.
+    public bool DropRetired { get; init; }
 
     // Rows guarded by insert-time identity triggers are lifted out and re-inserted after the securities move.
     public bool Reinsert { get; init; }

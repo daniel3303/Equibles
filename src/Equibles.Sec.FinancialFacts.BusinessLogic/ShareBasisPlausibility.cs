@@ -3,7 +3,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 /// <summary>
 /// Decides whether two share counts for the same issuer can be statements of the same unit, and
 /// whether a stored (market cap, share count) pair credibly sits on the listed-security basis.
-/// Shared by the Yahoo key-stats sync and the financial-facts importer so the two writers of
+/// Shared by the price feed's key-stats sync and the financial-facts importer so the two writers of
 /// <c>EquitySecurity.SharesOutstanding</c> apply one definition of "these figures are on different
 /// bases" and can never fight each other across the same threshold.
 ///
@@ -57,6 +57,38 @@ public static class ShareBasisPlausibility
 
         var ratio = (double)countA / countB;
         return ratio >= MaxPlausibleSameUnitRatio || ratio <= 1d / MaxPlausibleSameUnitRatio;
+    }
+
+    /// <summary>
+    /// True when a price feed's share base for a depositary listing counts the shares behind the
+    /// receipts: it is a statement of the same unit as the issuer's own cover-page count, and too
+    /// far from that count over the registered deposit ratio to be a count of receipts.
+    /// </summary>
+    ///
+    /// <remarks>
+    /// The feed prices one receipt, so such a base times the price is no market capitalization:
+    /// QH stored $290B against about $11M, its feed counting 88.0B ordinary shares at the price
+    /// of a receipt for hundreds of them. Only a ratio at or above
+    /// <see cref="MaxPlausibleSameUnitRatio"/> can show this way; a smaller one sits inside the
+    /// same-unit tolerance on both tests. The figures alone cannot tell this from a correct
+    /// receipt count beside a cover-page count understated a thousandfold, so the caller passes
+    /// a count another statement of the same filing corroborates
+    /// (<see cref="ISharesOutstandingProvider.GetCorroboratedSharesOutstanding"/>). False
+    /// whenever a figure is missing.
+    /// </remarks>
+    public static bool CountsUnderlyingShares(
+        long underlyingShares,
+        long sharesPerReceipt,
+        long feedShareBase
+    )
+    {
+        if (underlyingShares <= 0 || sharesPerReceipt <= 1 || feedShareBase <= 0)
+            return false;
+        if (IsUnitMismatch(underlyingShares, feedShareBase))
+            return false;
+
+        var receipts = (double)underlyingShares / sharesPerReceipt;
+        return feedShareBase / receipts >= MaxPlausibleSameUnitRatio;
     }
 
     /// <summary>

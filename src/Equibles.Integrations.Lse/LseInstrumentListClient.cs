@@ -20,8 +20,19 @@ public class LseInstrumentListClient(HttpClient httpClient)
     private const int MaxWorkbookBytes = 64_000_000;
     private const long MaxPartBytes = 64_000_000;
 
+    public Task<LseInstrumentList> GetInstruments(CancellationToken cancellationToken = default) =>
+        GetInstruments(LseInstrumentListParser.SharesSheet, cancellationToken);
+
+    // One sheet of the current list, as the share and the exchange-traded fund passes each read their own.
+    public Task<LseInstrumentList> GetInstruments(
+        string sheet,
+        CancellationToken cancellationToken
+    ) => GetInstruments([sheet], cancellationToken);
+
+    // Several sheets of the current list from one download, read as one list (LseInstrumentListParser.Read).
     public async Task<LseInstrumentList> GetInstruments(
-        CancellationToken cancellationToken = default
+        IReadOnlyList<string> sheets,
+        CancellationToken cancellationToken
     )
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -34,7 +45,7 @@ public class LseInstrumentListClient(HttpClient httpClient)
             MaxWorkbookBytes,
             timeout.Token
         );
-        var list = LseInstrumentListParser.Read(payload.Bytes, MaxPartBytes);
+        var list = LseInstrumentListParser.Read(payload.Bytes, MaxPartBytes, sheets);
         list.PageUrl = PublisherPage;
         list.SourceUrl = source;
         list.PublishedOn = publishedOn;

@@ -19,6 +19,10 @@ public class ChunkRepository : BaseRepository<Chunk>
     private const int HybridSearchCommandTimeoutSeconds = 5;
     private const int ScopedFallbackCommandTimeoutSeconds = 3;
 
+    // Bounds the length of search text, far above any real search: ranked text is read as query
+    // syntax, and words past the bound are ignored rather than refused.
+    internal const int MaxSearchTextLength = 500;
+
     private readonly int _maximumCandidateCount = ChunkRankedScope.MaximumCandidateCount;
 
     public ChunkRepository(EquiblesFinancialDbContext dbContext)
@@ -30,6 +34,14 @@ public class ChunkRepository : BaseRepository<Chunk>
     {
         _maximumCandidateCount = maximumCandidateCount;
     }
+
+    public IQueryable<Chunk> GetUnembeddedChunks(bool archive) =>
+        GetAll()
+            .Where(c =>
+                !c.Embeddings.Any()
+                && DbContext.Set<SecArchiveDocument>().Any(a => a.DocumentId == c.DocumentId)
+                    == archive
+            );
 
     // virtual: unit tests stub the search seam by subclassing (no BM25 index in a unit run).
     // commandTimeoutSeconds overrides the default statement budget for this one call — the
@@ -51,7 +63,11 @@ public class ChunkRepository : BaseRepository<Chunk>
         CancellationToken cancellationToken = default
     ) =>
         SearchIndex(
-            ParadeDbJsonQuery.Parse(searchText, lenient: true, conjunctionMode: conjunctive),
+            ParadeDbJsonQuery.Parse(
+                BoundSearchText(searchText),
+                lenient: true,
+                conjunctionMode: conjunctive
+            ),
             maxResults,
             ticker,
             excludeTickers,
@@ -62,6 +78,17 @@ public class ChunkRepository : BaseRepository<Chunk>
             commandTimeoutSeconds,
             cancellationToken
         );
+
+    private static string BoundSearchText(string searchText)
+    {
+        if (searchText == null || searchText.Length <= MaxSearchTextLength)
+            return searchText;
+        // Never cut a surrogate pair in half.
+        var length = char.IsHighSurrogate(searchText[MaxSearchTextLength - 1])
+            ? MaxSearchTextLength - 1
+            : MaxSearchTextLength;
+        return searchText[..length];
+    }
 
     // Only chunks containing the phrase's words consecutively and in order. The phrase goes through
     // the query parser as one quoted Content phrase, so the field's own tokenizer splits it; quote
@@ -107,6 +134,19 @@ public class ChunkRepository : BaseRepository<Chunk>
         );
     }
 
+    // The Ticker field is raw-tokenized and fast, and its index token is the lowercased symbol.
+    // A term set on it is not dependable: from pg_search 0.27.1 a ranked (Top K) scan
+    // compares the stored, case-preserved value while other scans compare the index token,
+    // and which one runs changes with the plan and the segment (paradedb/paradedb#7736), so
+    // no casing of the set matches everywhere. A term query reads the index token on every
+    // scan. The constant score is the one a term set gave, so ranking and scores stay as
+    // they were.
+    internal static ParadeDbJsonQuery TickerClause(string ticker) =>
+        ParadeDbJsonQuery.ConstScore(TickerTerm(ticker), 1.0f);
+
+    private static ParadeDbJsonQuery TickerTerm(string ticker) =>
+        ParadeDbJsonQuery.Term(nameof(Chunk.Ticker), ticker.ToLowerInvariant());
+
     private async Task<List<Chunk>> SearchIndex(
         ParadeDbJsonQuery textClause,
         int maxResults,
@@ -127,14 +167,14 @@ public class ChunkRepository : BaseRepository<Chunk>
         // high-coverage ticker that scored set is enormous and blew the 5s budget (#2157).
         var clauses = new List<ParadeDbJsonQuery> { textClause };
 
-        // Ticker (raw tokenizer) and DocumentType (single-token enum values) are stored
-        // lowercased; Term is an exact, untokenized match, so the filter value must be
-        // lowercased to line up with the indexed token. DocumentId is a UUID and matches
+        // DocumentType (single-token enum values) is indexed lowercased; a term set is an
+        // exact, untokenized match, so the filter value must be lowercased to line up with
+        // the indexed token. Ticker takes TickerClause. DocumentId is a UUID and matches
         // as-is. A venue symbol filters by its issuer's documents instead, as many as a US
         // filer's when the issuer also presents a US line, because their chunks carry
         // whichever presentation ticker they were cut under.
         if (ticker != null && !DocumentTickerQueryExtensions.IsVenueSymbol(ticker))
-            clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.Ticker), ticker.ToLowerInvariant()));
+            clauses.Add(TickerClause(ticker));
 
         if (documentId.HasValue)
             clauses.Add(ParadeDbJsonQuery.TermSet(nameof(Chunk.DocumentId), documentId.Value));
@@ -195,12 +235,7 @@ public class ChunkRepository : BaseRepository<Chunk>
                     b.Must(clauses.ToArray());
                     // Keep exclusions inside the index so ranking refills after a dominant filer.
                     if (excludeTickers is { Count: > 0 })
-                        b.MustNot(
-                            ParadeDbJsonQuery.TermSet(
-                                nameof(Chunk.Ticker),
-                                excludeTickers.Select(t => (object)t.ToLowerInvariant()).ToArray()
-                            )
-                        );
+                        b.MustNot(excludeTickers.Select(TickerTerm).ToArray());
                 })
                 .ToJson();
             var query = DbContext

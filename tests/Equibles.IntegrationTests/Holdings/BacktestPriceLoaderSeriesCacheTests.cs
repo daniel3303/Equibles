@@ -8,9 +8,9 @@ using Equibles.Data;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Repositories.Models;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.IntegrationTests.Holdings;
@@ -39,7 +39,7 @@ public class BacktestPriceLoaderSeriesCacheTests : IDisposable
         _dbContext = TestDbContextFactory.Create(
             new CorporateActionsModuleConfiguration(),
             new CommonStocksModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
     }
 
@@ -184,7 +184,8 @@ public class BacktestPriceLoaderSeriesCacheTests : IDisposable
 
         var loader = Loader();
         var before = await loader.RunBacktest(snapshots, benchmark, "SPY", From, To);
-        before.Points.Should().BeEmpty("one holding has no price at all");
+        before.Points[^1].PortfolioValue.Should().Be(120m, "the unpriced holding is left out");
+        before.Coverage.AverageUnpricedPercent.Should().Be(50m);
 
         AddPrice(empty, From, 50m);
         AddPrice(empty, To, 55m);

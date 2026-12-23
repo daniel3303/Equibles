@@ -15,6 +15,7 @@ public class CanadianContractsWorker : BaseScraperWorker
 
     // A refused or failed page ends the cycle and the next one reads the quarter again; only a streak is worth an error.
     protected override int ErrorReportThreshold => 3;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public CanadianContractsWorker(
         ILogger<CanadianContractsWorker> logger,

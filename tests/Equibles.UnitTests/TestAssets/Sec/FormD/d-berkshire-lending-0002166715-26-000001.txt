@@ -1,0 +1,325 @@
+<SEC-DOCUMENT>0002166715-26-000001.txt : 20261204
+<SEC-HEADER>0002166715-26-000001.hdr.sgml : 20261204
+<ACCEPTANCE-DATETIME>20261204095424
+ACCESSION NUMBER:		0002166715-26-000001
+CONFORMED SUBMISSION TYPE:	D
+PUBLIC DOCUMENT COUNT:		1
+ITEM INFORMATION:		Rule 506(b) provides a "safer harbor" for a private offering
+ITEM INFORMATION:		Investment Company Act Section 3(c)
+ITEM INFORMATION:		Section 3(c)(1)
+ITEM INFORMATION:		Section 3(c)(5)
+ITEM INFORMATION:		Section 3(c)(7)
+FILED AS OF DATE:		20261204
+DATE AS OF CHANGE:		20261204
+EFFECTIVENESS DATE:		20261204
+
+FILER:
+
+	COMPANY DATA:	
+		COMPANY CONFORMED NAME:			Berkshire Lending Fund IV, L.P.
+		CENTRAL INDEX KEY:			0002166715
+		ORGANIZATION NAME:           	
+		EIN:				000000000
+		STATE OF INCORPORATION:			DE
+		FISCAL YEAR END:			1231
+
+	FILING VALUES:
+		FORM TYPE:		D
+		SEC ACT:		1933 Act
+		SEC FILE NUMBER:	021-606990
+		FILM NUMBER:		261625881
+
+	BUSINESS ADDRESS:	
+		STREET 1:		BERKSHIRE PROPERTY ADVISORS
+		STREET 2:		ONE BEACON STREET, 24TH FLOOR
+		CITY:			BOSTON
+		STATE:			MA
+		ZIP:			02108
+		BUSINESS PHONE:		(617) 646-2300
+
+	MAIL ADDRESS:	
+		STREET 1:		BERKSHIRE PROPERTY ADVISORS
+		STREET 2:		ONE BEACON STREET, 24TH FLOOR
+		CITY:			BOSTON
+		STATE:			MA
+		ZIP:			02108
+
+FILER:
+
+	COMPANY DATA:	
+		COMPANY CONFORMED NAME:			Berkshire Lending Fund IV-A, L.P.
+		CENTRAL INDEX KEY:			0002166714
+		ORGANIZATION NAME:           	
+		EIN:				000000000
+		STATE OF INCORPORATION:			DE
+		FISCAL YEAR END:			1231
+
+	FILING VALUES:
+		FORM TYPE:		D
+		SEC ACT:		1933 Act
+		SEC FILE NUMBER:	021-606990-01
+		FILM NUMBER:		261625882
+
+	BUSINESS ADDRESS:	
+		STREET 1:		BERKSHIRE PROPERTY ADVISORS
+		STREET 2:		ONE BEACON STREET, 24TH FLOOR
+		CITY:			BOSTON
+		STATE:			MA
+		ZIP:			02108
+		BUSINESS PHONE:		(617) 646-2300
+
+	MAIL ADDRESS:	
+		STREET 1:		BERKSHIRE PROPERTY ADVISORS
+		STREET 2:		ONE BEACON STREET, 24TH FLOOR
+		CITY:			BOSTON
+		STATE:			MA
+		ZIP:			02108
+</SEC-HEADER>
+<DOCUMENT>
+<TYPE>D
+<SEQUENCE>1
+<FILENAME>primary_doc.xml
+<TEXT>
+<XML>
+<?xml version="1.0"?>
+<edgarSubmission>
+
+    <schemaVersion>X0708</schemaVersion>
+
+    <submissionType>D</submissionType>
+
+    <testOrLive>LIVE</testOrLive>
+
+    <primaryIssuer>
+        <cik>0002166715</cik>
+        <entityName>Berkshire Lending Fund IV, L.P.</entityName>
+        <issuerAddress>
+            <street1>BERKSHIRE PROPERTY ADVISORS</street1>
+            <street2>ONE BEACON STREET, 24TH FLOOR</street2>
+            <city>BOSTON</city>
+            <stateOrCountry>MA</stateOrCountry>
+            <stateOrCountryDescription>MASSACHUSETTS</stateOrCountryDescription>
+            <zipCode>02108</zipCode>
+        </issuerAddress>
+        <issuerPhoneNumber>(617) 646-2300</issuerPhoneNumber>
+        <jurisdictionOfInc>DELAWARE</jurisdictionOfInc>
+        <issuerPreviousNameList>
+            <value>None</value>
+        </issuerPreviousNameList>
+        <edgarPreviousNameList>
+            <value>None</value>
+        </edgarPreviousNameList>
+        <entityType>Limited Partnership</entityType>
+        <yearOfInc>
+            <withinFiveYears>true</withinFiveYears>
+            <value>2026</value>
+        </yearOfInc>
+    </primaryIssuer>
+
+    <issuerList>
+        <issuer>
+            <cik>0002166714</cik>
+            <entityName>Berkshire Lending Fund IV-A, L.P.</entityName>
+            <issuerAddress>
+                <street1>BERKSHIRE PROPERTY ADVISORS</street1>
+                <street2>ONE BEACON STREET, 24TH FLOOR</street2>
+                <city>BOSTON</city>
+                <stateOrCountry>MA</stateOrCountry>
+                <stateOrCountryDescription>MASSACHUSETTS</stateOrCountryDescription>
+                <zipCode>02108</zipCode>
+            </issuerAddress>
+            <issuerPhoneNumber>(617) 646-2300</issuerPhoneNumber>
+            <jurisdictionOfInc>DELAWARE</jurisdictionOfInc>
+            <issuerPreviousNameList>
+                <value>None</value>
+            </issuerPreviousNameList>
+            <edgarPreviousNameList>
+                <value>None</value>
+            </edgarPreviousNameList>
+            <entityType>Limited Partnership</entityType>
+            <yearOfInc>
+                <withinFiveYears>true</withinFiveYears>
+                <value>2026</value>
+            </yearOfInc>
+        </issuer>
+    </issuerList>
+
+    <relatedPersonsList>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>Jeffrey</firstName>
+                <lastName>Morandi</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>c/o Berkshire Property Advisors</street1>
+                <street2>One Beacon Street, 24th Floor</street2>
+                <city>Boston</city>
+                <stateOrCountry>MA</stateOrCountry>
+                <stateOrCountryDescription>MASSACHUSETTS</stateOrCountryDescription>
+                <zipCode>02108</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Executive Officer</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification></relationshipClarification>
+        </relatedPersonInfo>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>Jonathan</firstName>
+                <lastName>Pfeil</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>c/o Berkshire Property Advisors</street1>
+                <street2>One Beacon Street, 24th Floor</street2>
+                <city>Boston</city>
+                <stateOrCountry>MA</stateOrCountry>
+                <stateOrCountryDescription>MASSACHUSETTS</stateOrCountryDescription>
+                <zipCode>02108</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Executive Officer</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification></relationshipClarification>
+        </relatedPersonInfo>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>Mary Beth</firstName>
+                <lastName>Bloom</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>c/o Berkshire Property Advisors</street1>
+                <street2>One Beacon Street, 24th Floor</street2>
+                <city>Boston</city>
+                <stateOrCountry>MA</stateOrCountry>
+                <stateOrCountryDescription>MASSACHUSETTS</stateOrCountryDescription>
+                <zipCode>02108</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Executive Officer</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification></relationshipClarification>
+        </relatedPersonInfo>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>Eric</firstName>
+                <lastName>Draeger</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>c/o Berkshire Property Advisors</street1>
+                <street2>One Beacon Street, 24th Floor</street2>
+                <city>Boston</city>
+                <stateOrCountry>MA</stateOrCountry>
+                <stateOrCountryDescription>MASSACHUSETTS</stateOrCountryDescription>
+                <zipCode>02108</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Executive Officer</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification></relationshipClarification>
+        </relatedPersonInfo>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>David</firstName>
+                <lastName>Olney</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>c/o Berkshire Property Advisors</street1>
+                <street2>One Beacon Street, 24th Floor</street2>
+                <city>Boston</city>
+                <stateOrCountry>MA</stateOrCountry>
+                <stateOrCountryDescription>MASSACHUSETTS</stateOrCountryDescription>
+                <zipCode>02108</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Executive Officer</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification></relationshipClarification>
+        </relatedPersonInfo>
+    </relatedPersonsList>
+
+    <offeringData>
+        <industryGroup>
+            <industryGroupType>Pooled Investment Fund</industryGroupType>
+            <investmentFundInfo>
+                <investmentFundType>Other Investment Fund</investmentFundType>
+                <is40Act>false</is40Act>
+            </investmentFundInfo>
+        </industryGroup>
+        <issuerSize>
+            <aggregateNetAssetValueRange>Decline to Disclose</aggregateNetAssetValueRange>
+        </issuerSize>
+        <federalExemptionsExclusions>
+            <item>06b</item>
+            <item>3C</item>
+            <item>3C.1</item>
+            <item>3C.5</item>
+            <item>3C.7</item>
+        </federalExemptionsExclusions>
+        <typeOfFiling>
+            <newOrAmendment>
+                <isAmendment>false</isAmendment>
+            </newOrAmendment>
+            <dateOfFirstSale>
+                <yetToOccur>true</yetToOccur>
+            </dateOfFirstSale>
+        </typeOfFiling>
+        <durationOfOffering>
+            <moreThanOneYear>true</moreThanOneYear>
+        </durationOfOffering>
+        <typesOfSecuritiesOffered>
+            <isPooledInvestmentFundType>true</isPooledInvestmentFundType>
+        </typesOfSecuritiesOffered>
+        <businessCombinationTransaction>
+            <isBusinessCombinationTransaction>false</isBusinessCombinationTransaction>
+            <clarificationOfResponse></clarificationOfResponse>
+        </businessCombinationTransaction>
+        <minimumInvestmentAccepted>0</minimumInvestmentAccepted>
+        <salesCompensationList></salesCompensationList>
+        <offeringSalesAmounts>
+            <totalOfferingAmount>Indefinite</totalOfferingAmount>
+            <totalAmountSold>0</totalAmountSold>
+            <totalRemaining>Indefinite</totalRemaining>
+            <clarificationOfResponse></clarificationOfResponse>
+        </offeringSalesAmounts>
+        <investors>
+            <hasNonAccreditedInvestors>false</hasNonAccreditedInvestors>
+            <totalNumberAlreadyInvested>0</totalNumberAlreadyInvested>
+        </investors>
+        <salesCommissionsFindersFees>
+            <salesCommissions>
+                <dollarAmount>0</dollarAmount>
+            </salesCommissions>
+            <findersFees>
+                <dollarAmount>0</dollarAmount>
+            </findersFees>
+            <clarificationOfResponse></clarificationOfResponse>
+        </salesCommissionsFindersFees>
+        <useOfProceeds>
+            <grossProceedsUsed>
+                <dollarAmount>0</dollarAmount>
+            </grossProceedsUsed>
+            <clarificationOfResponse></clarificationOfResponse>
+        </useOfProceeds>
+        <signatureBlock>
+            <authorizedRepresentative>false</authorizedRepresentative>
+            <signature>
+                <issuerName>Berkshire Lending Fund IV, L.P.</issuerName>
+                <signatureName>/s/ Melinda Brothers</signatureName>
+                <nameOfSigner>Melinda Brothers</nameOfSigner>
+                <signatureTitle>VP and Asst. Secretary of the Issuer's GP</signatureTitle>
+                <signatureDate>2026-12-04</signatureDate>
+            </signature>
+            <signature>
+                <issuerName>Berkshire Lending Fund IV-A, L.P.</issuerName>
+                <signatureName>/s/ Melinda Brothers</signatureName>
+                <nameOfSigner>Melinda Brothers</nameOfSigner>
+                <signatureTitle>VP and Asst. Secretary of the Issuer's GP</signatureTitle>
+                <signatureDate>2026-12-04</signatureDate>
+            </signature>
+        </signatureBlock>
+    </offeringData>
+</edgarSubmission>
+</XML>
+</TEXT>
+</DOCUMENT>
+</SEC-DOCUMENT>

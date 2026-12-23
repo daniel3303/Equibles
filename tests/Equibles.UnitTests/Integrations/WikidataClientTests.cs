@@ -11,19 +11,25 @@ namespace Equibles.UnitTests.Integrations;
 /// <summary>
 /// Contract: <c>WikidataClient.GetOfficialWebsitesByCik</c> pads CIKs to
 /// Wikidata's 10-digit P5531 format for the query but keys results by the CIK as
-/// passed, picks the canonical root among P856's many localised variants (the
-/// shortest URL, ordinal tie-break), chunks large inputs into bounded queries,
+/// passed, picks the company's own site among P856's many localised variants (see
+/// <c>OfficialWebsitesTests</c>), chunks large inputs into bounded queries,
 /// and never queries non-digit CIKs. <c>GetOfficialWebsitesByLei</c> joins on
 /// P1278 with the same chunking and pick rule and never queries a malformed LEI.
 /// </summary>
 public class WikidataClientTests
 {
-    private static string SparqlJson(params (string Key, string Website)[] rows)
+    private static string SparqlJson(params (string Key, string Website)[] rows) =>
+        SparqlJsonWithLanguages(rows.Select(r => (r.Key, r.Website, (string)null)).ToArray());
+
+    private static string SparqlJsonWithLanguages(
+        params (string Key, string Website, string Language)[] rows
+    )
     {
         var bindings = rows.Select(r => new
         {
             key = new { type = "literal", value = r.Key },
             website = new { type = "uri", value = r.Website },
+            language = r.Language == null ? null : new { type = "uri", value = r.Language },
         });
         return JsonConvert.SerializeObject(new { results = new { bindings } });
     }
@@ -47,11 +53,8 @@ public class WikidataClientTests
         var result = await client.GetOfficialWebsitesByCik(["320193"], CancellationToken.None);
 
         handler.RequestedQueries.Should().ContainSingle().Which.Should().Contain("\"0000320193\"");
-        result
-            .Should()
-            .ContainSingle()
-            .Which.Should()
-            .Be(new KeyValuePair<string, string>("320193", "https://apple.com/"));
+        result.Should().ContainSingle().Which.Key.Should().Be("320193");
+        result["320193"].Preferred.Should().Be("https://apple.com/");
     }
 
     [Fact]
@@ -67,7 +70,26 @@ public class WikidataClientTests
 
         var result = await client.GetOfficialWebsitesByCik(["320193"], CancellationToken.None);
 
-        result["320193"].Should().Be("https://apple.com/");
+        result["320193"].Preferred.Should().Be("https://apple.com/");
+    }
+
+    [Fact]
+    public async Task LocalisedWebsites_TheEnglishOneWins_OverAShorterLocalisedOne()
+    {
+        var (client, _) = BuildSut(
+            SparqlJsonWithLanguages(
+                RecordedWikidataWebsites
+                    .Equinor.Select(s =>
+                        (RecordedWikidataWebsites.EquinorCik, s.Website, s.Language)
+                    )
+                    .ToArray()
+            )
+        );
+
+        var result = await client.GetOfficialWebsitesByCik(["1140625"], CancellationToken.None);
+
+        result["1140625"].Preferred.Should().Be("https://equinor.com");
+        result["1140625"].IsLocalizedVariant("https://equinor.ar").Should().BeTrue();
     }
 
     [Fact]
@@ -84,7 +106,7 @@ public class WikidataClientTests
 
         var result = await client.GetOfficialWebsitesByCik(["320193"], CancellationToken.None);
 
-        result["320193"].Should().Be("https://aaa.example/");
+        result["320193"].Preferred.Should().Be("https://aaa.example/");
     }
 
     [Fact]
@@ -146,16 +168,8 @@ public class WikidataClientTests
             .Which.Should()
             .Contain("wdt:P1278 ?key")
             .And.Contain("\"R0MUWSFPU8MPRO8K5P83\"");
-        result
-            .Should()
-            .ContainSingle()
-            .Which.Should()
-            .Be(
-                new KeyValuePair<string, string>(
-                    " R0MUWSFPU8MPRO8K5P83 ",
-                    "https://group.bnpparibas"
-                )
-            );
+        result.Should().ContainSingle().Which.Key.Should().Be(" R0MUWSFPU8MPRO8K5P83 ");
+        result[" R0MUWSFPU8MPRO8K5P83 "].Preferred.Should().Be("https://group.bnpparibas");
     }
 
     [Fact]

@@ -8,6 +8,7 @@ using Equibles.InsiderTrading.Repositories;
 using Equibles.Integrations.Sec.Contracts;
 using Equibles.IntegrationTests.Helpers;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using NSubstitute;
 
@@ -182,6 +183,71 @@ public class Form144FilerCikBackfillManagerTests : IDisposable
         resumed.FilerCik.Should().Be(Form144FilerCikBackfillManager.UnavailableMarker);
         resumed.FilerCikBackfillAttempts.Should().Be(3);
         await edgar.Received(1).GetDocumentContent(second.AccessionNumber, stock.Cik);
+    }
+
+    [Fact]
+    public async Task Run_HostStopsMidBatch_KeepsEarlierSuccessAndSpendsNoAttempt()
+    {
+        var stock = new EquityIssuer
+        {
+            Id = Guid.NewGuid(),
+            Name = "Test Issuer",
+            Cik = "0000000001",
+        };
+        _dbContext.Set<EquityIssuer>().Add(stock);
+        var first = Filing(stock, "0000000001-26-000001", new DateOnly(2026, 8, 1));
+        var second = Filing(stock, "0000000001-26-000002", new DateOnly(2026, 8, 2));
+        second.FilerCikBackfillAttempts = 2;
+        var third = Filing(stock, "0000000001-26-000003", new DateOnly(2026, 8, 3));
+        _repository.Add(first);
+        _repository.Add(second);
+        _repository.Add(third);
+        await _repository.SaveChanges();
+
+        using var stopping = new CancellationTokenSource();
+        var lifetime = Substitute.For<IHostApplicationLifetime>();
+        lifetime.ApplicationStopping.Returns(stopping.Token);
+        var edgar = Substitute.For<ISecEdgarClient>();
+        edgar
+            .GetDocumentContent(first.AccessionNumber, stock.Cik)
+            .Returns(
+                "<edgarSubmission><headerData><filerInfo><filer><filerCredentials><cik>0000000002</cik></filerCredentials></filer></filerInfo></headerData></edgarSubmission>"
+            );
+        // The SEC client ends its requests on the host's stop, before the caller's own token is cancelled.
+        edgar
+            .GetDocumentContent(Arg.Is<string>(a => a != first.AccessionNumber), stock.Cik)
+            .Returns(
+                (Func<NSubstitute.Core.CallInfo, Task<string>>)(
+                    _ =>
+                    {
+                        stopping.Cancel();
+                        return Task.FromCanceled<string>(stopping.Token);
+                    }
+                )
+            );
+        var manager = new Form144FilerCikBackfillManager(
+            _repository,
+            edgar,
+            NullLogger<Form144FilerCikBackfillManager>.Instance,
+            TimeProvider.System,
+            lifetime
+        );
+
+        var run = () => manager.Run(CancellationToken.None);
+
+        await run.Should().ThrowAsync<OperationCanceledException>();
+        var filings = await _repository
+            .GetAll()
+            .AsNoTracking()
+            .OrderBy(f => f.AccessionNumber)
+            .ToListAsync();
+        filings[0].FilerCik.Should().Be("0000000002");
+        filings[1].FilerCik.Should().BeNull();
+        filings[1].FilerCikBackfillAttempts.Should().Be(2);
+        filings[1].FilerCikBackfillAttemptedAt.Should().BeNull();
+        filings[2].FilerCikBackfillAttempts.Should().Be(0);
+        await edgar.DidNotReceive().GetDocumentContent(third.AccessionNumber, stock.Cik);
+        _dbContext.ChangeTracker.Entries().Should().BeEmpty();
     }
 
     [Fact]

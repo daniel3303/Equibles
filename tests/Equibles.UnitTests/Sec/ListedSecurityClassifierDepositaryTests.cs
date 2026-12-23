@@ -113,4 +113,60 @@ public class ListedSecurityClassifierDepositaryTests
             .Should()
             .Be(Equibles.CommonStocks.Data.Models.ListedSecurityType.CommonShares);
     }
+
+    // Titles as issuers registered them. The number tells a count of receipts from a count of the
+    // shares behind them, so only a whole number of shares per receipt, in digits, is read.
+    [Theory]
+    [InlineData(
+        "American depositary shares, each representing 900 Class A ordinary shares, par value US$0.0001 per share",
+        900
+    )]
+    [InlineData("American Depository Shares, each representing 2,160 ordinary shares", 2160)]
+    [InlineData(
+        "American depositary shares, each ADS represents 15 ordinary shares, par valueUS$0.001 per share",
+        15
+    )]
+    [InlineData(
+        "American Depositary Share representing 100 Series B Shares, par value 50 Rupiah per share",
+        100
+    )]
+    [InlineData(
+        "American depositary shares (each representing 16 Class A ordinary shares, par value US$0.0001 per share)",
+        16
+    )]
+    [InlineData(
+        "American Depositary Shares, each representing five ordinary shares of £0.01 each",
+        0
+    )]
+    [InlineData(
+        "American Depositary Shares, each representing one half of an Ordinary Share of 25¢ each",
+        0
+    )]
+    [InlineData("American depositary shares, each representing 0.4 Class A ordinary shares", 0)]
+    [InlineData(
+        "American Depositary Shares, or ADSs, each twenty (20) ADSs representing one (1) common share",
+        0
+    )]
+    [InlineData("American Depositary Shares", 0)]
+    // Not an American Depositary Share: a fractional interest in the issuer's own preferred, and
+    // a domestic unit that happens to use the same verb.
+    [InlineData(
+        "Depositary Shares, each representing a 1/1,000th interest in a share of Series A Preferred Stock",
+        0
+    )]
+    [InlineData("Units, each representing 5 common shares", 0)]
+    [InlineData(null, 0)]
+    public void TryReadSharesPerReceipt_ReadsOnlyAWholeNumberOfSharesInDigits(
+        string title,
+        long expected
+    )
+    {
+        var read = ListedSecurityClassifier.TryReadSharesPerReceipt(
+            title,
+            out var sharesPerReceipt
+        );
+
+        read.Should().Be(expected > 0);
+        sharesPerReceipt.Should().Be(expected);
+    }
 }

@@ -12,6 +12,7 @@ using Equibles.Errors.BusinessLogic;
 using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Errors.Data.Models;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -29,6 +30,9 @@ public class CongressTools
     private readonly EquityIssuerRepository _commonStockRepository;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     public CongressTools(
         CongressionalTradeRepository tradeRepository,
         CongressMemberRepository memberRepository,
@@ -36,9 +40,11 @@ public class CongressTools
         CongressMemberTermRepository termRepository,
         EquityIssuerRepository commonStockRepository,
         ErrorManager errorManager,
-        ILogger<CongressTools> logger
+        ILogger<CongressTools> logger,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _tradeRepository = tradeRepository;
         _memberRepository = memberRepository;
         _disclosureRepository = disclosureRepository;
@@ -53,29 +59,29 @@ public class CongressTools
         ReadOnly = true
     )]
     [Description(
-        "Get congressional securities transactions for a specific ticker (newest first, last year by default). Shows which members of Congress reported a purchase or sale, with transaction and filing dates; amounts are disclosed ranges, not exact values, and Asset identifies the filed instrument (such as stock, option, or bond). Use GetMemberTrades for one member's transactions across all tickers."
+        "Get congressional securities transactions for one ticker, newest first (last year by default): which members of Congress reported a purchase or sale, the transaction date and the date first disclosed (for an amended trade, the original report's filing date). Amounts are disclosed ranges, not exact values; Asset identifies the filed instrument (such as stock, option, or bond). For one member's trades across all tickers use GetMemberTrades."
     )]
     public Task<string> GetCongressionalTrades(
-        [Description("Listed security ticker (e.g., AAPL, VOO, MSFT)")] string ticker,
-        [Description(
-            "Filter by transaction type: Purchase or Sale; the synonyms Buy/Sell are accepted (defaults to all)"
-        )]
+        [Description("Stock or ETF ticker (AAPL, VOO)")] string ticker,
+        [Description("Purchase or Sale (Buy and Sell also work); omit for all")]
             string transactionType = null,
-        [Description("Start date in YYYY-MM-DD format (defaults to 1 year ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to today)")] string endDate = null,
-        [Description("Maximum number of trades to return (default: 50, max: 500, newest first)")]
-            int maxResults = 50,
-        [Description("Number of matching trades to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default today)")] string endDate = null,
+        [Description("Trades to return, newest first (default 50, max 500)")] int maxResults = 50,
+        [Description("Trades to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(
             async () =>
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
-                if (stockError != null)
-                    return stockError;
+                var retired =
+                    stockError == null
+                        ? null
+                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                if (stockError != null && retired?.Stock == null)
+                    return retired?.Refusal ?? stockError;
+                stock = retired?.Stock ?? stock;
 
                 var (start, end, rangeError) = ParseTradeDateRange(startDate, endDate);
                 if (rangeError != null)
@@ -85,7 +91,8 @@ public class CongressTools
                 if (typeError != null)
                     return typeError;
 
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                var listedTicker =
+                    retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 var query = _tradeRepository.GetByListing(stock, listedTicker, start, end);
                 if (typeFilter != null)
                     query = query.Where(t => t.TransactionType == typeFilter);
@@ -101,14 +108,16 @@ public class CongressTools
                     .Take(maxResults)
                     .ToListAsync();
                 if (trades.Count == 0 && offset > 0)
-                    return $"No results at offset {offset} - only {totalCount} trades match; lower offset.";
+                    return retired.Lead(
+                        $"No results at offset {offset} - only {totalCount} trades match; lower offset."
+                    );
 
                 var table = MarkdownTable.Render(
                     trades,
                     $"No congressional trades found for {listedTicker} between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
                     $"Congressional trades for {ListingLabel(stock, listedTicker)}, {start:yyyy-MM-dd} to {end:yyyy-MM-dd}:",
-                    "| Date | Filed | Member | Position | Type | Amount Range | Asset | Asset Type | Owner | Account |",
-                    "|------|-------|--------|----------|------|-------------|-------|------------|-------|---------|",
+                    "| Date | First disclosed | Member | Position | Type | Amount Range | Asset | Asset Type | Owner | Account |",
+                    "|------|-----------------|--------|----------|------|-------------|-------|------------|-------|---------|",
                     t =>
                     {
                         var position = t.CongressMember.Position.NameForHumans();
@@ -117,11 +126,11 @@ public class CongressTools
                         // The asset as filed is the ONLY thing separating an option or bond trade
                         // from a stock trade — "Purchase" alone reads as a bullish share buy even
                         // when the filing says it was a put.
-                        return $"| {t.TransactionDate:yyyy-MM-dd} | {t.FilingDate:yyyy-MM-dd} | {t.CongressMember.Name} | {position} | {type} | {amount} | {EscapeCell(t.AssetName)} | {EscapeCell(t.AssetType)} | {FormatOwner(t.OwnerType)} | {EscapeCell(t.Subholding)} |";
+                        return $"| {t.TransactionDate:yyyy-MM-dd} | {t.FilingDate:yyyy-MM-dd} | {t.CongressMember.Name} | {position} | {type} | {amount} | {EscapeCell(t.AssetName)} | {EscapeCell(HouseAssetTypeCodes.Display(t.AssetType))} | {FormatOwner(t.OwnerType)} | {EscapeCell(t.Subholding)} |";
                     }
                 );
                 var note = McpOutput.PagedTruncationNote(trades.Count, totalCount, offset);
-                return note.Length == 0 ? table : $"{table}\n{note}";
+                return retired.Lead(note.Length == 0 ? table : $"{table}\n{note}");
             },
             "GetCongressionalTrades",
             $"ticker: {ticker}, offset: {offset}"
@@ -130,28 +139,23 @@ public class CongressTools
 
     [McpServerTool(Name = "GetMemberTrades", Title = "Trades by Congress Member", ReadOnly = true)]
     [Description(
-        "Get a congress member's disclosed securities transactions (newest first, last year by default). Shows tickers, transaction and filing dates, disclosed amount ranges, the filed Asset identifying the instrument (such as stock, option, or bond), and the member's party on the transaction date. Use SearchCongressMembers to find member names, and GetCongressionalTrades for all members' transactions in one ticker."
+        "Get a Congress member's disclosed securities transactions, newest first (last year by default): ticker, transaction date, date first disclosed (for an amended trade, the original report's filing date), disclosed amount range, the filed Asset (such as stock, option, or bond) and the member's party on that date. SearchCongressMembers finds names; for all members' trades in one ticker use GetCongressionalTrades."
     )]
     public Task<string> GetMemberTrades(
         [Description(
-            "Congress member name, case-insensitive (e.g., 'Nancy Pelosi', 'Dan Crenshaw'); use SearchCongressMembers to find the exact name"
+            "Member name, any case ('Nancy Pelosi', 'Dan Crenshaw'); SearchCongressMembers gives the exact name"
         )]
             string memberName,
-        [Description(
-            "Filter by transaction type: Purchase or Sale; the synonyms Buy/Sell are accepted (defaults to all)"
-        )]
+        [Description("Purchase or Sale (Buy and Sell also work); omit for all")]
             string transactionType = null,
-        [Description("Start date in YYYY-MM-DD format (defaults to 1 year ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to today)")] string endDate = null,
-        [Description("Maximum number of trades to return (default: 50, max: 500, newest first)")]
-            int maxResults = 50,
+        [Description("First day, YYYY-MM-DD (default 1 year ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default today)")] string endDate = null,
+        [Description("Trades to return, newest first (default 50, max 500)")] int maxResults = 50,
         [Description(
-            "Number of trades to skip before returning rows (default: 0, clamped to 0-100000). For the next page, add the returned row count to the clamped current offset; if the next offset exceeds 100000, narrow the filters instead. Stop when fewer than the effective page size (maxResults clamped to 1-500) are returned, or the response's total has been reached."
+            "Trades to skip, for paging (max 100000, then narrow the filters). Stop at the answer's total, or when a page has fewer rows than maxResults (capped at 500)"
         )]
             int offset = 0,
-        [Description("Optional stock ticker to combine with the member filter (e.g., AAPL)")]
-            string ticker = null
+        [Description("Only this stock ticker (AAPL)")] string ticker = null
     )
     {
         return _runner.Execute(
@@ -174,15 +178,25 @@ public class CongressTools
 
                 EquityIssuer stock = null;
                 string listedTicker = null;
+                RetiredTickerMatch retired = null;
                 if (!string.IsNullOrWhiteSpace(ticker))
                 {
                     var (resolvedStock, stockError) = await _commonStockRepository.ResolveByTicker(
                         ticker
                     );
                     if (stockError != null)
-                        return stockError;
-                    stock = resolvedStock;
-                    listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                    {
+                        retired = await _retiredTickers.AfterMiss(
+                            ticker,
+                            RetiredTickerRead.Listing
+                        );
+                        if (retired?.Stock == null)
+                            return retired?.Refusal ?? stockError;
+                    }
+                    stock = retired?.Stock ?? resolvedStock;
+                    listedTicker =
+                        retired?.ReadTicker
+                        ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
                 }
 
                 var query = _tradeRepository
@@ -213,7 +227,9 @@ public class CongressTools
                     .Take(maxResults)
                     .ToListAsync();
                 if (trades.Count == 0 && offset > 0)
-                    return $"No results at offset {offset} - only {totalCount} trades match; lower offset.";
+                    return retired.Lead(
+                        $"No results at offset {offset} - only {totalCount} trades match; lower offset."
+                    );
 
                 // One set-based lookup for the whole page: the party comes from the term that
                 // covered each transaction date, so a mid-career switch splits the rows.
@@ -232,8 +248,8 @@ public class CongressTools
                     trades,
                     $"No trades found for {member.Name} ({DescribeMember(member)}){(stock == null ? "" : $" in {listedTicker}")} between {start:yyyy-MM-dd} and {end:yyyy-MM-dd}.",
                     $"Trades by {member.Name} ({DescribeMember(member)}){(stock == null ? "" : $" in {listedTicker}")}, {start:yyyy-MM-dd} to {end:yyyy-MM-dd}:",
-                    "| Date | Filed | Ticker | Type | Amount Range | Asset | Asset Type | Owner | Account | Party |",
-                    "|------|-------|--------|------|-------------|-------|------------|-------|---------|-------|",
+                    "| Date | First disclosed | Ticker | Type | Amount Range | Asset | Asset Type | Owner | Account | Party |",
+                    "|------|-----------------|--------|------|-------------|-------|------------|-------|---------|-------|",
                     t =>
                     {
                         var type = t.TransactionType.NameForHumans();
@@ -241,11 +257,11 @@ public class CongressTools
                         var filedTicker = string.IsNullOrWhiteSpace(t.FiledTicker)
                             ? t.Issuer?.Presentation?.Listing?.Ticker
                             : t.FiledTicker;
-                        return $"| {t.TransactionDate:yyyy-MM-dd} | {t.FilingDate:yyyy-MM-dd} | {filedTicker} | {type} | {amount} | {EscapeCell(t.AssetName)} | {EscapeCell(t.AssetType)} | {FormatOwner(t.OwnerType)} | {EscapeCell(t.Subholding)} | {EscapeCell(partyByTrade.GetValueOrDefault(t.Id))} |";
+                        return $"| {t.TransactionDate:yyyy-MM-dd} | {t.FilingDate:yyyy-MM-dd} | {filedTicker} | {type} | {amount} | {EscapeCell(t.AssetName)} | {EscapeCell(HouseAssetTypeCodes.Display(t.AssetType))} | {FormatOwner(t.OwnerType)} | {EscapeCell(t.Subholding)} | {EscapeCell(partyByTrade.GetValueOrDefault(t.Id))} |";
                     }
                 );
                 var note = McpOutput.PagedTruncationNote(trades.Count, totalCount, offset);
-                return note.Length == 0 ? table : $"{table}\n{note}";
+                return retired.Lead(note.Length == 0 ? table : $"{table}\n{note}");
             },
             "GetMemberTrades",
             $"memberName: {memberName}, ticker: {ticker}, offset: {offset}"
@@ -263,15 +279,14 @@ public class CongressTools
         ReadOnly = true
     )]
     [Description(
-        "Get a congress member's net worth history from their annual financial disclosures. Disclosed values are ranges, so every year is a band (minimum-maximum), never a point estimate. Only electronically filed reports are read: a missing year means no electronic filing, not zero net worth. Use SearchCongressMembers to find member names."
+        "Get a Congress member's net worth history from annual financial disclosures. Disclosed values are ranges, so every year is a band (minimum-maximum), never a point estimate. Only electronically filed reports are read: a missing year means no electronic filing, not zero net worth. SearchCongressMembers finds names."
     )]
     public Task<string> GetMemberNetWorth(
         [Description(
-            "Congress member name, case-insensitive (e.g., 'Nancy Pelosi', 'Marsha Blackburn'); use SearchCongressMembers to find the exact name"
+            "Member name, any case ('Nancy Pelosi', 'Marsha Blackburn'); SearchCongressMembers gives the exact name"
         )]
             string memberName,
-        [Description("Maximum number of years to return (default: 20, max: 500, newest first)")]
-            int maxResults = 20
+        [Description("Years to return, newest first (default 20, max 500)")] int maxResults = 20
     )
     {
         return _runner.Execute(
@@ -293,6 +308,8 @@ public class CongressTools
                         d.FiledDate,
                         d.NetWorthMinimum,
                         d.NetWorthMaximum,
+                        d.NetWorthMinimumOpenEnded,
+                        d.NetWorthMaximumOpenEnded,
                         AssetCount = d.Lines.Count(l =>
                             l.Kind == CongressionalDisclosureLineKind.Asset
                         ),
@@ -305,11 +322,11 @@ public class CongressTools
                 var table = MarkdownTable.Render(
                     disclosures,
                     $"No electronically filed annual disclosure found for {member.Name} ({DescribeMember(member)}). Paper filings are not read, so this does not mean zero net worth.",
-                    $"Net worth of {member.Name} ({DescribeMember(member)}), as disclosed in annual financial reports (band = sum of disclosed asset minimums minus liability maximums, through asset maximums minus liability minimums; Asset Lines / Liability Lines are counts of disclosed line items, not dollar amounts):",
+                    $"Net worth of {member.Name} ({DescribeMember(member)}), as disclosed in annual financial reports (band = sum of disclosed asset minimums minus liability maximums, through asset maximums minus liability minimums; a bracket the form leaves without a ceiling, such as 'Over $50,000,000', makes that side of the band unbounded; Asset Lines / Liability Lines are counts of disclosed line items, not dollar amounts):",
                     "| Year | Filed | Net Worth Minimum | Net Worth Maximum | Asset Lines | Liability Lines |",
                     "|------|-------|-------------------|-------------------|-------------|-----------------|",
                     d =>
-                        $"| {d.Year} | {d.FiledDate:yyyy-MM-dd} | {FormatSignedAmount(d.NetWorthMinimum)} | {FormatSignedAmount(d.NetWorthMaximum)} | {d.AssetCount} | {d.LiabilityCount} |"
+                        $"| {d.Year} | {d.FiledDate:yyyy-MM-dd} | {(d.NetWorthMinimumOpenEnded ? NoLowerBound : FormatSignedAmount(d.NetWorthMinimum))} | {(d.NetWorthMaximumOpenEnded ? NoUpperBound : FormatSignedAmount(d.NetWorthMaximum))} | {d.AssetCount} | {d.LiabilityCount} |"
                 );
                 return AppendTruncationNote(table, disclosures.Count, totalCount);
             },
@@ -317,6 +334,11 @@ public class CongressTools
             $"memberName: {memberName}"
         );
     }
+
+    // A side of the band a ceiling-less bracket leaves open prints no figure: the stored one
+    // counts that bracket at its floor.
+    private const string NoLowerBound = "no lower bound";
+    private const string NoUpperBound = "no upper bound";
 
     // How a member is identified in prose: the chamber, plus the seat when one
     // is recorded. Only the House index publishes a seat, so senators read as
@@ -338,15 +360,12 @@ public class CongressTools
         ReadOnly = true
     )]
     [Description(
-        "Search the tracked congressional roster by name. Search first requires every punctuation-independent query word anywhere in the filed name, then broadens to any word only when no strict row matches. Verified public-name aliases such as Dan Crenshaw resolve to the roster name. Returns each match with its position, seat and current party (from the latest term); pass the returned exact Name to GetMemberTrades or GetMemberNetWorth."
+        "Search the tracked congressional roster by name; public-name aliases such as Dan Crenshaw resolve. Every word must match, or any word when none does. Returns position, seat and current party (from the latest term); pass the exact Name to GetMemberTrades or GetMemberNetWorth."
     )]
     public Task<string> SearchCongressMembers(
-        [Description("Search query — partial or full name (e.g., 'Pelosi', 'Cruz', 'Dan')")]
-            string query,
-        [Description("Filter by position: Senator or Representative (defaults to both)")]
-            string position = null,
-        [Description("Maximum number of results to return (default: 20, max: 500)")]
-            int maxResults = 20
+        [Description("Full or partial name ('Pelosi', 'Cruz', 'Dan')")] string query,
+        [Description("Senator or Representative; omit for both")] string position = null,
+        [Description("Members to return (default 20, max 500)")] int maxResults = 20
     )
     {
         return _runner.Execute(

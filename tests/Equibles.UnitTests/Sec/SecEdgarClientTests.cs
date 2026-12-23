@@ -9,7 +9,7 @@ namespace Equibles.UnitTests.Sec;
 /// <summary>
 /// Tests for <see cref="SecEdgarClient"/>. The public surface drives real HTTP calls
 /// against SEC EDGAR; we exercise the pure-logic private static URL helpers via
-/// reflection — same pattern as YahooFinanceClientTests and CftcClientTests.
+/// reflection — same pattern as CftcClientTests.
 /// </summary>
 public class SecEdgarClientTests
 {

@@ -11,9 +11,42 @@ public static class EuronextDirectoryParser
     internal const string DataPoints =
         "name,isin,symbol,market,lastPrice,precentDayChange,lastTradeTime";
 
+    // The product list names no venue column; the venue is read from each row's product link.
+    internal const string ProductDataPoints =
+        "fullInstrumentName,isin,symbol,ask,lastPrice,precentDayChange,lastTradeTime";
+
     public static Uri ReadGateway(string html, EuronextMarket market)
     {
         ArgumentNullException.ThrowIfNull(market);
+        return ReadGateway(
+            html,
+            market.MarketIdentifierCodes,
+            market.GatewayPath,
+            DataPoints,
+            "equities"
+        );
+    }
+
+    public static Uri ReadProductGateway(string html, EuronextMarket market)
+    {
+        ArgumentNullException.ThrowIfNull(market);
+        return ReadGateway(
+            html,
+            market.ProductMarketIdentifierCodes,
+            market.ProductGatewayPath,
+            ProductDataPoints,
+            "exchange-traded products"
+        );
+    }
+
+    private static Uri ReadGateway(
+        string html,
+        IReadOnlySet<string> venues,
+        string path,
+        string dataPoints,
+        string kind
+    )
+    {
         var document = Html(html);
         var settings = document.DocumentNode.SelectNodes(
             "//script[@data-drupal-selector='drupal-settings-json']"
@@ -34,22 +67,19 @@ public static class EuronextDirectoryParser
             marketArgument.Length == 2 && marketArgument[0] == "mics"
                 ? Uri.UnescapeDataString(marketArgument[1]).Split(',')
                 : [];
-        if (
-            markets.Length != market.MarketIdentifierCodes.Count
-            || !market.MarketIdentifierCodes.SetEquals(markets)
-        )
+        if (markets.Length != venues.Count || !venues.SetEquals(markets))
             throw new InvalidDataException(
                 "Euronext directory must include all of the market's venues without additional filters."
             );
-        if (uri.AbsolutePath != market.GatewayPath)
+        if (uri.AbsolutePath != path)
             throw new InvalidDataException(
-                "Euronext directory gateway does not identify the requested market's equities."
+                $"Euronext directory gateway does not identify the requested market's {kind}."
             );
         if (
             !root.TryGetProperty("datapoints", out var points)
             || points.ValueKind != JsonValueKind.Array
             || string.Join(',', points.EnumerateArray().Select(point => point.GetString()))
-                != DataPoints
+                != dataPoints
         )
             throw new InvalidDataException("Euronext directory columns have changed.");
         return uri;
@@ -63,38 +93,11 @@ public static class EuronextDirectoryParser
     {
         ArgumentNullException.ThrowIfNull(market);
         using var json = JsonDocument.Parse(body);
-        var root = json.RootElement;
-        if (
-            !root.TryGetProperty("iTotalRecords", out var totalValue)
-            || !totalValue.TryGetInt32(out var total)
-            || !root.TryGetProperty("iTotalDisplayRecords", out var displayedValue)
-            || !displayedValue.TryGetInt32(out var displayed)
-            || total <= 0
-            || total != displayed
-            || total > MaxTotalRecords
-        )
-            throw new InvalidDataException(
-                "Euronext directory must report a non-empty, unfiltered bounded total."
-            );
-        if (
-            !root.TryGetProperty("aaData", out var rows)
-            || rows.ValueKind != JsonValueKind.Array
-            || rows.GetArrayLength() == 0
-            || rows.GetArrayLength() > total
-        )
-            throw new InvalidDataException(
-                "Euronext directory rows are incomplete or inconsistent."
-            );
+        var (total, rows) = ReadRows(json.RootElement);
         var page = new EuronextDirectoryPage { TotalRecords = total };
         var identities = new HashSet<(string Isin, string Mic)>();
-        foreach (var row in rows.EnumerateArray())
+        foreach (var row in rows)
         {
-            if (
-                row.ValueKind != JsonValueKind.Array
-                || row.GetArrayLength() != 7
-                || row.EnumerateArray().Any(cell => cell.ValueKind != JsonValueKind.String)
-            )
-                throw new InvalidDataException("Euronext directory row has an unexpected shape.");
             var nameCell = Html(row[0].GetString());
             var links = nameCell.DocumentNode.SelectNodes("//a[@href]");
             var name = links?.Count == 1 ? Text(links[0]) : null;
@@ -132,21 +135,7 @@ public static class EuronextDirectoryParser
                 );
             if (!identities.Add((isin, mic)))
                 throw new InvalidDataException("Euronext directory repeats a listing identity.");
-            var currencyNode = Html(row[4].GetString())
-                .DocumentNode.SelectSingleNode(
-                    "//*[contains(concat(' ', normalize-space(@class), ' '), ' pd_currency_es ')]"
-                );
-            var currency =
-                currencyNode == null
-                    ? null
-                    : string.Concat(
-                            currencyNode
-                                .ChildNodes.Where(node => node.NodeType == HtmlNodeType.Text)
-                                .Select(Text)
-                        )
-                        .Trim();
-            if (currency is "" or "-")
-                currency = null;
+            var currency = LastPriceCurrency(row[4].GetString());
             page.Listings.Add(
                 new EuronextEquityListing
                 {
@@ -161,6 +150,119 @@ public static class EuronextDirectoryParser
             );
         }
         return page;
+    }
+
+    // A product row states its venue only through its product link, so the link must name exactly the row's ISIN and a
+    // venue some Euronext directory covers; a venue outside every one is a change of shape, never a row to skip.
+    public static EuronextProductPage ReadProductPage(string body)
+    {
+        using var json = JsonDocument.Parse(body);
+        var (total, rows) = ReadRows(json.RootElement);
+        var page = new EuronextProductPage { TotalRecords = total };
+        var identities = new HashSet<(string Isin, string Mic)>();
+        foreach (var row in rows)
+        {
+            var links = Html(row[0].GetString()).DocumentNode.SelectNodes("//a[@href]");
+            var name = links?.Count == 1 ? Text(links[0]) : null;
+            var isin = PlainCell(row[1].GetString());
+            var symbol = PlainCell(row[2].GetString());
+            if (
+                string.IsNullOrWhiteSpace(name)
+                || name.Length > 500
+                || !InternationalSecurityIdentifiers.IsValidIsin(isin)
+                || string.IsNullOrWhiteSpace(symbol)
+                || symbol.Length > 32
+            )
+                throw new InvalidDataException(
+                    "Euronext product row lacks valid stated listing identity."
+                );
+            var source = SameOrigin(links[0].GetAttributeValue("href", null));
+            const string prefix = "/en/product/etfs/";
+            var key = source.AbsolutePath.StartsWith(prefix, StringComparison.Ordinal)
+                ? source.AbsolutePath[prefix.Length..]
+                : "";
+            var mic = key.Length == isin.Length + 5 && key[isin.Length] == '-' ? key[^4..] : null;
+            if (
+                mic == null
+                || key[..isin.Length] != isin
+                || EuronextMarket.ByVenue(mic) == null
+                || source.Query.Length != 0
+                || source.Fragment.Length != 0
+            )
+                throw new InvalidDataException(
+                    "Euronext product link does not name the row's ISIN on a Euronext venue."
+                );
+            if (!identities.Add((isin, mic)))
+                throw new InvalidDataException("Euronext product list repeats a listing identity.");
+            page.Listings.Add(
+                new EuronextProductListing
+                {
+                    Name = name,
+                    Isin = isin,
+                    Symbol = symbol,
+                    MarketIdentifierCode = mic,
+                    ReportedCurrency = LastPriceCurrency(row[4].GetString()),
+                    SourceUrl = source,
+                }
+            );
+        }
+        return page;
+    }
+
+    // Both lists share the DataTables envelope and seven string cells a row; an empty or filtered total is refused,
+    // since a short list would withdraw live listings.
+    private static (int Total, List<JsonElement> Rows) ReadRows(JsonElement root)
+    {
+        if (
+            !root.TryGetProperty("iTotalRecords", out var totalValue)
+            || !totalValue.TryGetInt32(out var total)
+            || !root.TryGetProperty("iTotalDisplayRecords", out var displayedValue)
+            || !displayedValue.TryGetInt32(out var displayed)
+            || total <= 0
+            || total != displayed
+            || total > MaxTotalRecords
+        )
+            throw new InvalidDataException(
+                "Euronext directory must report a non-empty, unfiltered bounded total."
+            );
+        if (
+            !root.TryGetProperty("aaData", out var data)
+            || data.ValueKind != JsonValueKind.Array
+            || data.GetArrayLength() == 0
+            || data.GetArrayLength() > total
+        )
+            throw new InvalidDataException(
+                "Euronext directory rows are incomplete or inconsistent."
+            );
+        var rows = data.EnumerateArray().ToList();
+        if (
+            rows.Any(row =>
+                row.ValueKind != JsonValueKind.Array
+                || row.GetArrayLength() != 7
+                || row.EnumerateArray().Any(cell => cell.ValueKind != JsonValueKind.String)
+            )
+        )
+            throw new InvalidDataException("Euronext directory row has an unexpected shape.");
+        return (total, rows);
+    }
+
+    // The trading currency is the token before the last price, verbatim (case carries the unit); a line that has not
+    // traded shows "-" and states none.
+    private static string LastPriceCurrency(string cell)
+    {
+        var node = Html(cell)
+            .DocumentNode.SelectSingleNode(
+                "//*[contains(concat(' ', normalize-space(@class), ' '), ' pd_currency_es ')]"
+            );
+        var currency =
+            node == null
+                ? null
+                : string.Concat(
+                        node.ChildNodes.Where(child => child.NodeType == HtmlNodeType.Text)
+                            .Select(Text)
+                    )
+                    .Trim();
+        return currency is "" or "-" ? null : currency;
     }
 
     public static Uri ValidateProductUrl(EuronextEquityListing listing)

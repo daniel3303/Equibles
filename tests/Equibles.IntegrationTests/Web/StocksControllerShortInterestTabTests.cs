@@ -14,14 +14,14 @@ using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Media.Data;
+using Equibles.Prices.Data;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.FinancialFacts.Data;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.Web.Controllers;
 using Equibles.Web.Services;
 using Equibles.Web.ViewModels.Stocks;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Repositories;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.Extensions.Logging;
@@ -54,7 +54,7 @@ public class StocksControllerShortInterestTabTests : IDisposable
             new FinraModuleConfiguration(),
             new InsiderTradingModuleConfiguration(),
             new CongressModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
     }
 

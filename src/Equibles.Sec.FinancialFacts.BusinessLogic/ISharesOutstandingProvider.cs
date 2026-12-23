@@ -4,7 +4,7 @@ namespace Equibles.Sec.FinancialFacts.BusinessLogic;
 
 /// <summary>
 /// Reads a stock's shares-outstanding figures from the SEC cover-page XBRL facts. Abstracted so
-/// callers in other modules (e.g. the Yahoo price importer) depend on the contract rather than the
+/// callers in other modules (e.g. a price importer) depend on the contract rather than the
 /// concrete provider, which lets module-isolated tests substitute it without pulling in the
 /// FinancialFacts/SEC entity model.
 /// </summary>
@@ -13,6 +13,7 @@ public interface ISharesOutstandingProvider
     /// <summary>
     /// The shares on the most-recently-filed consolidated cover-page fact, or null when the issuer
     /// has none on record (e.g. a multi-class filer that reports the count only per share class).
+    /// An amended report that repeats an older cover page yields to the report of a later period.
     /// </summary>
     Task<long?> GetReportedSharesOutstanding(
         EquityIssuer stock,
@@ -49,6 +50,42 @@ public interface ISharesOutstandingProvider
     /// count. The first post-split cover page makes the restatement a natural no-op.
     /// </summary>
     Task<long?> GetCurrentSharesOutstanding(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// The resolved current share count together with its effective as-of date, filing date, and
+    /// source kind (periodic cover page, corroborated post-closing Schedule 13D/13G issuer-supplied
+    /// basic common share count, or balance-sheet fallback). When a post-closing 13D/13G count
+    /// supersedes an earlier periodic count, <see cref="CurrentSharesOutstanding.SupersededPeriodicShares"/>
+    /// carries the split-adjusted periodic count it replaced.
+    /// </summary>
+    Task<CurrentSharesOutstanding> GetCurrentSharesEvidence(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// Batch-prefilters issuers that hold candidate post-closing Schedule 13D/13G share counts and
+    /// resolves only those candidates, avoiding per-stock queries on ordinary pages and sweeps.
+    /// </summary>
+    Task<Dictionary<Guid, CurrentSharesOutstanding>> GetPostClosingShareCounts(
+        IReadOnlyCollection<Guid> issuerIds,
+        CancellationToken cancellationToken = default
+    );
+
+    /// <summary>
+    /// The count behind <see cref="GetCurrentSharesOutstanding"/> as its filing states it, and
+    /// only when the same filing's balance sheet states a count in the same unit; null otherwise.
+    /// Two differences from the current count, both for a caller that reads it as the shares
+    /// behind a depositary receipt. It is not restated onto today's split basis: a split recorded
+    /// for a depositary listing is as a rule a change of its deposit ratio, which moves the
+    /// receipt's price and none of the shares behind it. And it needs the second statement,
+    /// because a cover-page count typed in thousands is a real filing shape, and on its own it
+    /// reads exactly like a count of another unit.
+    /// </summary>
+    Task<long?> GetCorroboratedSharesOutstanding(
         EquityIssuer stock,
         CancellationToken cancellationToken = default
     );

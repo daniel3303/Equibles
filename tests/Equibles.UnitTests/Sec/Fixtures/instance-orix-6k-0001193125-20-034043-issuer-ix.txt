@@ -1,0 +1,6 @@
+<XBRL>
+<?xml version="1.0" encoding="US-ASCII" standalone="no" ?>
+<xbrli:xbrl xmlns:xbrli="http://www.xbrl.org/2003/instance" xmlns:ix="http://orixcorp.com/20191231">
+<ix:InstallmentLoans contextRef="PAsOn03_31_2019" decimals="-6" id="Factid_9697261" unitRef="Unit_JPY">3277670000000</ix:InstallmentLoans>
+</xbrli:xbrl>
+</XBRL>

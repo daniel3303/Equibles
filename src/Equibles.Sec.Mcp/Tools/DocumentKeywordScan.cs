@@ -1,4 +1,5 @@
 using System.Text;
+using Equibles.Core.Contracts;
 using Equibles.Mcp.Helpers;
 using Equibles.Media.BusinessLogic;
 using Equibles.Sec.BusinessLogic.Search;
@@ -13,13 +14,44 @@ namespace Equibles.Sec.Mcp.Tools;
 // two tools can never drift on folding, counting, or rendering.
 internal static class DocumentKeywordScan
 {
+    // Exact mode is a literal per-line substring; callers often send a keyword bag, an OR list or a
+    // table figure with its currency sign, none of which a single filing line holds verbatim.
+    internal const string NoMatchGuidance =
+        "searchMode \"exact\" matches one literal, case-insensitive substring within a single line: no keyword "
+        + "bags, no '|' OR syntax, and normalized tables omit '$'. Retry with a shorter 1–2 word literal term, "
+        + "or use searchMode \"semantic\" for multi-word or conceptual queries.";
+
     internal static async Task<string> Run(
         DocumentRepository documentRepository,
         IFileManager fileManager,
         Guid documentId,
         string keyword,
         int maxResults,
-        IDocumentExcerptLinkBuilder linkBuilder = null
+        IDocumentExcerptLinkBuilder linkBuilder = null,
+        int maxExcerptChars = 0
+    ) =>
+        (
+            await Scan(
+                documentRepository,
+                fileManager,
+                documentId,
+                keyword,
+                maxResults,
+                linkBuilder,
+                maxExcerptChars
+            )
+        ).Text;
+
+    // Run's reply plus whether the document was readable and held no matching line, so a caller
+    // can add a fallback to a genuine miss without reading the reply text.
+    internal static async Task<KeywordScanResult> Scan(
+        DocumentRepository documentRepository,
+        IFileManager fileManager,
+        Guid documentId,
+        string keyword,
+        int maxResults,
+        IDocumentExcerptLinkBuilder linkBuilder = null,
+        int maxExcerptChars = 0
     )
     {
         var (document, lines, error) = await LoadDocumentLines(
@@ -28,7 +60,7 @@ internal static class DocumentKeywordScan
             documentId
         );
         if (error != null)
-            return error;
+            return new KeywordScanResult(error, false);
 
         maxResults = McpLimit.Clamp(maxResults);
 
@@ -45,10 +77,12 @@ internal static class DocumentKeywordScan
             )
             .ToList();
 
+        // A populated filing that lacks the phrase is not missing data, so the miss is not marked.
         if (allMatches.Count == 0)
-        {
-            return $"No matches found for \"{keyword}\" in {DocumentTextFormat.Header(document)}.";
-        }
+            return new KeywordScanResult(
+                $"No matches found for \"{keyword}\" in {DocumentTextFormat.Header(document)}. {NoMatchGuidance}",
+                true
+            );
 
         // Count BEFORE truncating: presenting the capped count as the total makes
         // the caller state "the filing mentions X exactly N times" and stop early.
@@ -60,12 +94,33 @@ internal static class DocumentKeywordScan
         );
         result.AppendLine();
 
-        AppendMatchBlocks(result, lines, matches, keyword, document, linkBuilder);
+        var clipped = AppendMatchBlocks(
+            result,
+            lines,
+            matches,
+            keyword,
+            document,
+            linkBuilder,
+            maxExcerptChars
+        );
 
         result.AppendLine(McpOutput.TruncationNote(matches.Count, allMatches.Count));
+        if (clipped)
+            result.AppendLine(
+                $"_Lines longer than {McpFormat.WholeNumber(maxExcerptChars)} characters are cut around the match (…) — raise maxExcerptChars or use ReadDocumentLines for the full text._"
+            );
 
-        return result.ToString();
+        return new KeywordScanResult(result.ToString(), false);
     }
+
+    // A multi-word, OR-joined or currency-signed query is the kind exact mode misses although the
+    // filing discusses it; a single plain word is literal by intent and gets no semantic substitute.
+    internal static bool WarrantsSemanticRescue(string query) =>
+        !string.IsNullOrWhiteSpace(query)
+        && (
+            query.Split((char[])null, StringSplitOptions.RemoveEmptyEntries).Length >= 2
+            || query.IndexOfAny(['|', ';', '$']) >= 0
+        );
 
     internal static async Task<(Document Document, string[] Lines, string Error)> LoadDocumentLines(
         DocumentRepository documentRepository,
@@ -73,15 +128,25 @@ internal static class DocumentKeywordScan
         Guid documentId
     )
     {
+        // Every caller answers with the error as it stands, so the empty-answer mark is set here once.
         var document = await documentRepository.GetWithContent(documentId);
         if (document == null)
+        {
+            AnswerOutcome.Mark(AnswerOutcome.UnknownIdentifier, documentId.ToString());
             return (null, null, $"Document {documentId} not found.");
+        }
         if (document.Content == null)
+        {
+            AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
             return (null, null, $"Document {documentId} has no content.");
+        }
 
         var bytes = await fileManager.GetContent(document.Content);
         if (bytes == null)
+        {
+            AnswerOutcome.Mark(AnswerOutcome.NoData, documentId.ToString());
             return (null, null, $"Document {documentId} has no content.");
+        }
 
         var text = Encoding.UTF8.GetString(bytes);
         return (document, text.Split('\n'), null);
@@ -90,16 +155,21 @@ internal static class DocumentKeywordScan
     // Renders each match with one line of context on each side, merging overlapping and
     // adjacent blocks grep-style so a document line never prints twice; a blank line
     // separates non-contiguous blocks. When a link builder is registered, each block ends
-    // with a link anchored on the block's line span and its first matched line's text.
-    private static void AppendMatchBlocks(
+    // with a link anchored on the block's line span and its first matched line's full text. A block
+    // that starts inside a table is led by that table's opening rows.
+    // A positive maxExcerptChars cuts every printed line to it (a filing whose lines are whole
+    // paragraphs otherwise prints thousands of characters per match); returns whether it cut one.
+    internal static bool AppendMatchBlocks(
         StringBuilder result,
         string[] lines,
         List<int> matches,
         string keyword,
         Document document,
-        IDocumentExcerptLinkBuilder linkBuilder
+        IDocumentExcerptLinkBuilder linkBuilder,
+        int maxExcerptChars = 0
     )
     {
+        var clipped = false;
         var matchSet = matches.ToHashSet();
         var linesToPrint = new SortedSet<int>();
         foreach (var lineIndex in matches)
@@ -114,6 +184,7 @@ internal static class DocumentKeywordScan
         int? previous = null;
         int? blockStart = null;
         int? blockFirstMatch = null;
+        var tableNotes = new TableOpeningNotes(lines);
         foreach (var lineIndex in linesToPrint)
         {
             if (previous.HasValue && lineIndex > previous.Value + 1)
@@ -132,12 +203,23 @@ internal static class DocumentKeywordScan
                 blockFirstMatch = null;
             }
 
-            blockStart ??= lineIndex;
+            if (blockStart == null)
+            {
+                blockStart = lineIndex;
+                result.Append(tableNotes.Above(lineIndex + 1));
+            }
             var isMatch = matchSet.Contains(lineIndex);
             if (isMatch && blockFirstMatch == null)
                 blockFirstMatch = lineIndex;
 
-            var content = isMatch ? HighlightKeyword(lines[lineIndex], keyword) : lines[lineIndex];
+            var line = lines[lineIndex];
+            // A context line keeps the side nearest a match: the head below one, the tail above one.
+            var shown =
+                isMatch ? ClipAroundMatch(line, keyword, maxExcerptChars)
+                : matchSet.Contains(lineIndex - 1) ? ClipHead(line, maxExcerptChars)
+                : ClipTail(line, maxExcerptChars);
+            clipped |= !ReferenceEquals(shown, line);
+            var content = isMatch ? HighlightKeyword(shown, keyword) : shown;
             result.AppendLine(DocumentTextFormat.Line(lineIndex + 1, content));
             previous = lineIndex;
         }
@@ -152,6 +234,62 @@ internal static class DocumentKeywordScan
             blockFirstMatch
         );
         result.AppendLine();
+        return clipped;
+    }
+
+    // A matched line cut to maxChars around its first match, so the hit always stays in view (a
+    // query longer than maxChars widens the window to the whole match); each cut side is marked
+    // with an ellipsis and never splits a word next to the window.
+    internal static string ClipAroundMatch(string line, string keyword, int maxChars)
+    {
+        var matchLength = string.IsNullOrEmpty(keyword) ? 0 : keyword.Length;
+        maxChars = maxChars <= 0 ? 0 : Math.Max(maxChars, matchLength);
+        if (maxChars == 0 || line.Length <= maxChars)
+            return line;
+
+        var matchIndex =
+            matchLength == 0
+                ? 0
+                : Math.Max(
+                    0,
+                    TypographyFold
+                        .Fold(line)
+                        .IndexOf(TypographyFold.Fold(keyword), StringComparison.OrdinalIgnoreCase)
+                );
+        var lead = Math.Max(0, (maxChars - matchLength) / 2);
+        var start = Math.Clamp(matchIndex - lead, 0, line.Length - maxChars);
+        var end = start + maxChars;
+        if (start > 0)
+        {
+            var space = line.IndexOf(' ', start);
+            if (space >= 0 && space < matchIndex)
+                start = space + 1;
+        }
+        if (end < line.Length)
+        {
+            var space = line.LastIndexOf(' ', end - 1);
+            if (space >= matchIndex + matchLength)
+                end = space;
+        }
+        return (start > 0 ? "…" : "") + line[start..end].Trim() + (end < line.Length ? "…" : "");
+    }
+
+    private static string ClipHead(string line, int maxChars)
+    {
+        if (maxChars <= 0 || line.Length <= maxChars)
+            return line;
+        var cut = line.LastIndexOf(' ', maxChars - 1);
+        return line[..(cut > 0 ? cut : maxChars)].TrimEnd() + "…";
+    }
+
+    private static string ClipTail(string line, int maxChars)
+    {
+        if (maxChars <= 0 || line.Length <= maxChars)
+            return line;
+        var start = line.Length - maxChars;
+        var space = line.IndexOf(' ', start);
+        return "…"
+            + line[(space >= 0 && space < line.Length - 1 ? space + 1 : start)..].TrimStart();
     }
 
     private static void AppendBlockLink(

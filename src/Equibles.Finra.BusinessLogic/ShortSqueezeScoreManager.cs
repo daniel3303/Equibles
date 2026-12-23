@@ -8,8 +8,8 @@ using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.Finra.BusinessLogic.Models;
 using Equibles.Finra.Repositories;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Repositories;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Finra.BusinessLogic;

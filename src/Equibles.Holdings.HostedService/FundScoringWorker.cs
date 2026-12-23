@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.Data.Helpers;
 using Equibles.Data;
+using Equibles.Errors.Repositories;
 using Equibles.Holdings.BusinessLogic;
 using Equibles.Holdings.Data.Models;
 using Equibles.Holdings.Repositories;
@@ -14,7 +15,9 @@ namespace Equibles.Holdings.HostedService;
 /// when its score is older than <see cref="MaxScoreAge"/>, or when it has no score at all
 /// (which also keeps visiting Schedule 13D/G-only filers — scoring them yields nothing, which
 /// prunes any stale score they may have accumulated, and their backtest short-circuits before
-/// loading prices). Re-scoring every filer daily ran ~15k multi-year price-history backtests
+/// loading prices). A visit that yields nothing is repeated after <see cref="MaxScoreAge"/>, or
+/// after <see cref="RetryInterval"/> while the filer still has a current score to renew.
+/// Re-scoring every filer daily ran ~15k multi-year price-history backtests
 /// per day — billions of price rows read for scores whose portfolios only change when a new
 /// 13F lands, while the price-only drift of a rolling multi-year alpha is far too slow for a
 /// daily recompute to reorder the leaderboard.
@@ -40,6 +43,10 @@ public class FundScoringWorker : BackgroundService
     // this often. A week keeps the leaderboard honest while spreading the recompute cost to
     // ~1/7 of the universe per daily cycle.
     protected virtual TimeSpan MaxScoreAge => TimeSpan.FromDays(7);
+
+    // Every restart starts a cycle, many a day, so a due score its last visit could not renew
+    // waits this long after that visit.
+    protected virtual TimeSpan RetryInterval => TimeSpan.FromHours(24);
 
     public FundScoringWorker(IServiceScopeFactory scopeFactory, ILogger<FundScoringWorker> logger)
     {
@@ -122,11 +129,27 @@ public class FundScoringWorker : BackgroundService
             if (await ScoreHolder(holderId, asOf, cancellationToken))
                 scored++;
         }
+        // A round that scored nobody proves nothing about the scoring, so it leaves no stamp.
+        if (scored > 0)
+            await RecordCompletedRound(cancellationToken);
         return scored;
     }
 
-    // A filer is due when it has no score for this (window, benchmark), its data changed after
-    // FundScore.CreationTime (the last-scored marker), or the score aged past MaxScoreAge.
+    private async Task RecordCompletedRound(CancellationToken cancellationToken)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        await scope
+            .ServiceProvider.GetRequiredService<WorkerCycleRepository>()
+            .MarkCompleted(
+                FundScoringManager.RoundName(WindowYears, BenchmarkTicker),
+                DateTimeOffset.UtcNow,
+                cancellationToken
+            );
+    }
+
+    // A filer is due when it has no current score for this (window, benchmark), its data changed
+    // after FundScore.CreationTime (the last-scored marker), or the score aged past MaxScoreAge,
+    // and its last visit is not too recent to repeat.
     // Both change signals come from the per-accession InstitutionalFiling rollups (CreationTime
     // for new accessions, the latest FilingDate for in-place amendments), which SyncFilingSummaries
     // writes after a data set's positions, so a filer whose positions lead its rollup is scored
@@ -194,21 +217,37 @@ public class FundScoringWorker : BackgroundService
             .ToList();
 
         var staleBefore = DateTime.UtcNow - MaxScoreAge;
+        var retryBefore = DateTime.UtcNow - RetryInterval;
         var pending = candidates
             .Select(h =>
             {
                 scoreStates.TryGetValue(h.HolderId, out var scoreState);
                 attempts.TryGetValue(h.HolderId, out var attempt);
+                // No reader sees a score of an older version, so it counts as none: a filer that
+                // can no longer be scored would stay due in every cycle under it.
+                var score =
+                    scoreState?.CalculationVersion == FundScore.CurrentCalculationVersion
+                        ? scoreState
+                        : null;
                 // An unscored filer's last visit stands in for the score it has none of, so an
                 // unscoreable filer waits the staleness floor instead of being re-read every cycle.
-                var lastScored = scoreState?.CreationTime ?? attempt?.AttemptedAt;
-                var version = scoreState?.CalculationVersion ?? attempt?.CalculationVersion;
+                var lastScored = score?.CreationTime ?? attempt?.AttemptedAt;
+                var version = score?.CalculationVersion ?? attempt?.CalculationVersion;
                 return (
                     h.HolderId,
                     // Every visit refreshes the attempt stamp, so a scored filer whose backtest
                     // keeps refusing does not sit at the head under its old score.
                     LastVisit: attempt?.AttemptedAt ?? scoreState?.CreationTime,
                     Due: IsScoreDue(lastScored, version, h.LastImported, h.LastFiled, staleBefore)
+                        // A visit that could not renew a due score leaves it due, so the visit
+                        // itself has to be due again too.
+                        && IsScoreDue(
+                            attempt?.AttemptedAt,
+                            attempt?.CalculationVersion,
+                            h.LastImported,
+                            h.LastFiled,
+                            retryBefore
+                        )
                 );
             })
             .Where(h => h.Due)
@@ -226,24 +265,24 @@ public class FundScoringWorker : BackgroundService
         return pending;
     }
 
-    // The pure due-decision behind the incremental cycle: unscored filers are always due;
-    // scored filers are due when new holdings data was imported after the score, when the
-    // latest filing is dated on or after the score's day (in-place amendment restatements
-    // rewrite rows without a new CreationTime, so the filing date is the only tell — using
-    // its end-of-day costs at most one extra re-score right after a filing lands), or when
-    // the score has aged past the staleness floor. Internal so tests can pin the rule.
+    // The pure due-decision behind the incremental cycle, asked of a score and of a visit: one
+    // that never happened, or happened under an older version, is always due; any other is due
+    // when new holdings data was imported after it, when the latest filing is dated on or after
+    // its day (in-place amendment restatements rewrite rows without a new CreationTime, so the
+    // filing date is the only tell — its end-of-day repeats the visit at most for the rest of
+    // that day), or when it is older than the floor. Internal so tests can pin the rule.
     internal static bool IsScoreDue(
-        DateTime? lastScoredAt,
+        DateTime? lastAt,
         int? calculationVersion,
         DateTime lastImportedAt,
         DateOnly lastFiledOn,
-        DateTime staleBefore
+        DateTime floor
     ) =>
         calculationVersion != FundScore.CurrentCalculationVersion
-        || lastScoredAt is not { } lastScored
-        || lastScored < staleBefore
-        || lastImportedAt > lastScored
-        || lastFiledOn.ToDateTime(TimeOnly.MaxValue) > lastScored;
+        || lastAt is not { } last
+        || last < floor
+        || lastImportedAt > last
+        || lastFiledOn.ToDateTime(TimeOnly.MaxValue) > last;
 
     private async Task<bool> ScoreHolder(
         Guid holderId,

@@ -3,11 +3,14 @@ using System.Text;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Media.Data.Models;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
+using File = Equibles.Media.Data.Models.File;
 
 namespace Equibles.IntegrationTests.Mcp;
 
@@ -23,7 +26,8 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             ErrorManager,
-            NullLogger<RevenueBreakdownTools>()
+            NullLogger<RevenueBreakdownTools>(),
+            new DocumentRepository(DbContext)
         );
 
     private FinancialConcept AddConcept(string tag)
@@ -39,12 +43,22 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
         return c;
     }
 
-    private void AddDimensionalFact(
+    private FinancialFact AddDimensionalFact(
         EquityIssuer stock,
         FinancialConcept concept,
         int fy,
         decimal value,
         DateOnly filed,
+        params (string Axis, string Member)[] dimensions
+    ) => AddDimensionalFact(stock, concept, fy, value, filed, "USD", dimensions);
+
+    private FinancialFact AddDimensionalFact(
+        EquityIssuer stock,
+        FinancialConcept concept,
+        int fy,
+        decimal value,
+        DateOnly filed,
+        string unit,
         params (string Axis, string Member)[] dimensions
     )
     {
@@ -53,7 +67,7 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
             Id = Guid.NewGuid(),
             EquityIssuerId = stock.Id,
             FinancialConceptId = concept.Id,
-            Unit = "USD",
+            Unit = unit,
             PeriodType = FactPeriodType.Duration,
             PeriodStart = new DateOnly(fy, 1, 1),
             PeriodEnd = new DateOnly(fy, 12, 31),
@@ -65,34 +79,10 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
             AccessionNumber = $"acc-{Guid.NewGuid():N}"[..20],
             // Production stores the SHA-256 of the ordinal-sorted dimensions (varchar(64)),
             // not the raw QName pairs; mirror that so the value fits the column.
-            DimensionsKey = DimensionsKeyOf(dimensions),
+            DimensionsKey = Equibles.TestSupport.FinancialDimensionSeed.Key(DbContext, dimensions),
         };
-        foreach (var (axis, member) in dimensions)
-        {
-            fact.Dimensions.Add(
-                new FinancialFactDimension
-                {
-                    FinancialFactId = fact.Id,
-                    Axis = axis,
-                    Member = member,
-                }
-            );
-        }
         DbContext.Set<FinancialFact>().Add(fact);
-    }
-
-    private static string DimensionsKeyOf((string Axis, string Member)[] dimensions)
-    {
-        var canonical = string.Join(
-            "|",
-            dimensions
-                .OrderBy(d => d.Axis)
-                .ThenBy(d => d.Member)
-                .Select(d => $"{d.Axis}={d.Member}")
-        );
-        return Convert
-            .ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))
-            .ToLowerInvariant();
+        return fact;
     }
 
     // Issuers like Apple tag operating-segment revenue with the srt:ConsolidationItemsAxis
@@ -154,17 +144,165 @@ public class RevenueBreakdownToolsTests : ParadeDbMcpTestBase
 
         var result = await Sut().GetRevenueBreakdown("OPSEG");
 
-        result.Should().Contain("By segment");
+        RevenueBreakdownToolBaseline.AssertOutput("us-gaap", result);
+    }
+
+    // IFRS filers tag revenue on the IFRS 8 axes, with ifrs-full:SegmentConsolidationItemsAxis
+    // as the consolidation qualifier. Values are Nokia's FY2025 Form 20-F facts. The
+    // operating-segments member is a transparent qualifier; eliminations and reconciling
+    // items never surface, and the table keeps the reporting currency.
+    [Fact]
+    public async Task GetRevenueBreakdown_IfrsAxes_BreaksDownInReportingCurrencyWithoutEliminations()
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "IFRSN",
+            Name: "IFRS Networks Oyj",
+            Cik: "0009830004"
+        );
+        DbContext.Set<EquityIssuer>().Add(stock);
+        var revenue = new FinancialConcept
+        {
+            Id = Guid.NewGuid(),
+            Taxonomy = FactTaxonomy.IfrsFull,
+            Tag = "RevenueFromContractsWithCustomers",
+            Label = "RevenueFromContractsWithCustomers",
+        };
+        DbContext.Set<FinancialConcept>().Add(revenue);
+        var filed = new DateOnly(2026, 3, 5);
+        const string segments = "ifrs-full:SegmentsAxis";
+        const string consolidation = "ifrs-full:SegmentConsolidationItemsAxis";
+        const string operating = "ifrs-full:OperatingSegmentsMember";
+
+        AddDimensionalFact(stock, revenue, 2025, 19_889_000_000m, filed, "EUR");
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            7_800_000_000m,
+            filed,
+            "EUR",
+            (segments, "ifrsn:MobileNetworksMember"),
+            (consolidation, operating)
+        );
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            2_606_000_000m,
+            filed,
+            "EUR",
+            (segments, "ifrsn:CloudAndNetworkServicesMember"),
+            (consolidation, operating)
+        );
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            -12_000_000m,
+            filed,
+            "EUR",
+            (segments, "ifrsn:OtherSegmentsMember"),
+            (consolidation, "ifrs-full:MaterialReconcilingItemsMember")
+        );
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            6_000_000m,
+            filed,
+            "EUR",
+            (segments, "ifrsn:EliminatedSegmentMember"),
+            (consolidation, "ifrs-full:EliminationOfIntersegmentAmountsMember")
+        );
+        AddDimensionalFact(
+            stock,
+            revenue,
+            2025,
+            5_871_000_000m,
+            filed,
+            "EUR",
+            ("ifrs-full:GeographicalAreasAxis", "country:US")
+        );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetRevenueBreakdown("IFRSN");
+
+        RevenueBreakdownToolBaseline.AssertOutput("ifrs", result);
+    }
+
+    private Document AddFiling(EquityIssuer issuer, string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var document = new Document
+        {
+            EquityIssuerId = issuer.Id,
+            DocumentType = DocumentType.TenK,
+            LineCount = 1,
+            Content = new File
+            {
+                Name = "filing",
+                Extension = "txt",
+                ContentType = "text/plain",
+                Size = bytes.Length,
+                FileContent = new FileContent { Bytes = bytes },
+            },
+        };
+        DbContext.Add(document);
+        return document;
+    }
+
+    [Fact]
+    public async Task GetRevenueBreakdown_SeparateFilings_CitesReadableSourcesPerMetricAndPeriod()
+    {
+        var stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "SOURCE",
+            Name: "Source Inc.",
+            Cik: "0009830005"
+        );
+        var other = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "OTHER",
+            Name: "Other Inc.",
+            Cik: "0009830006"
+        );
+        DbContext.AddRange(stock, other);
+        var revenue = AddConcept("RevenueFromContractWithCustomerExcludingAssessedTax");
+        var income = AddConcept("OperatingIncomeLoss");
+        var original = AddFiling(stock, "Cloud revenue 80");
+        var revised = AddFiling(stock, "Cloud revenue 100");
+        var profit = AddFiling(stock, "Cloud operating income 25");
+        var totals = AddFiling(stock, "Revenue 150, operating income 40");
+        var wrongIssuer = AddFiling(other, "Cloud revenue 60");
+        var empty = AddFiling(stock, "");
+        var cloud = ("us-gaap:StatementBusinessSegmentsAxis", "source:CloudMember");
+        var filed = new DateOnly(2025, 2, 1);
+        AddDimensionalFact(stock, revenue, 2022, 60m, filed.AddYears(-2), cloud).DocumentId =
+            wrongIssuer.Id;
+        AddDimensionalFact(stock, revenue, 2023, 70m, filed.AddYears(-1), cloud).DocumentId =
+            empty.Id;
+        AddDimensionalFact(stock, revenue, 2024, 80m, filed, cloud).DocumentId = original.Id;
+        AddDimensionalFact(stock, revenue, 2024, 100m, filed.AddDays(1), cloud).DocumentId =
+            revised.Id;
+        AddDimensionalFact(stock, income, 2024, 25m, filed, cloud).DocumentId = profit.Id;
+        AddDimensionalFact(stock, revenue, 2024, 150m, filed).DocumentId = totals.Id;
+        AddDimensionalFact(stock, income, 2024, 40m, filed).DocumentId = totals.Id;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        var result = (await Sut().GetRevenueBreakdown("SOURCE")).ReplaceLineEndings("\n");
+
+        var marginIds = string.Join(", ", new[] { revised.Id, profit.Id }.Order());
         result
             .Should()
-            .Contain(
-                "2025-12-31",
-                "the OperatingSegments-qualified FY2025 facts surface on the segment axis"
-            );
-        result.Should().Contain("Cloud");
-        result.Should().Contain("Hardware");
-        result
-            .Should()
-            .NotContain("Corporate", "the corporate/non-segment cut is not an operating segment");
+            .Contain($"| Cloud | $60 | $70 | $100 |\n| documentId | — | — | {revised.Id} |")
+            .And.Contain(
+                $"| **Total revenue (consolidated)** | — | — | $150 |\n| documentId | — | — | {totals.Id} |"
+            )
+            .And.Contain($"| Cloud | $25 |\n| documentId | {profit.Id} |")
+            .And.Contain(
+                $"| **Total operating income (consolidated)** | $40 |\n| documentId | {totals.Id} |"
+            )
+            .And.Contain($"| Cloud | 25.0 |\n| documentId | {marginIds} |")
+            .And.Contain("ReadDocumentLines or SearchDocument", Exactly.Times(1));
     }
 }

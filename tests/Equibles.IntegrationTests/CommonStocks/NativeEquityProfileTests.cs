@@ -34,12 +34,10 @@ public class NativeEquityProfileTests : ParadeDbMcpTestBase
         var reference = issuer
             .Securities.SelectMany(row => row.Listings)
             .Single(row => row.Ticker == "REFERENCE");
-        var checkpoint = new DateTime(2026, 9, 12, 1, 2, 3, DateTimeKind.Utc);
         issuer.Name = "Native name";
         issuer.Description = "Native description";
         primary.Security.SharesOutstanding = 200;
         primary.Security.MarketCapitalization = 3000;
-        primary.YahooEnrichmentAttemptedAt = checkpoint;
         primary.PriceHistoryBackfilled = true;
         secondary.IsDirectoryListed = false;
         secondary.Active = false;
@@ -62,7 +60,6 @@ public class NativeEquityProfileTests : ParadeDbMcpTestBase
         var savedPrimary = listings.Single(row => row.Id == primary.Id);
         savedPrimary.Security.SharesOutstanding.Should().Be(200);
         savedPrimary.Security.MarketCapitalization.Should().Be(3000);
-        savedPrimary.YahooEnrichmentAttemptedAt.Should().Be(checkpoint);
         savedPrimary.PriceHistoryBackfilled.Should().BeTrue();
         listings.Single(row => row.Id == secondary.Id).Active.Should().BeFalse();
         listings.Single(row => row.Id == secondary.Id).IsDirectoryListed.Should().BeFalse();

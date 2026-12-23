@@ -1,0 +1,356 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Revenues and Other Income",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "RevenuesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Sales and other operating revenues",
+   "Values": [
+    184432.0,
+    193414.0,
+    196913.0
+   ],
+   "Concept": "RevenueFromContractWithCustomerExcludingAssessedTax",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Income (loss) from equity affiliates",
+   "Values": [
+    3000.0,
+    4596.0,
+    5131.0
+   ],
+   "Concept": "EquityMethodInvestmentIncome",
+   "IsTotal": false,
+   "Taxonomy": "cvx",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other income (loss)",
+   "Values": [
+    1599.0,
+    4782.0,
+    -1095.0
+   ],
+   "Concept": "NonoperatingIncome",
+   "IsTotal": false,
+   "Taxonomy": "cvx",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total Revenues and Other Income",
+   "Values": [
+    189031.0,
+    202792.0,
+    200949.0
+   ],
+   "Concept": "Revenues",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Costs and Other Deductions",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "CostsAndExpensesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Purchased crude oil and products",
+   "Values": [
+    108214.0,
+    119206.0,
+    119196.0
+   ],
+   "Concept": "CostOfGoodsAndServicesSold",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Operating expenses",
+   "Values": [
+    28005.0,
+    27464.0,
+    24887.0
+   ],
+   "Concept": "OperatingCostsAndExpenses",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Selling, general and administrative expenses",
+   "Values": [
+    5126.0,
+    4834.0,
+    4141.0
+   ],
+   "Concept": "SellingGeneralAndAdministrativeExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Exploration expenses",
+   "Values": [
+    1051.0,
+    995.0,
+    914.0
+   ],
+   "Concept": "ExplorationExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Depreciation, depletion and amortization",
+   "Values": [
+    20132.0,
+    17282.0,
+    17326.0
+   ],
+   "Concept": "DepreciationDepletionAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Taxes other than on income",
+   "Values": [
+    5230.0,
+    4716.0,
+    4220.0
+   ],
+   "Concept": "TaxesOther",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Interest and debt expense",
+   "Values": [
+    1217.0,
+    594.0,
+    469.0
+   ],
+   "Concept": "InterestExpenseDebt",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other components of net periodic benefit costs",
+   "Values": [
+    313.0,
+    195.0,
+    212.0
+   ],
+   "Concept": "NetPeriodicDefinedBenefitsExpenseReversalOfExpenseExcludingServiceCostComponent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total Costs and Other Deductions",
+   "Values": [
+    169288.0,
+    175286.0,
+    171365.0
+   ],
+   "Concept": "CostsAndExpenses",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Income (Loss) Before Income Tax Expense",
+   "Values": [
+    19743.0,
+    27506.0,
+    29584.0
+   ],
+   "Concept": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesMinorityInterestAndIncomeLossFromEquityMethodInvestments",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Income Tax Expense (Benefit)",
+   "Values": [
+    7258.0,
+    9757.0,
+    8173.0
+   ],
+   "Concept": "IncomeTaxExpenseBenefit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net Income (Loss)",
+   "Values": [
+    12485.0,
+    17749.0,
+    21411.0
+   ],
+   "Concept": "ProfitLoss",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Less: Net income (loss) attributable to noncontrolling interests",
+   "Values": [
+    186.0,
+    88.0,
+    42.0
+   ],
+   "Concept": "NetIncomeLossAttributableToNoncontrollingInterest",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net Income (Loss) Attributable to Chevron Corporation",
+   "Values": [
+    12299.0,
+    17661.0,
+    21369.0
+   ],
+   "Concept": "NetIncomeLoss",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net Income (Loss) Attributable to Chevron Corporation",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "EarningsPerShareAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Basic (in dollars per share)",
+   "Values": [
+    6.65,
+    9.76,
+    11.41
+   ],
+   "Concept": "EarningsPerShareBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Diluted (in dollars per share)",
+   "Values": [
+    6.63,
+    9.72,
+    11.36
+   ],
+   "Concept": "EarningsPerShareDiluted",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Dec. 31, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-12-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2024",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2024-12-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2023",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2023-12-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) $ in Millions"
+}

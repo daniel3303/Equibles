@@ -4,8 +4,8 @@ using Equibles.InsiderTrading.BusinessLogic;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 

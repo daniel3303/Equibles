@@ -28,7 +28,7 @@ public class ShortVolumeImportService
     // (bounded per cycle) and the upsert REPLACES the corrupted sums.
     // v3 carries exact listing identity, so ETF and other reference tickers no longer collapse
     // into the filer's primary row. The new partition key replays the bounded history.
-    private const string Dataset = "daily-short-volume-files-v3";
+    public const string Dataset = "daily-short-volume-files-v3";
     private const int CorrectionLookbackDays = 7;
     private static readonly DateOnly FirstConsolidatedFileDate = new(2018, 8, 1);
     private static readonly TimeSpan RecentPartitionRefreshInterval = TimeSpan.FromHours(24);
@@ -133,10 +133,46 @@ public class ShortVolumeImportService
             scopeKey
         );
 
+        // The map holds today's symbols, but a recycled symbol named another security before its
+        // listing's recorded start; those dates skip it so the earlier holder's volume is never
+        // filed under the listing that holds the symbol now. Kept out of the scope hash: the
+        // starts change no listing identity, and the consumers rebuild the hash without them.
+        var symbolStarts = await _tickerMapService.LoadSymbolStarts(cancellationToken);
+        // A renamed listing's former symbol names it within its recorded span. Kept out of the
+        // scope hash like the starts: the consumers rebuild the hash without them.
+        var formerSymbols = await _tickerMapService.LoadFormerSymbols(cancellationToken);
+        var universe = ListingFormerSymbols.Universe(tickerMap);
+        // A former symbol yields to every current line that holds it, so a filtered import still
+        // leaves it to a holder outside the filter.
+        var holders =
+            _workerOptions.TickersToSync?.Count > 0
+                ? (
+                    await _tickerMapService.BuildUnfilteredNativeListed(
+                        cancellationToken,
+                        StringComparer.Ordinal
+                    )
+                ).Lines
+                : tickerMap;
         foreach (var date in dates)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            await ImportSingleDay(date, tickerMap, scopeKey, now.UtcDateTime, cancellationToken);
+            var admitted = symbolStarts.Admitted(tickerMap, date);
+            await ImportSingleDay(
+                date,
+                admitted,
+                ListingFormerSymbols.Recovered(
+                    formerSymbols.Overlay(
+                        admitted,
+                        universe,
+                        symbolStarts.Admitted(holders, date),
+                        date
+                    ),
+                    admitted
+                ),
+                scopeKey,
+                now.UtcDateTime,
+                cancellationToken
+            );
         }
     }
 
@@ -166,9 +202,11 @@ public class ShortVolumeImportService
         }
     }
 
+    /// <param name="formerSymbols">The former symbols that name a listing of the map that day.</param>
     private async Task<bool> ImportSingleDay(
         DateOnly date,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
+        IReadOnlyDictionary<string, EquityListingReference> formerSymbols,
         string scopeKey,
         DateTime importedAt,
         CancellationToken cancellationToken
@@ -178,9 +216,23 @@ public class ShortVolumeImportService
         {
             var records = await _finraClient.GetDailyShortVolume(date, cancellationToken);
             var aggregated = AggregateVolumesByStock(records, tickerMap, date);
+            // A former symbol sees only the records no current symbol resolved, and files only
+            // where its listing's current symbol traded nothing that day; it never joins a
+            // current-symbol sum. It never repairs a case-fold collision either, so no stored
+            // current-symbol row is deleted because of it.
+            var recovered = AggregateVolumesByStock(
+                records.Where(record =>
+                    !string.IsNullOrEmpty(record.Symbol) && !tickerMap.ContainsKey(record.Symbol)
+                ),
+                formerSymbols,
+                date
+            )
+                .Values.Where(volume => !aggregated.ContainsKey(volume.EquityListingId))
+                .ToList();
             var collisionOnlyStocks = CollisionOnlyStocks(records, tickerMap, aggregated);
             var totalImported = await UpsertDay(
                 aggregated.Values,
+                recovered,
                 collisionOnlyStocks,
                 date,
                 cancellationToken
@@ -232,6 +284,7 @@ public class ShortVolumeImportService
 
     private async Task<int> UpsertDay(
         IEnumerable<DailyShortVolume> volumes,
+        IEnumerable<DailyShortVolume> recovered,
         IReadOnlyDictionary<Guid, string> collisionOnlyListings,
         DateOnly date,
         CancellationToken cancellationToken
@@ -242,7 +295,12 @@ public class ShortVolumeImportService
         var repo = scope.ServiceProvider.GetRequiredService<DailyShortVolumeRepository>();
 
         var batch = volumes.ToList();
-        var listingIds = batch.Select(row => row.EquityListingId).Distinct().ToList();
+        var recoveredBatch = recovered.ToList();
+        var listingIds = batch
+            .Concat(recoveredBatch)
+            .Select(row => row.EquityListingId)
+            .Distinct()
+            .ToList();
         var retainedIds = (
             await listingRepo
                 .GetAll()
@@ -251,7 +309,13 @@ public class ShortVolumeImportService
                 .ToListAsync(cancellationToken)
         ).ToHashSet();
         var validBatch = batch.Where(row => retainedIds.Contains(row.EquityListingId)).ToList();
-        LogDroppedRows(batch.Count - validBatch.Count, date);
+        var validRecovered = recoveredBatch
+            .Where(row => retainedIds.Contains(row.EquityListingId))
+            .ToList();
+        LogDroppedRows(
+            batch.Count + recoveredBatch.Count - validBatch.Count - validRecovered.Count,
+            date
+        );
 
         var existing = await repo.GetByDate(date)
             .ToDictionaryAsync(volume => volume.EquityListingId, cancellationToken);
@@ -269,7 +333,15 @@ public class ShortVolumeImportService
                 throw new InvalidOperationException(
                     $"FINRA source attribution disagrees for listing {volume.EquityListingId}; original observations were retained."
                 );
-        foreach (var volume in validBatch)
+        // A former symbol's record never replaces a row stored under another symbol: the stored
+        // row stands and the date still completes.
+        var filedRecovered = validRecovered
+            .Where(volume =>
+                !existing.TryGetValue(volume.EquityListingId, out var stored)
+                || string.Equals(stored.ListedTicker, volume.ListedTicker, StringComparison.Ordinal)
+            )
+            .ToList();
+        foreach (var volume in validBatch.Concat(filedRecovered))
             UpsertVolume(repo, existing, volume);
 
         var stale = existing
@@ -289,7 +361,7 @@ public class ShortVolumeImportService
         }
 
         await repo.SaveChanges();
-        return validBatch.Count;
+        return validBatch.Count + filedRecovered.Count;
     }
 
     // Only repair observations attributed to the same source ticker as the current claim.
@@ -365,7 +437,7 @@ public class ShortVolumeImportService
     }
 
     private static Dictionary<Guid, DailyShortVolume> AggregateVolumesByStock(
-        List<ShortVolumeRecord> records,
+        IEnumerable<ShortVolumeRecord> records,
         IReadOnlyDictionary<string, EquityListingReference> tickerMap,
         DateOnly currentDate
     )

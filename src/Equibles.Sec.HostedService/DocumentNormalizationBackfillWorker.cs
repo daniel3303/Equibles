@@ -16,6 +16,7 @@ public class DocumentNormalizationBackfillWorker : BaseScraperWorker
 {
     private readonly IConfiguration _configuration;
     private readonly DocumentNormalizationBackfillOptions _options;
+    private readonly PriorityAddressMatchRest _priorityAddresses = new(TimeProvider.System);
 
     protected override string WorkerName => "Document normalization backfill";
 
@@ -60,12 +61,19 @@ public class DocumentNormalizationBackfillWorker : BaseScraperWorker
         await using var scope = ScopeFactory.CreateAsyncScope();
         var service =
             scope.ServiceProvider.GetRequiredService<DocumentNormalizationBackfillService>();
+        var matchPriorityAddresses =
+            _options.PriorityAccessions is { Count: > 0 } && _priorityAddresses.Due;
         var result = await service.Backfill(
             batchSize,
             _options.IncludeAllDocumentTypes,
             _options.PriorityAccessions,
+            matchPriorityAddresses,
             stoppingToken
         );
+        if (matchPriorityAddresses)
+        {
+            _priorityAddresses.Asked(result.PrioritiesSelected);
+        }
 
         if (batchSize > 0 && result.Processed >= batchSize && result.Failed < result.Processed)
         {

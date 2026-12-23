@@ -108,20 +108,20 @@ public class StockSplitCaptureMovedDateTests
     {
         var (context, stock) = await SeedIssuer();
         await using var _ = context;
-        var yahooApplied = Utc(2026, 8, 5);
+        var feedApplied = Utc(2026, 8, 5);
         var earlier = Stored(
             stock,
             new DateOnly(2021, 3, 5),
             Utc(2026, 7, 7),
-            yahooApplied,
-            StockSplitSource.Yahoo
+            feedApplied,
+            StockSplitSource.ChartFeed
         );
         var previous = Stored(
             stock,
             new DateOnly(2024, 6, 12),
             Utc(2026, 7, 7),
-            yahooApplied,
-            StockSplitSource.Yahoo
+            feedApplied,
+            StockSplitSource.ChartFeed
         );
         var withdrawn = Stored(stock, RecordDate, Utc(2026, 8, 6), applied: Utc(2026, 8, 18));
         var survivor = Stored(stock, ExDate, Utc(2026, 8, 7), applied: Utc(2026, 9, 4));
@@ -156,11 +156,11 @@ public class StockSplitCaptureMovedDateTests
             .OrderBy(row => row.EffectiveDate)
             .ToListAsync();
         stored.Select(row => row.Id).Should().Equal(earlier.Id, previous.Id, survivor.Id);
-        stored.Take(2).Should().OnlyContain(row => row.Source == StockSplitSource.Yahoo);
+        stored.Take(2).Should().OnlyContain(row => row.Source == StockSplitSource.ChartFeed);
         stored
             .Select(row => row.PriceAdjustmentAppliedTime)
             .Should()
-            .Equal(yahooApplied, yahooApplied, Utc(2026, 9, 4));
+            .Equal(feedApplied, feedApplied, Utc(2026, 9, 4));
     }
 
     [Fact]
@@ -281,13 +281,17 @@ public class StockSplitCaptureMovedDateTests
     {
         var (context, stock) = await SeedIssuer();
         await using var _ = context;
-        context.Add(Stored(stock, RecordDate, Utc(2026, 8, 6), source: StockSplitSource.Yahoo));
+        // Far enough from the report to sit outside the cross-source same-event window too.
+        var otherSourcesDate = ExDate.AddDays(-(SplitEvents.CrossSourceSameEventWindowDays + 1));
+        context.Add(
+            Stored(stock, otherSourcesDate, Utc(2026, 7, 10), source: StockSplitSource.ChartFeed)
+        );
         await context.SaveChangesAsync();
 
-        await Report(NewManager(context), stock, new DateOnly(2026, 7, 24), Reported(ExDate));
+        await Report(NewManager(context), stock, new DateOnly(2026, 7, 1), Reported(ExDate));
 
         context.ChangeTracker.Clear();
-        (await context.Set<StockSplit>().AnyAsync(row => row.EffectiveDate == RecordDate))
+        (await context.Set<StockSplit>().AnyAsync(row => row.EffectiveDate == otherSourcesDate))
             .Should()
             .BeTrue();
     }

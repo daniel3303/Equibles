@@ -19,6 +19,7 @@ public class GovernmentContractsScraperWorker : BaseScraperWorker
     // faulted cycles (~1+2+4min of backoff) is worth an Errors-page row — the same
     // brief-blip reasoning as DocumentProcessorWorker's threshold.
     protected override int ErrorReportThreshold => 3;
+    protected override bool SkipStartupCycleWhenFresh => true;
 
     public GovernmentContractsScraperWorker(
         ILogger<GovernmentContractsScraperWorker> logger,

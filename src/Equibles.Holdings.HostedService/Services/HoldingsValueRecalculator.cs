@@ -55,7 +55,7 @@ public class HoldingsValueRecalculator
 
     /// <summary>
     /// Recalculates Value for all holdings with ValuePending = true
-    /// where a Yahoo stock price is now available. Uses exponential backoff
+    /// where a stored stock price is now available. Uses exponential backoff
     /// (1 day, 1 week, 1 month) and gives up after 3 failed retries, or once a row has been
     /// pending longer than the whole ladder.
     /// </summary>

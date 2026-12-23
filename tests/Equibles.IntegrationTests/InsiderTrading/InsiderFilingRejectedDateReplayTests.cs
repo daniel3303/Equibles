@@ -1,6 +1,7 @@
 using System.Text;
 using System.Xml.Linq;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.InsiderTrading.BusinessLogic;
 using Equibles.InsiderTrading.Data.Models;
@@ -9,9 +10,9 @@ using Equibles.Integrations.Sec.Contracts;
 using Equibles.Integrations.Sec.Models;
 using Equibles.IntegrationTests.Helpers;
 using Equibles.Media.BusinessLogic;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.HostedService.Services;
 using Equibles.Sec.Repositories;
-using Equibles.Yahoo.Repositories;
 using Microsoft.EntityFrameworkCore;
 using NSubstitute;
 using Xunit;
@@ -98,6 +99,7 @@ public class InsiderFilingRejectedDateReplayTests(ParadeDbFixture fixture)
             new InsiderFilingRepository(DbContext),
             new EquityDailyStockPriceRepository(DbContext),
             new StockSplitRepository(DbContext),
+            new EquityIssuerRepository(DbContext),
             new InsiderTransactionPriceValidator(),
             edgar,
             InsiderReprocessTestSupport.NewFileManager(),

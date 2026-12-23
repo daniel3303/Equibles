@@ -8,8 +8,8 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.Sec.FinancialFacts.HostedService;
 
 /// <summary>
-/// Judges captured splits against the issuers' cover-page share counts. Captures and cover pages
-/// land through the day, and a pass is idempotent, so restarts skip a fresh cycle.
+/// Judges captured splits against the issuers' cover-page share counts and restated per-share
+/// figures. Captures and filings land through the day, and a pass is idempotent, so restarts skip a fresh cycle.
 /// </summary>
 public class SplitShareCountEvidenceWorker(
     ILogger<SplitShareCountEvidenceWorker> logger,
@@ -20,6 +20,7 @@ public class SplitShareCountEvidenceWorker(
     protected override string WorkerName => "Split share-count evidence";
     protected override TimeSpan SleepInterval => TimeSpan.FromHours(6);
     protected override ErrorSource ErrorSource => ErrorSource.FinancialFactsScraper;
+    protected override bool UsesCycleGate => true;
     protected override bool SkipStartupCycleWhenFresh => true;
 
     protected override async Task DoWork(CancellationToken stoppingToken)

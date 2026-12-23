@@ -1,0 +1,644 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "Interest income",
+   "Values": [
+    7183.0,
+    43653.0,
+    44829.0,
+    129734.0,
+    127734.0
+   ],
+   "Concept": "InterestIncomeOperating",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Warehouse credit facility",
+   "Values": [
+    1017.0,
+    4472.0,
+    4544.0,
+    11307.0,
+    12421.0
+   ],
+   "Concept": "WarehouseCreditFacility",
+   "IsTotal": false,
+   "Taxonomy": "vrm",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Securitization debt",
+   "Values": [
+    1178.0,
+    7458.0,
+    8771.0,
+    24664.0,
+    25202.0
+   ],
+   "Concept": "SecuritizationDebt",
+   "IsTotal": false,
+   "Taxonomy": "vrm",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total interest expense",
+   "Values": [
+    2195.0,
+    11930.0,
+    13315.0,
+    35971.0,
+    37623.0
+   ],
+   "Concept": "InterestExpensesOperating",
+   "IsTotal": true,
+   "Taxonomy": "vrm",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net interest income",
+   "Values": [
+    4988.0,
+    31723.0,
+    31514.0,
+    93763.0,
+    90111.0
+   ],
+   "Concept": "InterestIncomeExpenseNet",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Realized and unrealized losses, net of recoveries",
+   "Values": [
+    6792.0,
+    20404.0,
+    43202.0,
+    55750.0,
+    73802.0
+   ],
+   "Concept": "GainLossOnInvestments",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net interest income (loss) after losses and recoveries",
+   "Values": [
+    -1804.0,
+    11319.0,
+    -11688.0,
+    38013.0,
+    16309.0
+   ],
+   "Concept": "NetInterestIncomeAfterLossesAndRecoveries",
+   "IsTotal": true,
+   "Taxonomy": "vrm",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Servicing income",
+   "Values": [
+    192.0,
+    922.0,
+    1088.0,
+    2986.0,
+    3601.0
+   ],
+   "Concept": "ServicingIncome",
+   "IsTotal": false,
+   "Taxonomy": "vrm",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Warranties and GAP income, net",
+   "Values": [
+    307.0,
+    2678.0,
+    3152.0,
+    8655.0,
+    10876.0
+   ],
+   "Concept": "WarrantiesAndGapIncomeLossNet",
+   "IsTotal": false,
+   "Taxonomy": "vrm",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "CarStory revenue",
+   "Values": [
+    432.0,
+    1261.0,
+    1347.0,
+    3891.0,
+    5585.0
+   ],
+   "Concept": "CarstoryRevenue",
+   "IsTotal": false,
+   "Taxonomy": "vrm",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other income",
+   "Values": [
+    113.0,
+    1863.0,
+    3924.0,
+    7060.0,
+    8472.0
+   ],
+   "Concept": "NoninterestIncomeOtherOperatingIncome",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total noninterest income",
+   "Values": [
+    1044.0,
+    6724.0,
+    9511.0,
+    22592.0,
+    28534.0
+   ],
+   "Concept": "NoninterestIncome",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Compensation and benefits",
+   "Values": [
+    2823.0,
+    17191.0,
+    16287.0,
+    55088.0,
+    53445.0
+   ],
+   "Concept": "LaborAndRelatedExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Professional fees",
+   "Values": [
+    297.0,
+    2481.0,
+    1538.0,
+    8985.0,
+    8898.0
+   ],
+   "Concept": "ProfessionalFees",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Software and IT costs",
+   "Values": [
+    457.0,
+    3312.0,
+    3062.0,
+    9717.0,
+    8884.0
+   ],
+   "Concept": "InformationTechnologyAndDataProcessing",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Depreciation and amortization",
+   "Values": [
+    1057.0,
+    1569.0,
+    998.0,
+    4391.0,
+    2315.0
+   ],
+   "Concept": "DepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Interest expense on corporate debt",
+   "Values": [
+    176.0,
+    1043.0,
+    706.0,
+    3318.0,
+    1884.0
+   ],
+   "Concept": "InterestExpenseDebt",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Impairment charges",
+   "Values": [
+    0.0,
+    null,
+    null,
+    0.0,
+    4156.0
+   ],
+   "Concept": "AssetImpairmentCharges",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Other expenses",
+   "Values": [
+    371.0,
+    2248.0,
+    2230.0,
+    7230.0,
+    7433.0
+   ],
+   "Concept": "OtherNoninterestExpense",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total expenses",
+   "Values": [
+    5181.0,
+    27844.0,
+    24821.0,
+    88729.0,
+    87015.0
+   ],
+   "Concept": "NoninterestExpense",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Loss from continuing operations before reorganization items and provision for income taxes",
+   "Values": [
+    -5941.0,
+    null,
+    null,
+    -28124.0,
+    -42172.0
+   ],
+   "Concept": "IncomeLossFromContinuingOperationBeforeReorganizationItemsAndProvisionForIncomeTaxes",
+   "IsTotal": true,
+   "Taxonomy": "vrm",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Reorganization items, net",
+   "Values": [
+    51036.0,
+    null,
+    null,
+    0.0,
+    0.0
+   ],
+   "Concept": "ReorganizationItems",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "(Loss) income from continuing operations before provision for income taxes",
+   "Values": [
+    45095.0,
+    -9801.0,
+    -26998.0,
+    -28124.0,
+    -42172.0
+   ],
+   "Concept": "IncomeLossFromContinuingOperationsBeforeIncomeTaxesExtraordinaryItemsNoncontrollingInterest",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "(Benefit) provision for income taxes from continuing operations",
+   "Values": [
+    5.0,
+    24.0,
+    144.0,
+    192.0,
+    353.0
+   ],
+   "Concept": "IncomeTaxExpenseBenefit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss) from continuing operations",
+   "Values": [
+    45090.0,
+    -9825.0,
+    -27142.0,
+    -28316.0,
+    -42525.0
+   ],
+   "Concept": "IncomeLossFromContinuingOperations",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss) from discontinued operations",
+   "Values": [
+    -4.0,
+    -22.0,
+    366.0,
+    39.0,
+    878.0
+   ],
+   "Concept": "IncomeLossFromDiscontinuedOperationsNetOfTaxAttributableToReportingEntity",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net income (loss) from",
+   "Values": [
+    45086.0,
+    -9847.0,
+    -26776.0,
+    -28277.0,
+    -41647.0
+   ],
+   "Concept": "NetIncomeLoss",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Preferred stock dividends attributable to noncontrolling interests of subsidiary",
+   "Values": [
+    0.0,
+    -696.0,
+    0.0,
+    -1958.0,
+    0.0
+   ],
+   "Concept": "PreferredStockDividendsIncomeStatementImpact",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net (loss) income attributable to controlling interest and common shareholders",
+   "Values": [
+    45086.0,
+    -10543.0,
+    -26776.0,
+    -30235.0,
+    -41647.0
+   ],
+   "Concept": "NetIncomeLossAvailableToCommonStockholdersBasic",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net (loss) income per share attributable to common stockholders, continuing operations, basic",
+   "Values": [
+    24.74,
+    -2.01,
+    -5.22,
+    -5.8,
+    -8.21
+   ],
+   "Concept": "IncomeLossFromContinuingOperationsPerBasicShare",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net (loss) income per share attributable to common stockholders, Discontinued operations, basic",
+   "Values": [
+    0.0,
+    0.0,
+    0.07,
+    0.01,
+    0.17
+   ],
+   "Concept": "IncomeLossFromDiscontinuedOperationsNetOfTaxPerBasicShare",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net (loss) income per share attributable to common stockholders, basic",
+   "Values": [
+    24.74,
+    -2.01,
+    -5.15,
+    -5.79,
+    -8.04
+   ],
+   "Concept": "EarningsPerShareBasic",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net (loss) income per share attributable to common stockholders, continuing operations, diluted",
+   "Values": [
+    23.89,
+    -2.01,
+    -5.22,
+    -5.8,
+    -8.21
+   ],
+   "Concept": "IncomeLossFromContinuingOperationsPerDilutedShare",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net (loss) income per share attributable to common stockholders, Discontinued operations, diluted",
+   "Values": [
+    0.0,
+    0.0,
+    0.07,
+    0.01,
+    0.17
+   ],
+   "Concept": "IncomeLossFromDiscontinuedOperationsNetOfTaxPerDilutedShare",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Net (loss) income per share attributable to common stockholders, diluted",
+   "Values": [
+    23.89,
+    -2.01,
+    -5.15,
+    -5.79,
+    -8.04
+   ],
+   "Concept": "EarningsPerShareDiluted",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Weighted-average number of shares outstanding used to compute net (loss) income per share attributable to common stockholders, basic",
+   "Values": [
+    1822541.0,
+    5243437.0,
+    5199581.0,
+    5217768.0,
+    5179023.0
+   ],
+   "Concept": "WeightedAverageNumberOfSharesOutstandingBasic",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Weighted-average number of shares outstanding used to compute net (loss) income per share attributable to common stockholders, diluted",
+   "Values": [
+    1887370.0,
+    5243437.0,
+    5199581.0,
+    5217768.0,
+    5179023.0
+   ],
+   "Concept": "WeightedAverageNumberOfDilutedSharesOutstanding",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Jan. 14, 2025",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "",
+   "IsInstant": false,
+   "PeriodEnd": "2025-01-14",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2026",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "3 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2026-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2025",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "3 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2026",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "9 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2026-09-30",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Sep. 30, 2025",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "9 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-09-30",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) $ in Thousands"
+}

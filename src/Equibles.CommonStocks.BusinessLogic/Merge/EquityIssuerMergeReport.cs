@@ -11,6 +11,14 @@ public sealed class EquityIssuerMergeRequest
     // Accession prefixes of retired facts that are withdrawn because the survivor's source governs them.
     public IReadOnlyList<string> WithdrawnFactPrefixes { get; init; } = [];
 
+    // Stored report forms of retired facts withdrawn for the same reason, for a source whose accessions carry no
+    // prefix of their own.
+    public IReadOnlyList<string> WithdrawnFactForms { get; init; } = [];
+
+    // The survivor's own figures govern only the periods ending by this date: the withdrawals above then remove
+    // only those periods, and the retired issuer's later figures follow the merge beside the survivor's.
+    public DateOnly? SurvivorFiguresGovernThrough { get; init; }
+
     // False runs every step and rolls back, so a preview reports exactly what a merge would do.
     public bool Execute { get; init; }
 
@@ -29,6 +37,9 @@ public sealed class EquityReferenceChange
 
     // Retired rows dropped because the survivor holds the same unique key.
     public long DroppedDuplicates { get; set; }
+
+    // Retired rows dropped because their builder derives the survivor's again.
+    public long Dropped { get; set; }
 }
 
 /// <summary>A dropped duplicate row and the survivor row that replaced it.</summary>
@@ -41,6 +52,10 @@ public sealed class EquityIssuerMergeReport
     public bool Executed { get; set; }
     public int WithdrawnFacts { get; set; }
     public List<string> Refusals { get; init; } = [];
+
+    // A listing fold guard refused the merge for now: its reasons are among the refusals, and the same merge may go
+    // through once they clear.
+    public bool Held { get; set; }
     public List<EquityReferenceChange> Changes { get; init; } = [];
     public List<EquityKeyRemap> Remaps { get; init; } = [];
 

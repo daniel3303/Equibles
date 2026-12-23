@@ -100,7 +100,7 @@ public class InstitutionalHoldingsToolsSplitAdjustmentTests
                 EffectiveDate = SplitDate,
                 Numerator = 2,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         db.Add(MakeHolding(holder, apple, Prior, shares: 1_000, value: 100_000));

@@ -9,9 +9,9 @@ using Equibles.Fred.Mcp.Tools;
 using Equibles.GovernmentContracts.Mcp.Tools;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.InsiderTrading.Mcp.Tools;
+using Equibles.Prices.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.Mcp.Tools;
-using Equibles.Yahoo.Mcp.Tools;
 using ModelContextProtocol.Server;
 
 namespace Equibles.UnitTests.Mcp;

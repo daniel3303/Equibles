@@ -5,6 +5,7 @@ using Equibles.Congress.Data;
 using Equibles.CorporateActions.Data;
 using Equibles.Data;
 using Equibles.DelayedTrades.Data;
+using Equibles.EquiblesApi.Data;
 using Equibles.EquityMarkets.Data;
 using Equibles.Errors.Data;
 using Equibles.FdaCatalysts.Data;
@@ -15,9 +16,9 @@ using Equibles.Holdings.Data;
 using Equibles.InsiderTrading.Data;
 using Equibles.Media.Data;
 using Equibles.ParadeDB.EntityFrameworkCore;
+using Equibles.Prices.Data;
 using Equibles.Sec.Data;
 using Equibles.Sec.FinancialFacts.Data;
-using Equibles.Yahoo.Data;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.Configuration;
@@ -59,7 +60,8 @@ public class DesignTimeDbContextFactory : IDesignTimeDbContextFactory<EquiblesFi
             new CongressModuleConfiguration(),
             new FinraModuleConfiguration(),
             new FredModuleConfiguration(),
-            new YahooModuleConfiguration(),
+            new PricesModuleConfiguration(),
+            new EquiblesApiModuleConfiguration(),
             new CftcModuleConfiguration(),
             new CboeModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),

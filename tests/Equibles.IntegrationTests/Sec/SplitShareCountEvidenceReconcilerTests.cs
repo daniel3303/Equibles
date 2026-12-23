@@ -20,7 +20,11 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
         new(
             new StockSplitRepository(DbContext),
             new FinancialFactRepository(DbContext),
-            new FinancialConceptRepository(DbContext)
+            new FinancialConceptRepository(DbContext),
+            new PerShareComparativeReader(
+                new FinancialFactRepository(DbContext),
+                new FinancialConceptRepository(DbContext)
+            )
         );
 
     private async Task<(
@@ -74,7 +78,7 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
                 EffectiveDate = effective,
                 Numerator = numerator,
                 Denominator = denominator,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             };
 
         var spinOff = Split(new DateOnly(2025, 10, 30), 1061m, 1000m, presentation: true);
@@ -130,7 +134,7 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
         return cover;
     }
 
-    private static FinancialFact ClassCount(
+    private FinancialFact ClassCount(
         EquityIssuer issuer,
         FinancialConcept cover,
         DateOnly asOf,
@@ -152,15 +156,10 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
             Form = DocumentType.TenQ,
             FiledDate = filed,
             AccessionNumber = $"0001795250-{filed:yyMMdd}",
-            DimensionsKey = $"{member}@{asOf:yyyyMMdd}",
-            Dimensions =
-            [
-                new FinancialFactDimension
-                {
-                    Axis = "us-gaap:StatementClassOfStockAxis",
-                    Member = member,
-                },
-            ],
+            DimensionsKey = Equibles.TestSupport.FinancialDimensionSeed.Key(
+                DbContext,
+                ("us-gaap:StatementClassOfStockAxis", member)
+            ),
         };
 
     private static StockSplit ListedSplit(
@@ -178,7 +177,7 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
             EffectiveDate = effective,
             Numerator = numerator,
             Denominator = denominator,
-            Source = StockSplitSource.Yahoo,
+            Source = StockSplitSource.ChartFeed,
         };
 
     [Fact]
@@ -233,12 +232,12 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
     }
 
     [Fact]
-    public async Task Reconcile_ACommonStockMemberBesideOtherMembers_IsNoWitness()
+    public async Task Reconcile_ACommonStockMemberBesideOtherMembers_CountsAsTheMainClass()
     {
         // Globalstar tags its common shares as us-gaap:CommonStockMember beside its preferred: read
         // as a roll-up and dropped, only the unchanged preferred is left, which would contradict
-        // its real 1-for-15. Nobody can tell a roll-up from the only common class, so the filing
-        // states no count.
+        // its real 1-for-15. A roll-up equals the members beside it; this one does not, so it is
+        // the common class and the filing witnesses the split.
         var cover = await SeedCoverConcept();
         var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "GSTX");
         DbContext.Add(issuer);
@@ -263,7 +262,9 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
 
         await Reconciler().Reconcile(CancellationToken.None);
 
-        (await Stored(reverse)).ShareCountEvidence.Should().BeNull();
+        (await Stored(reverse))
+            .ShareCountEvidence.Should()
+            .Be(StockSplitShareCountEvidence.Confirmed);
     }
 
     [Fact]
@@ -313,6 +314,143 @@ public class SplitShareCountEvidenceReconcilerTests(ParadeDbFixture fixture)
         var judged = await Stored(split);
         judged.ShareCountEvidence.Should().Be(StockSplitShareCountEvidence.Confirmed);
         judged.ShareCountEvidenceAsOf.Should().Be(new DateOnly(2024, 7, 31));
+    }
+
+    // AstraZeneca as filed: the US line's receipts moved from half a share to one, EPS did not move.
+    private async Task<StockSplit> SeedAstraZeneca()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "AZNX");
+        var diluted = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.IfrsFull,
+            Tag = "DilutedEarningsLossPerShare",
+        };
+        DbContext.AddRange(issuer, diluted);
+        await DbContext.SaveChangesAsync();
+
+        FinancialFact Eps(DateOnly start, DateOnly end, DateOnly filed, decimal value) =>
+            new()
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConceptId = diluted.Id,
+                Unit = "USD/shares",
+                Value = value,
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = start,
+                PeriodEnd = end,
+                FiscalYear = end.Year,
+                FiscalPeriod = SecFiscalPeriod.Q2,
+                Form = DocumentType.SixK,
+                FiledDate = filed,
+                AccessionNumber = $"0001104659-{filed:yyMMdd}",
+                DimensionsKey = "",
+            };
+        var split = ListedSplit(issuer, "AZNX", new DateOnly(2026, 2, 2), 1m, 2m);
+        DateOnly year = new(2025, 1, 1),
+            quarter = new(2025, 4, 1),
+            end = new(2025, 6, 30),
+            filed = new(2025, 7, 29),
+            refiled = new(2026, 7, 27);
+        DbContext.AddRange(
+            Eps(year, end, filed, 3.44m),
+            Eps(quarter, end, filed, 1.57m),
+            Eps(year, end, refiled, 3.44m),
+            Eps(quarter, end, refiled, 1.57m),
+            Eps(new DateOnly(2026, 1, 1), new DateOnly(2026, 6, 30), refiled, 3.58m),
+            split
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        return split;
+    }
+
+    [Fact]
+    public async Task Reconcile_ComparativesTheEventLeftAlone_AreRecordedBesideTheShareCountVerdict()
+    {
+        var split = await SeedAstraZeneca();
+
+        (await Reconciler().Reconcile(CancellationToken.None)).Changed.Should().Be(1);
+
+        var judged = await Stored(split);
+        judged.PerShareEvidence.Should().Be(StockSplitPerShareEvidence.Unmoved);
+        judged.PerShareEvidenceAsOf.Should().Be(new DateOnly(2026, 7, 27));
+        judged.PerShareEvidenceTime.Should().NotBeNull();
+        // Holders' receipts really halved, so the verdict their readers use stays open.
+        judged.ShareCountEvidence.Should().BeNull();
+        (await Reconciler().Reconcile(CancellationToken.None)).Changed.Should().Be(0);
+    }
+
+    [Fact]
+    public async Task Reconcile_FiguresOfOneShareClass_JudgeTheSplitAndAReceiptsDoNot()
+    {
+        // Lufax tags EPS per class only: per ordinary share unchanged, per receipt times four.
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(Ticker: "LUFX");
+        var diluted = new FinancialConcept
+        {
+            Taxonomy = FactTaxonomy.IfrsFull,
+            Tag = "DilutedEarningsLossPerShare",
+        };
+        DbContext.AddRange(issuer, diluted);
+        await DbContext.SaveChangesAsync();
+        FinancialFact Eps(int year, DateOnly filed, string member, decimal value) =>
+            new()
+            {
+                EquityIssuerId = issuer.Id,
+                FinancialConceptId = diluted.Id,
+                Unit = "CNY/shares",
+                Value = value,
+                PeriodType = FactPeriodType.Duration,
+                PeriodStart = new DateOnly(year, 1, 1),
+                PeriodEnd = new DateOnly(year, 12, 31),
+                FiscalYear = year,
+                FiscalPeriod = SecFiscalPeriod.FullYear,
+                Form = DocumentType.TwentyF,
+                FiledDate = filed,
+                AccessionNumber = $"0001193125-{filed:yyMMdd}",
+                DimensionsKey = Equibles.TestSupport.FinancialDimensionSeed.Key(
+                    DbContext,
+                    ("ifrs-full:ClassesOfShareCapitalAxis", member)
+                ),
+            };
+        const string ordinary = "ifrs-full:OrdinarySharesMember";
+        const string receipt = "dei:AdrMember";
+        DateOnly filed = new(2023, 4, 7),
+            refiled = new(2024, 4, 23);
+        var split = ListedSplit(issuer, "LUFX", new DateOnly(2023, 12, 15), 1m, 4m);
+        DbContext.AddRange(
+            Eps(2021, filed, ordinary, 13.38m),
+            Eps(2021, refiled, ordinary, 13.38m),
+            Eps(2022, filed, ordinary, 7.58m),
+            Eps(2022, refiled, ordinary, 7.58m),
+            Eps(2023, refiled, ordinary, 0.77m),
+            Eps(2021, filed, receipt, 6.69m),
+            Eps(2021, refiled, receipt, 26.76m),
+            Eps(2022, filed, receipt, 3.79m),
+            Eps(2022, refiled, receipt, 15.16m),
+            split
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await Reconciler().Reconcile(CancellationToken.None);
+
+        (await Stored(split)).PerShareEvidence.Should().Be(StockSplitPerShareEvidence.Unmoved);
+    }
+
+    [Fact]
+    public async Task ARevisedRatio_ClearsThePerShareVerdict()
+    {
+        var split = await SeedAstraZeneca();
+        await Reconciler().Reconcile(CancellationToken.None);
+
+        await DbContext.Database.ExecuteSqlInterpolatedAsync(
+            $"""UPDATE "StockSplit" SET "Denominator" = 3 WHERE "Id" = {split.Id}"""
+        );
+
+        var revised = await Stored(split);
+        revised.PerShareEvidence.Should().BeNull();
+        revised.PerShareEvidenceAsOf.Should().BeNull();
+        revised.PerShareEvidenceTime.Should().BeNull();
     }
 
     [Theory]

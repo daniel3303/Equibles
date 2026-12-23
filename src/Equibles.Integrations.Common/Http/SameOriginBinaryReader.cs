@@ -1,7 +1,8 @@
 namespace Equibles.Integrations.Common.Http;
 
 // One bounded response from a publisher's own HTTPS origin, kept as bytes. A redirect off the origin or a body
-// past the cap is a signal to re-verify the source, never something to follow or truncate.
+// past the cap is a signal to re-verify the source, never something to follow or truncate. `onResponse` sees the
+// status and headers before anything is checked or read, so a caller can act on a refusal's Retry-After.
 public static class SameOriginBinaryReader
 {
     public static async Task<SameOriginPayload> Read(
@@ -10,7 +11,8 @@ public static class SameOriginBinaryReader
         Uri uri,
         int maxBytes,
         CancellationToken cancellationToken,
-        string accept = null
+        string accept = null,
+        Action<HttpResponseMessage> onResponse = null
     )
     {
         ArgumentNullException.ThrowIfNull(httpClient);
@@ -18,7 +20,12 @@ public static class SameOriginBinaryReader
         ArgumentNullException.ThrowIfNull(uri);
         if (!IsOnOrigin(origin, uri))
             throw new InvalidDataException($"{uri} is not on {origin.Host}.");
-        using var request = new HttpRequestMessage(HttpMethod.Get, uri);
+        // A request built here ignores the client's own version default unless it is copied over.
+        using var request = new HttpRequestMessage(HttpMethod.Get, uri)
+        {
+            Version = httpClient.DefaultRequestVersion,
+            VersionPolicy = httpClient.DefaultVersionPolicy,
+        };
         if (accept != null)
             request.Headers.Accept.ParseAdd(accept);
         using var response = await httpClient.SendAsync(
@@ -26,6 +33,7 @@ public static class SameOriginBinaryReader
             HttpCompletionOption.ResponseHeadersRead,
             cancellationToken
         );
+        onResponse?.Invoke(response);
         response.EnsureSuccessStatusCode();
         if (response.RequestMessage?.RequestUri is { } actual && !IsOnOrigin(origin, actual))
             throw new InvalidDataException($"{origin.Host} response left its official origin.");
@@ -33,10 +41,24 @@ public static class SameOriginBinaryReader
             throw new SameOriginSizeException($"{origin.Host} response exceeds the capture limit.");
         await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var output = new MemoryStream();
+        using var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var buffer = new byte[16_384];
-        int read;
-        while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
+        while (true)
         {
+            // The client's timeout ends with the headers, so each read of the body gets as long again: a connection
+            // that stays open without sending would otherwise be waited on for ever.
+            silence.CancelAfter(httpClient.Timeout);
+            int read;
+            try
+            {
+                read = await input.ReadAsync(buffer, silence.Token);
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new IOException($"{origin.Host} stopped sending its response.", ex);
+            }
+            if (read == 0)
+                break;
             if (output.Length + read > maxBytes)
                 throw new SameOriginSizeException(
                     $"{origin.Host} response exceeds the capture limit."

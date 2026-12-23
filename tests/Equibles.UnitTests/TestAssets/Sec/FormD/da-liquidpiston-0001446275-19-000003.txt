@@ -1,0 +1,209 @@
+<SEC-DOCUMENT>0001446275-19-000003.txt : 20190607
+<SEC-HEADER>0001446275-19-000003.hdr.sgml : 20190607
+<ACCEPTANCE-DATETIME>20190607133019
+ACCESSION NUMBER:		0001446275-19-000003
+CONFORMED SUBMISSION TYPE:	D/A
+PUBLIC DOCUMENT COUNT:		1
+ITEM INFORMATION:		<ITEMS>06b
+FILED AS OF DATE:		20190607
+DATE AS OF CHANGE:		20190607
+EFFECTIVENESS DATE:		20190607
+
+FILER:
+
+	COMPANY DATA:
+		COMPANY CONFORMED NAME:			LiquidPiston, Inc.
+		CENTRAL INDEX KEY:			0001446275
+		IRS NUMBER:				000000000
+		STATE OF INCORPORATION:			DE
+		FISCAL YEAR END:			1231
+
+	FILING VALUES:
+		FORM TYPE:		D/A
+		SEC ACT:		1933 Act
+		SEC FILE NUMBER:	021-335529
+		FILM NUMBER:		19885054
+
+	BUSINESS ADDRESS:
+		STREET 1:		1292A BLUE HILLS AVENUE
+		CITY:			BLOOMFIELD
+		STATE:			CT
+		ZIP:			06002
+		BUSINESS PHONE:		860-838-2677
+
+	MAIL ADDRESS:
+		STREET 1:		1292A BLUE HILLS AVE.
+		CITY:			BLOOMFIELD
+		STATE:			CT
+		ZIP:			06002
+
+	FORMER COMPANY:
+		FORMER CONFORMED NAME:	LIQUIDPISTON INC
+		DATE OF NAME CHANGE:	20080925
+</SEC-HEADER>
+<DOCUMENT>
+<TYPE>D/A
+<SEQUENCE>1
+<FILENAME>primary_doc.xml
+<TEXT>
+<XML>
+<?xml version="1.0"?>
+<edgarSubmission>
+
+    <schemaVersion>X0708</schemaVersion>
+
+    <submissionType>D/A</submissionType>
+
+    <testOrLive>LIVE</testOrLive>
+
+    <primaryIssuer>
+        <cik>0001446275</cik>
+        <entityName>LiquidPiston, Inc.</entityName>
+        <issuerAddress>
+            <street1>1292A BLUE HILLS AVENUE</street1>
+            <city>BLOOMFIELD</city>
+            <stateOrCountry>CT</stateOrCountry>
+            <stateOrCountryDescription>CONNECTICUT</stateOrCountryDescription>
+            <zipCode>06002</zipCode>
+        </issuerAddress>
+        <issuerPhoneNumber>860-838-2677</issuerPhoneNumber>
+        <jurisdictionOfInc>DELAWARE</jurisdictionOfInc>
+        <edgarPreviousNameList>
+            <previousName>LIQUIDPISTON INC</previousName>
+        </edgarPreviousNameList>
+        <entityType>Corporation</entityType>
+        <yearOfInc>
+            <overFiveYears>true</overFiveYears>
+        </yearOfInc>
+    </primaryIssuer>
+
+    <relatedPersonsList>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>Alexander</firstName>
+                <lastName>Shkolnik</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>c/o LiquidPiston, Inc.</street1>
+                <street2>1292A Blue Hills Avenue</street2>
+                <city>Bloomfield</city>
+                <stateOrCountry>CT</stateOrCountry>
+                <stateOrCountryDescription>CONNECTICUT</stateOrCountryDescription>
+                <zipCode>06002</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Executive Officer</relationship>
+                <relationship>Director</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification></relationshipClarification>
+        </relatedPersonInfo>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>Nikolay</firstName>
+                <lastName>Shkolnik</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>c/o LiquidPiston, Inc.</street1>
+                <street2>1292A Blue Hills Avenue</street2>
+                <city>Bloomfield</city>
+                <stateOrCountry>CT</stateOrCountry>
+                <stateOrCountryDescription>CONNECTICUT</stateOrCountryDescription>
+                <zipCode>06002</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Director</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification></relationshipClarification>
+        </relatedPersonInfo>
+        <relatedPersonInfo>
+            <relatedPersonName>
+                <firstName>Per</firstName>
+                <lastName>Suneby</lastName>
+            </relatedPersonName>
+            <relatedPersonAddress>
+                <street1>c/o LiquidPiston, Inc.</street1>
+                <street2>1292A Blue Hills Avenue</street2>
+                <city>Bloomfield</city>
+                <stateOrCountry>CT</stateOrCountry>
+                <stateOrCountryDescription>CONNECTICUT</stateOrCountryDescription>
+                <zipCode>06002</zipCode>
+            </relatedPersonAddress>
+            <relatedPersonRelationshipList>
+                <relationship>Director</relationship>
+            </relatedPersonRelationshipList>
+            <relationshipClarification></relationshipClarification>
+        </relatedPersonInfo>
+    </relatedPersonsList>
+
+    <offeringData>
+        <industryGroup>
+            <industryGroupType>Other Energy</industryGroupType>
+        </industryGroup>
+        <issuerSize>
+            <revenueRange>Decline to Disclose</revenueRange>
+        </issuerSize>
+        <federalExemptionsExclusions>
+            <item>06b</item>
+        </federalExemptionsExclusions>
+        <typeOfFiling>
+            <newOrAmendment>
+                <isAmendment>true</isAmendment>
+                <previousAccessionNumber>0001446275-19-000002</previousAccessionNumber>
+            </newOrAmendment>
+            <dateOfFirstSale>
+                <value>2019-03-11</value>
+            </dateOfFirstSale>
+        </typeOfFiling>
+        <durationOfOffering>
+            <moreThanOneYear>false</moreThanOneYear>
+        </durationOfOffering>
+        <typesOfSecuritiesOffered>
+            <isDebtType>true</isDebtType>
+        </typesOfSecuritiesOffered>
+        <businessCombinationTransaction>
+            <isBusinessCombinationTransaction>false</isBusinessCombinationTransaction>
+            <clarificationOfResponse></clarificationOfResponse>
+        </businessCombinationTransaction>
+        <minimumInvestmentAccepted>0</minimumInvestmentAccepted>
+        <salesCompensationList></salesCompensationList>
+        <offeringSalesAmounts>
+            <totalOfferingAmount>250000</totalOfferingAmount>
+            <totalAmountSold>250000</totalAmountSold>
+            <totalRemaining>0</totalRemaining>
+            <clarificationOfResponse></clarificationOfResponse>
+        </offeringSalesAmounts>
+        <investors>
+            <hasNonAccreditedInvestors>false</hasNonAccreditedInvestors>
+            <totalNumberAlreadyInvested>1</totalNumberAlreadyInvested>
+        </investors>
+        <salesCommissionsFindersFees>
+            <salesCommissions>
+                <dollarAmount>0</dollarAmount>
+            </salesCommissions>
+            <findersFees>
+                <dollarAmount>0</dollarAmount>
+            </findersFees>
+            <clarificationOfResponse></clarificationOfResponse>
+        </salesCommissionsFindersFees>
+        <useOfProceeds>
+            <grossProceedsUsed>
+                <dollarAmount>0</dollarAmount>
+            </grossProceedsUsed>
+            <clarificationOfResponse>The Issuer will use proceeds for general working capital purposes which includes payment to its executive officers and other employees in the ordinary course of business.</clarificationOfResponse>
+        </useOfProceeds>
+        <signatureBlock>
+            <authorizedRepresentative>false</authorizedRepresentative>
+            <signature>
+                <issuerName>LiquidPiston, Inc.</issuerName>
+                <signatureName>/s/Alexander Shkolnik</signatureName>
+                <nameOfSigner>Alexander Shkolnik</nameOfSigner>
+                <signatureTitle>President</signatureTitle>
+                <signatureDate>2019-06-06</signatureDate>
+            </signature>
+        </signatureBlock>
+    </offeringData>
+</edgarSubmission>
+</XML>
+</TEXT>
+</DOCUMENT>
+</SEC-DOCUMENT>

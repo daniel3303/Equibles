@@ -11,6 +11,7 @@ using Equibles.Finra.BusinessLogic;
 using Equibles.Finra.Data.Models;
 using Equibles.Finra.Repositories;
 using Equibles.Mcp;
+using Equibles.Mcp.Contracts;
 using Equibles.Mcp.Helpers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -26,14 +27,19 @@ public class OffExchangeVolumeTools
     private readonly StockSplitRepository _stockSplitRepository;
     private readonly McpToolRunner _runner;
 
+    // Optional: a host that resolves a retired US ticker answers it after this tool's own miss, led by its note.
+    private readonly IRetiredTickerSource _retiredTickers;
+
     public OffExchangeVolumeTools(
         OffExchangeVolumeRepository offExchangeVolumeRepository,
         EquityIssuerRepository commonStockRepository,
         StockSplitRepository stockSplitRepository,
         ErrorManager errorManager,
-        ILogger<OffExchangeVolumeTools> logger
+        ILogger<OffExchangeVolumeTools> logger,
+        IRetiredTickerSource retiredTickers = null
     )
     {
+        _retiredTickers = retiredTickers;
         _offExchangeVolumeRepository = offExchangeVolumeRepository;
         _commonStockRepository = commonStockRepository;
         _stockSplitRepository = stockSplitRepository;
@@ -46,22 +52,20 @@ public class OffExchangeVolumeTools
         ReadOnly = true
     )]
     [Description(
-        "Get weekly off-exchange (dark pool / OTC) trading volume for an exact stock or ETF listing from the FINRA OTC/ATS Transparency data. "
-            + "Each week shows ATS (alternative trading system / dark pool) volume and trade count, non-ATS OTC volume and trade count, "
-            + "and the total off-exchange volume (ATS + non-ATS OTC). The FINRA file does not include consolidated tape volume, so the "
-            + "off-exchange share of total market volume is not reported here; compute that share elsewhere against a consolidated-volume source. "
-            + OffExchangeVolumeCoverage.HistoricalCaseFoldCaveat
-            + " "
-            + "FINRA publishes each week on a delay (2 weeks for Tier 1 NMS stocks, longer for other tiers), so the latest week lags today."
+        "Get weekly off-exchange (dark pool / OTC) trading volume for a stock or ETF listing from the FINRA OTC/ATS Transparency data: "
+            + "ATS (alternative trading system / dark pool) volume and trade count, non-ATS OTC volume and trade count, and their total. "
+            + "FINRA gives no consolidated volume, so the off-exchange share of total market volume is not reported; compute it against a "
+            + "consolidated-volume source. Weeks before "
+            + OffExchangeVolumeCoverage.CorrectedSymbolResolutionStartWeekIso
+            + " may include volume from a security whose symbol differs only by case. A week appears about four weeks after it ends, "
+            + "once FINRA has published all of its tiers."
     )]
     public Task<string> GetOffExchangeVolume(
-        [Description("Listed security ticker (e.g., AAPL, VOO, GME)")] string ticker,
-        [Description("Start date in YYYY-MM-DD format (defaults to 6 months ago)")]
-            string startDate = null,
-        [Description("End date in YYYY-MM-DD format (defaults to latest available)")]
-            string endDate = null,
+        [Description("Stock or ETF ticker (AAPL, VOO, GME)")] string ticker,
+        [Description("First day, YYYY-MM-DD (default 6 months ago)")] string startDate = null,
+        [Description("Last day, YYYY-MM-DD (default latest)")] string endDate = null,
         [Description(
-            "Maximum number of weeks to return — keeps the most recent N weeks in the range, displayed oldest to newest (default: 26, max: 500)"
+            "Weeks to return (default 26, max 500); the newest are kept, listed oldest to newest"
         )]
             int maxResults = 26
     )
@@ -70,9 +74,18 @@ public class OffExchangeVolumeTools
             async () =>
             {
                 var (stock, stockError) = await _commonStockRepository.ResolveByTicker(ticker);
-                if (stockError != null)
-                    return stockError;
-                var listedTicker = SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
+                var retired =
+                    stockError == null
+                        ? null
+                        : await _retiredTickers.AfterMiss(ticker, RetiredTickerRead.Listing);
+                if (stockError != null && retired?.Stock == null)
+                    return McpToolExecutor.MarkTickerResolutionError(
+                        ticker,
+                        retired?.Refusal ?? stockError
+                    );
+                stock = retired?.Stock ?? stock;
+                var listedTicker =
+                    retired?.ReadTicker ?? SecondaryTickerPolicy.ResolveListedTicker(stock, ticker);
 
                 var (startWeek, endWeek, rangeError) = ParseStrictDateRange(
                     startDate,
@@ -132,8 +145,9 @@ public class OffExchangeVolumeTools
                         : null,
                     HistoricalCoverageNote(records),
                     NewestKeptNote(records.Count, total, "weeks"),
+                    records.Count > 0 ? PublicationDelayNote : null,
                 };
-                return AppendNotes(table, notes);
+                return retired.Lead(AppendNotes(table, notes));
             },
             "GetOffExchangeVolume",
             $"ticker: {ticker}"
@@ -192,6 +206,11 @@ public class OffExchangeVolumeTools
     // Sibling of McpOutput.TruncationNote for a table that KEEPS the newest N weeks but
     // DISPLAYS them oldest-first: "first N" would read as the oldest N, so the note names
     // the kept end explicitly. Empty when nothing was cut.
+    // A week is stored only when all of FINRA's tiers are out, so the newest row trails today by
+    // about a month; without the note that reads as a feed that stopped.
+    private const string PublicationDelayNote =
+        "_FINRA publishes a week in full about four weeks after it ends; newer weeks are not out yet._";
+
     private static string NewestKeptNote(int shown, int total, string unit) =>
         shown >= total ? string.Empty
         : shown >= McpLimit.MaxResults

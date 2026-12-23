@@ -1,0 +1,115 @@
+@model Equibles.Web.Models.EquiblesAccountViewModel
+
+<div class="max-w-2xl mx-auto px-6 py-8">
+    <div class="flex items-center justify-between mb-6">
+        <h1 class="text-2xl font-bold">Equibles account</h1>
+        <a class="btn btn-ghost btn-sm" asp-controller="Status" asp-action="Index">
+            <icon name="signal" size="4" /> Status
+        </a>
+    </div>
+
+    <div class="card bg-base-100 shadow-sm">
+        <div class="card-body space-y-4">
+            <p class="text-sm text-base-content/70">
+                With an Equibles account, this install reads daily prices, dividends and splits for the tickers it
+                syncs from the Equibles API. Each request counts against your account's daily API limit.
+            </p>
+
+            @if (!Model.Enabled) {
+                <div class="alert" role="status">
+                    <icon name="information-circle" size="5" />
+                    <span class="text-sm">
+                        The price sync is turned off. To sync prices from your Equibles account, remove
+                        <code>EquiblesApi__Enabled=false</code> from <code>.env</code> and restart the install.
+                    </span>
+                </div>
+            } else if (Model.ApiKeyConfigured) {
+                <div class="alert alert-success" role="status">
+                    <icon name="check-circle" size="5" />
+                    <span class="text-sm">
+                        Signed in with the API key in <code>EquiblesApi__ApiKey</code>. Remove it to connect with the
+                        button instead.
+                    </span>
+                </div>
+            } else if (Model.Connected) {
+                <div class="alert alert-success" role="status">
+                    <icon name="check-circle" size="5" />
+                    <span class="text-sm">
+                        Connected to your Equibles account since @Model.Connection.ConnectedAt?.ToString("yyyy-MM-dd HH:mm") UTC.
+                    </span>
+                </div>
+                <form asp-action="Disconnect" class="form-confirm" data-message="Disconnect this install from your Equibles account?">
+                    @Html.AntiForgeryToken()
+                    <button type="submit" class="btn btn-ghost btn-sm border border-base-300">Disconnect</button>
+                </form>
+            } else if (Model.SignInPending) {
+                <div class="space-y-3" data-equibles-sign-in data-interval="@Math.Max(Model.Connection.PendingIntervalSeconds, 5)">
+                    <p class="text-sm">
+                        Open the link below, sign in to Equibles, and check that it shows this code:
+                    </p>
+                    <div class="text-center py-2">
+                        <div class="text-3xl font-mono font-semibold tracking-[0.3em]">@Model.Connection.PendingUserCode</div>
+                    </div>
+                    <a class="btn btn-primary w-full" href="@Model.Connection.PendingVerificationUri" target="_blank" rel="noopener noreferrer">
+                        <icon name="link" size="4" /> Approve on equibles.com
+                    </a>
+                    <p class="text-xs text-base-content/60 flex items-center gap-2">
+                        <span class="loading loading-spinner loading-xs"></span>
+                        Waiting for your approval. The code expires at
+                        @Model.Connection.PendingExpiresAt?.ToString("HH:mm") UTC.
+                    </p>
+                    <form asp-action="Poll" data-equibles-poll-form>
+                        @Html.AntiForgeryToken()
+                    </form>
+                </div>
+            } else {
+                @if (Model.Connection?.LastError != null) {
+                    <div class="alert alert-warning" role="alert">
+                        <icon name="exclamation-triangle" size="5" />
+                        <span class="text-sm">@Model.Connection.LastError</span>
+                    </div>
+                }
+                <form asp-action="Connect">
+                    @Html.AntiForgeryToken()
+                    <button type="submit" class="btn btn-primary">Connect your Equibles account</button>
+                </form>
+                <p class="text-xs text-base-content/60">
+                    Or set an API key from @Model.AccountBaseUrl in <code>EquiblesApi__ApiKey</code>.
+                </p>
+            }
+        </div>
+    </div>
+</div>
+
+@section Scripts {
+    <script>
+        // While a code waits, ask the install every few seconds whether it was answered; reload once it was.
+        (function () {
+            const panel = document.querySelector('[data-equibles-sign-in]');
+            const form = document.querySelector('[data-equibles-poll-form]');
+            if (!panel || !form) return;
+            let seconds = parseInt(panel.dataset.interval, 10) || 5;
+
+            async function poll() {
+                try {
+                    const response = await fetch(form.action, { method: 'POST', body: new FormData(form) });
+                    if (response.ok) {
+                        const answer = await response.json();
+                        // RFC 8628: a slow_down answer asks for five more seconds between polls.
+                        if (answer.status === 'SlowDown') {
+                            seconds += 5;
+                        } else if (answer.status !== 'Pending') {
+                            window.location.reload();
+                            return;
+                        }
+                    }
+                } catch (e) {
+                    // A dropped request is retried on the next tick.
+                }
+                setTimeout(poll, seconds * 1000);
+            }
+
+            setTimeout(poll, seconds * 1000);
+        })();
+    </script>
+}

@@ -55,3 +55,17 @@
 - `SwappedColumns/<accession>.json` holds one 13F information table's share rows (`sshPrnAmt` and `value` as filed) and each security's quarter-end close on the filing's share basis.
 - Rebuilt on 2026-10-20 from the stored rows of https://www.sec.gov/Archives/edgar/data/1737088/000173708822000002/ (thousands era) and https://www.sec.gov/Archives/edgar/data/1977602/000197760223000001/ (whole dollars), both swapped, and https://www.sec.gov/Archives/edgar/data/1737088/000173708822000005/, the same filer's correct next quarter.
 - A CUSIP without a recorded close was unpriced at import and stays unpriced in the replay.
+
+# Information table that duplicates its value column into the share count
+
+- `DuplicatedColumns/0002011335-26-000002.json`: J. Stern & Co. LLP, period 2025-12-31, filed 2026-02-24.
+- Rows are `[CUSIP, value as filed in whole dollars (the share-count column repeats it), sole voting authority]`; the voting column states the true count.
+- Prices are each series' stored 2025-12-31 close on today's split basis; splits are the ones that took effect on the primary listing after the quarter.
+- Captured 2026-11-14 from the stored positions; no row is edited.
+
+# Information table that leaves the share count at zero
+
+- `ZeroedShareCounts/0001214659-26-013378.json`: Prairie Wealth Advisors, period 2026-09-30, filed 2026-10-29, from https://www.sec.gov/Archives/edgar/data/2022783/000121465926013378/infotable.xml (captured 2026-12-05).
+- Rows are `[CUSIP, sshPrnAmtType, putCall, sshPrnAmt, value, voting sole, shared, none]` as filed: common lines report zero shares and state the count in sole voting authority; option lines report contracts × 100 and the contract count.
+- Trimmed to 12 of 275 lines: seven priced common lines, an ETF line without a recorded close, two puts, and the three VeriSign lines (one an option filed without its put/call flag).
+- Prices are each series' stored 2026-09-30 close; no split took effect after the quarter on these listings.

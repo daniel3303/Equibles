@@ -350,7 +350,8 @@ public class CongressionalTradeAmendmentTests : ParadeDbMcpTestBase
         string subholding,
         long amountFrom,
         long amountTo,
-        CongressionalTradeFilingStatus status
+        CongressionalTradeFilingStatus status,
+        DateOnly? transactionDate = null
     ) =>
         [
             new()
@@ -359,7 +360,7 @@ public class CongressionalTradeAmendmentTests : ParadeDbMcpTestBase
                 Position = CongressPosition.Representative,
                 Ticker = "AAPL",
                 AssetName = "Apple Inc. (AAPL)",
-                TransactionDate = new DateOnly(2025, 11, 3),
+                TransactionDate = transactionDate ?? new DateOnly(2025, 11, 3),
                 FilingDate = filingDate,
                 TransactionType = CongressTransactionType.Purchase,
                 OwnerType = "JT",
@@ -467,5 +468,260 @@ public class CongressionalTradeAmendmentTests : ParadeDbMcpTestBase
             .Should()
             .Equal(("A", 0), ("O", 1));
         trades.Should().OnlyContain(trade => trade.FilingDate == original);
+    }
+
+    private static readonly DateOnly StretchOriginalFiled = new(2025, 9, 12);
+    private static readonly DateOnly StretchOriginalTraded = new(2025, 8, 6);
+    private static readonly DateOnly StretchAmendmentFiled = new(2026, 11, 10);
+    private static readonly DateOnly StretchAmendmentTraded = new(2026, 6, 5);
+
+    // The rows two real reports file: a second purchase of the same security, a year later and
+    // identical but for its date, that the later report marks amended.
+    private static List<DisclosureTransaction> Stretch(
+        string sourceId,
+        int rowIndex,
+        DateOnly filingDate,
+        DateOnly transactionDate,
+        CongressionalTradeFilingStatus status
+    )
+    {
+        return
+        [
+            new()
+            {
+                MemberName = "Test Member",
+                Position = CongressPosition.Representative,
+                Ticker = "STRC",
+                AssetName =
+                    "Strategy Inc - Variable Rate Series A Perpetual Stretch Preferred Stock (STRC)",
+                TransactionDate = transactionDate,
+                FilingDate = filingDate,
+                TransactionType = CongressTransactionType.Purchase,
+                OwnerType = "",
+                AssetType = "ST",
+                Subholding = "150 Main Street Trust > Wells Fargo Advisors",
+                AmountFrom = 15_001,
+                AmountTo = 50_000,
+                SourceId = sourceId,
+                FilingKind = CongressionalFilingKind.HousePeriodicTransactionReport,
+                SourceRowIndex = rowIndex,
+                FilingStatus = status,
+            },
+        ];
+    }
+
+    private static List<DisclosureTransaction> StretchOriginal() =>
+        Stretch(
+            "20031022",
+            53,
+            StretchOriginalFiled,
+            StretchOriginalTraded,
+            CongressionalTradeFilingStatus.New
+        );
+
+    private static List<DisclosureTransaction> StretchAmendment() =>
+        Stretch(
+            "20035788",
+            52,
+            StretchAmendmentFiled,
+            StretchAmendmentTraded,
+            CongressionalTradeFilingStatus.Amended
+        );
+
+    private async Task AssertBothStretchTradesStand()
+    {
+        (await StoredTrades())
+            .Select(trade => (trade.SourceId, trade.TransactionDate, trade.FilingDate))
+            .Should()
+            .Equal(
+                ("20031022", StretchOriginalTraded, StretchOriginalFiled),
+                ("20035788", StretchAmendmentTraded, StretchAmendmentFiled)
+            );
+        await using var verify = Fixture.CreateDbContext();
+        var row = await verify.Set<CongressionalTradeAmendment>().AsNoTracking().SingleAsync();
+        row.Verdict.Should().Be(CongressionalTradeAmendmentVerdict.NoPredecessor);
+        row.SupersededSourceId.Should().BeNull();
+        row.FirstDisclosedDate.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task Resolve_AmendedTradeLaterThanTheEarlierReport_KeepsBothTrades()
+    {
+        var sut = BuildSut();
+        await Persist(sut, StretchOriginal());
+        await Persist(sut, StretchAmendment());
+        await Resolve();
+
+        await AssertBothStretchTradesStand();
+    }
+
+    [Fact]
+    public async Task Resolve_StoredMatchDatedBeforeItsTrade_ReopensAndRestoresTheOriginal()
+    {
+        var sut = BuildSut();
+        await Persist(sut, StretchAmendment());
+        await StoreMatch("20035788", "20031022", 53, StretchOriginalFiled);
+        DbContext.AddRange(
+            Ledgered("20031022", StretchOriginalFiled),
+            Ledgered("20035788", StretchAmendmentFiled),
+            new CongressionalTradeImportPartition
+            {
+                Kind = CongressionalFilingKind.HousePeriodicTransactionReport,
+                Year = 2025,
+            },
+            new CongressionalTradeImportPartition
+            {
+                Kind = CongressionalFilingKind.HousePeriodicTransactionReport,
+                Year = 2024,
+            }
+        );
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+
+        await Resolve();
+
+        var amended = (await StoredTrades()).Should().ContainSingle().Subject;
+        amended.FilingDate.Should().Be(StretchAmendmentFiled);
+        await using (var verify = Fixture.CreateDbContext())
+        {
+            // Only the superseded report is read again.
+            (await verify.Set<CongressionalFilingRecord>().Select(r => r.SourceId).ToListAsync())
+                .Should()
+                .Equal("20035788");
+            (
+                await verify
+                    .Set<CongressionalTradeImportPartition>()
+                    .Select(partition => partition.Year)
+                    .ToListAsync()
+            )
+                .Should()
+                .Equal(2024);
+        }
+
+        await Persist(sut, StretchOriginal());
+        await Resolve();
+
+        await AssertBothStretchTradesStand();
+    }
+
+    [Fact]
+    public async Task Resolve_StoredMatchDatedBeforeItsTrade_ReopensTheAmendmentThatInheritedIt()
+    {
+        // The second amendment took the wrong date from the first, whose row it superseded.
+        var second = Stretch(
+            "20035900",
+            0,
+            new DateOnly(2026, 12, 1),
+            StretchAmendmentTraded,
+            CongressionalTradeFilingStatus.Amended
+        );
+        var sut = BuildSut();
+        await Persist(sut, StretchAmendment());
+        await Persist(sut, second);
+        await StoreMatch("20035788", "20031022", 53, StretchOriginalFiled);
+        await StoreMatch("20035900", "20035788", 52, StretchOriginalFiled);
+        await DbContext
+            .Set<CongressionalTrade>()
+            .Where(trade => trade.SourceId == "20035788")
+            .ExecuteDeleteAsync();
+
+        await Resolve();
+        await Persist(sut, StretchOriginal());
+        await Persist(sut, StretchAmendment());
+        await Resolve();
+
+        (await StoredTrades())
+            .Select(trade => (trade.SourceId, trade.TransactionDate, trade.FilingDate))
+            .Should()
+            .Equal(
+                ("20031022", StretchOriginalTraded, StretchOriginalFiled),
+                ("20035900", StretchAmendmentTraded, StretchAmendmentFiled)
+            );
+    }
+
+    [Fact]
+    public async Task Resolve_ChainMovesTheTradePastTheFirstReport_NeverDatesItBeforeTheTrade()
+    {
+        // Read newest first: the second amendment moved the trade past the original's filing date
+        // and matched the first amendment before that one matched the original.
+        var original = new DateOnly(2025, 11, 20);
+        var firstAmendment = new DateOnly(2025, 12, 10);
+        var movedTo = new DateOnly(2025, 12, 1);
+        var moved = Filed(
+            "A",
+            new DateOnly(2026, 1, 15),
+            "IRA",
+            1_001,
+            15_000,
+            CongressionalTradeFilingStatus.Amended,
+            movedTo
+        );
+        var sut = BuildSut();
+        await Persist(sut, moved);
+        await Persist(
+            sut,
+            Filed(
+                "A0",
+                firstAmendment,
+                "IRA",
+                1_001,
+                15_000,
+                CongressionalTradeFilingStatus.Unstated
+            )
+        );
+        await Resolve();
+        await Persist(
+            sut,
+            Filed(
+                "A0",
+                firstAmendment,
+                "IRA",
+                1_001,
+                15_000,
+                CongressionalTradeFilingStatus.Amended
+            )
+        );
+        await Persist(
+            sut,
+            Filed("O", original, "Brokerage", 1_001, 15_000, CongressionalTradeFilingStatus.New)
+        );
+        await Resolve();
+
+        var trade = (await StoredTrades()).Should().ContainSingle().Subject;
+        trade.SourceId.Should().Be("A");
+        trade.TransactionDate.Should().Be(movedTo);
+        trade.FilingDate.Should().Be(firstAmendment);
+    }
+
+    private static CongressionalFilingRecord Ledgered(string sourceId, DateOnly filingDate) =>
+        new()
+        {
+            Kind = CongressionalFilingKind.HousePeriodicTransactionReport,
+            SourceId = sourceId,
+            FilingDate = filingDate,
+        };
+
+    // Writes the match an earlier matcher left: the link, the date and the re-dated trade.
+    private async Task StoreMatch(
+        string sourceId,
+        string supersededSourceId,
+        int supersededRowIndex,
+        DateOnly firstDisclosed
+    )
+    {
+        var row = await DbContext
+            .Set<CongressionalTradeAmendment>()
+            .SingleAsync(amendment => amendment.SourceId == sourceId);
+        row.Verdict = CongressionalTradeAmendmentVerdict.Matched;
+        row.SupersededSourceId = supersededSourceId;
+        row.SupersededSourceRowIndex = supersededRowIndex;
+        row.FirstDisclosedDate = firstDisclosed;
+        row.ResolvedAt = DateTime.UtcNow;
+        var trade = await DbContext
+            .Set<CongressionalTrade>()
+            .SingleAsync(stored => stored.SourceId == sourceId);
+        trade.FilingDate = firstDisclosed;
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
     }
 }

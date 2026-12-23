@@ -1,0 +1,131 @@
+using Equibles.Sec.FinancialFacts.BusinessLogic;
+using Equibles.Sec.FinancialFacts.BusinessLogic.Models;
+
+namespace Equibles.UnitTests.Sec;
+
+/// <summary>
+/// Per-share figures a European report tags in a currency it never uses (Wolters Kluwer FY2025: EPS as AED
+/// per share beside euro statements) follow the report's one money currency.
+/// </summary>
+public class PerShareCurrencyTests
+{
+    private static readonly HashSet<string> NoListings = [];
+
+    [Fact]
+    public void Correct_EarningsPerShareInAnUnusedCurrency_TakesTheReportCurrency()
+    {
+        var eps = Fact("DilutedEarningsLossPerShare", "AED/shares", 5.64m);
+        var facts = new List<ParsedXbrlFact> { Fact("Revenue", "EUR", 6125000000m), eps };
+
+        var currency = PerShareCurrency.ReportCurrency(facts);
+        var (corrected, superseded) = PerShareCurrency.Correct(facts, currency, NoListings);
+
+        currency.Should().Be("EUR");
+        corrected[1].Unit.Should().Be("EUR/shares");
+        corrected[1].Value.Should().Be(5.64m);
+        superseded.Should().ContainSingle().Which.Should().BeSameAs(eps);
+    }
+
+    // A report that also states the figure in its own currency translated it (BEWI's FY2025 EPS in euros and
+    // kroner): both stay as filed, so two values never compete for one slot.
+    [Fact]
+    public void Correct_FigureAlsoStatedInTheReportCurrency_LeavesTheTranslationAsFiled()
+    {
+        var facts = new List<ParsedXbrlFact>
+        {
+            Fact("Revenue", "EUR", 100m),
+            Fact("BasicEarningsLossPerShareFromContinuingOperations", "EUR/shares", 0.08m),
+            Fact("BasicEarningsLossPerShareFromContinuingOperations", "NOK/shares", 0.88m),
+        };
+
+        var (corrected, superseded) = PerShareCurrency.Correct(facts, "EUR", NoListings);
+
+        corrected
+            .Select(f => (f.Unit, f.Value))
+            .Should()
+            .Equal(facts.Select(f => (f.Unit, f.Value)));
+        superseded.Should().BeEmpty();
+    }
+
+    [Fact]
+    public void Correct_EarningsPerShareInAListingCurrency_StillTakesTheReportCurrency()
+    {
+        var facts = new List<ParsedXbrlFact>
+        {
+            Fact("Revenue", "EUR", 100m),
+            Fact("BasicEarningsLossPerShareFromContinuingOperations", "GBP/shares", 1.2m),
+        };
+
+        var (corrected, _) = PerShareCurrency.Correct(facts, "EUR", new HashSet<string> { "GBP" });
+
+        corrected[1].Unit.Should().Be("EUR/shares");
+    }
+
+    [Theory]
+    // A dividend declared in a listing's currency is a real figure in that currency.
+    [InlineData("GBP", "GBP/shares")]
+    [InlineData("SEK", "EUR/shares")]
+    public void Correct_DividendPerShare_KeepsAListingCurrency(
+        string listingCurrency,
+        string stored
+    )
+    {
+        var facts = new List<ParsedXbrlFact>
+        {
+            Fact("Revenue", "EUR", 100m),
+            Fact("DividendsRecognisedAsDistributionsToOwnersPerShare", "GBP/shares", 0.5m),
+        };
+
+        var (corrected, superseded) = PerShareCurrency.Correct(
+            facts,
+            "EUR",
+            new HashSet<string> { listingCurrency }
+        );
+
+        corrected[1].Unit.Should().Be(stored);
+        superseded.Should().HaveCount(stored == "GBP/shares" ? 0 : 1);
+    }
+
+    [Fact]
+    public void ReportCurrency_TwoMoneyCurrencies_StatesNone()
+    {
+        var facts = new List<ParsedXbrlFact>
+        {
+            Fact("Revenue", "EUR", 100m),
+            Fact("Revenue", "USD", 110m),
+            Fact("BasicEarningsLossPerShare", "USD/shares", 1m),
+        };
+
+        var currency = PerShareCurrency.ReportCurrency(facts);
+
+        currency.Should().BeNull();
+        PerShareCurrency.HasForeign(facts, currency).Should().BeFalse();
+    }
+
+    [Fact]
+    public void HasForeign_PerShareInTheReportCurrency_IsFalse()
+    {
+        var facts = new List<ParsedXbrlFact>
+        {
+            Fact("Revenue", "SEK", 100m),
+            Fact("BasicEarningsLossPerShare", "SEK/shares", 1m),
+            Fact("NumberOfSharesOutstanding", "shares", 1000m),
+        };
+
+        PerShareCurrency
+            .HasForeign(facts, PerShareCurrency.ReportCurrency(facts))
+            .Should()
+            .BeFalse();
+    }
+
+    private static ParsedXbrlFact Fact(string tag, string unit, decimal value) =>
+        new()
+        {
+            Taxonomy = "ifrs-full",
+            Tag = tag,
+            Unit = unit,
+            Value = value,
+            PeriodStart = new DateOnly(2025, 1, 1),
+            PeriodEnd = new DateOnly(2025, 12, 31),
+        };
+}

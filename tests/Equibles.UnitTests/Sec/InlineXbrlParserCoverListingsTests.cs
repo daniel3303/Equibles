@@ -56,6 +56,45 @@ public class InlineXbrlParserCoverListingsTests
     }
 
     [Fact]
+    public void ParseEnvelope_CombinedFilingCover_NamesEachRowsRegistrant()
+    {
+        // A REIT and its operating partnership file one 10-K: every context names the REIT's CIK,
+        // the REIT's preferred sits on a class axis only, and the partnership's own row carries
+        // its legal-entity member.
+        const string Cik = "0001301236";
+        string Context(string id, string members) =>
+            $"<xbrli:context id=\"{id}\"><xbrli:entity><xbrli:identifier scheme=\"http://www.sec.gov/CIK\">{Cik}</xbrli:identifier>"
+            + $"<xbrli:segment>{members}</xbrli:segment></xbrli:entity>"
+            + "<xbrli:period><xbrli:startDate>2025-01-01</xbrli:startDate><xbrli:endDate>2025-12-31</xbrli:endDate></xbrli:period></xbrli:context>";
+        const string ClassMember =
+            "<xbrldi:explicitMember dimension=\"us-gaap:StatementClassOfStockAxis\">soho:SeriesBMember</xbrldi:explicitMember>";
+        var html =
+            DocOpen
+            + "<ix:header><ix:resources>"
+            + Context("Pref", ClassMember)
+            + Context(
+                "OpNotes",
+                ClassMember
+                    + "<xbrldi:explicitMember dimension=\"dei:LegalEntityAxis\">soho:SotherlyHotelsLpMember</xbrldi:explicitMember>"
+            )
+            + "</ix:resources></ix:header>"
+            + "<ix:nonNumeric name=\"dei:Security12bTitle\" contextRef=\"Pref\">8.0% Series B Preferred Stock</ix:nonNumeric>"
+            + "<ix:nonNumeric name=\"dei:TradingSymbol\" contextRef=\"Pref\">SOHOB</ix:nonNumeric>"
+            + "<ix:nonNumeric name=\"dei:Security12bTitle\" contextRef=\"OpNotes\">7.0% Notes due 2030</ix:nonNumeric>"
+            + "<ix:nonNumeric name=\"dei:TradingSymbol\" contextRef=\"OpNotes\">SOHOL</ix:nonNumeric>"
+            + "<ix:nonNumeric name=\"dei:Security12bTitle\" contextRef=\"Undeclared\">Common Stock</ix:nonNumeric>"
+            + "<ix:nonNumeric name=\"dei:TradingSymbol\" contextRef=\"Undeclared\">SOHO</ix:nonNumeric>"
+            + DocClose;
+
+        var listings = new InlineXbrlParser().ParseEnvelope(html).CoverListings;
+
+        listings
+            .Select(l => (l.TradingSymbol, l.FilerCik, l.IsCoRegistrantRow))
+            .Should()
+            .Equal(("SOHOB", Cik, false), ("SOHOL", Cik, true), ("SOHO", null, false));
+    }
+
+    [Fact]
     public void ParseEnvelope_SingleListingDimensionlessCover_YieldsOneListing()
     {
         var html =

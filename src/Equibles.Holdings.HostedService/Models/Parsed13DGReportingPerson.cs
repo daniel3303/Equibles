@@ -29,6 +29,9 @@ public class Parsed13DGReportingPerson
     /// <summary>Percent of the class beneficially owned, or null when omitted.</summary>
     public decimal? PercentOfClass { get; set; }
 
+    /// <summary>Raw percent text as filed (e.g. "2.0", "1.97"), preserving printed rounding precision.</summary>
+    public string RawPercentOfClass { get; set; }
+
     /// <summary>
     /// Every SEC <c>typeOfReportingPerson</c> code the person states (e.g. <c>HC</c> and <c>CO</c>),
     /// in filed order.

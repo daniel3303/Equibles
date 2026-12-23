@@ -27,4 +27,16 @@ public interface ISecDocumentService
         DocumentType documentType = null,
         string itemNumber = null
     );
+
+    /// <summary>
+    /// Counts what a filtered text search for <paramref name="ticker"/> covered, every document type included
+    /// unless <paramref name="documentTypes"/> narrows them (search, unlike the filing list, hides no type), so an
+    /// empty search can say whether the filters excluded everything or the matching filings await indexing.
+    /// </summary>
+    Task<SearchScopeCount> CountSearchScope(
+        string ticker,
+        DateTime? startDate,
+        DateTime? endDate,
+        IReadOnlyCollection<DocumentType> documentTypes
+    );
 }

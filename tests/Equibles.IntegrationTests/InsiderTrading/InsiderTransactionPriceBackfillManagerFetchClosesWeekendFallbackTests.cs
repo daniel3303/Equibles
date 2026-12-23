@@ -9,9 +9,9 @@ using Equibles.InsiderTrading.Data;
 using Equibles.InsiderTrading.Data.Models;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Data;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Data;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -28,7 +28,7 @@ public class InsiderTransactionPriceBackfillManagerFetchClosesWeekendFallbackTes
             new CommonStocksModuleConfiguration(),
             new CorporateActionsModuleConfiguration(),
             new InsiderTradingModuleConfiguration(),
-            new YahooModuleConfiguration()
+            new PricesModuleConfiguration()
         );
         _manager = new InsiderTransactionPriceBackfillManager(
             new InsiderTransactionRepository(_dbContext),

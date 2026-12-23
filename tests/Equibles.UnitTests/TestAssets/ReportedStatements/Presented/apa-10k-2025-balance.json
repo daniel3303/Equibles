@@ -1,0 +1,532 @@
+{
+ "Rows": [
+  {
+   "Depth": 0,
+   "Label": "CURRENT ASSETS:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "AssetsCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Cash and cash equivalents",
+   "Values": [
+    516.0,
+    625.0
+   ],
+   "Concept": "CashAndCashEquivalentsAtCarryingValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Receivables, net of allowance of $140 and $123",
+   "Values": [
+    1062.0,
+    1959.0
+   ],
+   "Concept": "AccountsReceivableNetCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Other current assets (Note 5)",
+   "Values": [
+    543.0,
+    820.0
+   ],
+   "Concept": "OtherAssetsCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current assets",
+   "Values": [
+    2121.0,
+    3404.0
+   ],
+   "Concept": "AssetsCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "PROPERTY AND EQUIPMENT:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "PropertyPlantAndEquipmentNetAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Oil and gas properties, on the basis of successful efforts accounting:",
+   "Values": [
+    45507.0,
+    44698.0
+   ],
+   "Concept": "OilAndGasPropertySuccessfulEffortMethodGross",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Gathering, processing, and transmission facilities",
+   "Values": [
+    445.0,
+    433.0
+   ],
+   "Concept": "GatheringProcessingAndTransmissionFacilitiesNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "apa",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Other",
+   "Values": [
+    536.0,
+    562.0
+   ],
+   "Concept": "PropertyPlantAndEquipmentAndFinanceLeaseRightOfUseAssetBeforeAccumulatedDepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Less: Accumulated depreciation, depletion, and amortization",
+   "Values": [
+    -33740.0,
+    -33047.0
+   ],
+   "Concept": "AccumulatedDepreciationDepletionAndAmortizationPropertyAndEquipmentIncludingFinanceLeaseOilAndGasProperties",
+   "IsTotal": false,
+   "Taxonomy": "apa",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Property and equipment, net",
+   "Values": [
+    12748.0,
+    12646.0
+   ],
+   "Concept": "PropertyAndEquipmentNetIncludingFinanceLeaseRightOfUseAssetsOilAndGasProperties",
+   "IsTotal": true,
+   "Taxonomy": "apa",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "OTHER ASSETS:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "OtherAssetsNoncurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Decommissioning security for sold Gulf of America properties (Note 10)",
+   "Values": [
+    21.0,
+    21.0
+   ],
+   "Concept": "DecommissioningSecurityForSoldProperties",
+   "IsTotal": false,
+   "Taxonomy": "apa",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Deferred tax asset (Note 9)",
+   "Values": [
+    2328.0,
+    2703.0
+   ],
+   "Concept": "DeferredIncomeTaxAssetsNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Deferred charges and other",
+   "Values": [
+    543.0,
+    616.0
+   ],
+   "Concept": "DeferredCostsAndOtherAssets",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "ASSETS",
+   "Values": [
+    17761.0,
+    19390.0
+   ],
+   "Concept": "Assets",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "CURRENT LIABILITIES:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesCurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Accounts payable",
+   "Values": [
+    871.0,
+    1224.0
+   ],
+   "Concept": "AccountsPayableCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Current debt",
+   "Values": [
+    213.0,
+    53.0
+   ],
+   "Concept": "DebtCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Other current liabilities (Note 6)",
+   "Values": [
+    1487.0,
+    1678.0
+   ],
+   "Concept": "OtherLiabilitiesCurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total current liabilities",
+   "Values": [
+    2571.0,
+    2955.0
+   ],
+   "Concept": "LiabilitiesCurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "LONG-TERM DEBT (Note 8)",
+   "Values": [
+    4280.0,
+    5991.0
+   ],
+   "Concept": "LongTermDebtAndCapitalLeaseObligations",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "DEFERRED CREDITS AND OTHER NONCURRENT LIABILITIES:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "LiabilitiesNoncurrentAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Deferred tax liability (Note 9)",
+   "Values": [
+    0.0,
+    14.0
+   ],
+   "Concept": "DeferredIncomeTaxLiabilitiesNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Asset retirement obligation (Note 7)",
+   "Values": [
+    2699.0,
+    2591.0
+   ],
+   "Concept": "AssetRetirementObligationsNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Decommissioning contingency for sold Gulf of America properties (Note 10)",
+   "Values": [
+    782.0,
+    929.0
+   ],
+   "Concept": "DecommissioningContingencyForSoldProperties",
+   "IsTotal": false,
+   "Taxonomy": "apa",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Other",
+   "Values": [
+    426.0,
+    548.0
+   ],
+   "Concept": "OtherLiabilitiesNoncurrent",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "Total deferred credits and other noncurrent liabilities",
+   "Values": [
+    3907.0,
+    4082.0
+   ],
+   "Concept": "LiabilitiesOtherThanLongtermDebtNoncurrent",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "EQUITY:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "StockholdersEquityAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Common stock, $0.625 par, 860,000,000 shares authorized, 492,038,127 and 491,579,646 shares issued, respectively",
+   "Values": [
+    308.0,
+    307.0
+   ],
+   "Concept": "CommonStockValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Paid-in capital",
+   "Values": [
+    12816.0,
+    13153.0
+   ],
+   "Concept": "AdditionalPaidInCapital",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Accumulated deficit",
+   "Values": [
+    -721.0,
+    -2155.0
+   ],
+   "Concept": "RetainedEarningsAccumulatedDeficit",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Treasury stock, at cost, 139,073,481 and 126,182,497 shares, respectively",
+   "Values": [
+    -6320.0,
+    -6037.0
+   ],
+   "Concept": "TreasuryStockCommonValue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 1,
+   "Label": "Accumulated other comprehensive income",
+   "Values": [
+    10.0,
+    12.0
+   ],
+   "Concept": "AccumulatedOtherComprehensiveIncomeLossNetOfTax",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "APA SHAREHOLDERS\u2019 EQUITY",
+   "Values": [
+    6093.0,
+    5280.0
+   ],
+   "Concept": "StockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "TOTAL EQUITY",
+   "Values": [
+    7003.0,
+    6362.0
+   ],
+   "Concept": "StockholdersEquityIncludingPortionAttributableToNoncontrollingInterest",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "LIABILITIES, NONCONTROLLING INTEREST, AND EQUITY",
+   "Values": [
+    17761.0,
+    19390.0
+   ],
+   "Concept": "LiabilitiesAndStockholdersEquity",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Depth": 0,
+   "Label": "EQUITY:",
+   "Values": [
+    null,
+    null
+   ],
+   "Concept": "StockholdersEquityAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": "defref_srt_ConsolidatedEntitiesAxis=apa_NoncontrollingInterestEgyptMember"
+  },
+  {
+   "Depth": 1,
+   "Label": "Noncontrolling interest",
+   "Values": [
+    910.0,
+    1082.0
+   ],
+   "Concept": "MinorityInterest",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": "defref_srt_ConsolidatedEntitiesAxis=apa_NoncontrollingInterestEgyptMember"
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Dec. 31, 2025",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2025-12-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2024",
+   "Scale": 1000000,
+   "Currency": "USD",
+   "Duration": null,
+   "IsInstant": true,
+   "PeriodEnd": "2024-12-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": "USD ($) $ in Millions"
+}

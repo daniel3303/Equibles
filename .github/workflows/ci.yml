@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68  # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
           dotnet-version: '10.0.x'
 
@@ -48,7 +48,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - uses: actions/setup-dotnet@a98b56852c35b8e3190ac28c8c2271da59106c68  # v6.0.0
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73  # v6.1.0
         with:
           dotnet-version: '10.0.x'
 
@@ -58,9 +58,21 @@ jobs:
       - name: Build
         run: dotnet build Equibles.sln --no-restore -c Release
 
+      - name: Pull test images through a public mirror
+        # The runners come signed in to Docker Hub with a shared login that it at times refuses, and the tests send
+        # that login with every pull. Signed out, Docker asks the mirror first and falls back to Docker Hub for an
+        # image the mirror lacks.
+        run: |
+          docker logout
+          config=/etc/docker/daemon.json
+          sudo test -s "$config" || echo '{}' | sudo tee "$config"
+          sudo jq '."registry-mirrors" = ["https://mirror.gcr.io"]' "$config" > "$RUNNER_TEMP/daemon.json"
+          sudo mv "$RUNNER_TEMP/daemon.json" "$config"
+          sudo systemctl restart docker
+          docker info --format '{{json .RegistryConfig.Mirrors}}'
+
       - name: Test
         # Functional tests need Playwright + a ParadeDB container and live in functional.yml.
-        # Live (contract/smoke) tests hit real upstream APIs and run nightly in smoke.yml.
         # Do not pin LogFileName: with multiple test projects in the sln, a fixed
         # filename makes each project overwrite the previous TRX so only the last
         # project's results survive. Letting dotnet test auto-name produces one
@@ -76,7 +88,7 @@ jobs:
           fail_ci_if_error: false
 
       - name: Test Report
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a  # v3
+        uses: dorny/test-reporter@cfe4f467e06cc05e761e95598cef167f4cdde525  # v3
         if: success() || failure()
         with:
           name: Test Results

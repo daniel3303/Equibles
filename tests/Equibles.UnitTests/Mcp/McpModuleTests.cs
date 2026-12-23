@@ -9,8 +9,8 @@ using Equibles.Holdings.Mcp.Extensions;
 using Equibles.Holdings.Mcp.Tools;
 using Equibles.InsiderTrading.Mcp.Tools;
 using Equibles.Mcp;
+using Equibles.Prices.Mcp.Tools;
 using Equibles.Sec.Mcp.Tools;
-using Equibles.Yahoo.Mcp.Tools;
 using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol.Server;
 using NSubstitute;
@@ -277,6 +277,7 @@ public class McpModuleToolDiscoveryTests
         toolNames.Should().Contain("GetHolderMix");
         toolNames.Should().Contain("GetHolderTypeFlows");
         toolNames.Should().Contain("GetInstitutionSectorAllocation");
+        toolNames.Should().Contain("GetInstitutionBeneficialOwnership");
         toolNames.Should().Contain("GetInstitutionQuarterlyActivity");
         toolNames.Should().Contain("CompareInstitutionPortfolios");
         toolNames.Should().Contain("GetInstitutionConsensusHoldings");
@@ -298,6 +299,7 @@ public class McpModuleToolDiscoveryTests
         toolNames.Should().Contain("GetInsiderOwnership");
         toolNames.Should().Contain("SearchInsiders");
         toolNames.Should().Contain("GetForm144ProposedSales");
+        toolNames.Should().Contain("GetInsiderTradingPlans");
     }
 
     // ── SEC module specific ─────────────────────────────────────────────
@@ -313,6 +315,9 @@ public class McpModuleToolDiscoveryTests
         toolNames.Should().Contain("ReadDocumentLines");
         toolNames.Should().Contain("GetFailsToDeliver");
         toolNames.Should().Contain("GetFormDOfferings");
+        toolNames.Should().Contain("SearchFormDOfferings");
+        toolNames.Should().Contain("GetCrowdfundingOfferings");
+        toolNames.Should().Contain("SearchCrowdfundingOfferings");
         toolNames.Should().Contain("GetFundNcenReports");
         toolNames.Should().Contain("GetFundProfile");
         toolNames.Should().Contain("SearchInvestmentAdvisers");
@@ -387,7 +392,9 @@ public class McpModuleToolDiscoveryTests
                     "GetInstitutionStyleHistory",
                     "GetHolderMix",
                     "GetHolderTypeFlows",
+                    "GetLatest13FFilings",
                     "GetInstitutionSectorAllocation",
+                    "GetInstitutionBeneficialOwnership",
                     "GetInstitutionQuarterlyActivity",
                     "CompareInstitutionPortfolios",
                     "GetInstitutionConsensusHoldings",
@@ -407,6 +414,7 @@ public class McpModuleToolDiscoveryTests
                     "GetInsiderOwnership",
                     "SearchInsiders",
                     "GetForm144ProposedSales",
+                    "GetInsiderTradingPlans",
                 }
             },
             {
@@ -419,6 +427,9 @@ public class McpModuleToolDiscoveryTests
                     "ReadDocumentLines",
                     "GetFailsToDeliver",
                     "GetFormDOfferings",
+                    "SearchFormDOfferings",
+                    "GetCrowdfundingOfferings",
+                    "SearchCrowdfundingOfferings",
                     "GetFundNcenReports",
                     "GetFundProfile",
                     "GetFundsHoldingStock",
@@ -466,10 +477,8 @@ public class McpModuleToolDiscoveryTests
                     "GetStockPrices",
                     "GetLatestClosingPrices",
                     "GetDividendHistory",
-                    "GetStochasticOscillator",
-                    "GetAverageTrueRange",
-                    "GetOnBalanceVolume",
-                    "GetBollingerBands",
+                    "GetTechnicalIndicators",
+                    "ListTechnicalIndicators",
                 }
             },
         };

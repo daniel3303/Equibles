@@ -12,9 +12,14 @@ public static class StatementQuarterDerivation
     // The shared quarter band: a 16-week quarter (Kroger's first) must chain like any other.
     private const int MinQuarterDays = FiscalPeriodSpanDays.MinQuarter;
     private const int MaxQuarterDays = FiscalPeriodSpanDays.MaxQuarter;
+
+    // Revenue is a sales total: a worked-out quarter below zero means the figures subtracted do not
+    // measure the same thing.
     private static readonly HashSet<string> NonNegativeAliases =
     [
+        "revenue",
         "depreciation-and-amortization",
+        "depreciation",
         "share-based-compensation",
         "capital-expenditures",
         "acquisitions",
@@ -65,21 +70,36 @@ public static class StatementQuarterDerivation
         return result;
     }
 
+    /// <summary>Whether a derived quarter of the canonical alias is dropped when it comes out negative.</summary>
+    public static bool IsNonNegative(string canonicalAlias) =>
+        NonNegativeAliases.Contains(canonicalAlias);
+
     public static bool IsDerived(FinancialFact fact) =>
         fact.Form == null && string.IsNullOrEmpty(fact.AccessionNumber);
 
     public static HashSet<Guid> GetNonNegativeConceptIds(
         IEnumerable<StatementLine> lines,
         IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey
-    ) =>
-        lines
-            .Where(line => NonNegativeAliases.Contains(line.Alias))
+    )
+    {
+        var nonNegative = lines.Where(line => NonNegativeAliases.Contains(line.Alias)).ToList();
+        var ids = nonNegative
             .SelectMany(line => line.Concepts)
             .Select(reference =>
                 conceptIdByKey.GetValueOrDefault((reference.Taxonomy, reference.Tag))
             )
             .Where(id => id != Guid.Empty)
             .ToHashSet();
+        // The line's stand-ins are charges like the concepts they stand in for.
+        if (nonNegative.Any(line => DepreciationTotal.IsFamily(line.Concepts)))
+            ids.UnionWith(DepreciationTotal.StandInConceptIds);
+        ids.UnionWith(
+            nonNegative
+                .SelectMany(line => AnchoredStandIns.ForAll(line.Concepts))
+                .Select(standIn => standIn.ConceptId)
+        );
+        return ids;
+    }
 
     private static List<SpanFact> SelectSpans(IReadOnlyCollection<FinancialFact> facts) =>
         facts
@@ -127,6 +147,7 @@ public static class StatementQuarterDerivation
                 s.Identity.FiscalYear == current.Identity.FiscalYear
                 && s.Identity.FiscalPeriod == priorPeriod
                 && s.Fact.PeriodStart == current.Fact.PeriodStart
+                && OneBasis(s.Fact, current.Fact)
                 && HasExpectedPriorSpan(s, priorPeriod.Value)
                 && IsQuarterRemainder(s.Fact.PeriodEnd, current.Fact.PeriodEnd)
             )
@@ -176,7 +197,18 @@ public static class StatementQuarterDerivation
                     ? current.Fact.FiledDate
                     : prior.Fact.FiledDate,
             DimensionsKey = current.Fact.DimensionsKey,
+            Source = current.Fact.Source,
+            WorkedOutFrom = [current.Fact, prior.Fact],
         };
+
+    /// <summary>
+    /// Whether two figures may be subtracted: an interim statement table can follow other accounting
+    /// standards than the tagged annual report (TSMC's 6-K and 20-F), so a figure read from one never
+    /// combines with a tagged figure.
+    /// </summary>
+    public static bool OneBasis(FinancialFact left, FinancialFact right) =>
+        (left.Source == FinancialFactSource.ReportedStatement)
+        == (right.Source == FinancialFactSource.ReportedStatement);
 
     private static bool IsQuarterSpan(FinancialFact fact) =>
         Span(fact) is >= MinQuarterDays and <= MaxQuarterDays;

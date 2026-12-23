@@ -78,11 +78,13 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
         {
             seed.AddRange(issuer, revenues, eps, extension);
             matched = Fill(issuer, revenues, EmittedAccession, DocumentType.TenQ, 1_168_613_000m);
+            matched.Decimals = -3;
             unstated = Fill(issuer, eps, EmittedAccession, DocumentType.TenQ, 0.76m, "USD/shares");
             extensionFill = Fill(issuer, extension, EmittedAccession, DocumentType.TenQ, 42m);
             dimensional = Fill(issuer, revenues, EmittedAccession, DocumentType.TenQ, 500m);
             dimensional.DimensionsKey = new string('a', 64);
             foreignFill = Fill(issuer, eps, ForeignAccession, DocumentType.SixK, 1m, "USD/shares");
+            foreignFill.Decimals = 2;
             missingFill = Fill(issuer, eps, MissingAccession, DocumentType.TenQ, 2m, "USD/shares");
             seed.AddRange(matched, unstated, extensionFill, dimensional, foreignFill, missingFill);
             await seed.SaveChangesAsync();
@@ -93,7 +95,7 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
             .Returns(
                 Response(
                     ("Revenues", "USD", EmittedAccession, 1_168_613_000m),
-                    ("EarningsPerShareDiluted", "USD/shares", ForeignAccession, 1m)
+                    ("EarningsPerShareDiluted", "USD/shares", ForeignAccession, 1.5m)
                 )
             );
 
@@ -108,10 +110,17 @@ public class FinancialFactsImportServiceFilingFillSupersessionTests : IAsyncLife
         rows.Should().ContainKey(matched.Id, "the API re-emitted it, so it keeps its row");
         rows[matched.Id].Source.Should().Be(FinancialFactSource.CompanyFacts);
         rows[matched.Id].Frame.Should().Be("CY2026Q2");
+        rows[matched.Id]
+            .Decimals.Should()
+            .Be(-3, "the API rewrote only labels, so the value keeps its precision");
         rows.Should().NotContainKey(unstated.Id, "the API carries the accession but not this fact");
         rows.Should().ContainKey(extensionFill.Id);
         rows.Should().ContainKey(dimensional.Id);
         rows[foreignFill.Id].Source.Should().Be(FinancialFactSource.CompanyFacts);
+        rows[foreignFill.Id].Value.Should().Be(1.5m);
+        rows[foreignFill.Id]
+            .Decimals.Should()
+            .BeNull("the old precision described the value the API replaced");
         rows[missingFill.Id].Source.Should().Be(FinancialFactSource.FilingXbrl);
         rows.Should().HaveCount(5);
     }

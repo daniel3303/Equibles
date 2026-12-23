@@ -10,12 +10,12 @@ using Equibles.Fred.Repositories;
 using Equibles.Holdings.Repositories;
 using Equibles.InsiderTrading.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Prices.Repositories;
 using Equibles.Sec.Repositories;
 using Equibles.Web.Controllers;
 using Equibles.Web.FlashMessage.Contracts;
 using Equibles.Web.Services;
 using Equibles.Web.Services.Activity;
-using Equibles.Yahoo.Repositories;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.ViewFeatures;
@@ -107,6 +107,13 @@ public class StatusControllerDeleteAllTests : ParadeDbMcpTestBase
             DbContext,
             dataCountService,
             new ActivityFeedBroadcaster(),
+            Microsoft.Extensions.Options.Options.Create(
+                new Equibles.Integrations.EquiblesApi.Configuration.EquiblesApiOptions
+                {
+                    ApiKey = "eq_test",
+                }
+            ),
+            null,
             Substitute.For<ILogger<StatusController>>()
         );
         controller.ControllerContext = new ControllerContext

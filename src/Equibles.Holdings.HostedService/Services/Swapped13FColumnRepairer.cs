@@ -117,10 +117,6 @@ internal static class Swapped13FColumnRepairer
         && row.ReportedValue > 0;
 
     // The band within which a filer's own mark and the stored close are the same price.
-    private static bool Agrees(decimal perShare, decimal price)
-    {
-        var ratio = perShare / price;
-        return ratio <= QuarterAveragePriceCalculator.MaximumFiledPriceRatio
-            && ratio * QuarterAveragePriceCalculator.MaximumFiledPriceRatio >= 1;
-    }
+    private static bool Agrees(decimal perShare, decimal price) =>
+        QuarterAveragePriceCalculator.AgreesWithFiledPrice(price, perShare);
 }

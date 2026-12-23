@@ -46,9 +46,12 @@ public class InsiderTransaction
     /// prices on ordinary-share rows are restated to per-ordinary; v12 records the reporting
     /// owner's relationship boxes on each row; v13 records each row's filed nature of ownership
     /// and its footnote ids, so an insider's indirect vehicles keep separate balances; v14 adds the
-    /// footnote ids on the row's reported balance, where some filers name the vehicle.
+    /// footnote ids on the row's reported balance, where some filers name the vehicle; v15 moves
+    /// rows a company took from a filing where it is the reporting owner to the issuer that
+    /// filing names; v16 re-reads ADS ratios whose share noun is followed by a comma
+    /// ("represents 20 ordinary shares, par value ...").
     /// </summary>
-    public const int CurrentParserVersion = 14;
+    public const int CurrentParserVersion = 16;
 
     public Guid Id { get; set; } = Guid.NewGuid();
 
@@ -162,6 +165,18 @@ public class InsiderTransaction
     public string SupersededAccessionNumber { get; set; }
 
     /// <summary>
+    /// The accession of an earlier filing by the same reporting owner that already reported this
+    /// trade; null on a trade's first report. Filers submit one Form 4 twice, re-list trades they
+    /// reported before, and split a joint report across accessions under one lead owner, so the
+    /// same trade can arrive under several accessions. Every filing is real and kept; trade
+    /// lists and sums read only rows with no repeat (<c>ExcludeRepeatedReports</c>), while
+    /// position readers keep them, since a repeated row's balance is still that filing's balance.
+    /// Set by <c>InsiderRepeatedReports</c>.
+    /// </summary>
+    [MaxLength(32)]
+    public string RepeatOfAccessionNumber { get; set; }
+
+    /// <summary>
     /// Whether this row concerns the issuer's actual shares or a derivative
     /// instrument, taken from the Form 4 table it was parsed from (not the
     /// title text). <see cref="InsiderSecurityKind.Unknown"/> for rows ingested
@@ -210,7 +225,7 @@ public class InsiderTransaction
     public bool? IsRule10b5One { get; set; }
 
     /// <summary>
-    /// Tri-state price-plausibility flag, cross-checked against the Yahoo
+    /// Tri-state price-plausibility flag, cross-checked against the stored
     /// unadjusted close on TransactionDate:
     /// <list type="bullet">
     /// <item><c>null</c> — not evaluated yet (no close available when the row

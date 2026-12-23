@@ -195,4 +195,54 @@ public class RevenueBreakdownCoreRollUpCrossCutsTests
         rolled.Single(r => r.Member == "country:US").Value.Should().Be(118m + 74m);
         rolled.Single(r => r.Member == "us-gaap:NonUsMember").Value.Should().Be(173m + 87m);
     }
+
+    [Fact]
+    public void RollUpCrossCuts_AmendedLeg_CitesEachWinningFilingOnce()
+    {
+        const string product = "srt:ProductOrServiceAxis";
+        var first = Guid.NewGuid();
+        var amendment = Guid.NewGuid();
+        var rows = RevenueBreakdownCore.RollUpCrossCuts(
+            [
+                GeoCross(product, "a:SalesMember", "country:US", 10m) with
+                {
+                    DocumentId = first,
+                },
+                GeoCross(product, "a:LeaseMember", "country:US", 20m) with
+                {
+                    DocumentId = first,
+                },
+                GeoCross(product, "a:OtherMember", "country:US", 5m) with
+                {
+                    DocumentId = Guid.NewGuid(),
+                },
+                GeoCross(product, "a:OtherMember", "country:US", 7m, Filed.AddDays(1)) with
+                {
+                    DocumentId = amendment,
+                },
+                GeoCross(
+                    RevenueBreakdownCore.SegmentAxes[0],
+                    "a:CoreMember",
+                    "country:US",
+                    100m
+                ) with
+                {
+                    DocumentId = Guid.NewGuid(),
+                },
+            ],
+            RevenueBreakdownCore.GeographyAxes,
+            [],
+            Totals(37m)
+        );
+
+        var series = RevenueBreakdownCore.BuildAxisSeries(
+            rows,
+            RevenueBreakdownCore.GeographyAxes,
+            8,
+            Totals(37m)
+        );
+        var member = series.Members.Single();
+        member.Values.Should().Equal(37m);
+        member.DocumentIdsByPeriod.Single().Should().BeEquivalentTo(new[] { first, amendment });
+    }
 }

@@ -12,7 +12,7 @@ namespace Equibles.UnitTests.Holdings;
 public class Holdings13FRealtimeWorkerWorkerNameTests
 {
     // Tenth WorkerName pin in the natural-extension family (CBOE, Holdings,
-    // SEC filing, FTD, Document processor, FRED, Yahoo price, FINRA,
+    // SEC filing, FTD, Document processor, FRED, daily price, FINRA,
     // Congressional trade, and now 13F real-time ingestion). WorkerName
     // flows into BaseScraperWorker's structured log scope and shows up in
     // every Serilog line the worker emits — on-call greps

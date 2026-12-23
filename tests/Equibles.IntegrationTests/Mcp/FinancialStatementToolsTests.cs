@@ -3,11 +3,14 @@ using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Data.Models;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
+using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Xunit;
 
@@ -21,12 +24,13 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
 
     private FinancialStatementTools Sut() =>
         new(
-            new FinancialFactRepository(DbContext),
+            new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
             ErrorManager,
-            NullLogger<FinancialStatementTools>()
+            NullLogger<FinancialStatementTools>(),
+            new DocumentRepository(DbContext)
         );
 
     private static EquityIssuer Apple() =>
@@ -57,14 +61,18 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GetFinancialStatement_NoFacts_ReturnsNotIngestedMessage()
+    public async Task GetFinancialStatement_NoFacts_SaysItIsACoverageGap()
     {
         DbContext.Set<EquityIssuer>().Add(Apple());
         await DbContext.SaveChangesAsync();
 
         var result = await Sut().GetFinancialStatement("AAPL", statement: "income");
 
-        result.Should().Contain("No structured financial facts have been ingested for AAPL");
+        result
+            .Should()
+            .Contain(
+                "No reported financial statements are held for AAPL. This is a gap in coverage, not a failed call"
+            );
     }
 
     [Fact]
@@ -119,7 +127,17 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
         await DbContext.SaveChangesAsync();
 
         // No year/period given — must default to the latest reported period.
+        using var scope = McpResultCapture.Begin();
         var result = await Sut().GetFinancialStatement("AAPL", statement: "income");
+
+        var capture = scope.Get<FinancialStatementCapture>();
+        capture.FiscalYear.Should().Be(2023);
+        capture.Period.Should().Be(SecFiscalPeriod.FullYear);
+        capture.Lines.Should().ContainSingle();
+        capture.Lines[0].Label.Should().Be("Revenue");
+        capture.Lines[0].Concept.Should().Be("revenue");
+        capture.Lines[0].Fact.Value.Should().Be(400_000_000_000m);
+        capture.Notes.Should().Contain("Lines the company did not report are left out.");
 
         result.Should().Contain("Income Statement for AAPL (Apple Inc.) — FY2023 FY:");
         result.Should().Contain("| Revenue | $400,000,000,000 | USD |");
@@ -130,6 +148,51 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
         result
             .Should()
             .Contain("_Line items the filer did not report for this period are omitted._");
+    }
+
+    [Fact]
+    public async Task GetFinancialStatement_PeriodEndingAfterItsFilingDate_IsNeverTheDefaultPeriod()
+    {
+        EquityIssuer stock = Apple();
+        var amortization = new FinancialConcept
+        {
+            Id = Guid.NewGuid(),
+            Taxonomy = FactTaxonomy.UsGaap,
+            Tag = "AmortizationOfIntangibleAssets",
+            Label = "Amortization of Intangibles",
+        };
+        DbContext.Set<EquityIssuer>().Add(stock);
+        DbContext.Set<FinancialConcept>().Add(amortization);
+        // One 10-K reports FY2023 and tags its expected amortization through FY2028.
+        foreach (var fiscalYear in new[] { 2023, 2028 })
+        {
+            DbContext
+                .Set<FinancialFact>()
+                .Add(
+                    new FinancialFact
+                    {
+                        Id = Guid.NewGuid(),
+                        EquityIssuerId = stock.Id,
+                        FinancialConceptId = amortization.Id,
+                        Unit = "USD",
+                        PeriodType = FactPeriodType.Duration,
+                        PeriodStart = new DateOnly(fiscalYear - 1, 10, 1),
+                        PeriodEnd = new DateOnly(fiscalYear, 9, 30),
+                        Value = 7_000m,
+                        FiscalYear = fiscalYear,
+                        FiscalPeriod = SecFiscalPeriod.FullYear,
+                        Form = DocumentType.TenK,
+                        FiledDate = new DateOnly(2023, 12, 1),
+                        AccessionNumber = "0000827876-23-000045",
+                    }
+                );
+        }
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetFinancialStatement("AAPL", statement: "income");
+
+        result.Should().Contain("Income Statement for AAPL (Apple Inc.) — FY2023 FY:");
+        result.Should().NotContain("FY2028");
     }
 
     private async Task SeedRevenue(
@@ -361,6 +424,8 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
         DbContext.Set<EquityIssuer>().Add(stock);
         DbContext.Set<FinancialConcept>().AddRange(revenue, netIncome, grossProfit);
 
+        var report = FactDocumentSeed.Filing(stock, DocumentType.TenQ, "Q2 revenue 25 million");
+        var prior = FactDocumentSeed.Filing(stock, DocumentType.TenQ, "Q1 income 3 million");
         FinancialFact Fact(
             FinancialConcept concept,
             DateOnly start,
@@ -383,6 +448,7 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
                 Form = DocumentType.TenQ,
                 FiledDate = new DateOnly(2025, 8, 1),
                 AccessionNumber = accession,
+                Document = fiscalPeriod == SecFiscalPeriod.Q1 ? prior : report,
             };
 
         DbContext
@@ -420,6 +486,7 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
             );
         await DbContext.SaveChangesAsync();
 
+        using var scope = McpResultCapture.Begin();
         var result = await Sut()
             .GetFinancialStatement("AAPL", statement: "income", year: 2025, period: "Q2");
 
@@ -431,6 +498,21 @@ public class FinancialStatementToolsTests : ParadeDbMcpTestBase
             .Contain(
                 "| Net Income | $1,000,000 | USD | Derived quarter | 2025-04-01 | 2025-06-30 |"
             );
+        var lines = scope.Get<FinancialStatementCapture>().Lines;
+        lines.Single(line => line.Label == "Revenue").Fact.DocumentId.Should().Be(report.Id);
+        lines.Single(line => line.Label == "Net Income").Fact.DocumentId.Should().BeNull();
+        result.Should().Contain("| documentId |").And.Contain("SearchDocument");
+        result
+            .Split('\n')
+            .Single(line => line.StartsWith("| Revenue |"))
+            .Should()
+            .EndWith($"| {report.Id} |");
+        result
+            .Split('\n')
+            .Single(line => line.StartsWith("| Net Income |"))
+            .Should()
+            .EndWith("|  |");
+        result.Should().NotContain(prior.Id.ToString());
         result.Should().NotContain("$99,000,000");
         result.Should().Contain("All flow rows span one discrete quarter");
     }

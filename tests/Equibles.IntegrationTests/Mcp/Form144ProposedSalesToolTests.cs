@@ -318,7 +318,7 @@ public class Form144ProposedSalesToolTests : IDisposable
                     EffectiveDate = new DateOnly(2026, 3, 1),
                     Numerator = 10,
                     Denominator = 1,
-                    Source = StockSplitSource.Yahoo,
+                    Source = StockSplitSource.ChartFeed,
                 }
             );
         var filing = MakeFiling(stock.Id, "acc", new DateOnly(2026, 1, 5), "ALICE", 10_000);

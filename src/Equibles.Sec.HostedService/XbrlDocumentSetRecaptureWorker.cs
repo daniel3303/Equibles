@@ -14,9 +14,10 @@ namespace Equibles.Sec.HostedService;
 
 /// <summary>
 /// Drains <see cref="XbrlDocumentSetRecaptureService"/>: re-reads captured filings that kept only
-/// the cover of an inline document set. Self-retiring: once every candidate is rewritten after the
-/// cutoff the selecting query is empty and the cycle idles. Shares the EDGAR budget with the live
-/// scrapers.
+/// the cover of an inline document set, or a binary document taken for inline XBRL, and filings
+/// recorded as carrying none while wrapped inline documents were refused. Self-retiring: once every
+/// candidate is read again the selecting queries are empty and the cycle idles. Shares the EDGAR
+/// budget with the live scrapers.
 /// </summary>
 public class XbrlDocumentSetRecaptureWorker : BaseScraperWorker
 {
@@ -35,11 +36,12 @@ public class XbrlDocumentSetRecaptureWorker : BaseScraperWorker
     // Yield to the live SEC scrapers at deploy time before spending the shared EDGAR budget.
     protected override TimeSpan StartupDelay => TimeSpan.FromMinutes(10);
 
-    // The selecting query probes every captured candidate against the fact table, so it needs
-    // minutes, not this host's 30s default: under the default it failed with "Timeout during
-    // reading attempt" and the repair could never make progress. Sibling services in this host
-    // raise their own limit the same way (HolderIntelligenceRefreshService uses 30 minutes).
-    private static readonly TimeSpan PendingCommandTimeout = TimeSpan.FromMinutes(5);
+    protected override bool SkipStartupCycleWhenFresh => true;
+
+    // Each selecting query looks up the first fact of every filing it passes, so once few filings are
+    // left it reads through all of them. That takes minutes on a small server, where this host's 30s
+    // default ended it with "Timeout during reading attempt" and the repair never advanced.
+    private static readonly TimeSpan PendingCommandTimeout = TimeSpan.FromMinutes(30);
 
     public XbrlDocumentSetRecaptureWorker(
         ILogger<XbrlDocumentSetRecaptureWorker> logger,
@@ -78,10 +80,11 @@ public class XbrlDocumentSetRecaptureWorker : BaseScraperWorker
 
         Logger.LogInformation(
             "XBRL document-set recapture cycle complete. Processed: {Processed}, Grown: {Grown}, "
-                + "Unchanged: {Unchanged}, Failed: {Failed}",
+                + "Unchanged: {Unchanged}, Absent: {Absent}, Failed: {Failed}",
             result.Processed,
             result.Grown,
             result.Unchanged,
+            result.Absent,
             result.Failed
         );
     }

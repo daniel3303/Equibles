@@ -45,15 +45,15 @@ dotnet csharpier format .    # fix formatting in place
 
 ## Tests
 
-Five test projects, each with a distinct scope. The `dotnet test` filter at the top level decides which run where:
+Four test projects and a replay tool, each with a distinct scope. The `dotnet test` filter at the top level decides which run where:
 
 | Project | Scope | Category filter | Where it runs |
 |---|---|---|---|
 | [`tests/Equibles.UnitTests`](../../tests/Equibles.UnitTests) | Pure unit tests (no DB, no network) | none | every PR (`ci.yml`) |
 | [`tests/Equibles.IntegrationTests`](../../tests/Equibles.IntegrationTests) | EF Core + Testcontainers (real Postgres in Docker) | none | every PR (`ci.yml`) |
 | [`tests/Equibles.FunctionalTests`](../../tests/Equibles.FunctionalTests) | Playwright e2e against a real running Web host | `Category=Functional` | every PR (`functional.yml`, separate workflow) |
-| [`tests/Equibles.SmokeTests`](../../tests/Equibles.SmokeTests) | Live contract tests against real upstream APIs (Yahoo, SEC, FRED, …) | `Category=Live` | nightly only (`smoke.yml`, `cron: 0 6 * * *`) |
 | [`tests/Equibles.Benchmarks`](../../tests/Equibles.Benchmarks) | BenchmarkDotNet perf harness | not run by `dotnet test` | manual |
+| [`tests/Equibles.FinancialFactsReplay`](../../tests/Equibles.FinancialFactsReplay) | Replays what the Company Facts import refuses, balance-sheet evaluator and quality filter together, at a PR's base and head over SEC's bulk archive | not run by `dotnet test` | PRs that change the filter or what it reads (`financial-facts-replay.yml`) |
 
 ### Common test commands
 
@@ -71,9 +71,6 @@ dotnet test tests/Equibles.UnitTests/Equibles.UnitTests.csproj \
 # Functional (Playwright) — needs browsers installed once:
 pwsh tests/Equibles.FunctionalTests/bin/Debug/net10.0/playwright.ps1 install chromium --with-deps
 dotnet test tests/Equibles.FunctionalTests/Equibles.FunctionalTests.csproj
-
-# Live smoke tests (hit real upstream APIs — slow, flaky on network issues):
-dotnet test tests/Equibles.SmokeTests/Equibles.SmokeTests.csproj --filter "Category=Live"
 ```
 
 ### Stack
@@ -113,9 +110,9 @@ Hooks aren't authoritative — CI runs the tree-wide gates, so always run `prek 
 |---|---|---|
 | [`ci.yml`](../../.github/workflows/ci.yml) | every push to `main`, every PR | CSharpier format check → build → `dotnet test --filter "Category!=Functional&Category!=Live"` → Codecov upload → TRX test report |
 | [`functional.yml`](../../.github/workflows/functional.yml) | every PR | Playwright e2e on the Web host; uploads traces on failure |
-| [`smoke.yml`](../../.github/workflows/smoke.yml) | nightly cron + manual | `Category=Live` tests against real upstream APIs; never a PR gate |
 | [`codeql.yml`](../../.github/workflows/codeql.yml) | every PR + scheduled | GitHub CodeQL security scan |
 | [`lint-pr-title.yml`](../../.github/workflows/lint-pr-title.yml) | every PR | Conventional-Commits PR title check |
+| [`financial-facts-replay.yml`](../../.github/workflows/financial-facts-replay.yml) | every PR (returns at once unless the quality filter or what it reads changed) + weekly archive refresh | Replays the import's refusals (`BalanceSheetEvaluator`, then `FinancialFactImportQualityFilter`) at the base and the head over SEC's bulk Company Facts archive; fails when the head newly serves a wrong figure or refuses the plausible figure served at a line's latest period, unless `tests/Equibles.FinancialFactsReplay/acknowledged.json` names that figure and why. Needs the repository secret `SEC_CONTACT_EMAIL` for SEC's User-Agent |
 
 `ci.yml` runs lint before test, and the test job depends on lint. A red CSharpier check fails the whole pipeline early.
 

@@ -109,7 +109,11 @@ public static class FinancialConceptAliases
             G("ResearchAndDevelopmentExpenseExcludingAcquiredInProcessCost"),
             I("ResearchAndDevelopmentExpense"),
         ],
-        ["selling-general-and-administrative"] = [G("SellingGeneralAndAdministrativeExpense")],
+        ["selling-general-and-administrative"] =
+        [
+            G("SellingGeneralAndAdministrativeExpense"),
+            I("SellingGeneralAndAdministrativeExpense"),
+        ],
         ["selling-and-marketing"] =
         [
             G("SellingAndMarketingExpense"),
@@ -123,6 +127,9 @@ public static class FinancialConceptAliases
             I("GeneralAndAdministrativeExpense"),
         ],
         ["amortization-of-intangibles"] = [G("AmortizationOfIntangibleAssets")],
+        // The depreciation a filer states on its own line, for a company that tags no D&A total. The same
+        // depreciation parts DepreciationTotal sums, so the two never disagree; one part alone is never the D&A total.
+        ["depreciation"] = [.. DepreciationTotal.DepreciationPartRefs],
         ["restructuring"] = [G("RestructuringCharges")],
         ["operating-expenses"] = [G("OperatingExpenses")],
         // Companies that present no gross-profit subtotal report this combined
@@ -138,13 +145,17 @@ public static class FinancialConceptAliases
         // InterestExpense was deprecated from the 2024 taxonomy; banks continue the
         // series under the operating variant (nonfinancial filers moved to the
         // nonoperating one), so without the fallback a bank's interest-expense
-        // series ends mid-2024 (JPM stops at 2024-03-31 without it).
+        // series ends mid-2024 (JPM stops at 2024-03-31 without it). The interest-on-debt tags stand in only where
+        // a filing's income statement presents them as its interest line (AnchoredStandIns.InterestExpense).
         ["interest-expense"] =
         [
             G("InterestExpense"),
             G("InterestExpenseNonoperating"),
             G("InterestExpenseOperating"),
             I("FinanceCosts"),
+            // Some IFRS filers present interest expense under this element instead of FinanceCosts;
+            // placed after FinanceCosts so filers tagging both keep their existing series.
+            I("InterestExpense"),
         ],
         // Banks report the income statement's gross interest-income line under the
         // operating tag while ALSO tagging the narrow investment-interest sub-item
@@ -186,8 +197,25 @@ public static class FinancialConceptAliases
             G("ComprehensiveIncomeNetOfTax"),
             G("ComprehensiveIncomeNetOfTaxIncludingPortionAttributableToNoncontrollingInterest"),
         ],
-        ["eps-basic"] = [G("EarningsPerShareBasic"), I("BasicEarningsLossPerShare")],
-        ["eps-diluted"] = [G("EarningsPerShareDiluted"), I("DilutedEarningsLossPerShare")],
+        // Filers whose basic and diluted EPS are identical (no dilutive securities) may report
+        // only the combined element; placed after the split-out elements so filers tagging both
+        // keep their existing series.
+        ["eps-basic"] =
+        [
+            G("EarningsPerShareBasic"),
+            I("BasicEarningsLossPerShare"),
+            G("EarningsPerShareBasicAndDiluted"),
+            I("BasicAndDilutedEarningsLossPerShare"),
+        ],
+        ["eps-diluted"] =
+        [
+            G("EarningsPerShareDiluted"),
+            I("DilutedEarningsLossPerShare"),
+            G("EarningsPerShareBasicAndDiluted"),
+            I("BasicAndDilutedEarningsLossPerShare"),
+        ],
+        // A registered fund's headline per-share figure; its shareholder reports tag no EPS.
+        ["nav-per-share"] = [G("NetAssetValuePerShare")],
         ["weighted-average-shares-basic"] =
         [
             G("WeightedAverageNumberOfSharesOutstandingBasic"),
@@ -195,6 +223,7 @@ public static class FinancialConceptAliases
             // securities) report only the combined tag; it fills the basic series
             // where the split-out basic tag is absent.
             G("WeightedAverageNumberOfShareOutstandingBasicAndDiluted"),
+            I("WeightedAverageShares"),
         ],
         ["weighted-average-shares-diluted"] =
         [
@@ -202,6 +231,7 @@ public static class FinancialConceptAliases
             // The same combined tag fills the diluted series for those filers, so
             // the basic-and-diluted vintage never lists as its own picker entry.
             G("WeightedAverageNumberOfShareOutstandingBasicAndDiluted"),
+            I("AdjustedWeightedAverageShares"),
         ],
 
         // ── Balance sheet ───────────────────────────────────────────────────
@@ -235,6 +265,8 @@ public static class FinancialConceptAliases
         ],
         ["inventory"] = [G("InventoryNet"), I("Inventories")],
         ["current-assets"] = [G("AssetsCurrent"), I("CurrentAssets")],
+        // The line combined with finance lease assets stands in, labelled, where a balance sheet presents it
+        // (AnchoredStandIns.PropertyPlantAndEquipment).
         ["property-plant-and-equipment"] =
         [
             G("PropertyPlantAndEquipmentNet"),
@@ -242,11 +274,13 @@ public static class FinancialConceptAliases
         ],
         ["operating-lease-assets"] = [G("OperatingLeaseRightOfUseAsset"), I("RightofuseAssets")],
         ["goodwill"] = [G("Goodwill"), I("Goodwill")],
+        // The total first: the finite-lived figure leaves out indefinite-lived brands and licences,
+        // so it stands in only for a filer that never states the total.
         ["intangible-assets"] =
         [
-            G("FiniteLivedIntangibleAssetsNet"),
             G("IntangibleAssetsNetExcludingGoodwill"),
             I("IntangibleAssetsOtherThanGoodwill"),
+            G("FiniteLivedIntangibleAssetsNet"),
         ],
         ["long-term-investments"] = [G("LongTermInvestments"), G("MarketableSecuritiesNoncurrent")],
         ["total-assets"] = [G("Assets"), I("Assets")],
@@ -256,25 +290,33 @@ public static class FinancialConceptAliases
         [
             G("ContractWithCustomerLiabilityCurrent"),
             G("DeferredRevenueCurrent"),
+            I("CurrentContractLiabilities"),
         ],
+        // On a date the filer reclassifies current debt as long-term, the balance sheet's own line reads first
+        // (AnchoredStandIns.ShortTermDebtWithLeases).
         ["short-term-debt"] =
         [
             G("DebtCurrent"),
             G("LongTermDebtCurrent"),
             G("ShortTermBorrowings"),
+            // The IFRS total of short-term borrowings and the current portion of long-term ones, ahead of those
+            // two lines, which are parts of it.
+            I("CurrentBorrowingsAndCurrentPortionOfNoncurrentBorrowings"),
             I("CurrentBorrowings"),
             I("CurrentPortionOfLongtermBorrowings"),
             I("ShorttermBorrowings"),
         ],
         ["current-liabilities"] = [G("LiabilitiesCurrent"), I("CurrentLiabilities")],
         // LongTermDebt (the total including the current portion) last: it only
-        // fills filers that never split out the noncurrent portion.
+        // fills filers that never split out the noncurrent portion. The IFRS non-current loans line is one type
+        // of borrowing, read under the by-type rule (AnchoredStandIns.LongTermDebt). The line combined with finance
+        // lease obligations stands in, labelled, where a balance sheet presents it
+        // (AnchoredStandIns.LongTermDebtWithLeases).
         ["long-term-debt"] =
         [
             G("LongTermDebtNoncurrent"),
             G("LongTermDebt"),
             I("LongtermBorrowings"),
-            I("NoncurrentPortionOfNoncurrentLoansReceived"),
         ],
         ["operating-lease-liabilities"] =
         [
@@ -325,10 +367,9 @@ public static class FinancialConceptAliases
             // plain income-statement element instead of the DD&A variants.
             G("DepreciationAndAmortization"),
             I("DepreciationAndAmortisationExpense"),
-            I("DepreciationExpense"),
-            I("AdjustmentsForDepreciationExpense"),
-            I("AdjustmentsForAmortisationExpense"),
-            I("AdjustmentsForAmortizationExpense"),
+            // The cash-flow add-back of the same total, for IFRS filers that tag it only there. The depreciation-only
+            // and amortisation-only lines are parts of it, never members: DepreciationTotal sums them.
+            I("AdjustmentsForDepreciationAndAmortisationExpense"),
         ],
         ["share-based-compensation"] =
         [
@@ -354,6 +395,11 @@ public static class FinancialConceptAliases
             G("PaymentsToAcquirePropertyPlantAndEquipment"),
             G("PaymentsToAcquireProductiveAssets"),
             I("PurchaseOfPropertyPlantAndEquipmentClassifiedAsInvestingActivities"),
+            // IFRS's one line for property, intangible and other noncurrent asset purchases, the counterpart of
+            // PaymentsToAcquireProductiveAssets, only where the filer states no property-only line.
+            I(
+                "PurchaseOfPropertyPlantAndEquipmentIntangibleAssetsOtherThanGoodwillInvestmentPropertyAndOtherNoncurrentAssets"
+            ),
         ],
         ["acquisitions"] = [G("PaymentsToAcquireBusinessesNetOfCashAcquired")],
         ["investing-cash-flow"] =
@@ -416,6 +462,23 @@ public static class FinancialConceptAliases
             ),
             I("IncreaseDecreaseInCashAndCashEquivalents"),
         ],
+
+        // ── Note disclosures (on no statement) ──────────────────────────────
+        // Contracted revenue not yet recognised. The consolidated total only: the amounts
+        // by expected timing carry a dimension, so they never reach a consolidated series.
+        ["remaining-performance-obligation"] =
+        [
+            G("RevenueRemainingPerformanceObligation"),
+            I("TransactionPriceAllocatedToRemainingPerformanceObligations"),
+        ],
+        // Cost of unvested awards not yet expensed. The total tag only: a filer that tags it
+        // per award type states no total, and one award type alone would understate it.
+        ["unrecognized-share-based-compensation"] =
+        [
+            G(
+                "EmployeeServiceShareBasedCompensationNonvestedAwardsTotalCompensationCostNotYetRecognized"
+            ),
+        ],
     };
 
     // Spelt-out synonyms normalise onto a canonical key so callers can use
@@ -436,6 +499,9 @@ public static class FinancialConceptAliases
         ["earnings"] = "net-income",
         ["diluted-eps"] = "eps-diluted",
         ["basic-eps"] = "eps-basic",
+        ["cash-and-equivalents"] = "cash",
+        ["cash-and-cash-equivalents"] = "cash",
+        ["cash-equivalents"] = "cash",
         ["assets"] = "total-assets",
         ["liabilities"] = "total-liabilities",
         ["equity"] = "stockholders-equity",
@@ -452,6 +518,12 @@ public static class FinancialConceptAliases
         ["pp&e"] = "property-plant-and-equipment",
         ["aoci"] = "accumulated-oci",
         ["apic"] = "additional-paid-in-capital",
+        ["nav"] = "nav-per-share",
+        ["net-asset-value-per-share"] = "nav-per-share",
+        ["rpo"] = "remaining-performance-obligation",
+        ["remaining-performance-obligations"] = "remaining-performance-obligation",
+        ["unrecognized-stock-based-compensation"] = "unrecognized-share-based-compensation",
+        ["unrecognized-sbc"] = "unrecognized-share-based-compensation",
     };
 
     // Balance-sheet positions and share counts: each value is as of a date, so a series of
@@ -489,9 +561,59 @@ public static class FinancialConceptAliases
         "stockholders-equity",
         "total-liabilities-and-equity",
         "shares-outstanding",
+        "nav-per-share",
+        "remaining-performance-obligation",
+        "unrecognized-share-based-compensation",
+    ];
+
+    // Flows whose discrete quarters add up to the fiscal year, so a quarter a filer reports only
+    // inside a cumulative figure can be worked out from that year's own figures. Per-share values,
+    // share counts, balances and lines that mix several measures never add up that way.
+    private static readonly HashSet<string> AdditiveFlowAliases =
+    [
+        "revenue",
+        "net-interest-income",
+        "noninterest-income",
+        "cost-of-revenue",
+        "gross-profit",
+        "operating-income",
+        "net-income",
+        "research-and-development",
+        "selling-general-and-administrative",
+        "interest-expense",
+        "pretax-income",
+        "income-tax",
+        "depreciation-and-amortization",
+        "depreciation",
+        "share-based-compensation",
+        "deferred-income-taxes",
+        "operating-cash-flow",
+        "capital-expenditures",
+        "acquisitions",
+        "investing-cash-flow",
+        "share-repurchases",
+        "dividends-paid",
+        "debt-issued",
+        "debt-repaid",
+        "stock-issued",
+        "financing-cash-flow",
+        "fx-effect-on-cash",
+        "net-change-in-cash",
     ];
 
     public static IReadOnlyCollection<string> SupportedAliases => Map.Keys;
+
+    /// <summary>The alias's canonical name, its synonyms resolved; null for an unknown alias.</summary>
+    public static string Canonical(string alias)
+    {
+        var key = Normalize(alias);
+        key = Synonyms.GetValueOrDefault(key, key);
+        return Map.ContainsKey(key) ? key : null;
+    }
+
+    /// <summary>Whether the alias's discrete quarters add up to its fiscal year.</summary>
+    public static bool IsAdditiveFlow(string alias) =>
+        Canonical(alias) is { } key && AdditiveFlowAliases.Contains(key);
 
     /// <summary>Whether the alias names a value as of a date rather than a flow over a period.</summary>
     public static bool IsInstant(string alias)

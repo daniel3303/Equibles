@@ -8,7 +8,6 @@ using Equibles.Mcp;
 using Equibles.Sec.BusinessLogic.Embeddings;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.HostedService.Configuration;
-using Equibles.Yahoo.HostedService.Configuration;
 using NSubstitute;
 
 namespace Equibles.UnitTests.Core;
@@ -116,22 +115,6 @@ public class ConfigurationTests
     {
         var options = new FtdScraperOptions { SleepIntervalHours = 48 };
         options.SleepIntervalHours.Should().Be(48);
-    }
-
-    // ── YahooPriceScraperOptions ─────────────────────────────────────
-
-    [Fact]
-    public void YahooPriceScraperOptions_SleepIntervalHours_DefaultsTo24()
-    {
-        var options = new YahooPriceScraperOptions();
-        options.SleepIntervalHours.Should().Be(24);
-    }
-
-    [Fact]
-    public void YahooPriceScraperOptions_SleepIntervalHours_CanBeSet()
-    {
-        var options = new YahooPriceScraperOptions { SleepIntervalHours = 1 };
-        options.SleepIntervalHours.Should().Be(1);
     }
 
     // ── DocumentScraperOptions ───────────────────────────────────────

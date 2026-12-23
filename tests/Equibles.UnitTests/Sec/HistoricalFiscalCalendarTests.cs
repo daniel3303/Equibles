@@ -68,6 +68,46 @@ public class HistoricalFiscalCalendarTests
     }
 
     [Fact]
+    public void ChangedCalendarPlacesPeriodsAfterAnAnnualSpanThatAlreadyEndsOnIt()
+    {
+        // Ellington Credit: December 10-Ks, then a March fund year closed by its N-CSR, then only fund filings.
+        var calendar = new HistoricalFiscalCalendar(
+            [
+                (new DateOnly(2024, 1, 1), new DateOnly(2024, 12, 31)),
+                (new DateOnly(2025, 4, 1), new DateOnly(2026, 3, 31)),
+            ],
+            [],
+            3,
+            31,
+            true
+        );
+        var later = new DateOnly(2026, 9, 30);
+
+        calendar.RefusesCalendar(later, later).Should().BeFalse();
+        calendar.Resolve(later, later).Should().Be((2027, SecFiscalPeriod.Q2));
+        calendar.Resolve(new DateOnly(2026, 4, 1), later).Should().Be((2027, SecFiscalPeriod.Q2));
+        var gap = new DateOnly(2025, 3, 31);
+        calendar.RefusesCalendar(new DateOnly(2025, 1, 1), gap).Should().BeTrue();
+        calendar.Resolve(new DateOnly(2025, 1, 1), gap).Should().BeNull();
+    }
+
+    [Fact]
+    public void ChangedCalendarStillAbstainsAfterAnAnnualSpanOnTheOldCalendar()
+    {
+        var calendar = new HistoricalFiscalCalendar(
+            [(new DateOnly(2024, 1, 1), new DateOnly(2024, 12, 31))],
+            [],
+            3,
+            31,
+            true
+        );
+        var later = new DateOnly(2026, 9, 30);
+
+        calendar.RefusesCalendar(later, later).Should().BeTrue();
+        calendar.Resolve(later, later).Should().BeNull();
+    }
+
+    [Fact]
     public void FingerprintTracksCalendarEvidenceButIgnoresOrderingAndDuplicateContexts()
     {
         var end = new DateOnly(2026, 3, 31);

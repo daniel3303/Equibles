@@ -66,7 +66,7 @@
                                     : isMoney
                                         ? "$" + line.Value.ToString("N0")
                                         : line.Value.ToString("N0");
-                                <td class="text-right font-mono">@formatted@if (line.Derived) {<sup title="Derived by subtracting consecutive cumulative year-to-date facts">d</sup>}</td>
+                                <td class="text-right font-mono">@formatted@if (line.Derived) {<sup title="Derived by subtracting consecutive cumulative year-to-date facts">d</sup>}@if (line.Summed) {<sup title="Sum of the depreciation and amortization the filer reports in parts">s</sup>}@if (line.WithImpairment) {<sup title="Includes impairment">i</sup>}@if (line.StandIn != null) {<sup title="@line.StandIn.Basis">@line.StandIn.Symbol</sup>}@if (line.OffStatement) {<sup title="@Equibles.Sec.FinancialFacts.Data.Statements.OffStatementFigures.Basis">o</sup>}</td>
                                 <td class="hidden md:table-cell text-base-content/60">@line.Unit</td>
                                 <td class="hidden md:table-cell text-base-content/60">@line.PeriodEnd.ToString("yyyy-MM-dd")</td>
                                 <td class="hidden lg:table-cell text-base-content/60">@line.Form</td>
@@ -85,6 +85,18 @@
 
     @if (Model.Lines.Any(line => line.Derived)) {
         <p class="mt-2 text-sm text-base-content/60"><sup>d</sup> Derived quarter: exact subtraction of consecutive cumulative facts with the same concept, currency and fiscal-year start.</p>
+    }
+    @if (Model.Lines.Any(line => line.Summed)) {
+        <p class="mt-2 text-sm text-base-content/60"><sup>s</sup> @Equibles.Sec.FinancialFacts.Data.Statements.DepreciationTotal.SumNote</p>
+    }
+    @if (Model.Lines.Any(line => line.WithImpairment)) {
+        <p class="mt-2 text-sm text-base-content/60"><sup>i</sup> @Equibles.Sec.FinancialFacts.Data.Statements.DepreciationTotal.ImpairmentNote</p>
+    }
+    @foreach (var standIn in Model.Lines.Select(line => line.StandIn).OfType<Equibles.Sec.FinancialFacts.Data.Statements.AnchoredStandIn>().Distinct()) {
+        <p class="mt-2 text-sm text-base-content/60"><sup>@standIn.Symbol</sup> @standIn.Note</p>
+    }
+    @if (Model.Lines.Any(line => line.OffStatement && line.HasValue)) {
+        <p class="mt-2 text-sm text-base-content/60"><sup>o</sup> @Equibles.Sec.FinancialFacts.Data.Statements.OffStatementFigures.Note</p>
     }
 
     <script>

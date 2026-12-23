@@ -1,4 +1,4 @@
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Repositories;
 
 namespace Equibles.UnitTests.Web;
 
@@ -142,6 +142,34 @@ public class TechnicalIndicatorServiceTests
 
         // Index 3: (1+1+2)/3 = 1.33333... => rounded to 1.3333
         result[3].Should().Be(1.3333m);
+    }
+
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(20)]
+    [InlineData(200)]
+    public void ComputeSma_LongHistory_AveragesEachWindowsOwnPrices(int period)
+    {
+        // The early prices are converted at a rate, so their sums round. The later ones hold four
+        // decimals, where an average often falls midway between two roundings: anything left over from
+        // the early prices would turn it.
+        const int converted = 500;
+        var prices = Enumerable
+            .Range(0, 1_500)
+            .Select(i => i < converted ? (100m + i % 37) / 3 : 100m + i * 17 % 1_000 * 0.0001m)
+            .ToList();
+
+        var result = TechnicalIndicatorService.ComputeSma(prices, period);
+
+        for (var i = period - 1; i < prices.Count; i++)
+        {
+            var average = prices.GetRange(i - period + 1, period).Sum() / period;
+            if (i - period + 1 >= converted)
+                result[i].Should().Be(Math.Round(average, 4));
+            else
+                result[i].Should().BeApproximately(average, 0.0001m);
+        }
     }
 
     #endregion
@@ -741,7 +769,7 @@ public class TechnicalIndicatorServiceTests
         signal[3].Should().BeNull();
         signal[4].Should().BeNull();
         signal[5].Should().Be(1.0833m);
-        signal[6].Should().Be(0.9166m);
+        signal[6].Should().Be(0.9167m);
         signal[7].Should().Be(1.0833m);
 
         // Histogram:
@@ -749,7 +777,7 @@ public class TechnicalIndicatorServiceTests
         //   [6]=0.75-0.9167=-0.1667
         //   [7]=1.25-1.0833=0.1667
         histogram[5].Should().Be(0.1667m);
-        histogram[6].Should().Be(-0.1666m);
+        histogram[6].Should().Be(-0.1667m);
         histogram[7].Should().Be(0.1667m);
     }
 

@@ -1,0 +1,205 @@
+<?xml version="1.0" encoding="UTF-8"?><edgarSubmission xmlns="http://www.sec.gov/edgar/schedule13D" xmlns:com="http://www.sec.gov/edgar/common">
+  <schemaVersion>X0202</schemaVersion>
+<headerData>
+    <submissionType>SCHEDULE 13D/A</submissionType>
+    <filerInfo>
+      <filer>
+        <filerCredentials>
+          <!-- Field: Pseudo-Tag; ID: Name; Data: Two Seas Capital LP -->
+          <cik>0001823138</cik>
+          <ccc>XXXXXXXX</ccc>
+        </filerCredentials>
+      </filer>
+      <liveTestFlag>LIVE</liveTestFlag>
+
+
+
+    </filerInfo>
+  </headerData>
+  <formData>
+    <coverPageHeader>
+      <amendmentNo>1</amendmentNo>
+      <securitiesClassTitle>Common Stock, par value $0.0001 per share</securitiesClassTitle>
+      <dateOfEvent>12/09/2026</dateOfEvent>
+      <previouslyFiledFlag>false</previouslyFiledFlag>
+      <issuerInfo>
+        <issuerCIK>0000798528</issuerCIK>
+        <issuerCusips>
+          <issuerCusipNumber>028710101</issuerCusipNumber>
+        </issuerCusips>
+        <issuerName>American Ocean Minerals Corporation (f/k/a Odyssey Marine Exploration, Inc.)</issuerName>
+        <address>
+          <com:street1>205 S. HOOVER BLVD.</com:street1>
+          <com:street2>SUITE 210</com:street2>
+          <com:city>TAMPA</com:city>
+          <com:stateOrCountry>FL</com:stateOrCountry>
+          <com:zipCode>33609</com:zipCode>
+        </address>
+      </issuerInfo>
+      <authorizedPersons>
+        <notificationInfo>
+          <personName>John O'Callaghan</personName>
+          <personPhoneNum>914-690-8253</personPhoneNum>
+          <personAddress>
+            <com:street1>Two Seas Capital LP</com:street1>
+            <com:street2>32 Elm Place, 3rd Floor</com:street2>
+            <com:city>Rye</com:city>
+            <com:stateOrCountry>NY</com:stateOrCountry>
+            <com:zipCode>10580</com:zipCode>
+          </personAddress>
+        </notificationInfo>
+        <notificationInfo>
+          <personName>Ele Klein &amp; Brandon Gold</personName>
+          <personPhoneNum>212-756-2000</personPhoneNum>
+          <personAddress>
+            <com:street1>McDermott Will &amp; Schulte LLP</com:street1>
+            <com:street2>919 Third Avenue</com:street2>
+            <com:city>New York</com:city>
+            <com:stateOrCountry>NY</com:stateOrCountry>
+            <com:zipCode>10022</com:zipCode>
+          </personAddress>
+        </notificationInfo>
+      </authorizedPersons>
+    </coverPageHeader>
+    <reportingPersons>
+      <reportingPersonInfo>
+        <reportingPersonCIK>0001823138</reportingPersonCIK>
+        <reportingPersonNoCIK>N</reportingPersonNoCIK>
+        <reportingPersonName>Two Seas Capital LP</reportingPersonName>
+        <fundType>AF</fundType>
+        <legalProceedings>N</legalProceedings>
+        <citizenshipOrOrganization>DE</citizenshipOrOrganization>
+        <soleVotingPower>633711.00</soleVotingPower>
+        <sharedVotingPower>0.00</sharedVotingPower>
+        <soleDispositivePower>633711.00</soleDispositivePower>
+        <sharedDispositivePower>0.00</sharedDispositivePower>
+        <aggregateAmountOwned>633711.00</aggregateAmountOwned>
+        <isAggregateExcludeShares>N</isAggregateExcludeShares>
+        <percentOfClass>2.0</percentOfClass>
+        <typeOfReportingPerson>IA</typeOfReportingPerson>
+        <typeOfReportingPerson>PN</typeOfReportingPerson>
+        <commentContent>Includes 17,910 shares of Common Stock issuable upon exercise of the Tranche 3 Warrants.</commentContent>
+      </reportingPersonInfo>
+      <reportingPersonInfo>
+        <reportingPersonNoCIK>Y</reportingPersonNoCIK>
+        <reportingPersonName>Two Seas Capital GP LLC</reportingPersonName>
+        <fundType>AF</fundType>
+        <legalProceedings>N</legalProceedings>
+        <citizenshipOrOrganization>DE</citizenshipOrOrganization>
+        <soleVotingPower>633711.00</soleVotingPower>
+        <sharedVotingPower>0.00</sharedVotingPower>
+        <soleDispositivePower>633711.00</soleDispositivePower>
+        <sharedDispositivePower>0.00</sharedDispositivePower>
+        <aggregateAmountOwned>633711.00</aggregateAmountOwned>
+        <isAggregateExcludeShares>N</isAggregateExcludeShares>
+        <percentOfClass>2.0</percentOfClass>
+        <typeOfReportingPerson>HC</typeOfReportingPerson>
+        <typeOfReportingPerson>OO</typeOfReportingPerson>
+        <commentContent>Includes 17,910 shares of Common Stock issuable upon exercise of the Tranche 3 Warrants.</commentContent>
+      </reportingPersonInfo>
+      <reportingPersonInfo>
+        <reportingPersonNoCIK>Y</reportingPersonNoCIK>
+        <reportingPersonName>Sina Toussi</reportingPersonName>
+        <fundType>AF</fundType>
+        <legalProceedings>N</legalProceedings>
+        <citizenshipOrOrganization>X1</citizenshipOrOrganization>
+        <soleVotingPower>633711.00</soleVotingPower>
+        <sharedVotingPower>0.00</sharedVotingPower>
+        <soleDispositivePower>633711.00</soleDispositivePower>
+        <sharedDispositivePower>0.00</sharedDispositivePower>
+        <aggregateAmountOwned>633711.00</aggregateAmountOwned>
+        <isAggregateExcludeShares>N</isAggregateExcludeShares>
+        <percentOfClass>2.0</percentOfClass>
+        <typeOfReportingPerson>IN</typeOfReportingPerson>
+        <typeOfReportingPerson>HC</typeOfReportingPerson>
+        <commentContent>Includes 17,910 shares of Common Stock issuable upon exercise of the Tranche 3 Warrants.</commentContent>
+      </reportingPersonInfo>
+    </reportingPersons>
+    <items1To7>
+      <item1>
+        <securityTitle>Common Stock, par value $0.0001 per share</securityTitle>
+        <issuerName>American Ocean Minerals Corporation (f/k/a Odyssey Marine Exploration, Inc.)</issuerName>
+        <issuerPrincipalAddress>
+          <com:street1>205 S. HOOVER BLVD.</com:street1>
+          <com:street2>SUITE 210</com:street2>
+          <com:city>TAMPA</com:city>
+          <com:stateOrCountry>FL</com:stateOrCountry>
+          <com:zipCode>33609</com:zipCode>
+        </issuerPrincipalAddress>
+        <commentText>This Amendment No. 1 ("Amendment No. 1") amends and supplements the statement on Schedule 13D filed with the SEC on April 13, 2026 (the "Schedule 13D") as set forth below. Capitalized terms used herein but not defined have the meanings set forth in the Schedule 13D. On December 9, 2026, the Issuer changed its name from Odyssey Marine Exploration, Inc. to American Ocean Minerals Corporation. All share and per share amounts in this Amendment No. 1 give effect to the Issuer's 1-for-25 reverse stock split effected on October 28, 2026.</commentText>
+      </item1>
+      <item3>
+        <fundsSource>Item 3 of the Schedule 13D is hereby amended and restated as follows:
+
+The aggregate purchase price of (a) the 199,384 shares of Common Stock directly held by the Global Fund (other than the Merger Shares (as defined in Item 4)) was approximately $5.93 million and (b) the Tranche 3 Warrants directly held by the Global Fund was approximately $4,478.  The aggregate purchase price of the 24,334 shares of Common Stock directly held by the Opportunities Fund was approximately $0.71 million. Except for the Merger Shares, the securities of the Issuer directly held by the Funds were purchased with the working capital of the Funds (which may, at any given time, include margin loans made by brokerage firms in the ordinary course of business).
+
+At the Closing (as defined in Item 4), the Global Fund received an aggregate of 392,083 Merger Shares in exchange for the shares of AOM Common Stock (as defined in Item 4) issued to the Global Fund upon the conversion of the AOM Bridge Debentures (as defined in Item 4).</fundsSource>
+      </item3>
+      <item4>
+        <transactionPurpose>Item 4 of the Schedule 13D is hereby supplemented by the addition of the following:
+
+On December 9, 2026, the Merger was consummated (the "Closing").
+
+Immediately prior to the Closing, the aggregate principal amount of approximately $7.5 million of convertible debentures of AOM (the "AOM Bridge Debentures") held by the Global Fund automatically converted into shares of AOM common stock, par value $0.0001 per share ("AOM Common Stock").
+
+On December 9, 2026, at the Closing, each outstanding share of AOM Common Stock was converted into shares of Common Stock at the exchange ratio set forth in the Merger Agreement, and the Global Fund received an aggregate of 392,083 shares of Common Stock (the "Merger Shares").
+
+The Support Agreement terminated in accordance with its terms at the effective time of the Merger on December 9, 2026.</transactionPurpose>
+      </item4>
+      <item5>
+        <percentageOfClassSecurities>Item 5(a) of the Schedule 13D is hereby amended and restated as follows:
+
+See rows (11) and (13) of the cover pages to this Schedule 13D for the aggregate number of shares of Common Stock and percentages of shares of Common Stock beneficially owned by the Reporting Persons. The aggregate percentage of shares of Common Stock reported to be beneficially owned by the Reporting Persons is based upon 32,162,338 shares of Common Stock outstanding following the Closing, as provided by the Issuer, and assumes the exercise of the Tranche 3 Warrants held by the Global Fund.</percentageOfClassSecurities>
+        <numberOfShares>Item 5(b) of the Schedule 13D is hereby amended and restated as follows:
+
+See rows (7) through (10) of the cover pages to this Schedule 13D for the number of shares of Common Stock as to which the Reporting Persons have the sole or shared power to vote or direct the vote and sole or shared power to dispose or to direct the disposition.</numberOfShares>
+        <transactionDesc>Item 5(c) of the Schedule 13D is hereby amended and restated as follows:
+
+Except as set forth in Item 4 of this Amendment No. 1, which is incorporated herein by reference, no transactions in the shares of Common Stock have been effected by the Reporting Persons during the past sixty (60) days.</transactionDesc>
+        <listOfShareholders>Item 5(d) of the Schedule 13D is hereby amended and restated as follows:
+
+No person other than the Reporting Persons and the Funds is known to have the right to receive, or the power to direct the receipt of dividends from, or proceeds from the sale of, the shares of Common Stock held by the Funds.</listOfShareholders>
+        <date5PercentOwnership>Item 5(e) of the Schedule 13D is hereby amended and restated as follows:
+
+December 9, 2026.</date5PercentOwnership>
+      </item5>
+      <item6>
+        <contractDescription>Item 6 of the Schedule 13D is hereby amended and restated as follows:
+
+The information set forth in Item 4 of this Amendment No. 1 is incorporated herein by reference.
+
+As of the date hereof, the Global Fund holds Tranche 3 Warrants to purchase 17,910 shares of Common Stock at an exercise price of $83.75 per share, which expire on December 10, 2027. The Global Fund no longer holds any Tranche 1 Warrants or Tranche 2 Warrants.
+
+The Global Fund has entered into cash-settled swaps which represent economic exposure comparable to a notional interest in 60,000 shares of Common Stock with Jefferies Financial Products, LLC. Under the terms of the swaps, (i) the Global Fund will be obligated to pay to the counterparty any negative price performance of the specified notional number of Common Stock subject to the swaps as of the expiration date of such swaps, plus interest rates set forth in the applicable contracts, and (ii) the counterparty will be obligated to pay the Global Fund any positive price performance of the specified notional number of Common Stock subject to the swaps as of the expiration date of the swaps. All balances will be settled in cash. The swaps do not give the Reporting Persons or the Funds direct or indirect voting, investment or dispositive control over any securities of the Issuer and do not require the counterparty thereto to acquire, hold, vote or dispose of any securities of the Issuer. Accordingly, the Reporting Persons disclaim any beneficial ownership of any Common Stock that may be referenced in the swap contracts or Common Stock or other securities or financial instruments that may be held from time to time by any counterparty to the contracts.
+
+Except as set forth herein, there are no other contracts, arrangements, understandings or relationships (legal or otherwise) among the persons named in Item 2 hereof and between such persons and any person with respect to any securities of the Issuer, including any class of the Issuer's securities used as a reference security, in connection with any of the following: call options, put options, security-based swaps or any other derivative securities, transfer or voting of any of the securities, finder's fees, joint ventures, loan or option arrangements, guarantees of profits, division of profits or loss, or the giving or withholding of proxies.</contractDescription>
+      </item6>
+    </items1To7>
+    <signatureInfo>
+      <signaturePerson>
+        <signatureReportingPerson>Two Seas Capital LP</signatureReportingPerson>
+        <signatureDetails>
+          <signature>/s/ Sina Toussi</signature>
+          <title>By: Two Seas Capital GP LLC, its general partner, By: Sina Toussi, Managing Member</title>
+          <date>12/11/2026</date>
+        </signatureDetails>
+      </signaturePerson>
+      <signaturePerson>
+        <signatureReportingPerson>Two Seas Capital GP LLC</signatureReportingPerson>
+        <signatureDetails>
+          <signature>/s/ Sina Toussi</signature>
+          <title>By: Sina Toussi, Managing Member</title>
+          <date>12/11/2026</date>
+        </signatureDetails>
+      </signaturePerson>
+      <signaturePerson>
+        <signatureReportingPerson>Sina Toussi</signatureReportingPerson>
+        <signatureDetails>
+          <signature>/s/ Sina Toussi</signature>
+          <title>Sina Toussi, individually</title>
+          <date>12/11/2026</date>
+        </signatureDetails>
+      </signaturePerson>
+    </signatureInfo>
+  </formData>
+</edgarSubmission>

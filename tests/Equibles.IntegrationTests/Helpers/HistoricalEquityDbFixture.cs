@@ -11,10 +11,53 @@ public sealed class HistoricalEquityDbFixture : ParadeDbFixture
     protected override bool IncludeLegacyMappings => true;
 
     // Added by 20261029100726_AddCashDividendPriceAdjustmentUnservedTime (the reconcile selection
-    // filters on it) and by AddGovernmentContractCountry (every contract insert writes it).
+    // filters on it), by RecordSupersededDividendExDate, AddCashDividendKinds and AddCashDividendConversion (current
+    // dividend inserts write them), by AddGovernmentContractCountry (every contract insert writes it) and by
+    // AddEquityListingWasReferenceListed (the issuer merge carries the mark over in SQL); AddEquityIssuerSuccession's table
+    // is read by the fails-to-deliver CUSIP seeder and every CUSIP write; MarkRepeatedInsiderReports' column is written by
+    // every insider trade insert; AddCrowdfundingOfferingsAndMarketWideFormD's FormDFiling columns are written by every
+    // Form D insert; AddEquityIssuerPreviousPresentation's column is written by every presentation insert;
+    // AddInsiderTradingPlans' Document columns are written by every document insert.
+    // Current XBRL cover extraction checks SecArchiveDocument when it compares filing copies.
+    // The FTD sweep reads and writes its claim dates and span table on the same historical schema.
     protected override string PostMigrationSql =>
         "ALTER TABLE \"CashDividend\" ADD COLUMN \"PriceAdjustmentUnservedTime\" timestamp with time zone NULL;"
-        + "ALTER TABLE \"GovernmentContract\" ADD COLUMN \"CountryCode\" character varying(2) NOT NULL DEFAULT 'US'";
+        + "ALTER TABLE \"CashDividend\" ADD COLUMN \"SupersededPriceExDate\" date NULL;"
+        + "ALTER TABLE \"CashDividend\" ADD COLUMN \"Kinds\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ReturnOfCapitalPerShare\" numeric NULL;"
+        + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConvertedFromCurrency\" character varying(3) NULL;"
+        + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConvertedFromAmountPerShare\" numeric NULL;"
+        + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConversionRate\" numeric NULL;"
+        + "ALTER TABLE \"CashDividend\" ADD COLUMN \"ConversionRateDate\" date NULL;"
+        + "ALTER TABLE \"GovernmentContract\" ADD COLUMN \"CountryCode\" character varying(2) NOT NULL DEFAULT 'US';"
+        + "ALTER TABLE \"EquityListing\" ADD COLUMN \"WasReferenceListed\" boolean NOT NULL DEFAULT false;"
+        + "CREATE TABLE \"EquityIssuerSuccession\" (\"Id\" uuid PRIMARY KEY, \"EquityIssuerId\" uuid NOT NULL REFERENCES \"EquityIssuer\" (\"Id\"), "
+        + "\"PredecessorCik\" character varying(10) NOT NULL, \"SuccessorCik\" character varying(10) NOT NULL, "
+        + "\"Ticker\" character varying(32) NOT NULL, \"HandoverOn\" date NOT NULL, \"ReleasedCusip\" character varying(9) NULL, "
+        + "\"ReleasedIsin\" character varying(12) NULL, \"CreationTime\" timestamp with time zone NOT NULL);"
+        + "ALTER TABLE \"InsiderTransaction\" ADD COLUMN \"RepeatOfAccessionNumber\" character varying(32) NULL;"
+        + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"FileNumber\" character varying(32) NULL;"
+        + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"FilerCik\" character varying(16) NULL;"
+        + "ALTER TABLE \"FormDFiling\" ADD COLUMN \"IsLatestNotice\" boolean NOT NULL DEFAULT true;"
+        + "ALTER TABLE \"EquityIssuerPresentation\" ADD COLUMN \"PreviousEquityListingId\" uuid NULL;"
+        + "ALTER TABLE \"EquityListingCusipEvidence\" ADD COLUMN \"FirstSettledOn\" date NULL;"
+        + "ALTER TABLE \"EquityListingCusipEvidence\" ADD COLUMN \"LastSettledOn\" date NULL;"
+        + "CREATE TABLE \"FailToDeliverCusipSpan\" (\"Cusip\" character varying(9) NOT NULL, "
+        + "\"Symbol\" character varying(32) NOT NULL, \"FirstSettledOn\" date NOT NULL, \"LastSettledOn\" date NOT NULL, "
+        + "PRIMARY KEY (\"Cusip\", \"Symbol\"));"
+        + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansAttempts\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"Document\" ADD COLUMN \"TradingPlansVersion\" integer NOT NULL DEFAULT 0;"
+        + "ALTER TABLE \"FinancialFact\" ADD COLUMN \"Decimals\" integer NULL;"
+        + """
+            CREATE TABLE "SecArchiveDocument" (
+                "DocumentId" uuid PRIMARY KEY REFERENCES "Document" ("Id") ON DELETE CASCADE,
+                "AccessionNumber" character varying(20) UNIQUE NOT NULL,
+                "FilerCik" character varying(10) NOT NULL,
+                "Form" character varying(32) NOT NULL,
+                "FilingDate" date NOT NULL,
+                "SentAt" timestamp with time zone NULL
+            );
+            """;
 }
 
 [CollectionDefinition(Name)]

@@ -79,6 +79,14 @@ public class FinancialFact
     [Column(TypeName = "numeric")]
     public decimal Value { get; set; }
 
+    /// <summary>
+    /// The reported XBRL <c>decimals</c> attribute of <see cref="Value"/>, written with it from the
+    /// same parsed fact: positive for fractional digits, negative for rounding magnitude, and
+    /// <see cref="int.MaxValue"/> for <c>INF</c>. Null when unknown: the source carries no
+    /// precision (the Company Facts API) or the row predates the column.
+    /// </summary>
+    public int? Decimals { get; set; }
+
     public int FiscalYear { get; set; }
 
     public SecFiscalPeriod FiscalPeriod { get; set; }
@@ -120,12 +128,24 @@ public class FinancialFact
     public DateTime CreationTime { get; set; } = DateTime.UtcNow;
 
     /// <summary>
-    /// Explicit XBRL dimensions (axis + member pairs) attached to this fact.
-    /// Empty list = consolidated / no-dimension default context, which is the
-    /// only context the SEC Company Facts API returns; dimensional rows arrive
-    /// exclusively from the iXBRL / standalone-XBRL extractor.
+    /// The concept whose place in an alias's order this figure takes, set only on a read model's copy:
+    /// a proven revenue total read where its filing states a part under a better-ranked tag
+    /// (<see cref="Statements.RevenueTotals"/>). Null for every stored fact.
     /// </summary>
-    public virtual List<FinancialFactDimension> Dimensions { get; set; } = [];
+    [NotMapped]
+    public Guid? AliasPlaceConceptId { get; private set; }
+
+    /// <summary>The concept an alias ranks this figure by; the figure's own tag stays <see cref="FinancialConceptId"/>.</summary>
+    [NotMapped]
+    public Guid AliasRankConceptId => AliasPlaceConceptId ?? FinancialConceptId;
+
+    /// <summary>
+    /// The figures a worked-out quarter was subtracted from and by, null for every stored fact. A rule
+    /// that judges a figure by the filing that states it judges these instead
+    /// (<see cref="Statements.RevenueTotals.Comparable"/>).
+    /// </summary>
+    [NotMapped]
+    public IReadOnlyList<FinancialFact> WorkedOutFrom { get; init; }
 
     /// <summary>
     /// A consolidated copy filed under another fiscal stamp, for read models that re-home a figure;
@@ -150,5 +170,18 @@ public class FinancialFact
             Frame = Frame,
             DimensionsKey = DimensionsKey,
             Source = Source,
+            AliasPlaceConceptId = AliasPlaceConceptId,
+            WorkedOutFrom = WorkedOutFrom,
         };
+
+    /// <summary>A copy that ranks in its alias where <paramref name="conceptId"/> does, never a mutation of a tracked row.</summary>
+    public FinancialFact InPlaceOf(Guid conceptId)
+    {
+        var copy = Restamped(FiscalYear, FiscalPeriod);
+        copy.Id = Id;
+        copy.Decimals = Decimals;
+        copy.CreationTime = CreationTime;
+        copy.AliasPlaceConceptId = conceptId;
+        return copy;
+    }
 }

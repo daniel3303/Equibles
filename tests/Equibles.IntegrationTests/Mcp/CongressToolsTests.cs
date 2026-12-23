@@ -152,7 +152,7 @@ public class CongressToolsTests : ParadeDbMcpTestBase
             .Description;
 
         result.Should().Contain("NVDA put option \\\\\\| $100 strike");
-        result.Should().Contain("| OP |");
+        result.Should().Contain("| Options |");
         result.Should().Contain("Brokerage \\\\\\| IRA");
         description.Should().Contain("securities transactions");
         description.Should().Contain("Asset identifies the filed instrument");
@@ -689,7 +689,7 @@ public class CongressToolsTests : ParadeDbMcpTestBase
         var result = await Sut()
             .GetMemberTrades("Nancy Pelosi", startDate: "2026-01-01", endDate: "2026-04-30");
 
-        result.Should().Contain("| Date | Filed |");
+        result.Should().Contain("| Date | First disclosed |");
         result.Should().Contain("| 2026-03-15 | 2026-04-14 |");
     }
 

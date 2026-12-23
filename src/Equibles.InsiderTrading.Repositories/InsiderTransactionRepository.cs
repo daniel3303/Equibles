@@ -1,3 +1,4 @@
+using System.Linq.Expressions;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.Data;
 using Equibles.InsiderTrading.Data.Extensions;
@@ -48,37 +49,80 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
     }
 
     /// <summary>
-    /// Every actual-share row of each insider's newest filing for the issuer, with the owner. A
-    /// filing reports one closing balance per ownership bucket, so its last line alone understates
-    /// an insider holding under several classes or vehicles. A row without an accession number
-    /// degrades to the insider's single newest row, and the accession clause is correlated per
-    /// insider, so a joint filing never leaks another owner's rows in.
+    /// The actual-share rows each insider reported at the issuer on their newest transaction day,
+    /// current position first, so an insider's first row is their newest. The day comes from the
+    /// issuer's own index and only its rows are fetched: ranking every row instead read the whole
+    /// history of an issuer with thousands of them.
     /// </summary>
-    public IQueryable<InsiderTransaction> GetCurrentPositionRows(Guid stock)
+    public IQueryable<InsiderTransaction> GetNewestDayRows(Guid stock)
     {
-        // The pre-v6 "no securities owned" sentinels (SecurityKind Unknown) and derivative rows
-        // are other balances, never the actual-share position.
-        var byStock = GetByIssuerId(stock)
-            .Where(t => t.SecurityKind == InsiderSecurityKind.NonDerivative);
-        var currentByStock = byStock.OrderCurrentPositionFirst();
-        return GetByIssuerIdWithOwner(stock)
-            .Where(t => t.SecurityKind == InsiderSecurityKind.NonDerivative)
-            .Where(t =>
-                t.Id
-                    == currentByStock
-                        .Where(t2 => t2.InsiderOwnerId == t.InsiderOwnerId)
-                        .Select(t2 => t2.Id)
-                        .First()
-                || (
-                    t.AccessionNumber != null
-                    && t.AccessionNumber
-                        == currentByStock
-                            .Where(t2 => t2.InsiderOwnerId == t.InsiderOwnerId)
-                            .Select(t2 => t2.AccessionNumber)
-                            .First()
-                )
-            );
+        var byStock = GetActualShareRows(stock);
+        var newestDays = byStock
+            .GroupBy(t => t.InsiderOwnerId)
+            .Select(g => new { InsiderOwnerId = g.Key, Date = g.Max(t => t.TransactionDate) });
+        return byStock
+            .Join(
+                newestDays,
+                t => new { t.InsiderOwnerId, Date = t.TransactionDate },
+                newest => new { newest.InsiderOwnerId, newest.Date },
+                (t, newest) => t
+            )
+            .OrderCurrentPositionFirst();
     }
+
+    /// <summary>
+    /// The issuer's actual-share rows that are one of <paramref name="newestRowIds"/> or belong to
+    /// one of <paramref name="accessionNumbers"/>, with the owner. A filing reports one closing
+    /// balance per ownership bucket, so its last line alone understates an insider holding under
+    /// several classes or vehicles. A joint filing returns every owner's lines: the caller keeps
+    /// each insider's own.
+    /// </summary>
+    public IQueryable<InsiderTransaction> GetCurrentPositionRows(
+        Guid stock,
+        IReadOnlyCollection<Guid> newestRowIds,
+        IReadOnlyCollection<string> accessionNumbers
+    ) =>
+        GetActualShareRows(stock)
+            .Where(t =>
+                newestRowIds.Contains(t.Id)
+                || (t.AccessionNumber != null && accessionNumbers.Contains(t.AccessionNumber))
+            )
+            .Include(t => t.InsiderOwner);
+
+    /// <summary>
+    /// Runs several reads against one snapshot of the database, as one statement sees it, so a
+    /// filing replayed between them cannot answer the first read and be gone for the second. A
+    /// caller already inside a transaction keeps that transaction's own view, which is one
+    /// snapshot only at repeatable read or above.
+    /// </summary>
+    public async Task<T> ReadInOneSnapshot<T>(
+        Func<CancellationToken, Task<T>> read,
+        CancellationToken cancellationToken = default
+    )
+    {
+        if (!DbContext.Database.IsRelational() || DbContext.Database.CurrentTransaction != null)
+            return await read(cancellationToken);
+        var strategy = DbContext.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(
+            async operationCancellationToken =>
+            {
+                await using var transaction = await DbContext.Database.BeginTransactionAsync(
+                    System.Data.IsolationLevel.RepeatableRead,
+                    operationCancellationToken
+                );
+                // Nothing was written, so the transaction ends when it is disposed. A commit
+                // that failed after the rows were read would make the strategy read them again
+                // on a context already tracking the first answer.
+                return await read(operationCancellationToken);
+            },
+            cancellationToken
+        );
+    }
+
+    // The pre-v6 "no securities owned" sentinels (SecurityKind Unknown) and derivative rows are
+    // other balances, never the actual-share position.
+    private IQueryable<InsiderTransaction> GetActualShareRows(Guid stock) =>
+        GetByIssuerId(stock).Where(t => t.SecurityKind == InsiderSecurityKind.NonDerivative);
 
     /// <summary>
     /// The issuer's actual-share filings, one row per insider and accession, with the keys that
@@ -170,14 +214,18 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
     /// absorbs EDGAR's date shift: an after-17:30 submission is indexed the next
     /// business day, so the feed FilingDate of the original can trail the
     /// filer-entered <c>dateOfOriginalSubmission</c> by up to a weekend. Matching
-    /// is restricted to the incoming original's Form 3/4/5 family.
+    /// is restricted to the incoming original's Form 3/4/5 family, and to amendments
+    /// filed on or after <paramref name="originalFiledOn"/>: no filing amends one filed
+    /// after it (a 4/A filed 2026-09-16 once claimed a Form 4 filed 09-18 and deleted
+    /// its two sales).
     /// </summary>
     public IQueryable<InsiderTransaction> GetUnresolvedAmendments(
         InsiderOwner owner,
         Guid commonStockId,
         DateOnly windowStart,
         DateOnly windowEnd,
-        InsiderOwnershipForm filingForm
+        InsiderOwnershipForm filingForm,
+        DateOnly originalFiledOn
     )
     {
         return GetAll()
@@ -196,6 +244,7 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
                 && t.OriginalFilingDate != null
                 && t.OriginalFilingDate >= windowStart
                 && t.OriginalFilingDate <= windowEnd
+                && t.FilingDate >= originalFiledOn
             );
     }
 
@@ -205,14 +254,16 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
     /// [<paramref name="windowStart"/>, <paramref name="windowEnd"/>] (the
     /// filer-entered original date plus the EDGAR indexing shift). The caller
     /// resolves the single original accession from these before deleting anything.
-    /// Candidates from another Form 3/4/5 family are never returned.
+    /// Candidates from another Form 3/4/5 family, or filed after the amendment
+    /// (<paramref name="amendmentFiledOn"/>), are never returned.
     /// </summary>
     public IQueryable<InsiderTransaction> GetOriginalCandidates(
         InsiderOwner owner,
         Guid commonStockId,
         DateOnly windowStart,
         DateOnly windowEnd,
-        InsiderOwnershipForm filingForm
+        InsiderOwnershipForm filingForm,
+        DateOnly amendmentFiledOn
     )
     {
         return GetAll()
@@ -229,7 +280,126 @@ public class InsiderTransactionRepository : BaseRepository<InsiderTransaction>
                 )
                 && t.FilingDate >= windowStart
                 && t.FilingDate <= windowEnd
+                && t.FilingDate <= amendmentFiledOn
             );
+    }
+
+    /// <summary>
+    /// Rows at this owner+company that amendment pairing weighs against a filing arriving there
+    /// (<see cref="PairingCounterpart"/>).
+    /// </summary>
+    public IQueryable<InsiderTransaction> GetPairingCounterparts(
+        InsiderOwner owner,
+        Guid commonStockId,
+        InsiderOwnershipForm filingForm,
+        DateOnly filingDate,
+        DateOnly? originalFilingDate,
+        int dateShiftToleranceDays
+    ) =>
+        GetAll()
+            .Where(
+                PairingCounterpart(
+                    owner.Id,
+                    commonStockId,
+                    filingForm,
+                    filingDate,
+                    originalFilingDate,
+                    dateShiftToleranceDays
+                )
+            );
+
+    /// <summary>
+    /// What amendment pairing weighs against a filing arriving at an owner+company: for an
+    /// original, the unresolved amendments whose original date falls in the indexing-shift window
+    /// before <paramref name="filingDate"/>; for an amendment, the originals filed in that window
+    /// after <paramref name="originalFilingDate"/> and the other amendments of the same original.
+    /// Only an amendment filed on or after its original pairs with it: none amends a later filing.
+    /// A row of a still-unresolved family counts, as it may prove the same family. One expression,
+    /// so stored rows and rows a batch has changed but not saved are judged alike.
+    /// </summary>
+    public static Expression<Func<InsiderTransaction, bool>> PairingCounterpart(
+        Guid ownerId,
+        Guid commonStockId,
+        InsiderOwnershipForm filingForm,
+        DateOnly filingDate,
+        DateOnly? originalFilingDate,
+        int dateShiftToleranceDays
+    )
+    {
+        if (originalFilingDate is not { } originalDate)
+        {
+            var windowStart = filingDate.AddDays(-dateShiftToleranceDays);
+            return t =>
+                t.InsiderOwnerId == ownerId
+                && t.EquityIssuerId == commonStockId
+                && (t.FilingForm == filingForm || t.FilingForm == InsiderOwnershipForm.Unknown)
+                && t.TransactionCode != TransactionCode.IngestMarker
+                && !(
+                    t.TransactionCode == TransactionCode.Other
+                    && t.SecurityTitle == "No Securities Owned"
+                    && t.Shares == 0
+                )
+                && t.IsAmendment
+                && t.SupersededAccessionNumber == null
+                && t.OriginalFilingDate != null
+                && t.OriginalFilingDate >= windowStart
+                && t.OriginalFilingDate <= filingDate
+                && t.FilingDate >= filingDate;
+        }
+
+        var windowEnd = originalDate.AddDays(dateShiftToleranceDays);
+        return t =>
+            t.InsiderOwnerId == ownerId
+            && t.EquityIssuerId == commonStockId
+            && (t.FilingForm == filingForm || t.FilingForm == InsiderOwnershipForm.Unknown)
+            && t.TransactionCode != TransactionCode.IngestMarker
+            && !(
+                t.TransactionCode == TransactionCode.Other
+                && t.SecurityTitle == "No Securities Owned"
+                && t.Shares == 0
+            )
+            && (
+                (t.IsAmendment && t.OriginalFilingDate == originalDate)
+                || (
+                    !t.IsAmendment
+                    && t.FilingDate >= originalDate
+                    && t.FilingDate <= windowEnd
+                    && t.FilingDate <= filingDate
+                )
+            );
+    }
+
+    /// <summary>
+    /// Every stored trade row (no holdings or ingest markers) of this owner's other filings at the
+    /// issuer that report a trade on one of <paramref name="transactionDates"/>: the filings an
+    /// incoming filing's trades may repeat, or be repeated by. Rows this context is about to
+    /// delete (a superseded original) are left out, as they no longer report anything.
+    /// </summary>
+    public async Task<List<InsiderTransaction>> GetRepeatCounterparts(
+        Guid ownerId,
+        Guid issuerId,
+        IReadOnlyCollection<DateOnly> transactionDates,
+        string exceptAccession
+    )
+    {
+        if (transactionDates.Count == 0)
+            return [];
+        var trades = GetAll()
+            .IgnoreQueryFilters()
+            .Where(t =>
+                t.InsiderOwnerId == ownerId
+                && t.EquityIssuerId == issuerId
+                && t.TransactionCode != TransactionCode.Holding
+                && t.TransactionCode != TransactionCode.IngestMarker
+                && t.AccessionNumber != null
+                && t.AccessionNumber != exceptAccession
+            );
+        var accessions = trades
+            .Where(t => transactionDates.Contains(t.TransactionDate))
+            .Select(t => t.AccessionNumber)
+            .Distinct();
+        var rows = await trades.Where(t => accessions.Contains(t.AccessionNumber)).ToListAsync();
+        return rows.Where(row => DbContext.Entry(row).State != EntityState.Deleted).ToList();
     }
 
     public IQueryable<InsiderTransaction> GetByAccessionNumber(string accessionNumber)

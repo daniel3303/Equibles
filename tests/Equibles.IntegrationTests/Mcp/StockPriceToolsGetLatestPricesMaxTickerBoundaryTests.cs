@@ -1,7 +1,7 @@
 using Equibles.CommonStocks.Repositories;
 using Equibles.IntegrationTests.Helpers;
-using Equibles.Yahoo.Mcp.Tools;
-using Equibles.Yahoo.Repositories;
+using Equibles.Prices.Mcp.Tools;
+using Equibles.Prices.Repositories;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -43,7 +43,7 @@ public class StockPriceToolsGetLatestClosingPricesMaxTickerBoundaryTests : Parad
         result
             .Should()
             .Contain(
-                "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High | Above Low |"
+                "| Ticker | Date | Close | Change | Change % | Volume | 52W High | 52W Low | Off High | Above Low | 52W High Date | 52W Low Date |"
             );
     }
 }

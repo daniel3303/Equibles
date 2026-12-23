@@ -15,16 +15,22 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
 {
     private const string BaseUrl = "https://efdsearch.senate.gov";
     private const string HomeUrl = BaseUrl + "/search/home/";
+    private const string SearchPath = "/search/";
     private const int BrowserFetchTimeoutMs = 30_000;
 
     private readonly ILogger<PlaywrightSenateBrowserSession> _logger;
     private readonly SenateAccessGate _accessGate;
+    private readonly ISenateBrowserContextOpener _contextOpener;
     private readonly SemaphoreSlim _initLock = new(1, 1);
 
     private IPlaywright _playwright;
     private IBrowser _browser;
+    private SenateBrowserContext _context;
     private IPage _page;
     private bool _authenticated;
+
+    // How long eFD may take to accept the prohibition agreement; tests shorten it.
+    internal int AgreementTimeoutMs { get; init; } = BrowserFetchTimeoutMs;
 
     // JavaScript executed in the browser context to make HTTP requests.
     // Reuses the browser's TLS fingerprint and session cookies to bypass Akamai bot detection.
@@ -59,11 +65,13 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
 
     public PlaywrightSenateBrowserSession(
         ILogger<PlaywrightSenateBrowserSession> logger,
-        SenateAccessGate accessGate
+        SenateAccessGate accessGate,
+        ISenateBrowserContextOpener contextOpener
     )
     {
         _logger = logger;
         _accessGate = accessGate;
+        _contextOpener = contextOpener;
     }
 
     public async Task EnsureAuthenticated(CancellationToken ct)
@@ -84,16 +92,14 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
                 new BrowserTypeLaunchOptions { Headless = true }
             );
 
-            var context = await _browser.NewContextAsync();
-            context.SetDefaultTimeout(BrowserFetchTimeoutMs);
-            _page = await context.NewPageAsync();
-
             _logger.LogDebug("Navigating to Senate eFD via Playwright Firefox");
 
-            var response = await _page.GotoAsync(
+            _context = await _contextOpener.Open(
+                _browser,
                 HomeUrl,
-                new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle, Timeout = 30_000 }
+                context => LoadAndAcceptAgreement(context, ct)
             );
+            var response = _context.Home;
 
             // Akamai's geo and bot block answers the home page with 403 Access Denied.
             if (response?.Status == 403)
@@ -106,15 +112,7 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
                     $"Senate eFD home page returned HTTP {response?.Status}"
                 );
 
-            // Accept the prohibition agreement disclaimer
-            var checkbox = _page.Locator("#agree_statement");
-            if (await checkbox.IsVisibleAsync())
-            {
-                await checkbox.CheckAsync();
-                await _page.Locator("button[type='submit'], input[type='submit']").ClickAsync();
-                await _page.WaitForLoadStateAsync(LoadState.NetworkIdle);
-            }
-
+            _page = response.Frame.Page;
             _authenticated = true;
             _logger.LogDebug("Senate eFD disclaimer accepted via Playwright Firefox");
         }
@@ -122,6 +120,54 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
         {
             _initLock.Release();
         }
+    }
+
+    // Completes the prohibition agreement inside the opener callback so an edge that serves
+    // the home page yet holds the agreement POST fails before the opener commits to the route.
+    private async Task<IResponse> LoadAndAcceptAgreement(
+        IBrowserContext context,
+        CancellationToken ct
+    )
+    {
+        context.SetDefaultTimeout(BrowserFetchTimeoutMs);
+        var page = await context.NewPageAsync();
+        var response = await page.GotoAsync(
+            HomeUrl,
+            new PageGotoOptions { WaitUntil = WaitUntilState.NetworkIdle, Timeout = 30_000 }
+        );
+        if (response?.Status != 200)
+            return response;
+
+        var checkbox = page.Locator("#agree_statement");
+        if (await checkbox.IsVisibleAsync())
+        {
+            await checkbox.CheckAsync();
+            try
+            {
+                await page.WaitForURLAsync(
+                    url => new Uri(url).AbsolutePath == SearchPath,
+                    new PageWaitForURLOptions
+                    {
+                        WaitUntil = WaitUntilState.NetworkIdle,
+                        Timeout = AgreementTimeoutMs,
+                    }
+                );
+            }
+            catch (TimeoutException) when (ct.IsCancellationRequested)
+            {
+                throw new OperationCanceledException(ct);
+            }
+            catch (TimeoutException ex)
+            {
+                throw new SenateAccessDeniedException(
+                    $"Senate eFD did not accept the prohibition agreement; the page stayed on {page.Url}",
+                    observed: true,
+                    ex
+                );
+            }
+        }
+
+        return response;
     }
 
     public async Task<SenateFetchResult> Fetch(
@@ -158,17 +204,11 @@ public class PlaywrightSenateBrowserSession : ISenateBrowserSession
     {
         GC.SuppressFinalize(this);
 
-        try
+        _page = null;
+        if (_context != null)
         {
-            if (_page != null)
-            {
-                await _page.Context.CloseAsync();
-                _page = null;
-            }
-        }
-        catch (PlaywrightException)
-        {
-            _page = null;
+            await _context.DisposeAsync();
+            _context = null;
         }
 
         try

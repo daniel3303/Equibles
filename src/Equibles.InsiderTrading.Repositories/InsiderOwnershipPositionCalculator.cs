@@ -29,11 +29,68 @@ public class InsiderOwnershipPositionCalculator
     )
     {
         // Materialize every row before ranking: each sits on its own split basis.
-        var rows = await _transactionRepository
-            .GetCurrentPositionRows(stock.Id)
-            .ToListAsync(cancellationToken);
+        var rows = await GetCurrentPositionRows(stock, cancellationToken);
         return rows.GroupBy(t => t.InsiderOwnerId)
             .Select(group => Build([.. group], splits))
+            .ToList();
+    }
+
+    /// <summary>
+    /// Every actual-share row of each insider's newest filing for the issuer, with the owner. A
+    /// row without an accession number degrades to the insider's single newest row, and a joint
+    /// filing never leaks another owner's rows in.
+    /// </summary>
+    public Task<List<InsiderTransaction>> GetCurrentPositionRows(
+        EquityIssuer stock,
+        CancellationToken cancellationToken = default
+    ) =>
+        _transactionRepository.ReadInOneSnapshot(
+            snapshotCancellationToken => ReadCurrentPositionRows(stock, snapshotCancellationToken),
+            cancellationToken
+        );
+
+    private async Task<List<InsiderTransaction>> ReadCurrentPositionRows(
+        EquityIssuer stock,
+        CancellationToken cancellationToken
+    )
+    {
+        // The database orders the rows, so a row without an accession number ranks first the way
+        // every other current-position read ranks it.
+        var newestDayRows = await _transactionRepository
+            .GetNewestDayRows(stock.Id)
+            .Select(t => new
+            {
+                t.InsiderOwnerId,
+                t.Id,
+                t.AccessionNumber,
+            })
+            .ToListAsync(cancellationToken);
+        var newest = new Dictionary<Guid, (Guid Id, string AccessionNumber)>();
+        foreach (var row in newestDayRows)
+            newest.TryAdd(row.InsiderOwnerId, (row.Id, row.AccessionNumber));
+        if (newest.Count == 0)
+            return [];
+        // A caller can reuse its context after a write commits. Tracked rows or owners would
+        // then carry the previous snapshot's values into the rebuilt holder list.
+        var rows = await _transactionRepository
+            .GetCurrentPositionRows(
+                stock.Id,
+                newest.Values.Select(key => key.Id).ToList(),
+                newest
+                    .Values.Select(key => key.AccessionNumber)
+                    .OfType<string>()
+                    .Distinct()
+                    .ToList()
+            )
+            .AsNoTracking()
+            .ToListAsync(cancellationToken);
+        return rows.Where(row =>
+                newest.TryGetValue(row.InsiderOwnerId, out var key)
+                && (
+                    row.Id == key.Id
+                    || (row.AccessionNumber != null && row.AccessionNumber == key.AccessionNumber)
+                )
+            )
             .ToList();
     }
 
@@ -84,6 +141,7 @@ public class InsiderOwnershipPositionCalculator
                 stock.Id,
                 previous.Select(filing => filing.AccessionNumber).Distinct().ToList()
             )
+            .AsNoTracking()
             .ToListAsync(cancellationToken);
         return rows.Where(row => wanted.Contains((row.InsiderOwnerId, row.AccessionNumber)))
             .GroupBy(row => row.InsiderOwnerId)
@@ -126,6 +184,10 @@ public class InsiderOwnershipPositionCalculator
         return new InsiderOwnershipPosition(ordered[0], direct, indirect)
         {
             IndirectBalancesAmbiguous = balances.IndirectAmbiguous,
+            LastTransaction = ordered.FirstOrDefault(row =>
+                row.TransactionCode != TransactionCode.Holding
+                && row.TransactionCode != TransactionCode.IngestMarker
+            ),
         };
     }
 }

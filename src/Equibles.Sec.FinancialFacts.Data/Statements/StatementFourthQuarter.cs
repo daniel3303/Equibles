@@ -1,0 +1,150 @@
+using Equibles.Sec.FinancialFacts.Data.Enums;
+using Equibles.Sec.FinancialFacts.Data.Models;
+
+namespace Equibles.Sec.FinancialFacts.Data.Statements;
+
+/// <summary>
+/// The fourth-quarter flow lines of an explicitly requested Q4 statement. Most filers state no
+/// discrete fourth quarter: it sits inside the fiscal year. A reported one comes first, including the
+/// discrete quarter a filer tags under the year's own fiscal stamp; a line with none is the year less
+/// its first three quarters, worked out per concept from that concept's own complete chain in one
+/// currency and one accounting basis (<see cref="DerivedFourthQuarter"/>). Only additive flow lines
+/// are worked out: per-share figures, share counts and ratios show only where a quarter states them.
+/// </summary>
+public static class StatementFourthQuarter
+{
+    /// <summary>
+    /// <paramref name="facts"/> plus the promoted reported fourth quarters and the worked-out ones,
+    /// stamped <paramref name="fiscalYear"/> Q4.
+    /// </summary>
+    /// <param name="facts">The year's consolidated facts as the statement reads them, its worked-out second and third quarters included.</param>
+    /// <param name="annualEvidence">Every fact loaded for the year, dimensional ones included, for the annual ambiguity check.</param>
+    /// <param name="vintages">Versions of the same concepts under the prior fiscal stamp, so a recast prior year can be seen; later versions of the year and its quarters carry the year's own stamp and sit in <paramref name="facts"/>.</param>
+    /// <param name="lines">The statement's lines.</param>
+    /// <param name="conceptIdByKey">The concept id of each tag the lines name.</param>
+    /// <param name="rejectNegativeConceptIds">Concepts whose worked-out quarter is dropped below zero.</param>
+    /// <param name="fiscalYear">The fiscal stamp of the requested year.</param>
+    public static List<FinancialFact> Append(
+        IReadOnlyCollection<FinancialFact> facts,
+        IReadOnlyCollection<FinancialFact> annualEvidence,
+        IReadOnlyCollection<FinancialFact> vintages,
+        IEnumerable<StatementLine> lines,
+        IReadOnlyDictionary<(FactTaxonomy Taxonomy, string Tag), Guid> conceptIdByKey,
+        IReadOnlySet<Guid> rejectNegativeConceptIds,
+        int fiscalYear
+    )
+    {
+        var own = facts.Where(f => f.FiscalYear == fiscalYear).ToList();
+        // A discrete quarter filed under the year's stamp ending where the year ends is the
+        // reported fourth quarter; a transition stub or a stale comparative is not promoted.
+        var promoted = ReportedQuarterPromotion.PromotedFourthQuartersForYearSlice(own).ToList();
+        var result = facts.Concat(promoted).ToList();
+
+        var reportedFourth = result
+            .Where(f =>
+                f.FiscalYear == fiscalYear
+                && f.FiscalPeriod == SecFiscalPeriod.Q4
+                && f.PeriodType == FactPeriodType.Duration
+                && IsQuarter(f)
+                && !StatementQuarterDerivation.IsDerived(f)
+            )
+            .Select(f => f.FinancialConceptId)
+            .ToHashSet();
+        // The annual checks a FY statement applies hold for the year a fourth quarter comes from.
+        var years = StatementLineFacts
+            .RejectAmbiguousInterimAnnualFacts(
+                own.Where(f =>
+                        f.FiscalPeriod == SecFiscalPeriod.FullYear
+                        && f.PeriodType == FactPeriodType.Duration
+                        && IsAnnual(f)
+                        && CurrencyUnits.IsCurrency(f.Unit)
+                    )
+                    .ToList(),
+                annualEvidence,
+                SecFiscalPeriod.FullYear
+            )
+            .ToLookup(f => f.FinancialConceptId);
+
+        var lineConcepts = lines
+            .Where(line => FinancialConceptAliases.IsAdditiveFlow(line.Alias))
+            .Select(line =>
+                line.Concepts.Select(c => conceptIdByKey.GetValueOrDefault((c.Taxonomy, c.Tag)))
+                    .Where(id => id != Guid.Empty)
+                    .ToList()
+            )
+            // A reported fourth quarter of a line wins over a worked-out one, whatever the
+            // priority of the tags.
+            .Where(concepts => !concepts.Any(reportedFourth.Contains));
+        result.AddRange(
+            lineConcepts
+                .SelectMany(c => c)
+                .Distinct()
+                .Select(conceptId =>
+                    Derive(
+                        conceptId,
+                        years[conceptId],
+                        own,
+                        vintages,
+                        rejectNegativeConceptIds?.Contains(conceptId) == true
+                    )
+                )
+                .Where(derived => derived != null)
+        );
+        return result;
+    }
+
+    private static FinancialFact Derive(
+        Guid conceptId,
+        IEnumerable<FinancialFact> yearFacts,
+        List<FinancialFact> own,
+        IReadOnlyCollection<FinancialFact> vintages,
+        bool rejectNegative
+    )
+    {
+        var year = StatementLineFacts.PickCurrentlyReported(yearFacts, SecFiscalPeriod.FullYear);
+        if (year == null)
+            return null;
+        var concept = own.Where(f =>
+                f.FinancialConceptId == conceptId
+                && f.Unit == year.Unit
+                && f.DimensionsKey == year.DimensionsKey
+            )
+            .ToList();
+        SecFiscalPeriod[] order = [SecFiscalPeriod.Q1, SecFiscalPeriod.Q2, SecFiscalPeriod.Q3];
+        var quarters = order
+            .Select(period =>
+                StatementLineFacts.PickCurrentlyReported(
+                    concept.Where(f =>
+                        f.FiscalPeriod == period
+                        && f.PeriodType == FactPeriodType.Duration
+                        && IsQuarter(f)
+                        && f.PeriodStart >= year.PeriodStart
+                        && f.PeriodEnd < year.PeriodEnd
+                    ),
+                    period
+                )
+            )
+            .ToList();
+        if (quarters.Any(q => q == null))
+            return null;
+
+        List<FinancialFact> rows = [.. quarters, year];
+        var stated = concept
+            .Concat(vintages.Where(f => f.FinancialConceptId == conceptId))
+            .ToList();
+        return DerivedFourthQuarter
+            .Append(rows, rejectNegative, stated)
+            .Skip(rows.Count)
+            .SingleOrDefault();
+    }
+
+    private static bool IsQuarter(FinancialFact fact) =>
+        fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber
+            is >= FiscalPeriodSpanDays.MinQuarter
+                and <= FiscalPeriodSpanDays.MaxQuarter;
+
+    private static bool IsAnnual(FinancialFact fact) =>
+        fact.PeriodEnd.DayNumber - fact.PeriodStart.DayNumber
+            is >= FiscalPeriodSpanDays.MinAnnual
+                and <= FiscalPeriodSpanDays.MaxAnnual;
+}

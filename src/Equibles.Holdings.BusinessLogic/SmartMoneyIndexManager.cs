@@ -34,6 +34,7 @@ public class SmartMoneyIndexManager
     private const long EqualWeightValue = 1;
 
     private readonly FundScoreRepository _fundScoreRepository;
+    private readonly FundScoringStatus _scoringStatus;
     private readonly InstitutionalHolderRepository _holderRepository;
     private readonly InstitutionalHoldingRepository _holdingRepository;
     private readonly EquityIssuerRepository _stockRepository;
@@ -41,6 +42,7 @@ public class SmartMoneyIndexManager
 
     public SmartMoneyIndexManager(
         FundScoreRepository fundScoreRepository,
+        FundScoringStatus scoringStatus,
         InstitutionalHolderRepository holderRepository,
         InstitutionalHoldingRepository holdingRepository,
         EquityIssuerRepository stockRepository,
@@ -48,6 +50,7 @@ public class SmartMoneyIndexManager
     )
     {
         _fundScoreRepository = fundScoreRepository;
+        _scoringStatus = scoringStatus;
         _holderRepository = holderRepository;
         _holdingRepository = holdingRepository;
         _stockRepository = stockRepository;
@@ -89,6 +92,19 @@ public class SmartMoneyIndexManager
             return result;
         }
         result.BenchmarkName = benchmarkStock.Name;
+
+        // A ranking of part of the filers has another top, so the index waits for the whole.
+        if (
+            !await _scoringStatus.IsAlive(windowYears, benchmarkTicker)
+            && await _fundScoreRepository
+                .GetLatestRankedByAlpha(windowYears, benchmarkTicker)
+                .AnyAsync()
+        )
+        {
+            result.Reason =
+                "The index is not available until the fund scores it is built from are complete again.";
+            return result;
+        }
 
         var topScores = await _fundScoreRepository
             .GetRankedByAlpha(windowYears, benchmarkTicker)
@@ -163,7 +179,13 @@ public class SmartMoneyIndexManager
 
         var positions = await _holdingRepository
             .Get13FHistoryByHolder(holder)
-            .Where(h => h.ReportDate == latest && h.OptionType == null && h.Value > 0)
+            // Common shares only: a principal-amount (bond) row is not a stock holding.
+            .Where(h =>
+                h.ReportDate == latest
+                && h.OptionType == null
+                && h.ShareType == ShareType.Shares
+                && h.Value > 0
+            )
             // Legacy null attribution means the issuer's primary listing. Canonicalize it before
             // composing consensus so null and an explicit primary ticker cannot count twice.
             .GroupBy(h => new

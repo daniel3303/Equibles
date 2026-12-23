@@ -4,6 +4,8 @@ using Equibles.Errors.BusinessLogic.Extensions;
 using Equibles.Mcp;
 using Equibles.Mcp.Helpers;
 using Equibles.Sec.Data.Helpers;
+using Equibles.Sec.Data.Models;
+using Equibles.Sec.Mcp.Contracts;
 using Equibles.Sec.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
@@ -23,13 +25,18 @@ public class FundDirectoryTools
     private readonly NportFilingRepository _nportRepository;
     private readonly McpToolRunner _runner;
 
+    // Optional: a deployment holding other countries' fund registers searches and profiles their funds through it.
+    private readonly IFundDirectorySource _otherDirectories;
+
     public FundDirectoryTools(
         FundSeriesRepository fundSeriesRepository,
         NportFilingRepository nportRepository,
         ErrorManager errorManager,
-        ILogger<FundDirectoryTools> logger
+        ILogger<FundDirectoryTools> logger,
+        IFundDirectorySource otherDirectories = null
     )
     {
+        _otherDirectories = otherDirectories;
         _fundSeriesRepository = fundSeriesRepository;
         _nportRepository = nportRepository;
         _runner = new McpToolRunner(logger, errorManager.AsMcpErrorReporter());
@@ -37,16 +44,14 @@ public class FundDirectoryTools
 
     [McpServerTool(Name = "SearchFunds", Title = "Search Funds and ETFs", ReadOnly = true)]
     [Description(
-        "Search the tracked SEC Form NPORT-P fund directory by fund name, ticker, SEC series ID, or registrant. Returns one canonical profile per series with ticker, registration type, latest report date, assets, and reported-versus-stored holding counts. Exact stored tickers outrank verified share-class aliases. Use the profile ID with GetFundProfile. The directory covers NPORT-P filers; a miss is a dataset-coverage result, not proof that a fund does not exist."
+        "Search the tracked SEC Form NPORT-P fund directory by fund name, ticker, SEC series ID or registrant. Returns one profile per series with ticker, registration type, latest report date, assets, and reported-versus-stored holding counts; exact tickers outrank share-class aliases. Pass the profile ID to GetFundProfile. Covers NPORT-P filers; a miss is not proof that a fund does not exist. Where funds registered outside the US are covered, their matches follow in their own section naming the regime, never ranked or totalled with US funds; GetFundProfile takes those ids too."
     )]
     public Task<string> SearchFunds(
         [Description(
-            "Fund name, ticker, registrant, or verified share-class alias (e.g., 'Russell 2000', 'iShares', 'IWM', 'VOO')."
+            "Fund name, ticker, registrant or share-class alias ('Russell 2000', 'iShares', 'IWM', 'VOO')"
         )]
             string query,
-        [Description(
-            "Maximum number of funds to return, largest by net assets first (default: 20, max: 500)"
-        )]
+        [Description("Funds to return, largest net assets first (default 20, max 500)")]
             int maxResults = 20
     )
     {
@@ -60,6 +65,12 @@ public class FundDirectoryTools
                 var allMatches = _fundSeriesRepository.Search(query);
 
                 var totalCount = await allMatches.CountAsync();
+                var elsewhere =
+                    _otherDirectories == null
+                        ? null
+                        : await _otherDirectories.Search(query, McpLimit.Clamp(maxResults));
+                if (totalCount == 0 && elsewhere != null)
+                    return $"No match for '{safeQuery}' in the tracked Form NPORT-P fund directory.\n\n{elsewhere}";
                 if (totalCount == 0)
                     return $"No match for '{safeQuery}' in the tracked Form NPORT-P fund directory. Form NPORT-P covers registered management investment companies and ETFs organized as unit investment trusts; money market funds and small business investment companies do not file it. Operating companies, BDCs, unregistered private funds, and other filers outside that form are also out of scope; registered private-credit funds can be in scope. Fixed-income-only series can be absent because trust reports enter this directory after a tracked-stock match. This is a coverage result, not evidence that the fund does not exist; try fewer words or another identifier.";
 
@@ -82,6 +93,9 @@ public class FundDirectoryTools
                 );
 
                 TruncationNotes.Append(result, matches.Count, totalCount);
+                // Other regimes keep their own section: their assets are in their own currency, never ranked with these.
+                if (elsewhere != null)
+                    result.AppendLine().AppendLine(elsewhere);
 
                 return result.ToString();
             },
@@ -96,17 +110,16 @@ public class FundDirectoryTools
         ReadOnly = true
     )]
     [Description(
-        "Get a registered fund's profile and largest stored holdings from its latest SEC Form NPORT-P report. Accepts a profile ID, SEC series ID, stored ticker, or verified alias from SearchFunds. Returns registrant, series, assets, reported and stored holding counts, and the largest stored positions. Some multi-series trusts store only tracked-stock positions; reported counts and asset totals still describe the full filing. Use GetFundsHoldingStock for the inverse lookup."
+        "Get a registered fund's profile and largest stored holdings from its latest SEC Form NPORT-P report: registrant, series, assets, reported and stored holding counts, and largest positions. Some multi-series trusts store only tracked-stock positions; reported counts and asset totals still describe the full filing. Securities-lending cash collateral rows are labelled in their category and totalled on one line. For the inverse lookup use GetFundsHoldingStock. An id SearchFunds gives for a fund registered outside the US reads that fund's profile and holdings, naming its regime."
     )]
     public Task<string> GetFundProfile(
         [Description(
-            "Fund profile id, SEC series id, stored series ticker, or verified share-class alias from SearchFunds (e.g., 'ishares-russell-2000-etf-s000004344', 'S000004344', 'IWM', or 'VOO')."
+            "Fund profile ID, SEC series ID, ticker or share-class alias from SearchFunds ('ishares-russell-2000-etf-s000004344', 'S000004344', 'IWM', 'VOO')"
         )]
             string fund,
-        [Description("Maximum number of holdings to return, largest first (default: 20, max: 500)")]
+        [Description("Holdings to return, largest first (default 20, max 500)")]
             int maxResults = 20,
-        [Description("Number of ranked holdings to skip before returning rows (default: 0)")]
-            int offset = 0
+        [Description("Holdings to skip, for paging")] int offset = 0
     )
     {
         return _runner.Execute(
@@ -120,6 +133,17 @@ public class FundDirectoryTools
                     .ResolveIdentifier(fund)
                     .OrderByDescending(f => f.NetAssets)
                     .FirstOrDefaultAsync();
+
+                if (series == null && _otherDirectories != null)
+                {
+                    var profile = await _otherDirectories.Profile(
+                        fund,
+                        McpLimit.Clamp(maxResults),
+                        McpLimit.ClampOffset(offset)
+                    );
+                    if (profile != null)
+                        return profile;
+                }
 
                 if (series == null)
                     return $"No registered fund found for '{safeFund}' in the tracked Form NPORT-P directory. Use SearchFunds to find a profile id. Form NPORT-P covers registered management investment companies and ETFs organized as unit investment trusts; money market funds and small business investment companies do not file it. Fixed-income-only series and vehicles outside that filing regime may be absent. This is a coverage result, not evidence that the fund does not exist.";
@@ -163,8 +187,20 @@ public class FundDirectoryTools
                 result.AppendRows(
                     holdings,
                     h =>
-                        $"| {MarkdownText(h.Name) ?? "-"} | {MarkdownText(h.Cusip) ?? "-"} | {FundCodes.Balance(h.Balance)} | {MarkdownText(FundCodes.Unit(h.Units))} | ${FormatAmount(h.ValueUsd)} | {FormatPercent(h.PercentValue)} | {MarkdownText(FundCodes.AssetCategory(h.AssetCategory))} | {MarkdownText(h.InvestmentCountry) ?? "-"} |"
+                        $"| {MarkdownText(h.Name) ?? "-"} | {MarkdownText(h.Cusip) ?? "-"} | {FundCodes.Balance(h.Balance)} | {MarkdownText(NportCodes.Unit(h.Units))} | ${FormatAmount(h.ValueUsd)} | {FormatPercent(h.PercentValue)} | {MarkdownText(NportCodes.AssetCategory(h.AssetCategory))}{(h.IsLendingCollateral ? NportLendingCollateralLabels.CategorySuffix : "")} | {MarkdownText(h.InvestmentCountry) ?? "-"} |"
                 );
+
+                if (latest.LendingCollateralCount > 0)
+                {
+                    result.AppendLine();
+                    result.AppendLine(
+                        NportLendingCollateralLabels.Total(
+                            latest.LendingCollateralCount,
+                            latest.LendingCollateralValueUsd,
+                            latest.LendingCollateralPercent
+                        )
+                    );
+                }
 
                 var pagingNote = McpOutput.PagedTruncationNote(
                     holdings.Count,

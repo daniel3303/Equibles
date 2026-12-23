@@ -2,9 +2,11 @@ using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.CorporateActions.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Equibles.Sec.Data.Models;
 using Equibles.Sec.FinancialFacts.Data.Enums;
 using Equibles.Sec.FinancialFacts.Data.Models;
+using Equibles.Sec.FinancialFacts.Mcp.Captures;
 using Equibles.Sec.FinancialFacts.Mcp.Tools;
 using Equibles.Sec.FinancialFacts.Repositories;
 using Microsoft.EntityFrameworkCore;
@@ -22,7 +24,7 @@ public class FinancialStatementToolsHalfYearFilerTests : ParadeDbMcpTestBase
 
     private FinancialStatementTools Sut() =>
         new(
-            new FinancialFactRepository(DbContext),
+            new StatementFactRepository(DbContext),
             new FinancialConceptRepository(DbContext),
             new EquityIssuerRepository(DbContext),
             new StockSplitRepository(DbContext),
@@ -35,9 +37,16 @@ public class FinancialStatementToolsHalfYearFilerTests : ParadeDbMcpTestBase
     {
         await SeedHsbc();
 
+        using var scope = McpResultCapture.Begin();
         var result = await Sut().GetFinancialStatement("HSBC", statement: "income");
 
         result.Should().Contain("Income Statement for HSBC (Hsbc Holdings PLC) — FY2025 FY:");
+        // The skipped half has figures, just none a quarterly statement can show, so the card never says "none yet".
+        scope
+            .Get<FinancialStatementCapture>()
+            .Notes[0]
+            .Should()
+            .Be("FY2026 Q2 is newer, but none of its income statement figures can be shown here.");
         result
             .Should()
             .Contain("| Net Income | $23,131,000,000 | USD | Reported | 2025-01-01 | 2025-12-31 |");
@@ -141,6 +150,80 @@ public class FinancialStatementToolsHalfYearFilerTests : ParadeDbMcpTestBase
                 "| Operating Cash Flow | $600 | USD | Derived quarter | 2026-04-01 | 2026-06-30 |"
             );
         result.Should().NotContain("is newer but");
+    }
+
+    // Happy Belly Food Group's first quarter of 2026 as its facts stood on 2026-11-09: revenue and
+    // net loss from the income statement, no cash flow line. The cash flow template's Net Income
+    // row then rendered alone, as if it were the statement.
+    [Fact]
+    public async Task CashFlow_FactsHoldingOnlyNetIncome_SayNoCashFlowFiguresAreHeld()
+    {
+        var issuer = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Id: Guid.NewGuid(),
+            Ticker: "HBFG",
+            Name: "Happy Belly Food Group Inc.",
+            Cik: "0000000778"
+        );
+        var profit = new FinancialConcept
+        {
+            Id = Guid.NewGuid(),
+            Taxonomy = FactTaxonomy.IfrsFull,
+            Tag = "ProfitLoss",
+            Label = "Profit (loss)",
+        };
+        var revenue = new FinancialConcept
+        {
+            Id = Guid.NewGuid(),
+            Taxonomy = FactTaxonomy.IfrsFull,
+            Tag = "Revenue",
+            Label = "Revenue",
+        };
+        var interim = (DocumentType.SixK, new DateOnly(2026, 5, 12), "interim-2026-q1");
+        DbContext.Set<EquityIssuer>().Add(issuer);
+        DbContext.Set<FinancialConcept>().AddRange(profit, revenue);
+        DbContext
+            .Set<FinancialFact>()
+            .AddRange(
+                Fact(
+                    issuer,
+                    profit,
+                    2026,
+                    SecFiscalPeriod.Q1,
+                    new(2026, 1, 1),
+                    new(2026, 3, 31),
+                    -4_678_613m,
+                    interim,
+                    "CAD"
+                ),
+                Fact(
+                    issuer,
+                    revenue,
+                    2026,
+                    SecFiscalPeriod.Q1,
+                    new(2026, 1, 1),
+                    new(2026, 3, 31),
+                    5_963_090m,
+                    interim,
+                    "CAD"
+                )
+            );
+        await DbContext.SaveChangesAsync();
+
+        var cashFlow = await Sut().GetFinancialStatement("HBFG", statement: "cashflow");
+        var income = await Sut().GetFinancialStatement("HBFG", statement: "income");
+
+        cashFlow
+            .Should()
+            .Be(
+                "No cash flow figures are held for HBFG for FY2026 Q1: its facts for that year state "
+                    + "no operating, investing or financing cash flow line. Use statement 'income' or "
+                    + "'balance' for the figures held."
+            );
+        income
+            .Should()
+            .Contain("| Net Income |")
+            .And.Contain("4,678,613")
+            .And.Contain("— FY2026 Q1:");
     }
 
     // A period-only request may take an older year's quarter, and says which newer one it passed over.

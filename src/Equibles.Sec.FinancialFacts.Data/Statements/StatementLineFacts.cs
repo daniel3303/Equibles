@@ -200,10 +200,13 @@ public static class StatementLineFacts
     /// always qualify), then the candidate ending latest so a comparative
     /// column never stands in for the current one, then a canonical periodic
     /// source and the latest restatement among same-ending candidates (#1546).
+    /// <paramref name="units"/> are those of the whole statement, which settle a line
+    /// one filing states in two currencies.
     /// </summary>
     public static FinancialFact PickCurrentlyReported(
         IEnumerable<FinancialFact> facts,
-        SecFiscalPeriod fiscalPeriod
+        SecFiscalPeriod fiscalPeriod,
+        SeriesUnits units = null
     )
     {
         var candidates = facts.ToList();
@@ -241,7 +244,7 @@ public static class StatementLineFacts
 
         // A quarterly filing can recast the same balance date. Annual-form preference
         // applies to measured yearly flows, not to a point-in-time balance.
-        return candidates
+        var ranked = candidates
             .OrderByDescending(f => f.PeriodEnd)
             .ThenBy(f =>
                 f.PeriodStart == f.PeriodEnd
@@ -249,8 +252,8 @@ public static class StatementLineFacts
                     : FinancialFactSourcePriority.StatementRank(f.Form, fiscalPeriod)
             )
             .ThenByDescending(f => f.FiledDate)
-            .ThenByDescending(f => f.AccessionNumber)
-            .FirstOrDefault();
+            .ThenByDescending(f => f.AccessionNumber);
+        return (units ?? new SeriesUnits(candidates)).Settle(ranked).FirstOrDefault();
     }
 
     /// <summary>
@@ -263,9 +266,15 @@ public static class StatementLineFacts
         SecFiscalPeriod fiscalPeriod
     )
     {
-        return facts
-            .GroupBy(f => f.FinancialConceptId)
-            .Select(g => new { ConceptId = g.Key, Fact = PickCurrentlyReported(g, fiscalPeriod) })
+        var statement = facts.ToList();
+        var units = new SeriesUnits(statement);
+        return statement
+            .GroupBy(f => f.AliasRankConceptId)
+            .Select(g => new
+            {
+                ConceptId = g.Key,
+                Fact = PickCurrentlyReported(g, fiscalPeriod, units),
+            })
             .Where(x => x.Fact != null)
             .ToDictionary(x => x.ConceptId, x => x.Fact!);
     }
@@ -335,7 +344,9 @@ public static class StatementLineFacts
     /// revenue line reads a bank's net interest plus noninterest income where revenue is missing
     /// or partial (<see cref="BankTopLine.PickForPeriod"/>); that sum has no concept variant. A
     /// gross profit holding the period's operating income reads Revenue − Cost of Revenue
-    /// (<see cref="MistaggedGrossProfitReplacement"/>). <paramref name="operatingCostsClaimant"/>
+    /// (<see cref="MistaggedGrossProfitReplacement"/>). The depreciation-and-amortization line
+    /// reads the stand-in the caller folded in, the sum of its two parts or the line that includes
+    /// impairment, where no concept states the period (<see cref="DepreciationTotal.ForStatement"/>). <paramref name="operatingCostsClaimant"/>
     /// is the line the issuer's operating costs continue (<see cref="OperatingCostsContinuation"/>):
     /// that line reads the operating costs where it has no fact, and their own line is omitted.
     /// <paramref name="derivedOperatingIncomeRounding"/> is
@@ -373,13 +384,36 @@ public static class StatementLineFacts
                     is { } replaced
                 ? (picked.Concept, replaced)
                 : picked;
+        if (picked.Fact == null && DepreciationTotal.IsFamily(line.Concepts))
+            foreach (var standInId in DepreciationTotal.StandInConceptIds)
+                if (factByConceptId.TryGetValue(standInId, out var standIn))
+                    return (null, standIn);
+        // A line with an anchored stand-in reads the one the caller folded in where none of its concepts states the
+        // period (AnchoredStandIn.ForStatement), the first definition's in fold order.
+        if (picked.Fact == null)
+            foreach (var anchoredStandIn in AnchoredStandIns.ForAll(line.Concepts))
+                if (factByConceptId.TryGetValue(anchoredStandIn.ConceptId, out var anchored))
+                    return (null, anchored);
+        // A statement holds a continuing operations' figure only where its filing proves it the
+        // whole (ContinuingOperationsEps.ForStatement), and the diluted EPS line reads it there.
+        if (picked.Fact == null && ContinuingOperationsEps.IsFamily(line.Concepts))
+        {
+            var continuing = PickVariant(
+                [ContinuingOperationsEps.ContinuingRef],
+                conceptIdByKey,
+                factByConceptId
+            );
+            if (continuing.Fact != null)
+                return continuing;
+        }
         if (line.Alias != BankTopLine.RevenueAlias)
             return picked;
 
         var topLine = BankTopLine.PickForPeriod(
             picked.Fact,
             PickAliasFact(BankTopLine.NetInterestIncomeAlias, conceptIdByKey, factByConceptId),
-            PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId)
+            PickAliasFact(BankTopLine.NoninterestIncomeAlias, conceptIdByKey, factByConceptId),
+            PickAliasFact(BankTopLine.InterestExpenseAlias, conceptIdByKey, factByConceptId)
         );
         return ReferenceEquals(topLine, picked.Fact) ? picked : (null, topLine);
     }
@@ -571,11 +605,24 @@ public static class StatementLineFacts
             )
             {
                 if (!StatementQuarterDerivation.IsDerived(fact))
-                    return (reference, fact);
+                    return (StatedUnder(reference, conceptId, fact), fact);
                 if (derivedFallback.Item2 == null)
                     derivedFallback = (reference, fact);
             }
         }
         return derivedFallback;
+
+        // A total standing in a part's place is named by the tag its filing states it under.
+        FinancialConceptAliases.ConceptRef StatedUnder(
+            FinancialConceptAliases.ConceptRef place,
+            Guid placeId,
+            FinancialFact fact
+        ) =>
+            fact.FinancialConceptId == placeId
+                ? place
+                : concepts.FirstOrDefault(concept =>
+                    conceptIdByKey.TryGetValue((concept.Taxonomy, concept.Tag), out var id)
+                    && id == fact.FinancialConceptId
+                ) ?? place;
     }
 }

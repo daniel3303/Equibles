@@ -1,0 +1,359 @@
+{
+ "Rows": [
+  {
+   "Label": "Operating activities:",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInOperatingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Net income",
+   "Values": [
+    729231.0,
+    1253715.0,
+    882466.0
+   ],
+   "Concept": "NetIncomeLoss",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Adjustments to reconcile net income to net cash provided by operating activities:",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "AdjustmentsToReconcileNetIncomeLossToCashProvidedByUsedInOperatingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Depreciation and amortization",
+   "Values": [
+    200309.0,
+    202315.0,
+    191103.0
+   ],
+   "Concept": "DepreciationAndAmortization",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Stock-based compensation expense",
+   "Values": [
+    155877.0,
+    154784.0,
+    129841.0
+   ],
+   "Concept": "ShareBasedCompensation",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Deferred taxes",
+   "Values": [
+    828.0,
+    -162081.0,
+    -64173.0
+   ],
+   "Concept": "DeferredIncomeTaxesAndTaxCredits",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Goodwill impairment",
+   "Values": [
+    150000.0,
+    0.0,
+    0.0
+   ],
+   "Concept": "GoodwillImpairmentLoss",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Gain from sale of divested operation",
+   "Values": [
+    0.0,
+    0.0,
+    -135410.0
+   ],
+   "Concept": "GainLossOnSaleOfBusiness",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Loss on impairment of lease related assets, net",
+   "Values": [
+    4766.0,
+    10909.0,
+    20368.0
+   ],
+   "Concept": "OperatingLeaseImpairmentLoss",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Reduction in the carrying amount of operating lease right-of-use assets",
+   "Values": [
+    64196.0,
+    65742.0,
+    70207.0
+   ],
+   "Concept": "OperatingLeaseRightOfUseAssetReductionInCarryingAmount",
+   "IsTotal": false,
+   "Taxonomy": "it",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Amortization and write-off of deferred financing fees and unamortized discounts",
+   "Values": [
+    4288.0,
+    4591.0,
+    4689.0
+   ],
+   "Concept": "AmortizationOfFinancingCostsAndDiscounts",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Gain on de-designated swaps",
+   "Values": [
+    -489.0,
+    -3870.0,
+    -3925.0
+   ],
+   "Concept": "DerivativeInstrumentsNotDesignatedAsHedgingInstrumentsGainLossNet",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Changes in assets and liabilities, net of acquisitions and divestitures:",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "IncreaseDecreaseInOperatingCapitalNetOfAcquisitionAbstract",
+   "IsTotal": false,
+   "Taxonomy": "it",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Fees receivable, net",
+   "Values": [
+    38027.0,
+    -137768.0,
+    -24662.0
+   ],
+   "Concept": "IncreaseDecreaseInAccountsReceivable",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Deferred commissions",
+   "Values": [
+    25250.0,
+    -41555.0,
+    -13716.0
+   ],
+   "Concept": "IncreaseDecreaseInDeferredCharges",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Prepaid expenses and other current assets",
+   "Values": [
+    1760.0,
+    -28933.0,
+    -7893.0
+   ],
+   "Concept": "IncreaseDecreaseInPrepaidDeferredExpenseAndOtherAssets",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Other assets",
+   "Values": [
+    -30939.0,
+    -43503.0,
+    -34528.0
+   ],
+   "Concept": "IncreaseDecreaseInOtherOperatingAssets",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Deferred revenues",
+   "Values": [
+    -41944.0,
+    181180.0,
+    169917.0
+   ],
+   "Concept": "IncreaseDecreaseInDeferredRevenue",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Accounts payable and accrued and other liabilities",
+   "Values": [
+    -10795.0,
+    29396.0,
+    -28547.0
+   ],
+   "Concept": "IncreaseDecreaseInAccountsPayableAndAccruedLiabilities",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Cash provided by operating activities",
+   "Values": [
+    1290365.0,
+    1484922.0,
+    1155737.0
+   ],
+   "Concept": "NetCashProvidedByUsedInOperatingActivities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Investing activities:",
+   "Values": [
+    null,
+    null,
+    null
+   ],
+   "Concept": "NetCashProvidedByUsedInInvestingActivitiesAbstract",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": true,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Additions to property, equipment and leasehold improvements",
+   "Values": [
+    -115142.0,
+    -101737.0,
+    -103124.0
+   ],
+   "Concept": "PaymentsForCapitalImprovements",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Acquisitions - cash paid (net of cash acquired)",
+   "Values": [
+    0.0,
+    -2000.0,
+    -3800.0
+   ],
+   "Concept": "PaymentsToAcquireBusinessesNetOfCashAcquired",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Proceeds from sale of divested operation",
+   "Values": [
+    0.0,
+    0.0,
+    161081.0
+   ],
+   "Concept": "ProceedsFromDivestitureOfBusinesses",
+   "IsTotal": false,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  },
+  {
+   "Label": "Cash (used in) provided by investing activities",
+   "Values": [
+    -115142.0,
+    -103737.0,
+    54157.0
+   ],
+   "Concept": "NetCashProvidedByUsedInInvestingActivities",
+   "IsTotal": true,
+   "Taxonomy": "us-gaap",
+   "IsAbstract": false,
+   "PresentationContext": null
+  }
+ ],
+ "Columns": [
+  {
+   "Label": "Dec. 31, 2025",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2025-12-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2024",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2024-12-31",
+   "PerShareScale": 1
+  },
+  {
+   "Label": "Dec. 31, 2023",
+   "Scale": 1000,
+   "Currency": "USD",
+   "Duration": "12 Months Ended",
+   "IsInstant": false,
+   "PeriodEnd": "2023-12-31",
+   "PerShareScale": 1
+  }
+ ],
+ "ScaleNote": null
+}

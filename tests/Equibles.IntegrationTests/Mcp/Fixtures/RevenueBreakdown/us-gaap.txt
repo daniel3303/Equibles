@@ -1,0 +1,9 @@
+Revenue breakdown for OPSEG (Operating Segments Corp.) — annual fiscal years, latest restated values:
+_Components are shown exactly as the issuer tags them: a renamed member appears as a new row, so '—' gaps can reflect renames or reclassifications rather than zero revenue._
+
+**By segment** (USD):
+
+| Component | 2024-12-31 | 2025-12-31 |
+|-----------|---:|---:|
+| Cloud | $100 | $130 |
+| Hardware | — | $70 |

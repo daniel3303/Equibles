@@ -153,6 +153,24 @@ public class StockCombinedQuarterServiceTests : ParadeDbMcpTestBase
     }
 
     [Fact]
+    public async Task ValuesTheCallerAlreadyRead_GiveTheSameAnchorAndActivity()
+    {
+        var (stock, service) = await Seed();
+        var holdings = new InstitutionalHoldingRepository(DbContext);
+        var dates = await holdings.Get13FReportDatesByStockSnapshotBacked(stock);
+        var quarters = await holdings.GetStockActivitySnapshotsByStockSnapshotBacked(
+            stock,
+            dates[0]
+        );
+
+        var anchor = StockCombinedQuarterService.FromReportDates(stock, dates, InsideWindow);
+        var reported = await service.LoadReportedActivity(stock, anchor, quarters);
+
+        anchor.Should().BeEquivalentTo(await service.Resolve(stock, InsideWindow));
+        reported.Should().BeEquivalentTo(await service.LoadReportedActivity(stock, anchor));
+    }
+
+    [Fact]
     public async Task LoadReportedActivity_SplitBetweenTheQuarters_RestatesBothSides()
     {
         var (stock, service) = await Seed();
@@ -168,7 +186,7 @@ public class StockCombinedQuarterServiceTests : ParadeDbMcpTestBase
                 EffectiveDate = new DateOnly(2026, 5, 15),
                 Numerator = 2,
                 Denominator = 1,
-                Source = StockSplitSource.Yahoo,
+                Source = StockSplitSource.ChartFeed,
             }
         );
         await DbContext.SaveChangesAsync();
@@ -192,5 +210,37 @@ public class StockCombinedQuarterServiceTests : ParadeDbMcpTestBase
         var act = () => service.LoadReportedActivity(stock, anchor);
 
         await act.Should().ThrowAsync<InvalidOperationException>();
+    }
+
+    [Theory]
+    [InlineData("2026-05-15", "2026-03-31")]
+    [InlineData("2026-01-15", "2026-06-30")]
+    public async Task Resolve_DelistedCompany_AnchorsAtItsLastQuarterBeforeTheDelisting(
+        string delistedOn,
+        string expectedAnchor
+    )
+    {
+        EquityIssuer stock = Equibles.TestSupport.EquityIssuerSeed.Create(
+            Ticker: "GONE",
+            Active: false,
+            DelistedOn: DateOnly.Parse(delistedOn),
+            Name: "Delisted Co"
+        );
+        var early = new InstitutionalHolder { Cik = "11", Name = "Early Fund" };
+        var straggler = new InstitutionalHolder { Cik = "12", Name = "Straggler Fund" };
+        DbContext.AddRange(stock, early, straggler);
+        DbContext.Add(MakeHolding(stock, early, Previous, shares: 100, value: 1_000));
+        DbContext.Add(MakeHolding(stock, straggler, Current, shares: 5, value: 50));
+        await DbContext.SaveChangesAsync();
+        DbContext.ChangeTracker.Clear();
+        var service = new StockCombinedQuarterService(
+            new InstitutionalHoldingRepository(DbContext),
+            new StockSplitRepository(DbContext)
+        );
+
+        // With no quarter on or before the delisting (the second case), the newest stays.
+        var anchor = await service.Resolve(stock, AfterWindow);
+
+        anchor.ReportDate.Should().Be(DateOnly.Parse(expectedAnchor));
     }
 }

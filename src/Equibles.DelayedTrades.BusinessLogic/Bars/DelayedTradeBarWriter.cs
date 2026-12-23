@@ -2,12 +2,14 @@ using System.Data;
 using Equibles.CommonStocks.Data.Models;
 using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
+using Equibles.DelayedTrades.BusinessLogic.RetiredLines;
 using Equibles.DelayedTrades.BusinessLogic.Sessions;
 using Equibles.DelayedTrades.Repositories;
 using Equibles.EquityMarkets.Data.Catalog;
-using Equibles.Yahoo.Data.Models;
-using Equibles.Yahoo.Data.Prices;
-using Equibles.Yahoo.Repositories;
+using Equibles.Integrations.DelayedTrades;
+using Equibles.Prices.Data.Models;
+using Equibles.Prices.Data.Prices;
+using Equibles.Prices.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -15,7 +17,7 @@ using Microsoft.Extensions.Logging;
 namespace Equibles.DelayedTrades.BusinessLogic.Bars;
 
 // One short transaction per bar: lock the issuer row, revalidate the listing, then insert or overwrite the
-// session's row in the shared price store. Prices stay in the listing's quotation unit, as the Yahoo lane stores them.
+// session's row in the shared price store. Prices stay in the listing's quotation unit, as the daily price feed stores them.
 [Service]
 public class DelayedTradeBarWriter(
     IServiceScopeFactory scopeFactory,
@@ -94,7 +96,7 @@ public class DelayedTradeBarWriter(
         }
         else
         {
-            // A Yahoo bar on another split basis belongs to the reconcile; the venue never restates it.
+            // A price-feed bar on another split basis belongs to the reconcile; the venue never restates it.
             if (!DailyBarGuards.IsSameSplitBasis(stored.Close, bar.Close.Value))
             {
                 await transaction.RollbackAsync(cancellationToken);
@@ -108,7 +110,7 @@ public class DelayedTradeBarWriter(
                 stored.Volume
             );
             Overwrite(stored, bar, sourceKey);
-            outcome = DelayedTradeBarOutcome.OverwroteYahoo;
+            outcome = DelayedTradeBarOutcome.OverwroteFeedBar;
         }
 
         try
@@ -137,6 +139,14 @@ public class DelayedTradeBarWriter(
         DelayedTradeListingReference target,
         DelayedTradeSessionBar bar,
         string currencyToken
+    ) => Revalidate(issuer, target, bar.Venue, bar.Isin, currencyToken);
+
+    internal static EquityListing Revalidate(
+        EquityIssuer issuer,
+        DelayedTradeListingReference target,
+        string venue,
+        string isin,
+        string currencyToken
     )
     {
         if (issuer == null)
@@ -147,8 +157,8 @@ public class DelayedTradeBarWriter(
             )
             .Where(pair =>
                 pair.Listing.Active
-                && pair.Listing.MarketIdentifierCode == bar.Venue
-                && pair.Security.Isin == bar.Isin
+                && pair.Listing.MarketIdentifierCode == venue
+                && pair.Security.Isin == isin
             )
             .ToList();
         if (claims.Count != 1)
@@ -181,14 +191,351 @@ public class DelayedTradeBarWriter(
         string sourceKey
     )
     {
+        if (bar is not { Open: { } open, High: { } high, Low: { } low, Close: { } close })
+            throw new InvalidOperationException("A session bar without prices is never written.");
         var unadjusted = stored.AdjustedClose == stored.Close;
-        stored.Open = bar.Open.Value;
-        stored.High = bar.High.Value;
-        stored.Low = bar.Low.Value;
-        stored.Close = bar.Close.Value;
-        if (unadjusted)
-            stored.AdjustedClose = bar.Close.Value;
-        stored.Volume = bar.Volume;
+        Overwrite(
+            stored,
+            open,
+            high,
+            low,
+            close,
+            unadjusted ? close : stored.AdjustedClose,
+            bar.Volume,
+            sourceKey
+        );
+    }
+
+    private static void Overwrite(
+        EquityDailyStockPrice stored,
+        decimal open,
+        decimal high,
+        decimal low,
+        decimal close,
+        decimal adjustedClose,
+        long volume,
+        string sourceKey
+    )
+    {
+        stored.Open = open;
+        stored.High = high;
+        stored.Low = low;
+        stored.Close = close;
+        stored.AdjustedClose = adjustedClose;
+        stored.Volume = volume;
         stored.SourceTicker = sourceKey;
     }
+
+    // Repairs the daily price feed's bar of one session from the venue's own session results. The feed stays the
+    // series' source: only a session it lacks, a zero-volume placeholder or a quartet flattened to one price while
+    // the venue's is not is replaced, and the written bar is venue-owned; a healthy feed bar is kept whatever its
+    // small differences. The venue never restates an old session after a split, so a series holding feed rows is
+    // written only once the session's reference price (close / (1 + change / 100)) is on the basis of the nearest
+    // earlier stored traded close; a placeholder's carried close is that close. A series the venue owns needs no proof.
+    public async Task<DelayedTradeBarOutcome> Repair(
+        DelayedTradeListingReference target,
+        SessionResultRow row,
+        string venue,
+        DateOnly sessionDate,
+        DateOnly localToday,
+        CancellationToken cancellationToken
+    )
+    {
+        if (
+            !row.Traded
+            || !DailyBarGuards.IsValidCandle(row.Open, row.High, row.Low, row.Close, row.Volume)
+        )
+            return DelayedTradeBarOutcome.SkippedInvalid;
+        if (!DailyBarGuards.IsSettledDailyBar(sessionDate, localToday))
+            return DelayedTradeBarOutcome.Unsettled;
+
+        using var scope = scopeFactory.CreateScope();
+        var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var prices = scope.ServiceProvider.GetRequiredService<EquityDailyStockPriceRepository>();
+        await using var transaction = await prices.CreateTransaction(
+            IsolationLevel.ReadCommitted,
+            cancellationToken
+        );
+        var issuer = await issuers.GetForUpdate(target.EquityIssuerId, cancellationToken);
+        var listing = Revalidate(issuer, target, venue, row.Isin, row.Currency);
+        if (listing == null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return DelayedTradeBarOutcome.SkippedIdentity;
+        }
+
+        var series = prices.GetByListing(listing.Id);
+        var stored = await series.SingleOrDefaultAsync(
+            price => price.Date == sessionDate,
+            cancellationToken
+        );
+        var venueOwned = stored != null && VenuePriceSource.IsVenueOwned(stored);
+        if (stored != null && !venueOwned && !IsDamagedFeedBar(stored, row))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return DelayedTradeBarOutcome.KeptFeedBar;
+        }
+        if (venueOwned && IsSameBar(stored, row))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return DelayedTradeBarOutcome.Unchanged;
+        }
+
+        var sourceKey = VenuePriceSource.Key(listing.MarketIdentifierCode, target.Isin);
+        EquityDailyStockPrice earlier = null;
+        if (await series.TickerOwned().AnyAsync(cancellationToken))
+        {
+            var anchor = await series
+                .Where(price => price.Date < sessionDate && price.Volume > 0)
+                .OrderByDescending(price => price.Date)
+                .FirstOrDefaultAsync(cancellationToken);
+            if (
+                anchor == null
+                || row.ReferencePrice is not { } reference
+                || !DailyBarGuards.IsSameSplitBasis(anchor.Close, reference)
+            )
+            {
+                await transaction.RollbackAsync(cancellationToken);
+                logger.LogDebug(
+                    "Session results for {Listing} on {Date} not on the stored basis: reference {Reference}, stored close {Anchor}",
+                    sourceKey,
+                    sessionDate,
+                    row.ReferencePrice,
+                    anchor?.Close
+                );
+                return DelayedTradeBarOutcome.SkippedBasis;
+            }
+            earlier = await series
+                .Where(price => price.Date < sessionDate && price.Close > 0)
+                .OrderByDescending(price => price.Date)
+                .FirstAsync(cancellationToken);
+        }
+
+        DelayedTradeBarOutcome outcome;
+        if (stored == null)
+        {
+            prices.Add(
+                new EquityDailyStockPrice
+                {
+                    EquityListingId = listing.Id,
+                    SourceTicker = sourceKey,
+                    Date = sessionDate,
+                    Open = row.Open,
+                    High = row.High,
+                    Low = row.Low,
+                    Close = row.Close,
+                    AdjustedClose = earlier == null ? row.Close : Scaled(row.Close, earlier),
+                    Volume = row.Volume,
+                }
+            );
+            outcome = DelayedTradeBarOutcome.Inserted;
+        }
+        else if (venueOwned)
+        {
+            Overwrite(
+                stored,
+                row.Open,
+                row.High,
+                row.Low,
+                row.Close,
+                stored.AdjustedClose == stored.Close ? row.Close : stored.AdjustedClose,
+                row.Volume,
+                sourceKey
+            );
+            outcome = DelayedTradeBarOutcome.Rederived;
+        }
+        else
+        {
+            logger.LogInformation(
+                "Session results replace the feed bar for {Listing} on {Date}: close {FeedClose} to {VenueClose}, volume {FeedVolume} to {VenueVolume}",
+                sourceKey,
+                sessionDate,
+                stored.Close,
+                row.Close,
+                stored.Volume,
+                row.Volume
+            );
+            // The replaced row keeps its own adjustment factor; while it was unadjusted that is the plain close.
+            Overwrite(
+                stored,
+                row.Open,
+                row.High,
+                row.Low,
+                row.Close,
+                Scaled(row.Close, stored),
+                row.Volume,
+                sourceKey
+            );
+            outcome = DelayedTradeBarOutcome.OverwroteFeedBar;
+        }
+
+        // A feed insert racing ours throws on the unique index; the session then stays unmarked and is compared again.
+        await prices.SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
+        return outcome;
+    }
+
+    // Writes a retired line's whole history from the venue's archive as the series the venue owns: every traded session
+    // up to the line's delisting is a venue-owned bar, its adjusted close on the basis of the line's last session
+    // (RetiredLineAdjustment). A session without trades is no bar, and no bar is written after DelistedOn. A series
+    // holding any daily price feed bar is left as it is, since the feed's basis is its own. One transaction under the
+    // issuer's lock, so a history is stored whole or not at all, and a rerun of the same page changes nothing.
+    public async Task<RetiredHistoryWrite> WriteRetiredHistory(
+        DelayedTradeListingReference target,
+        IReadOnlyList<InstrumentSessionRow> rows,
+        DateOnly localToday,
+        CancellationToken cancellationToken
+    )
+    {
+        using var scope = scopeFactory.CreateScope();
+        var issuers = scope.ServiceProvider.GetRequiredService<EquityIssuerRepository>();
+        var prices = scope.ServiceProvider.GetRequiredService<EquityDailyStockPriceRepository>();
+        await using var transaction = await prices.CreateTransaction(
+            IsolationLevel.ReadCommitted,
+            cancellationToken
+        );
+        var issuer = await issuers.GetForUpdate(target.EquityIssuerId, cancellationToken);
+        var listing = RetiredLine(issuer, target);
+        var currencies = rows.Select(row => row.Result.Currency).Distinct().ToList();
+        if (
+            listing is not { DelistedOn: { } delistedOn }
+            || currencies.Any(currency =>
+                !EquityQuotationUnits.Matches(
+                    currency,
+                    listing.TradingCurrency,
+                    listing.QuoteUnitMultiplier
+                )
+            )
+        )
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return RetiredHistoryWrite.Refused;
+        }
+
+        var stored = await prices.GetByListing(listing.Id).ToListAsync(cancellationToken);
+        if (stored.Any(price => !VenuePriceSource.IsVenueOwned(price)))
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return new RetiredHistoryWrite(0, 0, 0, 0, 0, false, true);
+        }
+        var byDate = stored.ToDictionary(price => price.Date);
+        var (adjusted, events) = RetiredLineAdjustment.Read(rows);
+        var sourceKey = VenuePriceSource.Key(listing.MarketIdentifierCode, target.Isin);
+        int inserted = 0,
+            rederived = 0,
+            unchanged = 0,
+            invalid = 0;
+        foreach (var (date, row) in rows.Where(row => row.Result.Traded))
+        {
+            var due = date <= delistedOn && DailyBarGuards.IsSettledDailyBar(date, localToday);
+            if (
+                !due
+                || !DailyBarGuards.IsValidCandle(row.Open, row.High, row.Low, row.Close, row.Volume)
+            )
+            {
+                invalid++;
+                continue;
+            }
+            var adjustedClose = adjusted[date];
+            if (!byDate.TryGetValue(date, out var bar))
+            {
+                prices.Add(
+                    new EquityDailyStockPrice
+                    {
+                        EquityListingId = listing.Id,
+                        SourceTicker = sourceKey,
+                        Date = date,
+                        Open = row.Open,
+                        High = row.High,
+                        Low = row.Low,
+                        Close = row.Close,
+                        AdjustedClose = adjustedClose,
+                        Volume = row.Volume,
+                    }
+                );
+                inserted++;
+            }
+            else if (IsSameBar(bar, row) && bar.AdjustedClose == adjustedClose)
+                unchanged++;
+            else
+            {
+                Overwrite(
+                    bar,
+                    row.Open,
+                    row.High,
+                    row.Low,
+                    row.Close,
+                    adjustedClose,
+                    row.Volume,
+                    sourceKey
+                );
+                rederived++;
+            }
+        }
+        await prices.SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
+        return new RetiredHistoryWrite(
+            inserted,
+            rederived,
+            unchanged,
+            invalid,
+            events.Count,
+            false,
+            false
+        );
+    }
+
+    // The locked graph must still carry exactly the withdrawn, verified, delisted line of the ISIN on the venue the
+    // history was matched to.
+    internal static EquityListing RetiredLine(
+        EquityIssuer issuer,
+        DelayedTradeListingReference target
+    )
+    {
+        var claims = issuer
+            ?.Securities.Where(security => security.Isin == target.Isin)
+            .SelectMany(security => security.Listings)
+            .Where(listing => listing.MarketIdentifierCode == target.MarketIdentifierCode)
+            .Where(listing => listing.DelistedOn != null)
+            .ToList();
+        if (claims is not [var listing])
+            return null;
+        var matches =
+            listing.Id == target.EquityListingId
+            && !listing.Active
+            && listing.IdentityState == EquityIdentityState.Verified;
+        return matches ? listing : null;
+    }
+
+    // A zero-volume bar is a placeholder the feed carried from the previous close; a traded bar whose open, high, low
+    // and close are one price is a flattened one, unless the venue's session really traded at that single price.
+    internal static bool IsDamagedFeedBar(EquityDailyStockPrice stored, SessionResultRow row)
+    {
+        if (stored.Volume == 0)
+            return true;
+        var flat =
+            stored.Open == stored.High && stored.High == stored.Low && stored.Low == stored.Close;
+        var venueFlatAtStored =
+            row.Open == stored.Close
+            && row.High == stored.Close
+            && row.Low == stored.Close
+            && row.Close == stored.Close;
+        return flat && !venueFlatAtStored;
+    }
+
+    private static decimal Scaled(decimal close, EquityDailyStockPrice factorOf) =>
+        factorOf.Close <= 0 || factorOf.AdjustedClose == factorOf.Close
+            ? close
+            : Math.Round(
+                close * factorOf.AdjustedClose / factorOf.Close,
+                4,
+                MidpointRounding.AwayFromZero
+            );
+
+    private static bool IsSameBar(EquityDailyStockPrice stored, SessionResultRow row) =>
+        stored.Open == row.Open
+        && stored.High == row.High
+        && stored.Low == row.Low
+        && stored.Close == row.Close
+        && stored.Volume == row.Volume;
 }

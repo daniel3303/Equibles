@@ -5,7 +5,7 @@ using Microsoft.EntityFrameworkCore;
 namespace Equibles.IntegrationTests.Helpers;
 
 /// <summary>
-/// Registers the non-vector Sec entities (Document, FailToDeliver, Form D, N-CEN, NPORT) for InMemory tests.
+/// Registers the non-vector Sec entities (Document, FailToDeliver, Form D, crowdfunding, N-CEN, NPORT) for InMemory tests.
 /// The production <see cref="Equibles.Sec.Data.SecModuleConfiguration"/> also
 /// registers Chunk and Embedding, which use pgvector's <c>Vector</c> type that
 /// the EF Core InMemory provider cannot construct. We explicitly ignore those
@@ -27,11 +27,15 @@ public class SecTestModuleConfiguration : Equibles.Data.IModuleConfiguration
             b.Ignore(e => e.Chunks);
         });
 
+        builder.Entity<SecArchiveDocument>();
         builder.Entity<FailToDeliver>();
         builder.Entity<BackfillState>();
         builder.Entity<FundSeries>();
         builder.Entity<FormDFiling>();
         builder.Entity<FormDRelatedPerson>();
+        builder.Entity<CrowdfundingOffering>(b =>
+            b.Property(e => e.FormType).HasConversion(docTypeConversion)
+        );
         builder.Entity<NCenFiling>();
         builder.Entity<NCenServiceProvider>();
         builder.Entity<NportFiling>();

@@ -1,7 +1,9 @@
 using Equibles.Fred.Data.Models;
+using Equibles.Fred.Mcp.Captures;
 using Equibles.Fred.Mcp.Tools;
 using Equibles.Fred.Repositories;
 using Equibles.IntegrationTests.Helpers;
+using Equibles.Mcp;
 using Xunit;
 
 namespace Equibles.IntegrationTests.Mcp;
@@ -113,13 +115,13 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
     {
         var result = await Sut().GetEconomicCalendar("2026-06-01", "2026-06-30");
 
-        result.Should().Contain("| 2026-06-05 | Employment Situation | High | UNRATE |");
+        result.Should().Contain("| 2026-06-05 | US | Employment Situation |  | High | UNRATE |");
         result
             .Should()
-            .Contain("| 2026-06-11 | Consumer Price Index | High | CPIAUCSL, CPILFESL |");
+            .Contain("| 2026-06-11 | US | Consumer Price Index |  | High | CPIAUCSL, CPILFESL |");
         result
             .Should()
-            .Contain("| 2026-06-11 | Secured Overnight Financing Rate Data | Low | SOFR |");
+            .Contain("| 2026-06-11 | US | Secured Overnight Financing Rate Data |  | Low | SOFR |");
         result.Should().NotContain("2026-08-12");
 
         // Chronological: the employment print comes before the CPI print.
@@ -135,6 +137,51 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
             .BeLessThan(
                 result.IndexOf("Secured Overnight Financing Rate Data", StringComparison.Ordinal)
             );
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_EveryMarketByDefault_CountryNarrows()
+    {
+        var release = new FredRelease
+        {
+            CountryCode = "CA",
+            Source = IndicatorSource.StatisticsCanada,
+            SourceKey = "Labour Force Survey",
+            Name = "Labour Force Survey",
+            Importance = FredReleaseImportance.High,
+        };
+        DbContext.Set<FredRelease>().Add(release);
+        DbContext
+            .Set<FredReleaseDate>()
+            .Add(
+                new FredReleaseDate
+                {
+                    FredReleaseId = release.Id,
+                    Date = new(2026, 6, 5),
+                    ReferencePeriod = "May 2026",
+                }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var everyMarket = await Sut().GetEconomicCalendar("2026-06-01", "2026-06-30");
+        var canada = await Sut().GetEconomicCalendar("2026-06-01", "2026-06-30", country: "ca");
+
+        everyMarket
+            .Should()
+            .Contain("| 2026-06-05 | CA | Labour Force Survey | May 2026 | High |  |");
+        everyMarket.Should().Contain("Employment Situation");
+        canada.Should().Contain("Labour Force Survey");
+        canada.Should().NotContain("Employment Situation");
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_UnknownCountry_IsRefusedNotAnEmptyCalendar()
+    {
+        var result = await Sut().GetEconomicCalendar("2026-06-01", "2026-06-30", country: "Canada");
+
+        result.Should().Contain("country");
+        result.Should().Contain("US");
+        result.Should().NotContain("No economic releases");
     }
 
     [Fact]
@@ -201,16 +248,47 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
     }
 
     [Fact]
-    public async Task GetEconomicCalendar_Truncated_HeaderNamesCoveredRangeAndFooterNotes()
+    public async Task GetEconomicCalendar_OverTheCap_LeavesTheLowTierOutBeforeAScheduledPrint()
     {
-        // Three rows in June; a cap of 2 cuts the SOFR row. The header must not
-        // claim the full requested range as covered, and the footer must say how
-        // to see the rest — otherwise the tail silently reads as "nothing scheduled".
+        // Three rows in June, two scheduled prints and one daily SOFR row. A cap of 2 keeps both
+        // prints: a chronological cut would have kept SOFR's date and dropped nothing a reader
+        // can see, while a real month holds hundreds of daily rows ahead of CPI.
         var result = await Sut().GetEconomicCalendar("2026-06-01", "2026-06-30", maxResults: 2);
 
-        result.Should().Contain("truncated at 2 rows, shown only through 2026-06-11");
-        result.Should().Contain("Showing first 2 of 3 results");
+        result.Should().Contain("Employment Situation").And.Contain("Consumer Price Index");
         result.Should().NotContain("Secured Overnight Financing Rate Data");
+        result.Should().Contain("1 release date(s) below Medium importance are left out");
+        result.Should().NotContain("truncated at");
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_TopTierOverTheCap_HeaderNamesCoveredRangeAndFooterNotes()
+    {
+        // Even the High tier exceeds a cap of 1, so the header must not claim the full range
+        // and the footer must say how to see the rest.
+        var result = await Sut().GetEconomicCalendar("2026-06-01", "2026-06-30", maxResults: 1);
+
+        result.Should().Contain("truncated at 1 rows, shown only through 2026-06-05");
+        result.Should().Contain("Showing first 1 of 2 results");
+        result.Should().Contain("1 release date(s) below High importance are left out");
+    }
+
+    [Fact]
+    public async Task GetEconomicCalendar_OnlyLowRowsOverTheCap_CutsChronologicallyInsteadOfAnsweringEmpty()
+    {
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredReleaseId = _sofrRelease.Id, Date = new(2026, 9, 1) },
+                new FredReleaseDate { FredReleaseId = _sofrRelease.Id, Date = new(2026, 9, 2) }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var result = await Sut().GetEconomicCalendar("2026-09-01", "2026-09-30", maxResults: 1);
+
+        result.Should().Contain("truncated at 1 rows, shown only through 2026-09-01");
+        result.Should().Contain("Secured Overnight Financing Rate Data");
+        result.Should().NotContain("are left out");
     }
 
     [Fact]
@@ -226,8 +304,51 @@ public class FredToolsGetEconomicCalendarTests : ParadeDbMcpTestBase
     [Fact]
     public async Task GetEconomicCalendar_EmptyRange_ReturnsNoDataMessage()
     {
-        var result = await Sut().GetEconomicCalendar("2026-09-01", "2026-09-30");
+        var result = await Sut().GetEconomicCalendar("2026-06-02", "2026-06-04");
 
-        result.Should().Contain("No economic releases between 2026-09-01 and 2026-09-30.");
+        result.Should().Contain("No economic releases between 2026-06-02 and 2026-06-04.");
+        result.Should().NotContain("Stored schedule runs to");
+    }
+
+    // One release scheduled further ahead must not hide that another's dates end, and a Low one is
+    // not worth a line.
+    [Fact]
+    public async Task GetEconomicCalendar_WindowPastTheStoredSchedule_NamesWhereEachScheduleEnds()
+    {
+        FredRelease Canadian(string name, IndicatorSource source) =>
+            new()
+            {
+                CountryCode = "CA",
+                Source = source,
+                SourceKey = name,
+                Name = name,
+                Importance = FredReleaseImportance.High,
+            };
+        var labour = Canadian("Labour Force Survey", IndicatorSource.StatisticsCanada);
+        var rate = Canadian("Interest rate announcement", IndicatorSource.BankOfCanada);
+        DbContext.Set<FredRelease>().AddRange(labour, rate);
+        DbContext
+            .Set<FredReleaseDate>()
+            .AddRange(
+                new FredReleaseDate { FredReleaseId = labour.Id, Date = new(2026, 9, 4) },
+                new FredReleaseDate { FredReleaseId = rate.Id, Date = new(2026, 12, 9) }
+            );
+        await DbContext.SaveChangesAsync();
+
+        var empty = await Sut().GetEconomicCalendar("2026-10-01", "2026-10-31");
+        var partial = await Sut().GetEconomicCalendar("2026-08-01", "2026-08-31", country: "US");
+
+        empty
+            .Should()
+            .Contain("No economic releases are stored between 2026-10-01 and 2026-10-31.")
+            .And.Contain(
+                "Stored schedule runs to: CA Labour Force Survey 2026-09-04; US Employment Situation 2026-06-05; US Consumer Price Index 2026-08-12. Later dates of these releases are not stored"
+            );
+        partial
+            .Should()
+            .Contain("| 2026-08-12 | US | Consumer Price Index |")
+            .And.Contain("US Consumer Price Index 2026-08-12")
+            .And.NotContain("CA ")
+            .And.NotContain("US Secured Overnight Financing Rate Data 2026-06-11");
     }
 }
