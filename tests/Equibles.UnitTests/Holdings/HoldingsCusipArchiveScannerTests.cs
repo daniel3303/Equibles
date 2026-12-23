@@ -49,6 +49,33 @@ public class HoldingsCusipArchiveScannerTests
             ]);
     }
 
+    [Fact]
+    public async Task FindAffectedFilings_MarksAmendmentsAndTakesTheTitleOfTheOutrightShares()
+    {
+        using var archive = Archive(
+            "ACCESSION_NUMBER\tCUSIP\tTITLEOFCLASS\tSSHPRNAMTTYPE\tPUTCALL\tSSHPRNAMT\tVALUE\n"
+                + "0001000001-21-000010\t30303M102\tCALL\tSH\tCall\t900\t90\n"
+                + "0001000001-21-000010\t30303M102\tCOM\tSH\t\t7\t70\n"
+                + "0001000001-21-000010\t30303M102\tCL A\tSH\t\t60\t600\n"
+                + "0001000002-21-000020\t30303M102\tPUT\tSH\tPut\t60\t600\n",
+            "ACCESSION_NUMBER\tCIK\tFILING_DATE\tPERIODOFREPORT\tSUBMISSIONTYPE\n"
+                + "0001000001-21-000010\t0001000001\t12-AUG-2021\t30-JUN-2021\t13F-HR\n"
+                + "0001000002-21-000020\t0001000002\t13-AUG-2021\t30-JUN-2021\t13F-HR/A\n"
+        );
+
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            ["30303M102"],
+            Floor,
+            CancellationToken.None
+        );
+
+        affected
+            .Select(filing => (filing.IsAmendment, filing.ClassTitles["30303M102"]))
+            .Should()
+            .Equal((false, "CL A"), (true, "PUT"));
+    }
+
     // The importer stores a CUSIP's shares, principal and options as separate positions, and a
     // replay matches stored rows on the filer's own spelling: the stored-position proof needs each.
     [Fact]

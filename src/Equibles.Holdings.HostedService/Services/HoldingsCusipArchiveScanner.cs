@@ -30,7 +30,15 @@ internal static class HoldingsCusipArchiveScanner
         // True when a RESTATEMENT in the same archive is the base of its filer's book for the
         // period: the import drops this filing and that amendment alone speaks for the quarter.
         bool Restated
-    );
+    )
+    {
+        public bool IsAmendment { get; init; }
+
+        // The filer's title of class for each CUSIP: that of its largest outright share row, else of
+        // its first row. Absent when the filer gives none.
+        public IReadOnlyDictionary<string, string> ClassTitles { get; init; } =
+            new Dictionary<string, string>();
+    }
 
     // Every affected filing, not only each filer's earliest: recovery skips a stored tail that an
     // earlier filing left unchanged, so a later affected filing must be queued in its own right.
@@ -44,6 +52,9 @@ internal static class HoldingsCusipArchiveScanner
         // Read the original source, before amendment deduplication and CUSIP mapping:
         // an unresolved position has no stored holding from which to discover its filer.
         var accessions = new Dictionary<string, Dictionary<Position, long>>(StringComparer.Ordinal);
+        var titles = new Dictionary<string, Dictionary<string, (string Title, long Quantity)>>(
+            StringComparer.Ordinal
+        );
         var unread = new HashSet<string>(StringComparer.Ordinal);
         await foreach (
             var row in Read(
@@ -52,7 +63,7 @@ internal static class HoldingsCusipArchiveScanner
                 ["ACCESSION_NUMBER", "CUSIP"],
                 cancellationToken,
                 // A missing kind column leaves the grain unknown; it never reads as outright shares.
-                optional: ["SSHPRNAMTTYPE", "PUTCALL", "SSHPRNAMT", "VALUE"]
+                optional: ["SSHPRNAMTTYPE", "PUTCALL", "SSHPRNAMT", "VALUE", "TITLEOFCLASS"]
             )
         )
         {
@@ -84,6 +95,8 @@ internal static class HoldingsCusipArchiveScanner
                 )
                     unread.Add(accession);
                 named[position] = named.GetValueOrDefault(position) + quantity;
+                if (GetValue(row, "TITLEOFCLASS") is { Length: > 0 } title)
+                    KeepTitle(titles, accession, position, title, quantity);
             }
         }
         // As the importer reads them: the last row it accepts stands for its accession, so a
@@ -130,7 +143,17 @@ internal static class HoldingsCusipArchiveScanner
                 named,
                 PositionsRead: !unread.Contains(accession),
                 Restated: false
-            );
+            )
+            {
+                IsAmendment = form.IsAmendmentFormType(),
+                ClassTitles = titles.TryGetValue(accession, out var stated)
+                    ? stated.ToDictionary(
+                        entry => entry.Key,
+                        entry => entry.Value.Title,
+                        StringComparer.OrdinalIgnoreCase
+                    )
+                    : new Dictionary<string, string>(),
+            };
         }
         if (listed.Count != accessions.Count)
             throw new InvalidDataException("Matched accessions are missing from SUBMISSION.tsv.");
@@ -140,6 +163,24 @@ internal static class HoldingsCusipArchiveScanner
             .OrderBy(row => row.FilingDate)
             .ThenBy(row => row.AccessionNumber, StringComparer.Ordinal)
             .ToList();
+    }
+
+    private static void KeepTitle(
+        Dictionary<string, Dictionary<string, (string Title, long Quantity)>> titles,
+        string accession,
+        Position position,
+        string title,
+        long quantity
+    )
+    {
+        if (!titles.TryGetValue(accession, out var stated))
+            titles[accession] = stated = new(StringComparer.OrdinalIgnoreCase);
+        // Below any share row, so an option's or a bond's title stands only when no share row does.
+        var weight = position is { ShareType: ShareType.Shares, OptionType: null }
+            ? quantity
+            : long.MinValue;
+        if (!stated.TryGetValue(position.Cusip, out var kept) || weight > kept.Quantity)
+            stated[position.Cusip] = (title, weight);
     }
 
     private static async IAsyncEnumerable<Dictionary<string, string>> Read(

@@ -129,6 +129,8 @@ public static class CommonEquityReferenceRules
         new("Stock13FQuarterSummary") { DropRetired = true },
         // Verdicts weigh all of an issuer's numbers against its main share, so the survivor's are judged again.
         new("CusipHandoverVerdict") { DropRetired = true },
+        // Candidates are found again from what the survivor holds; the evidence about a number names no issuer.
+        new("CusipHandoverCandidate") { DropRetired = true },
         new("HoldingsCusipRescan"),
         // A subcontract pair names its prime and its subcontractor without foreign keys, as a party names the company
         // it resolved to; each follows its company.

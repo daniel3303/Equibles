@@ -1,0 +1,250 @@
+using System.Data;
+using Equibles.CommonStocks.BusinessLogic.CusipHandover;
+using Equibles.Core.AutoWiring;
+using Equibles.Errors.BusinessLogic;
+using Equibles.Errors.Data.Models;
+using Equibles.Holdings.Data.Models;
+using Equibles.Holdings.Repositories;
+using Equibles.Sec.Repositories;
+using Microsoft.EntityFrameworkCore;
+
+namespace Equibles.Holdings.HostedService.Services;
+
+/// <summary>
+/// Stores the 13F filings of the quarterly archives that name a candidate number, and those that
+/// name the numbers after it at the quarter-ends around the change. It stores evidence only: no position, no rescan
+/// request and no recovery row.
+/// </summary>
+[Service]
+public class CusipArchiveEvidenceService(
+    CusipHandoverCandidateRepository candidates,
+    CusipArchiveReadRepository reads,
+    CusipArchiveFilingRepository filings,
+    ProcessedDataSetRepository processed,
+    HoldingsDataSetClient dataSets,
+    ErrorReporter errorReporter,
+    ILogger<CusipArchiveEvidenceService> logger
+)
+{
+    public const int ArchivesPerPass = 8;
+
+    private const int FilingsPerInsert = 5000;
+    private const int LongestTitle = 150;
+
+    /// <summary>
+    /// Reads the next archives, oldest first. Returns null when there is no candidate yet, else
+    /// whether archives are left.
+    /// </summary>
+    public async Task<bool?> Read(DateTime oldestArchive, CancellationToken cancellationToken)
+    {
+        var wanted = await LoadWanted(cancellationToken);
+        if (wanted.Count == 0)
+            return null;
+        var archives = await ReadableArchives(oldestArchive, cancellationToken);
+        var stored = await reads
+            .GetAll()
+            .ToDictionaryAsync(row => (row.Cusip, row.ReportDate), cancellationToken);
+        var minReportDate = DateOnly.FromDateTime(oldestArchive);
+
+        bool Needs((string Cusip, DateOnly? ReportDate) key, DateOnly end) =>
+            // An archive that ends before a quarter does holds no report for it.
+            (key.ReportDate == null || end >= key.ReportDate)
+            && (!stored.TryGetValue(key, out var read) || read.ReadThrough < end);
+        var due = archives.Where(archive => wanted.Any(key => Needs(key, archive.End))).ToList();
+
+        var (done, added) = (0, 0);
+        foreach (var archive in due.Take(ArchivesPerPass))
+        {
+            var batch = wanted.Where(key => Needs(key, archive.End)).ToList();
+            try
+            {
+                var named = await ReadArchive(
+                    archive.Name,
+                    batch,
+                    minReportDate,
+                    cancellationToken
+                );
+                added += await Store(named, batch, stored, archive.End, cancellationToken);
+            }
+            catch (Exception exception) when (!cancellationToken.IsCancellationRequested)
+            {
+                // The later archives wait for this one, as a number's progress is one day.
+                logger.LogError(
+                    exception,
+                    "CUSIP archive evidence: {Archive} could not be read, stopping this pass",
+                    archive.Name
+                );
+                await errorReporter.Report(
+                    ErrorSource.HoldingsScraper,
+                    "CusipArchiveEvidenceService.Read",
+                    exception,
+                    archive.Name
+                );
+                break;
+            }
+            done++;
+            // A pass takes many minutes, and a restart can end it before its own line.
+            logger.LogInformation(
+                "CUSIP archive evidence: read {Archive} for {Numbers} numbers, {Stored} filings stored so far",
+                archive.Name,
+                batch.Count,
+                added
+            );
+        }
+
+        logger.LogInformation(
+            "CUSIP archive evidence: {Archives} archives read, {Stored} filings stored, {Left} archives left",
+            done,
+            added,
+            due.Count - done
+        );
+        return done > 0 && due.Count > done;
+    }
+
+    // Every report that names a candidate, and for the numbers it is compared with the quarters around the
+    // change only.
+    private async Task<HashSet<(string Cusip, DateOnly? ReportDate)>> LoadWanted(
+        CancellationToken cancellationToken
+    )
+    {
+        var open = await candidates
+            .GetAll()
+            .AsNoTracking()
+            .Where(row => row.ClosedOn == null && !row.IsNotCommon)
+            .Select(row => new
+            {
+                row.Cusip,
+                row.ComparedCusips,
+                row.QuarterBefore,
+                row.LastSettledOn,
+                row.QuarterAfter,
+            })
+            .ToListAsync(cancellationToken);
+        var whole = open.Select(row => row.Cusip).ToHashSet(StringComparer.Ordinal);
+        return open.SelectMany(row =>
+                row.ComparedCusips.Where(cusip => !whole.Contains(cusip))
+                    .SelectMany(cusip =>
+                        UnrecordedCusipRule
+                            .ComparedQuarters(
+                                row.QuarterBefore,
+                                row.LastSettledOn,
+                                row.QuarterAfter
+                            )
+                            .Select(quarter => (cusip, (DateOnly?)quarter))
+                    )
+            )
+            .Concat(whole.Select(cusip => (cusip, (DateOnly?)null)))
+            .ToHashSet();
+    }
+
+    // Up to the newest archive the import has read, so none is asked for before SEC publishes it.
+    // The names come from the calendar: a queued replay empties the import's ledger, and a gap in
+    // it would be passed over for good.
+    private async Task<List<(string Name, DateOnly End)>> ReadableArchives(
+        DateTime oldestArchive,
+        CancellationToken cancellationToken
+    )
+    {
+        var imported = await processed
+            .GetAll()
+            .Select(row => row.FileName)
+            .ToListAsync(cancellationToken);
+        var newest = imported.Max(Holdings13FRealtimeWorker.ParseDataSetEndDate);
+        return HoldingsDataSetClient
+            .GetDataSetFileNames(oldestArchive)
+            .Select(name => (Name: name, End: Holdings13FRealtimeWorker.ParseDataSetEndDate(name)))
+            .Where(archive => archive.End <= newest)
+            .Select(archive => (archive.Name, archive.End.Value))
+            .OrderBy(archive => archive.Value)
+            .ToList();
+    }
+
+    private async Task<List<CusipArchiveFiling>> ReadArchive(
+        string name,
+        IReadOnlyCollection<(string Cusip, DateOnly? ReportDate)> batch,
+        DateOnly minReportDate,
+        CancellationToken cancellationToken
+    )
+    {
+        var quarters = batch.ToLookup(
+            key => key.Cusip,
+            key => key.ReportDate,
+            StringComparer.OrdinalIgnoreCase
+        );
+        using var archive = await dataSets.DownloadDataSet(name, cancellationToken);
+        var affected = await HoldingsCusipArchiveScanner.FindAffectedFilings(
+            archive,
+            quarters.Select(group => group.Key).ToHashSet(StringComparer.OrdinalIgnoreCase),
+            minReportDate,
+            cancellationToken
+        );
+        return affected
+            .SelectMany(filing =>
+                filing
+                    .Positions.GroupBy(
+                        position => position.Key.Cusip.ToUpperInvariant(),
+                        StringComparer.Ordinal
+                    )
+                    .Where(number =>
+                        quarters[number.Key]
+                            .Any(quarter => quarter == null || quarter == filing.ReportDate)
+                    )
+                    .Select(number => Describe(filing, number.Key, number))
+            )
+            .ToList();
+    }
+
+    private static CusipArchiveFiling Describe(
+        HoldingsCusipArchiveScanner.Filing filing,
+        string cusip,
+        IEnumerable<KeyValuePair<HoldingsCusipArchiveScanner.Position, long>> positions
+    )
+    {
+        var outright = positions
+            .Where(position => position.Key is { ShareType: ShareType.Shares, OptionType: null })
+            .Select(position => position.Value)
+            .ToList();
+        var title = filing.ClassTitles.GetValueOrDefault(cusip);
+        return new CusipArchiveFiling
+        {
+            Cusip = cusip,
+            AccessionNumber = filing.AccessionNumber,
+            FilerCik = filing.Cik,
+            ReportDate = filing.ReportDate,
+            FilingDate = filing.FilingDate,
+            IsAmendment = filing.IsAmendment,
+            IsRestated = filing.Restated,
+            PositionsRead = filing.PositionsRead,
+            Shares = outright.Count == 0 ? null : outright.Sum(),
+            TitleOfClass = title?.Length > LongestTitle ? title[..LongestTitle] : title,
+        };
+    }
+
+    private async Task<int> Store(
+        IReadOnlyCollection<CusipArchiveFiling> named,
+        IReadOnlyCollection<(string Cusip, DateOnly? ReportDate)> batch,
+        Dictionary<(string Cusip, DateOnly? ReportDate), CusipArchiveRead> stored,
+        DateOnly end,
+        CancellationToken cancellationToken
+    )
+    {
+        await using var transaction = await filings.CreateTransaction(
+            IsolationLevel.ReadCommitted,
+            cancellationToken
+        );
+        var added = 0;
+        foreach (var chunk in named.Chunk(FilingsPerInsert))
+            added += await filings.Record(chunk, cancellationToken);
+        foreach (var key in batch)
+        {
+            if (!stored.TryGetValue(key, out var read))
+                stored[key] = read = reads.Add(
+                    new CusipArchiveRead { Cusip = key.Cusip, ReportDate = key.ReportDate }
+                );
+            read.ReadThrough = end;
+        }
+        await reads.SaveChanges();
+        await transaction.CommitAsync(cancellationToken);
+        return added;
+    }
+}
