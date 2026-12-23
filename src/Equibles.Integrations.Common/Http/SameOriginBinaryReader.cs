@@ -41,10 +41,24 @@ public static class SameOriginBinaryReader
             throw new SameOriginSizeException($"{origin.Host} response exceeds the capture limit.");
         await using var input = await response.Content.ReadAsStreamAsync(cancellationToken);
         using var output = new MemoryStream();
+        using var silence = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         var buffer = new byte[16_384];
-        int read;
-        while ((read = await input.ReadAsync(buffer, cancellationToken)) > 0)
+        while (true)
         {
+            // The client's timeout ends with the headers, so each read of the body gets as long again: a connection
+            // that stays open without sending would otherwise be waited on for ever.
+            silence.CancelAfter(httpClient.Timeout);
+            int read;
+            try
+            {
+                read = await input.ReadAsync(buffer, silence.Token);
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+            {
+                throw new IOException($"{origin.Host} stopped sending its response.", ex);
+            }
+            if (read == 0)
+                break;
             if (output.Length + read > maxBytes)
                 throw new SameOriginSizeException(
                     $"{origin.Host} response exceeds the capture limit."

@@ -21,6 +21,9 @@ internal sealed class EsefIndexTestHandler(IReadOnlyDictionary<string, string> b
     // chunked, so a ceiling can only be reached by reading the body.
     public bool OmitContentLength { get; set; }
 
+    // How many times each path loses its connection in the TLS handshake before it is answered.
+    public Dictionary<string, int> Drops { get; } = [];
+
     // How many bytes of the last body the caller actually pulled, so a refusal that still paid for the
     // whole download is visible.
     public long BodyBytesRead => _body?.BytesRead ?? 0;
@@ -34,6 +37,14 @@ internal sealed class EsefIndexTestHandler(IReadOnlyDictionary<string, string> b
     {
         Requests.Add(request.RequestUri);
         var key = request.RequestUri.PathAndQuery;
+        if (Drops.TryGetValue(key, out var drops) && drops > 0)
+        {
+            Drops[key] = drops - 1;
+            throw new HttpRequestException(
+                "The SSL connection could not be established, see inner exception.",
+                new IOException("Received an unexpected EOF or 0 bytes from the transport stream.")
+            );
+        }
         if (!bodies.TryGetValue(key, out var body))
             return Task.FromResult(
                 new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = request }
