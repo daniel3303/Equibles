@@ -6,7 +6,8 @@ namespace Equibles.CorporateActions.BusinessLogic;
 /// <summary>Writes the evidence of a refused payment, for the capture and for the review of stored payments.</summary>
 internal static class CashDividendRefusals
 {
-    /// <summary>Keeps the source's latest statement of the day; false where it is the one already held.</summary>
+    /// <summary>Keeps the source's latest statement of the day; false where it is the one already held. A repeated amount
+    /// without its kinds, or a statement without a date, takes back nothing the source stated before.</summary>
     public static bool Keep(
         CashDividendRepository repository,
         List<CashDividendRefusal> held,
@@ -19,12 +20,22 @@ internal static class CashDividendRefusals
         var refusal = held.SingleOrDefault(row =>
             row.ExDate == dividend.ExDate && row.Source == dividend.Source
         );
-        if (
+        var repeated =
             refusal != null
             && refusal.AmountPerShare == dividend.AmountPerShare
-            && refusal.Currency == dividend.Currency
-            && refusal.RecordDate == dividend.RecordDate
-            && refusal.PaymentDate == dividend.PaymentDate
+            && refusal.Currency == dividend.Currency;
+        var (kinds, capital) =
+            repeated && dividend.Kinds == CashDividendKinds.None
+                ? (refusal.Kinds, refusal.ReturnOfCapitalPerShare)
+                : (dividend.Kinds, dividend.ReturnOfCapitalPerShare);
+        var recordDate = dividend.RecordDate ?? refusal?.RecordDate;
+        var paymentDate = dividend.PaymentDate ?? refusal?.PaymentDate;
+        if (
+            repeated
+            && refusal.RecordDate == recordDate
+            && refusal.PaymentDate == paymentDate
+            && refusal.Kinds == kinds
+            && refusal.ReturnOfCapitalPerShare == capital
         )
             return false;
         if (refusal == null)
@@ -42,10 +53,10 @@ internal static class CashDividendRefusals
         }
         refusal.AmountPerShare = dividend.AmountPerShare;
         refusal.Currency = dividend.Currency;
-        refusal.RecordDate = dividend.RecordDate;
-        refusal.PaymentDate = dividend.PaymentDate;
-        refusal.Kinds = dividend.Kinds;
-        refusal.ReturnOfCapitalPerShare = dividend.ReturnOfCapitalPerShare;
+        refusal.RecordDate = recordDate;
+        refusal.PaymentDate = paymentDate;
+        refusal.Kinds = kinds;
+        refusal.ReturnOfCapitalPerShare = capital;
         (refusal.PreviousCloseDate, refusal.PreviousClose) = previousClose;
         return true;
     }

@@ -42,12 +42,17 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         _listing.QuoteUnitMultiplier = unit;
         DbContext.Add(_issuer);
         await DbContext.SaveChangesAsync();
+        await AddCloses(closes);
+    }
+
+    private async Task AddCloses(params (string Date, decimal Close, long Volume)[] closes)
+    {
         foreach (var (date, close, volume) in closes)
             DbContext.Add(
                 new EquityDailyStockPrice
                 {
                     EquityListingId = _listing.Id,
-                    SourceTicker = ticker,
+                    SourceTicker = _listing.Ticker,
                     Date = DateOnly.Parse(date),
                     Open = close,
                     High = close,
@@ -64,7 +69,8 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         string exDate,
         decimal amount,
         CashDividendSource source,
-        string recordDate = null
+        string recordDate = null,
+        decimal? capital = null
     ) =>
         Manager()
             .CaptureForListing(
@@ -79,6 +85,11 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
                         Currency = _listing.TradingCurrency,
                         Source = source,
                         RecordDate = recordDate == null ? null : DateOnly.Parse(recordDate),
+                        Kinds =
+                            capital == null
+                                ? CashDividendKinds.None
+                                : CashDividendKinds.CapitalReduction,
+                        ReturnOfCapitalPerShare = capital,
                     },
                 ]
             );
@@ -98,6 +109,16 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
             }
         );
         await DbContext.SaveChangesAsync();
+    }
+
+    private async Task RestateCloses(decimal factor)
+    {
+        await DbContext
+            .Set<EquityDailyStockPrice>()
+            .ExecuteUpdateAsync(set =>
+                set.SetProperty(price => price.Close, price => price.Close * factor)
+            );
+        DbContext.ChangeTracker.Clear();
     }
 
     private Task<List<CashDividend>> Stored() =>
@@ -211,6 +232,120 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
 
         (await Stored()).Should().ContainSingle().Which.AmountPerShare.Should().Be(32.5m);
         (await Refused()).Should().BeEmpty();
+
+        // Neither source gave a date, and the closes still contradict the amount: the agreement alone keeps it.
+        (await Review().RefuseStored(new(2025, 1, 1), new(2025, 12, 31)))
+            .Should()
+            .Be(0);
+        await Capture("2025-11-19", 32.5m, first);
+        await Capture("2025-11-19", 32.5m, second);
+        (await Review().RefuseStored(new(2025, 1, 1), new(2025, 12, 31))).Should().Be(0);
+        (await Stored()).Should().ContainSingle().Which.AmountPerShare.Should().Be(32.5m);
+
+        // The agreement ends with the first source's correction, though the closes contradict that one too.
+        var other = (await Stored()).Single().Source == first ? second : first;
+        await Capture("2025-11-19", 45m, other);
+        (await Review().RefuseStored(new(2025, 1, 1), new(2025, 12, 31))).Should().Be(1);
+        (await Stored()).Should().BeEmpty();
+        (await Refused()).Select(row => row.AmountPerShare).Should().BeEquivalentTo([32.5m, 45m]);
+    }
+
+    // The declaration's date and capital part came with the refused statement; the chart that confirms it states neither.
+    [Fact]
+    public async Task Capture_ConfirmedRefusal_PassesItsDateAndCapitalPartToThePayment()
+    {
+        await Seed("LINE", "USD", 1m, ("2026-11-05", 8.42m, 2900), ("2026-11-06", 8.75m, 19600));
+
+        await Capture("2026-11-06", 10.43m, CashDividendSource.External, "2026-11-09", 10.43m);
+        (await Capture("2026-11-06", 10.427464m, CashDividendSource.ChartFeed)).Should().Be(1);
+
+        var stored = (await Stored()).Should().ContainSingle().Subject;
+        stored.RecordDate.Should().Be(new DateOnly(2026, 11, 9));
+        stored.Kinds.Should().Be(CashDividendKinds.CapitalReduction);
+        stored.IncomePerShare.Should().Be(0m);
+    }
+
+    // The closes arrive after both statements: the reference gave the chart's row its date but another amount.
+    [Fact]
+    public async Task RefuseStored_DateFromASourceThatStatesAnotherAmount_IsNoConfirmation()
+    {
+        await Seed("VHI", "USD", 1m);
+        await Capture("2001-09-12", 1000m, CashDividendSource.ChartFeed);
+        await Capture("2001-09-12", 0.06m, CashDividendSource.External, "2001-09-14");
+        (await Stored())
+            .Should()
+            .ContainSingle()
+            .Which.RecordDate.Should()
+            .Be(new DateOnly(2001, 9, 14));
+        await AddCloses(("2001-09-10", 21.1203m, 2190), ("2001-09-17", 21.0216m, 400));
+
+        (await Review().RefuseStored(new(2001, 1, 1), new(2001, 12, 31))).Should().Be(1);
+
+        (await Stored()).Should().BeEmpty();
+        (await Refused()).Should().ContainSingle().Which.AmountPerShare.Should().Be(1000m);
+    }
+
+    // The source classifies the same amount later, and repeats it once more without the classification.
+    [Fact]
+    public async Task RestoreAllowed_SourceClassifiedTheRefusedAmountLater_KeepsItsCapitalPart()
+    {
+        await Seed("LINE", "USD", 1m, ("2026-11-05", 8.42m, 2900), ("2026-11-06", 8.75m, 19600));
+        await Capture("2026-11-06", 10.4m, CashDividendSource.External, "2026-11-09");
+        await Capture("2026-11-06", 10.4m, CashDividendSource.External, capital: 4m);
+        await Capture("2026-11-06", 10.4m, CashDividendSource.External, capital: 9m);
+        await Capture("2026-11-06", 10.4m, CashDividendSource.External);
+        await RestateCloses(10m);
+
+        (await Review().RestoreAllowed()).Should().Be(1);
+
+        var stored = (await Stored()).Should().ContainSingle().Subject;
+        stored.RecordDate.Should().Be(new DateOnly(2026, 11, 9));
+        (stored.Kinds, stored.IncomePerShare)
+            .Should()
+            .Be((CashDividendKinds.CapitalReduction, 1.4m));
+    }
+
+    // The closes allow the refused amount by now, but its source corrects it while the restoration waits for the lock.
+    [Fact]
+    public async Task RestoreAllowed_SourceCorrectsTheAmountMeanwhile_KeepsTheCorrection()
+    {
+        await Seed("LINE", "USD", 1m, ("2026-11-05", 8.42m, 2900), ("2026-11-06", 8.75m, 19600));
+        await Capture("2026-11-06", 10.427464m, CashDividendSource.External);
+        await RestateCloses(10m);
+
+        await using var correcting = Fixture.CreateDbContext();
+        await using var transaction = await correcting.Database.BeginTransactionAsync();
+        await correcting.Database.ExecuteSqlInterpolatedAsync(
+            $"""SELECT 1 FROM "EquityIssuer" WHERE "Id" = {_issuer.Id} FOR UPDATE"""
+        );
+        var restoring = Review().RestoreAllowed();
+        await using var observer = Fixture.CreateDbContext();
+        using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        while (
+            !await observer
+                .Database.SqlQuery<bool>(
+                    $"SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted) AS \"Value\""
+                )
+                .SingleAsync(limit.Token)
+        )
+            await Task.Delay(20, limit.Token);
+        await correcting.Set<CashDividendRefusal>().ExecuteDeleteAsync();
+        correcting.Add(
+            new CashDividend
+            {
+                EquityIssuerId = _issuer.Id,
+                EquityListingId = _listing.Id,
+                Currency = "USD",
+                ExDate = new DateOnly(2026, 11, 6),
+                AmountPerShare = 0.104275m,
+                Source = CashDividendSource.External,
+            }
+        );
+        await correcting.SaveChangesAsync();
+        await transaction.CommitAsync();
+
+        (await restoring).Should().Be(0);
+        (await Stored()).Should().ContainSingle().Which.AmountPerShare.Should().Be(0.104275m);
     }
 
     // JEGP states pence as pounds: 24.78 "GBP" beside a close of 2,009.25 pence.
@@ -251,12 +386,7 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         stored.Source.Should().Be(CashDividendSource.External);
         (await Refused()).Should().ContainSingle().Which.AmountPerShare.Should().Be(67.5m);
 
-        await DbContext
-            .Set<EquityDailyStockPrice>()
-            .ExecuteUpdateAsync(set =>
-                set.SetProperty(price => price.Close, price => price.Close * 30m)
-            );
-        DbContext.ChangeTracker.Clear();
+        await RestateCloses(30m);
         (await Review().RestoreAllowed()).Should().Be(1);
 
         stored = (await Stored()).Should().ContainSingle().Subject;
@@ -277,7 +407,8 @@ public class CashDividendPriceCheckTests(ParadeDbFixture fixture) : ParadeDbMcpT
         (await Refused()).Should().BeEmpty();
     }
 
-    // VHI: a chart's $1,000 on a $21 share. A second row, dated by another source, waits for that source's amount.
+    // VHI: a chart's $1,000 on a $21 share. A second row, dated before second amounts were
+    // kept, waits until a source states its amount again.
     [Fact]
     public async Task RefuseStored_MovesOnlyTheContradictedPaymentsOfTheSpan()
     {
