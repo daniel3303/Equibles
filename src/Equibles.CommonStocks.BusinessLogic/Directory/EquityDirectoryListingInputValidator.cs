@@ -24,6 +24,15 @@ internal static class EquityDirectoryListingInputValidator
 
         if (input == null)
             throw Invalid();
+        if (
+            input.IssuerReconciliationOnly
+            && (
+                !input.ConfirmedIssuerByBothSources
+                || !InternationalSecurityIdentifiers.IsValidIsin(input.Isin)
+                || !InternationalSecurityIdentifiers.IsValidLei(input.LegalEntityIdentifier)
+            )
+        )
+            throw Invalid();
         if (!Source(input) || !Instruments(input) || !LegalIdentity(input))
             throw Invalid();
         if (!Listing(input) || !Quotation(input) || !Evidence(input))

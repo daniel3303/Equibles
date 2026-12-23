@@ -32,6 +32,7 @@ public class EquityDirectoryListingInput
     // A home share admitted on conflicting legal entities is provisional until the exact authorities agree.
     public bool ProvisionalIssuer { get; set; }
     public bool ConfirmedIssuerByBothSources { get; set; }
+    public bool IssuerReconciliationOnly { get; set; }
 
     public List<string> RelatedIsins { get; set; } = [];
     public string Isin { get; set; }

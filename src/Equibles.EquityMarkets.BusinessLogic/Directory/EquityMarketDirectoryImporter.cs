@@ -622,13 +622,25 @@ public class EquityMarketDirectoryImporter(
             throw new InvalidDataException(
                 "Directory identity sources disagree on the requested security."
             );
-        if (
+        var confirmedByBothSources =
+            !exchangeTradedProduct
+            && !requestedLine
+            && issuer.LegalEntityIdentifier != null
+            && issuer.LegalEntityIdentifier == firds.Lei;
+        var inactiveIssuer =
             confirmedIssuer.LegalEntityIdentifier != null
             && (
                 confirmedIssuer.EntityStatus != "ACTIVE"
                 || confirmedIssuer.RegistrationStatus is not ("ISSUED" or "LAPSED")
-            )
-        )
+            );
+        var reconciliationOnly =
+            inactiveIssuer
+            && confirmedByBothSources
+            && (
+                firds.Cfi.StartsWith("ES", StringComparison.Ordinal)
+                || firds.Cfi.StartsWith("EP", StringComparison.Ordinal)
+            );
+        if (inactiveIssuer && !reconciliationOnly)
             throw new InvalidDataException("GLEIF issuer is not a current legal identity.");
         if (
             confirmedIssuer.LegalEntityIdentifier != null
@@ -663,11 +675,8 @@ public class EquityMarketDirectoryImporter(
                 .ToList(),
             LegalEntityIdentifier = confirmedIssuer.LegalEntityIdentifier,
             ProvisionalIssuer = resolution != null,
-            ConfirmedIssuerByBothSources =
-                !exchangeTradedProduct
-                && !requestedLine
-                && issuer.LegalEntityIdentifier != null
-                && issuer.LegalEntityIdentifier == firds.Lei,
+            ConfirmedIssuerByBothSources = confirmedByBothSources,
+            IssuerReconciliationOnly = reconciliationOnly,
             // A fund issuer's GLEIF ISINs are its sibling funds (an umbrella lists every sub-fund), and a registrar's
             // are other companies' receipts, never this line's own securities, so such a line claims only its ISIN.
             RelatedIsins =
@@ -729,6 +738,8 @@ public class EquityMarketDirectoryImporter(
                             resolution.Reason,
                             resolution.OtherIsin,
                             resolution.RegisterIssuer,
+                            resolution.Corroboration,
+                            resolution.RepeatedDisagreement,
                             FirdsIssuerDisagreement.MappingVersion,
                         },
                     SubFund = subFund,

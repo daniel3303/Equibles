@@ -7,7 +7,56 @@ namespace Equibles.CommonStocks.BusinessLogic.Directory;
 
 internal static class EquityDirectoryIssuerDisagreement
 {
-    // The marker points to the exact admission of this listing. Earlier listings never acquire one from a recheck.
+    // These records are keyed by the share number both authorities state. The payload retains the
+    // exact listing and evidence IDs, which survive changes of source, address, ticker and market segment.
+    internal const string AdmissionSource = "firds-provisional-issuer";
+    internal const string WithdrawalSource = "firds-provisional-issuer-withdrawal";
+
+    internal sealed record Admission(
+        Guid ListingId,
+        Guid RecordId,
+        string LegalEntityIdentifier,
+        string DirectorySource
+    );
+
+    internal static async Task<Admission> Read(
+        EquityDirectorySourceRecordRepository evidence,
+        string isin,
+        CancellationToken token
+    )
+    {
+        if (isin == null)
+            return null;
+        var payload = await evidence
+            .GetAll()
+            .Where(record => record.Source == AdmissionSource && record.SourceRecordKey == isin)
+            .Select(record => record.PayloadJson)
+            .SingleOrDefaultAsync(token);
+        return payload == null ? null : JsonSerializer.Deserialize<Admission>(payload);
+    }
+
+    internal static Task<bool> IsWithdrawn(
+        EquityDirectorySourceRecordRepository evidence,
+        string isin,
+        CancellationToken token
+    ) =>
+        evidence
+            .GetAll()
+            .AnyAsync(
+                record => record.Source == WithdrawalSource && record.SourceRecordKey == isin,
+                token
+            );
+
+    internal static Task<bool> IsListingWithdrawn(
+        EquityDirectorySourceRecordRepository evidence,
+        Guid listingId,
+        CancellationToken token
+    )
+    {
+        var key = listingId.ToString();
+        return IsWithdrawn(evidence, key, token);
+    }
+
     internal static Task<Guid> Record(
         EquityDirectorySourceRecordRepository evidence,
         EquityListing listing,
@@ -16,114 +65,71 @@ internal static class EquityDirectoryIssuerDisagreement
         CancellationToken token
     ) =>
         evidence.Append(
-            input.Source,
-            Key(listing, "admission"),
+            AdmissionSource,
+            input.Isin,
             JsonSerializer.Serialize(
-                new
-                {
+                new Admission(
+                    listing.Id,
                     admissionRecordId,
-                    input.SourceUrl,
                     input.LegalEntityIdentifier,
-                }
+                    input.Source
+                )
             ),
             token
         );
 
-    internal static async Task CheckExisting(
-        EquityDirectorySourceRecordRepository evidence,
-        EquityListing listing,
-        EquityDirectoryListingInput input,
-        CancellationToken token
-    )
-    {
-        if (await Has(evidence, listing, input.Source, "withdrawal", token))
-            throw new InvalidDataException(
-                "The issuer of this withdrawn share awaits reconciliation."
-            );
-        if (
-            input.ProvisionalIssuer
-            && !await Has(evidence, listing, input.Source, "admission", token)
-        )
-            throw new InvalidDataException(
-                "Issuer disagreement cannot revise an existing listing."
-            );
-    }
-
-    // Called inside the identity transaction on a conflict. An independent venue claim keeps its listing and issuer.
-    internal static async Task<bool> Withdraw(
+    internal static async Task Withdraw(
         EquityIssuerRepository issuers,
         EquityListingRepository listings,
         EquityDirectorySourceRecordRepository evidence,
         EquityDirectoryListingInput input,
+        Admission admission,
         CancellationToken token
     )
     {
         var listing = await listings
             .GetAll()
-            .SingleOrDefaultAsync(
-                row =>
-                    row.Active
-                    && row.IsDirectoryListed
-                    && row.MarketCountryCode == input.MarketCountryCode
-                    && row.MarketIdentifierCode == input.MarketIdentifierCode
-                    && row.Ticker == input.Ticker
-                    && row.IdentitySourceUrl == input.SourceUrl
-                    && row.Security.Isin == input.Isin
-                    && row.Security.Issuer.LegalEntityIdentifier != null
-                    && row.Security.Issuer.LegalEntityIdentifier != input.LegalEntityIdentifier,
-                token
-            );
-        if (listing == null || !await Has(evidence, listing, input.Source, "admission", token))
-            return false;
-
-        var claims = await issuers
-            .GetListingIdentifiers()
-            .Where(row => row.EquityListingId == listing.Id && row.IsDirectoryListed)
-            .ToListAsync(token);
-        if (claims.Any(claim => claim.Source != input.Source))
-            return false;
-        foreach (var claim in claims)
-            claim.IsDirectoryListed = false;
-
+            .Include(row => row.Security)
+            .SingleAsync(row => row.Id == admission.ListingId, token);
         var consensusRecordId = await evidence.Append(
             input.Source,
             input.SourceUrl,
             input.PayloadJson,
             token
         );
-        await evidence.Append(
-            input.Source,
-            Key(listing, "withdrawal"),
-            JsonSerializer.Serialize(new { consensusRecordId, input.LegalEntityIdentifier }),
-            token
+        var withdrawal = JsonSerializer.Serialize(
+            new
+            {
+                ListingId = listing.Id,
+                IssuerId = listing.Security.EquityIssuerId,
+                Isin = input.Isin,
+                AdmissionRecordId = admission.RecordId,
+                ConsensusRecordId = consensusRecordId,
+                AgreedLei = input.LegalEntityIdentifier,
+            }
         );
-        listing.Active = false;
-        listing.IsDirectoryListed = false;
-        await EquityDirectorySnapshotManager.RepresentWithdrawnPresentations(
-            issuers,
-            [listing.Id],
-            input.ExtendedSessionMarketIdentifierCodes,
-            input.MarketCurrencies,
-            token
-        );
+        await evidence.Append(WithdrawalSource, input.Isin, withdrawal, token);
+        // Readers of listing-bound observations use the same event without depending on the security's
+        // current ISIN or a JSON predicate. The two indexed keys are committed together.
+        await evidence.Append(WithdrawalSource, listing.Id.ToString(), withdrawal, token);
+        // The withdrawal revokes the evidence claim. Only a current independently bound claim can
+        // keep the listing active. Neither the listing nor any of its stored observations moves.
+        if (
+            !await issuers
+                .GetListingIdentifiers()
+                .AnyAsync(row => row.EquityListingId == listing.Id && row.IsDirectoryListed, token)
+        )
+        {
+            listing.Active = false;
+            listing.IsDirectoryListed = false;
+            await EquityDirectorySnapshotManager.RepresentWithdrawnPresentations(
+                issuers,
+                [listing.Id],
+                input.ExtendedSessionMarketIdentifierCodes,
+                input.MarketCurrencies,
+                token
+            );
+        }
         await issuers.SaveChanges();
-        return true;
     }
-
-    private static Task<bool> Has(
-        EquityDirectorySourceRecordRepository evidence,
-        EquityListing listing,
-        string source,
-        string stage,
-        CancellationToken token
-    )
-    {
-        var key = Key(listing, stage);
-        return evidence
-            .GetAll()
-            .AnyAsync(row => row.Source == source && row.SourceRecordKey == key, token);
-    }
-
-    private static string Key(EquityListing listing, string stage) =>
-        $"issuer-disagreement:{listing.Id:N}:{stage}";
 }

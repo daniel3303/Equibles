@@ -130,10 +130,23 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
         provisional.ProvisionalIssuer = true;
         var id = await importer.ImportListing(provisional);
+        var price = new EquityDailyStockPrice
+        {
+            EquityListingId = id,
+            Date = new DateOnly(2026, 12, 21),
+            Open = 4m,
+            High = 5m,
+            Low = 4m,
+            Close = 5m,
+            Volume = 123,
+        };
+        DbContext.Add(price);
+        await DbContext.SaveChangesAsync();
         var otherVenue = Listing(ticker: "ALTA");
         otherVenue.MarketIdentifierCode = "XPAR";
         otherVenue.SourceUrl = "https://live.euronext.com/en/product/equities/PTALT0AE0002-XPAR";
         otherVenue.LegalEntityIdentifier = provisional.LegalEntityIdentifier;
+        otherVenue.ConfirmedIssuerByBothSources = true;
         var otherId = await importer.ImportListing(otherVenue);
 
         var consensus = Listing();
@@ -141,10 +154,26 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
         consensus.ConfirmedIssuerByBothSources = true;
         Assert.Equal(id, await importer.ImportListing(consensus));
         consensus.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        consensus.IssuerReconciliationOnly = true;
+        consensus.Source = "restored-directory";
+        consensus.SourceUrl = "https://live.euronext.com/en/restored-directory";
+        consensus.MarketIdentifierCode = "ENXL";
+        consensus.Ticker = "MOVED";
         consensus.PayloadJson = JsonSerializer.Serialize(new { consensus.LegalEntityIdentifier });
         await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(consensus));
-        provisional.RejoinsWithdrawnLine = true;
-        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(provisional));
+        var fallback = Listing();
+        fallback.LegalEntityIdentifier = provisional.LegalEntityIdentifier;
+        fallback.RejoinsWithdrawnLine = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(fallback));
+        Assert.Equal(
+            id,
+            await DbContext
+                .Set<EquityDailyStockPrice>()
+                .AsNoTracking()
+                .Where(row => row.Id == price.Id)
+                .Select(row => row.EquityListingId)
+                .SingleAsync()
+        );
 
         var lines = await DbContext
             .Set<EquityListing>()
@@ -162,6 +191,82 @@ public class SourceDirectorySnapshotTests(ParadeDbFixture fixture) : ParadeDbMcp
             .SingleAsync();
         Assert.Equal(provisional.LegalEntityIdentifier, issuer.LegalEntityIdentifier);
         Assert.Equal(otherId, issuer.Presentation.EquityListingId);
+    }
+
+    [Fact]
+    public async Task DisproofRevokesTheProvisionalClaimButKeepsAnIndependentlyBoundListing()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.ProvisionalIssuer = true;
+        provisional.SourceSecurityIdentifier = "provisional-security";
+        provisional.SourceListingIdentifier = "provisional-listing";
+        var id = await importer.ImportListing(provisional);
+        Assert.Empty(await DbContext.Set<EquityIssuerSourceIdentifier>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquitySecuritySourceIdentifier>().ToListAsync());
+        Assert.Empty(await DbContext.Set<EquityListingSourceIdentifier>().ToListAsync());
+
+        var independent = Listing();
+        independent.Source = "independent-directory";
+        independent.LegalEntityIdentifier = provisional.LegalEntityIdentifier;
+        independent.SourceSecurityIdentifier = "verified-security";
+        independent.SourceListingIdentifier = "verified-listing";
+        Assert.Equal(id, await importer.ImportListing(independent));
+
+        var consensus = Listing();
+        consensus.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        consensus.ConfirmedIssuerByBothSources = true;
+        await Assert.ThrowsAsync<InvalidDataException>(() => importer.ImportListing(consensus));
+        var claim = await DbContext.Set<EquityListingSourceIdentifier>().SingleAsync();
+        Assert.Equal(independent.Source, claim.Source);
+        Assert.True(claim.IsDirectoryListed);
+        Assert.True(
+            await DbContext
+                .Set<EquityListing>()
+                .Where(row => row.Id == id)
+                .Select(row => row.Active)
+                .SingleAsync()
+        );
+        Assert.True(
+            await DbContext
+                .Set<EquityDirectorySourceRecord>()
+                .AnyAsync(row =>
+                    row.Source == "firds-provisional-issuer-withdrawal"
+                    && row.SourceRecordKey == id.ToString()
+                )
+        );
+    }
+
+    [Fact]
+    public async Task AProvisionalSiblingCannotSupplyTheIssuerForAnAgreedShare()
+    {
+        await using var services = Services();
+        var importer = new EquityDirectoryIdentityImporter(
+            services.GetRequiredService<IServiceScopeFactory>()
+        );
+        var provisional = Listing();
+        provisional.LegalEntityIdentifier = "213800AKSTYRLHY3X497";
+        provisional.IssuerNameAliases = ["Provisional alias"];
+        provisional.ProvisionalIssuer = true;
+        await importer.ImportListing(provisional);
+        var agreed = Listing("GRS487003006", "TRASTOR");
+        agreed.LegalEntityIdentifier = "213800U7SBKWW79CBG88";
+        agreed.RelatedIsins = [agreed.Isin, provisional.Isin];
+        agreed.ConfirmedIssuerByBothSources = true;
+        await importer.ImportListing(agreed);
+        var entities = await DbContext
+            .Set<EquityIssuer>()
+            .AsNoTracking()
+            .ToDictionaryAsync(row => row.LegalEntityIdentifier);
+        Assert.Equal(2, entities.Count);
+        Assert.DoesNotContain(
+            "Provisional alias",
+            entities[provisional.LegalEntityIdentifier].NameAliases
+        );
     }
 
     [Fact]

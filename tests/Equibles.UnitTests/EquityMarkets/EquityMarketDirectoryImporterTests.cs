@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data;
 using Equibles.CommonStocks.Data.Models;
@@ -10,6 +11,7 @@ using Equibles.EquityMarkets.Data.Models;
 using Equibles.EquityMarkets.Repositories;
 using Equibles.Integrations.Gleif;
 using Equibles.Integrations.Gleif.Models;
+using Equibles.UnitTests.Euronext;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.DependencyInjection;
@@ -69,6 +71,7 @@ public class EquityMarketDirectoryImporterTests
         services.AddScoped<FirdsInstrumentRecordRepository>();
         services.AddScoped<EquityListingRepository>();
         services.AddScoped<EquityDirectorySourceRecordRepository>();
+        services.AddScoped<IsinLegalEntityLookupRepository>();
         return services.BuildServiceProvider().GetRequiredService<IServiceScopeFactory>();
     }
 
@@ -557,6 +560,154 @@ public class EquityMarketDirectoryImporterTests
 
     // ABN AMRO lists certificates of its shares on Amsterdam and no share (FIRDS row read on 2026-12-02). The second
     // receipt is not a register row: its issuer also lists a share, so the receipt is a second line of the company.
+    [Theory]
+    [InlineData("GB00B9275X97", "213800VT5KBM7JLIV118", "2138003PFXHA22YPN676", false, true)]
+    [InlineData("US46625H1005", "54930049CEWDI46Y3U28", "8I5DZWZKVSZI1NUHU748", false, false)]
+    [InlineData("US46625H1005", "54930049CEWDI46Y3U28", "8I5DZWZKVSZI1NUHU748", true, true)]
+    public async Task RecordedIssuerEntitiesPassThroughPreparationAndOperatorsNeedCorroboration(
+        string isin,
+        string registerLei,
+        string agencyLei,
+        bool corroborates,
+        bool admits
+    )
+    {
+        var market = EquityMarketCatalog.TryGet("lse");
+        var now = new DateTime(2026, 12, 23, 12, 0, 0, DateTimeKind.Utc);
+        var opts = NewDbOptions();
+        using var context = NewContext(opts);
+        var home = new FirdsInstrumentRecord
+        {
+            Authority = "FCA",
+            Isin = isin,
+            Cfi = "ESVUFR",
+            Lei = registerLei,
+            Mic = "AIMX",
+            RelevantTradingVenue = "AIMX",
+            FirstTradeDate = now.AddYears(-1),
+        };
+        context.Add(home);
+        if (corroborates)
+        {
+            // Use the recorded operator's own share and an issuer-requested corroborating claim to
+            // test that the positive operator list does not prohibit its admission.
+            context.Add(
+                new FirdsInstrumentRecord
+                {
+                    Authority = "ESMA",
+                    Isin = isin,
+                    Cfi = "ESVUFR",
+                    Lei = agencyLei,
+                    Mic = "HAMB",
+                    RelevantTradingVenue = "HAMB",
+                    FirstTradeDate = now.AddYears(-1),
+                    IssuerRequested = true,
+                }
+            );
+        }
+        await context.SaveChangesAsync();
+        var captured = JsonNode.Parse(
+            await File.ReadAllTextAsync(
+                Path.Combine(
+                    AppContext.BaseDirectory,
+                    "TestAssets",
+                    "Gleif",
+                    "firds-disagreement-entities.json"
+                )
+            )
+        );
+        var agency = (JsonObject)captured[agencyLei].DeepClone();
+        agency["relationships"] = new JsonObject
+        {
+            ["isins"] = new JsonObject
+            {
+                ["links"] = new JsonObject
+                {
+                    ["related"] = $"https://api.gleif.org/api/v1/lei-records/{agencyLei}/isins",
+                },
+            },
+        };
+        var meta = new JsonObject
+        {
+            ["goldenCopy"] = new JsonObject { ["publishDate"] = "2026-12-23T00:00:00Z" },
+            ["pagination"] = new JsonObject { ["total"] = 1 },
+        };
+        var bodies = new[]
+        {
+            new JsonObject
+            {
+                ["meta"] = meta.DeepClone(),
+                ["data"] = new JsonArray(agency),
+            }.ToJsonString(),
+            new JsonObject
+            {
+                ["meta"] = meta.DeepClone(),
+                ["data"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["type"] = "isins",
+                        ["attributes"] = new JsonObject { ["lei"] = agencyLei, ["isin"] = isin },
+                    }
+                ),
+            }.ToJsonString(),
+            new JsonObject
+            {
+                ["meta"] = meta.DeepClone(),
+                ["data"] = captured[registerLei].DeepClone(),
+            }.ToJsonString(),
+        };
+        using var http = new HttpClient(new EuronextDirectoryTestHandler(bodies));
+        var preparer = new EquityMarketDirectoryRowPreparer(
+            new GleifIdentityClient(http, NullLogger<GleifIdentityClient>.Instance),
+            ScopeFactory(opts)
+        );
+        var url = new Uri("https://www.londonstockexchange.com/");
+        var row = new EquityMarketDirectoryRow
+        {
+            Isin = isin,
+            MarketIdentifierCode = "AIMX",
+            Symbol = "SHARE",
+            SourceUrl = url,
+        };
+        var product = new EquityMarketDirectoryProduct
+        {
+            SourceIssuerIdentifier = registerLei,
+            SourceUrl = url,
+        };
+        var admission = new EquityMarketDirectoryAdmission(home);
+        if (!admits)
+        {
+            await Assert.ThrowsAsync<InvalidDataException>(() =>
+                preparer.Prepare(
+                    market,
+                    "lse",
+                    row,
+                    product,
+                    admission,
+                    false,
+                    true,
+                    now,
+                    CancellationToken.None
+                )
+            );
+            return;
+        }
+        var input = await preparer.Prepare(
+            market,
+            "lse",
+            row,
+            product,
+            admission,
+            false,
+            true,
+            now,
+            CancellationToken.None
+        );
+        Assert.True(input.ProvisionalIssuer);
+        Assert.Equal(corroborates ? agencyLei : registerLei, input.LegalEntityIdentifier);
+        Assert.Equal([isin], input.RelatedIsins);
+    }
+
     [Fact]
     public async Task CasaDeBucovinaWaitsWhenTheHomeRegisterNamesTheInactiveIssuer()
     {
@@ -624,17 +775,17 @@ public class EquityMarketDirectoryImporterTests
             SourceIssuerIdentifier = homeLei,
             SourceUrl = url,
         };
-        var refusal = Assert.Throws<InvalidDataException>(() =>
-            EquityMarketDirectoryImporter.CreateInput(
-                market,
-                EquityMarketCatalog.RegisterDirectorySource,
-                row,
-                product,
-                home,
-                gleif
-            )
+        var input = EquityMarketDirectoryImporter.CreateInput(
+            market,
+            EquityMarketCatalog.RegisterDirectorySource,
+            row,
+            product,
+            home,
+            gleif
         );
-        Assert.Equal("GLEIF issuer is not a current legal identity.", refusal.Message);
+        Assert.True(input.ConfirmedIssuerByBothSources);
+        Assert.True(input.IssuerReconciliationOnly);
+        Assert.False(input.ProvisionalIssuer);
     }
 
     [Fact]

@@ -1,0 +1,7 @@
+# FIRDS issuer decision reference data
+
+The legal-form pairs in `FirdsIssuerReference` are selected from GLEIF's [ISO 20275 Entity Legal Forms code list, version 1.6, 19 February 2026](https://www.gleif.org/lei-data/code-lists/iso-20275-entity-legal-forms-code-list/2026-02-19-elf-code-list-v1.6.csv). Original file SHA-256 `c55edc421e49ce362457f772d6bfa41f5fc63ecaadea74db5735722625506ef4`. The codes describe legal forms. They do not prove that a company is publicly traded. Sweden uses `XJHM` for both public and private limited companies, so the legal-form comparison waits there. Forms outside the listed pairs, including `8888` and `9999`, are inconclusive.
+
+`mic-lei-20261214.csv` is the [MIC-to-LEI mapping](https://www.gleif.org/en/lei-data/lei-mapping/download-mic-to-lei-relationship-files) of 14 December 2026. SHA-256 `acc607fa47719cdb00959c831ab6a88081e8cd4f03258ad836662b0db0acda21`. This positive list is incomplete. A match requires independent issuer corroboration and makes no decision by itself.
+
+SWIFT © and database rights December 2026. All rights reserved. This Mapping Table has been developed by SWIFT. Any use of the Mapping Table, in whole or in part, is subject to the MIC/LEI Mapping Table License Agreement as published with the Mapping Table available on GLEIF's website. The Mapping Table is updated monthly. For the latest MIC information and updates, always refer to https://www.iso20022.org/market-identifier-codes.

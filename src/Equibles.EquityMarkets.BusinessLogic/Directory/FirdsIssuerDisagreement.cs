@@ -6,7 +6,7 @@ namespace Equibles.EquityMarkets.BusinessLogic.Directory;
 
 internal static class FirdsIssuerDisagreement
 {
-    internal const int MappingVersion = 1;
+    internal const int MappingVersion = 2;
     internal const string Switch = "EQUIBLES_FIRDS_ISSUER_DISAGREEMENTS";
 
     internal static bool Enabled =>
@@ -43,24 +43,20 @@ internal static class FirdsIssuerDisagreement
         )
             return null;
 
+        var ordinary = line.Cfi.StartsWith("ES", StringComparison.Ordinal);
         var registerInactive = Inactive(register);
         var agencyInactive = Inactive(agency);
         if (registerInactive || agencyInactive)
             return Choose(registerInactive, agencyInactive, "inactive-or-duplicate");
 
-        var ordinary = line.Cfi.StartsWith("ES", StringComparison.Ordinal);
-        if (
-            ordinary
-            && register.Category != null
-            && agency.Category != null
-            && register.Category != agency.Category
-            && (register.Category == "FUND" || agency.Category == "FUND")
-        )
-            return Choose(
-                register.Category == "FUND",
-                agency.Category == "FUND",
-                "fund-for-ordinary-share"
-            );
+        var registerFund = register.Category == "FUND";
+        var agencyFund = agency.Category == "FUND";
+        if (ordinary && (registerFund || agencyFund))
+        {
+            if (register.Category == null || agency.Category == null)
+                return null;
+            return Choose(registerFund, agencyFund, "fund-for-ordinary-share");
+        }
 
         var country = line.Isin[..2];
         if (
@@ -76,7 +72,7 @@ internal static class FirdsIssuerDisagreement
 
         if (
             register.Jurisdiction == agency.Jurisdiction
-            && PublicPrivateForms(register.Jurisdiction) is { } forms
+            && FirdsIssuerReference.PublicPrivateForms(register.Jurisdiction) is { } forms
         )
         {
             if (forms.IsPublic(register.LegalForm) && forms.IsPrivate(agency.LegalForm))
@@ -107,30 +103,29 @@ internal static class FirdsIssuerDisagreement
                 return null;
             var winner = dropRegister ? agency : register;
             return
-                winner.EntityStatus == "ACTIVE" && winner.RegistrationStatus is "ISSUED" or "LAPSED"
+                winner.EntityStatus == "ACTIVE"
+                && winner.RegistrationStatus is "ISSUED" or "LAPSED"
+                && (!ordinary || winner.Category != "FUND")
                 ? new FirdsIssuerResolution(winner, register, reason, otherIsin)
                 : null;
         }
     }
 
+    // Three different counterpart issuers is enough to flag recurring substitution. In the retained
+    // register-to-numbering-agency comparison this captures the venue reporter with four unrelated
+    // opponents and the bulk reporter with 289, while a two-way conflict alone supplies no pattern.
+    internal const int RepeatedDisagreementThreshold = 3;
+
+    internal static bool BothExcluded(
+        FirdsInstrumentRecord line,
+        GleifIssuerIdentity register,
+        GleifIssuerIdentity agency
+    ) =>
+        Inactive(register) && Inactive(agency)
+        || line.Cfi.StartsWith("ES", StringComparison.Ordinal)
+            && register.Category == "FUND"
+            && agency.Category == "FUND";
+
     private static bool Inactive(GleifIssuerIdentity issuer) =>
         issuer.EntityStatus == "INACTIVE" || issuer.RegistrationStatus == "DUPLICATE";
-
-    // ISO 20275 ELF entries with an unambiguous public/private distinction in the same jurisdiction.
-    private static LegalForms PublicPrivateForms(string jurisdiction) =>
-        jurisdiction switch
-        {
-            "GB" => new(["B6ES"], ["H0PO"]),
-            "NL" => new(["B5PM"], ["54M6"]),
-            "HU" => new(["8UEG"], ["BMYJ", "P9F2"]),
-            "NO" => new(["IQGE"], ["YI42"]),
-            _ => null,
-        };
-
-    private sealed record LegalForms(string[] Public, string[] Private)
-    {
-        public bool IsPublic(string code) => Public.Contains(code, StringComparer.Ordinal);
-
-        public bool IsPrivate(string code) => Private.Contains(code, StringComparer.Ordinal);
-    }
 }

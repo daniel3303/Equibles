@@ -57,6 +57,66 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             throw new InvalidDataException(
                 "The listing input belongs to a superseded directory snapshot."
             );
+        var admission = await EquityDirectoryIssuerDisagreement.Read(
+            evidence,
+            input.Isin,
+            cancellationToken
+        );
+        if (admission != null)
+        {
+            if (
+                await EquityDirectoryIssuerDisagreement.IsWithdrawn(
+                    evidence,
+                    input.Isin,
+                    cancellationToken
+                )
+            )
+                throw new InvalidDataException(
+                    "The issuer of this withdrawn share awaits reconciliation."
+                );
+            if (
+                input.ConfirmedIssuerByBothSources
+                && input.LegalEntityIdentifier != admission.LegalEntityIdentifier
+            )
+            {
+                await EquityDirectoryIssuerDisagreement.Withdraw(
+                    issuers,
+                    listings,
+                    evidence,
+                    input,
+                    admission,
+                    cancellationToken
+                );
+                await transaction.CommitAsync(cancellationToken);
+                throw new InvalidDataException(
+                    "A contradicting agreement withdrew the provisional issuer claim."
+                );
+            }
+            if (
+                input.ProvisionalIssuer
+                && input.LegalEntityIdentifier == admission.LegalEntityIdentifier
+                && await listings
+                    .GetAll()
+                    .AnyAsync(
+                        row => row.Id == admission.ListingId && row.Active && row.IsDirectoryListed,
+                        cancellationToken
+                    )
+            )
+                return admission.ListingId;
+            if (
+                input.ProvisionalIssuer
+                || !input.ConfirmedIssuerByBothSources
+                    && (
+                        input.SourceListingIdentifier == null
+                        || input.Source == admission.DirectorySource
+                    )
+            )
+                throw new InvalidDataException(
+                    "The provisional issuer requires independent confirmation."
+                );
+        }
+        if (input.IssuerReconciliationOnly)
+            throw new InvalidDataException("GLEIF issuer is not a current legal identity.");
         var sourceIdentifier = await issuers
             .GetSourceIdentifiers()
             .SingleOrDefaultAsync(
@@ -68,39 +128,22 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             input,
             cancellationToken
         );
-        EquityIssuer issuer;
-        try
-        {
-            issuer = await ResolveIssuer(
-                issuers,
-                input,
-                sourceIdentifier,
-                instruments.IssuerIds,
-                cancellationToken
+        var issuer = await ResolveIssuer(
+            issuers,
+            evidence,
+            input,
+            sourceIdentifier,
+            instruments.IssuerIds,
+            cancellationToken
+        );
+        if (
+            issuer?.LegalEntityIdentifier != null
+            && input.LegalEntityIdentifier != null
+            && issuer.LegalEntityIdentifier != input.LegalEntityIdentifier
+        )
+            throw new InvalidDataException(
+                "Directory source conflicts with the issuer's legal identity."
             );
-            if (
-                issuer?.LegalEntityIdentifier != null
-                && input.LegalEntityIdentifier != null
-                && issuer.LegalEntityIdentifier != input.LegalEntityIdentifier
-            )
-                throw new InvalidDataException(
-                    "Directory source conflicts with the issuer's legal identity."
-                );
-        }
-        catch (InvalidDataException) when (input.ConfirmedIssuerByBothSources)
-        {
-            if (
-                await EquityDirectoryIssuerDisagreement.Withdraw(
-                    issuers,
-                    listings,
-                    evidence,
-                    input,
-                    cancellationToken
-                )
-            )
-                await transaction.CommitAsync(cancellationToken);
-            throw;
-        }
         if (issuer == null)
         {
             issuer = new EquityIssuer
@@ -114,10 +157,14 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
         else
         {
             await issuers.LockIssuerForDirectoryWrite(issuer.Id, cancellationToken);
-            issuer.LegalEntityIdentifier ??= input.LegalEntityIdentifier;
-            issuer.Name = Name(issuer, input);
+            if (!input.ProvisionalIssuer)
+            {
+                issuer.LegalEntityIdentifier ??= input.LegalEntityIdentifier;
+                issuer.Name = Name(issuer, input);
+            }
         }
-        issuer.NameAliases = NameAliases(issuer, input);
+        if (!input.ProvisionalIssuer)
+            issuer.NameAliases = NameAliases(issuer, input);
         var security = instruments.Security(issuer);
         var listing = instruments.Listing(security);
         var registerLed = input.Source == EquityMarketCatalog.RegisterDirectorySource;
@@ -150,15 +197,21 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             throw new InvalidDataException(
                 "A line the register records as terminated is still listed on this venue."
             );
+        if (listing != null && input.ProvisionalIssuer)
+            throw new InvalidDataException(
+                "Issuer disagreement cannot revise an existing listing."
+            );
         if (
             listing != null
-            && (input.ProvisionalIssuer || !listing.Active && input.ConfirmedIssuerByBothSources)
-        )
-            await EquityDirectoryIssuerDisagreement.CheckExisting(
+            && !listing.Active
+            && await EquityDirectoryIssuerDisagreement.IsListingWithdrawn(
                 evidence,
-                listing,
-                input,
+                listing.Id,
                 cancellationToken
+            )
+        )
+            throw new InvalidDataException(
+                "The issuer of this withdrawn share awaits reconciliation."
             );
         // A home line is offered the presentation only in the pass that makes it presentable (created, re-admitted or
         // verified), so a company already presented beside its home line is never moved by a later pass.
@@ -318,7 +371,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
             input.PayloadJson,
             cancellationToken
         );
-        if (sourceIdentifier == null)
+        if (!input.ProvisionalIssuer && sourceIdentifier == null)
             issuers.AddSourceIdentifier(
                 new EquityIssuerSourceIdentifier
                 {
@@ -336,7 +389,8 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                 recordId,
                 cancellationToken
             );
-        instruments.Bind(issuers, listing, recordId);
+        if (!input.ProvisionalIssuer)
+            instruments.Bind(issuers, listing, recordId);
         await issuers.SaveChanges();
         await transaction.CommitAsync(cancellationToken);
         return listing.Id;
@@ -441,6 +495,7 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
 
     private static async Task<EquityIssuer> ResolveIssuer(
         EquityIssuerRepository repository,
+        EquityDirectorySourceRecordRepository evidence,
         EquityDirectoryListingInput input,
         EquityIssuerSourceIdentifier sourceIdentifier,
         IEnumerable<Guid> instrumentIssuerIds,
@@ -466,36 +521,49 @@ public class EquityDirectoryIdentityImporter(IServiceScopeFactory scopeFactory)
                     .Select(row => row.Id)
                     .ToListAsync(cancellationToken)
             );
-        var related = RelatedIsins(input);
+        // An exact share must still confront its recorded holder. A provisional share never supplies
+        // a sibling issuer, even after its listing was withdrawn and its history remains in the store.
+        var related = input.ProvisionalIssuer ? [] : RelatedIsins(input);
         var cusips = EmbeddedCusips(related);
+        var admissions = evidence
+            .GetAll()
+            .Where(record => record.Source == EquityDirectoryIssuerDisagreement.AdmissionSource);
+        var canonical = repository
+            .GetSecurities()
+            .Where(row => !admissions.Any(record => record.SourceRecordKey == row.Isin));
         candidates.UnionWith(
             await repository
                 .GetSecurities()
                 .Where(row =>
                     input.Isin != null && row.Isin == input.Isin
                     || input.ReplacesIsin != null && row.Isin == input.ReplacesIsin
-                    || input.LegalEntityIdentifier != null
-                        && (
-                            row.Isin != null && related.Contains(row.Isin)
-                            || row.Cusip != null
-                                && cusips.Contains(row.Cusip)
-                                && row.Listings.Any(listing =>
-                                    listing.Active && listing.MarketCountryCode == "US"
-                                )
-                        )
                 )
                 .Select(row => row.EquityIssuerId)
                 .Distinct()
                 .ToListAsync(cancellationToken)
         );
+        if (input.LegalEntityIdentifier != null && related.Count > 0)
+            candidates.UnionWith(
+                await canonical
+                    .Where(row =>
+                        row.Isin != null && related.Contains(row.Isin)
+                        || row.Cusip != null
+                            && cusips.Contains(row.Cusip)
+                            && row.Listings.Any(listing =>
+                                listing.Active && listing.MarketCountryCode == "US"
+                            )
+                    )
+                    .Select(row => row.EquityIssuerId)
+                    .Distinct()
+                    .ToListAsync(cancellationToken)
+            );
         // A code whose ISIN shares an actively listed security's CUSIP issuer number is another line of that issuer, such
         // as a temporary counter or rights line, never another company; a withdrawn sibling never decides.
         var issuerNumber = InternationalSecurityIdentifiers.CusipIssuerNumber(input.Isin);
-        if (issuerNumber != null)
+        if (issuerNumber != null && !input.ProvisionalIssuer)
             candidates.UnionWith(
                 (
-                    await repository
-                        .GetSecurities()
+                    await canonical
                         .Where(row =>
                             row.Isin.StartsWith(issuerNumber)
                             && row.Listings.Any(listing => listing.Active)

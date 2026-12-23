@@ -1,5 +1,6 @@
 using Equibles.CommonStocks.BusinessLogic.Directory;
 using Equibles.CommonStocks.Data.Models;
+using Equibles.CommonStocks.Repositories;
 using Equibles.Core.AutoWiring;
 using Equibles.Core.Identity;
 using Equibles.EquityMarkets.Data.Catalog;
@@ -63,13 +64,36 @@ public class EquityMarketDirectoryRowPreparer(
     }
 
     // The admitted row as the identity writer takes it. Throws where the sources disagree on the security or its issuer.
-    public async Task<EquityDirectoryListingInput> Prepare(
+    public Task<EquityDirectoryListingInput> Prepare(
         EquityMarket market,
         string sourceKey,
         EquityMarketDirectoryRow row,
         EquityMarketDirectoryProduct product,
         EquityMarketDirectoryAdmission admission,
         bool products,
+        DateTime now,
+        CancellationToken cancellationToken
+    ) =>
+        Prepare(
+            market,
+            sourceKey,
+            row,
+            product,
+            admission,
+            products,
+            FirdsIssuerDisagreement.Enabled,
+            now,
+            cancellationToken
+        );
+
+    internal async Task<EquityDirectoryListingInput> Prepare(
+        EquityMarket market,
+        string sourceKey,
+        EquityMarketDirectoryRow row,
+        EquityMarketDirectoryProduct product,
+        EquityMarketDirectoryAdmission admission,
+        bool products,
+        bool resolveIssuerDisagreements,
         DateTime now,
         CancellationToken cancellationToken
     )
@@ -162,9 +186,9 @@ public class EquityMarketDirectoryRowPreparer(
         var resolution =
             !products
             && !admission.Requested
-            && FirdsIssuerDisagreement.Enabled
+            && resolveIssuerDisagreements
             && FirdsIssuerDisagreement.Applies(firds, issuer)
-                ? await ResolveDisagreement(firds, issuer, now, cancellationToken)
+                ? await ResolveDisagreement(market, firds, issuer, now, cancellationToken)
                 : null;
         return EquityMarketDirectoryImporter.CreateInput(
             market,
@@ -187,6 +211,7 @@ public class EquityMarketDirectoryRowPreparer(
     }
 
     private async Task<FirdsIssuerResolution> ResolveDisagreement(
+        EquityMarket market,
         FirdsInstrumentRecord line,
         GleifIssuerIdentity agency,
         DateTime now,
@@ -194,38 +219,109 @@ public class EquityMarketDirectoryRowPreparer(
     )
     {
         var register = await gleifClient.GetIssuerForLei(line.Lei, token);
+        if (FirdsIssuerDisagreement.BothExcluded(line, register, agency))
+            return null;
         var decision = FirdsIssuerDisagreement.Resolve(line, register, agency);
-        if (decision != null || agency.RelatedIsinCount != agency.RelatedIsins.Count)
+        using var scope = scopeFactory.CreateScope();
+        var records = scope.ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>();
+        var group = line.Cfi[..2];
+        var relevant = records
+            .GetLive(now)
+            .Where(row =>
+                row.Mic == row.RelevantTradingVenue
+                && row.FirstTradeDate.HasValue
+                && row.FirstTradeDate <= now
+            );
+        if (decision == null && agency.RelatedIsinCount == agency.RelatedIsins.Count)
+        {
+            var homeVenues = market.HomeVenueCodes;
+            var authority = line.Authority;
+            var siblings = await relevant
+                .Where(row =>
+                    row.Authority == authority
+                    && homeVenues.Contains(row.Mic)
+                    && row.Isin != line.Isin
+                    && row.Cfi.StartsWith(group)
+                    && (row.Lei == line.Lei || row.Lei == agency.LegalEntityIdentifier)
+                    && !relevant.Any(other =>
+                        other.Isin == row.Isin
+                        && other.Authority == authority
+                        && homeVenues.Contains(other.Mic)
+                        && other.Lei != row.Lei
+                    )
+                )
+                .Select(row => new { row.Isin, row.Lei })
+                .Distinct()
+                .ToListAsync(token);
+            if (siblings.Any(row => row.Lei == line.Lei))
+            {
+                register = await gleifClient.ReadIsinsForIssuer(register, token);
+                if (register.RelatedIsinCount != register.RelatedIsins.Count)
+                    return null;
+            }
+            var agreed = siblings
+                .Where(row =>
+                    (row.Lei == line.Lei ? register : agency).RelatedIsins.Contains(row.Isin)
+                )
+                .GroupBy(row => row.Lei)
+                .ToDictionary(
+                    rows => rows.Key,
+                    rows => rows.Min(row => row.Isin),
+                    StringComparer.Ordinal
+                );
+            decision = FirdsIssuerDisagreement.Resolve(line, register, agency, agreed);
+        }
+        if (decision == null)
+            return null;
+
+        var winner = decision.Winner.LegalEntityIdentifier;
+        var opponent = winner == line.Lei ? agency.LegalEntityIdentifier : line.Lei;
+        var lookups = scope
+            .ServiceProvider.GetRequiredService<IsinLegalEntityLookupRepository>()
+            .GetAll()
+            .Where(row =>
+                row.CheckedAt != null
+                && row.LastError == null
+                && row.LegalEntityIdentifier != null
+                && row.RelatedIsins.Contains(row.Isin)
+            );
+        var opponents = await (
+            from row in relevant
+            join lookup in lookups on row.Isin equals lookup.Isin
+            where
+                row.Lei != null
+                && row.Lei != lookup.LegalEntityIdentifier
+                && (row.Lei == winner || lookup.LegalEntityIdentifier == winner)
+            select row.Lei == winner ? lookup.LegalEntityIdentifier : row.Lei
+        )
+            .Distinct()
+            .Take(FirdsIssuerDisagreement.RepeatedDisagreementThreshold)
+            .ToListAsync(token);
+        var repeated =
+            opponents.Append(opponent).Distinct(StringComparer.Ordinal).Count()
+            >= FirdsIssuerDisagreement.RepeatedDisagreementThreshold;
+        if (
+            !repeated
+            && decision.OtherIsin == null
+            && !FirdsIssuerReference.IsVenueOperator(winner)
+        )
             return decision;
 
-        using var scope = scopeFactory.CreateScope();
-        var group = line.Cfi[..2];
-        var records = scope.ServiceProvider.GetRequiredService<FirdsInstrumentRecordRepository>();
-        var relevant = records.GetLive(now).Where(row => row.Mic == row.RelevantTradingVenue);
-        var siblings = await relevant
+        // The extra register must corroborate the original share on an issuer-requested line of its
+        // own relevant venue. A sibling is weak evidence, and a reporter cannot corroborate itself.
+        var corroboration = await relevant
             .Where(row =>
-                row.Isin != line.Isin
+                row.Isin == line.Isin
+                && row.Authority != line.Authority
+                && row.IssuerRequested == true
                 && row.Cfi.StartsWith(group)
-                && (row.Lei == line.Lei || row.Lei == agency.LegalEntityIdentifier)
-                && !relevant.Any(other => other.Isin == row.Isin && other.Lei != row.Lei)
+                && row.Lei != null
             )
-            .Select(row => new { row.Isin, row.Lei })
-            .Distinct()
+            .OrderBy(row => row.Authority)
+            .ThenBy(row => row.Mic)
             .ToListAsync(token);
-        if (siblings.Any(row => row.Lei == line.Lei))
-        {
-            register = await gleifClient.ReadIsinsForIssuer(register, token);
-            if (register.RelatedIsinCount != register.RelatedIsins.Count)
-                return null;
-        }
-        var agreed = siblings
-            .Where(row => (row.Lei == line.Lei ? register : agency).RelatedIsins.Contains(row.Isin))
-            .GroupBy(row => row.Lei)
-            .ToDictionary(
-                rows => rows.Key,
-                rows => rows.Min(row => row.Isin),
-                StringComparer.Ordinal
-            );
-        return FirdsIssuerDisagreement.Resolve(line, register, agency, agreed);
+        if (corroboration.Count == 0 || corroboration.Any(row => row.Lei != winner))
+            return null;
+        return decision with { Corroboration = corroboration[0], RepeatedDisagreement = repeated };
     }
 }

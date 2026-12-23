@@ -89,10 +89,25 @@ public class FirdsIssuerDisagreementTests
     }
 
     [Theory]
+    [InlineData("ISSUED")]
+    [InlineData("DUPLICATE")]
+    public void TwoFundsCannotWinAnOrdinaryShare(string registerStatus)
+    {
+        var line = Share("GRS487003006", Reporter);
+        var register = Register(line, "GB");
+        register.Category = "FUND";
+        register.RegistrationStatus = registerStatus;
+        var agency = Agency(line, Trastor, category: "FUND");
+        Assert.Null(FirdsIssuerDisagreement.Resolve(line, register, agency));
+    }
+
+    [Theory]
     [InlineData("GB", "B6ES", "H0PO", true)]
     [InlineData("NL", "B5PM", "54M6", true)]
-    [InlineData("HU", "8UEG", "BMYJ", true)]
+    [InlineData("HU", "8UEG", "BKUX", true)]
+    [InlineData("HU", "8UEG", "BMYJ", false)]
     [InlineData("NO", "IQGE", "YI42", true)]
+    [InlineData("SE", "XJHM", "XJHM", false)]
     [InlineData("NO", "IQGE", "BJ65", false)]
     public void PublicAndPrivateFormsMustBeAnExplicitPair(
         string jurisdiction,
