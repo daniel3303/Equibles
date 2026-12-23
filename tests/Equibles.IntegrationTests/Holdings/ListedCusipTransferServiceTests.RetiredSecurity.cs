@@ -205,7 +205,9 @@ public partial class ListedCusipTransferServiceTests
         await using (var seed = FreshContext())
         {
             var security = await seed.Set<EquitySecurity>()
-                .SingleAsync(row => row.EquityIssuerId == _leftoverId && row.Cusip == LeftoverCusip);
+                .SingleAsync(row =>
+                    row.EquityIssuerId == _leftoverId && row.Cusip == LeftoverCusip
+                );
             seed.Add(
                 new EquityListing
                 {

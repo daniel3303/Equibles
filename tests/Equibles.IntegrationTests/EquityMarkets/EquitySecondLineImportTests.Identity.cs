@@ -86,7 +86,11 @@ public partial class EquitySecondLineImportTests
         await Rebind(security, AlphabetA);
         await Import(services, Xetra, FormerLine());
 
-        var active = (await XetraLines()).Where(line => line.Active).Should().ContainSingle().Subject;
+        var active = (await XetraLines())
+            .Where(line => line.Active)
+            .Should()
+            .ContainSingle()
+            .Subject;
         (active.Id, active.IsSecondLine).Should().Be((former, true));
     }
 

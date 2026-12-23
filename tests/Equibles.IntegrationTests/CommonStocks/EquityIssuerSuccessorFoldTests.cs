@@ -428,11 +428,7 @@ public class EquityIssuerSuccessorFoldTests(ParadeDbFixture fixture) : ParadeDbM
         )
             .Close.Should()
             .Be(35m);
-        (
-            await DbContext
-                .Set<CashDividend>()
-                .SingleAsync(row => row.EquityListingId == second.Id)
-        )
+        (await DbContext.Set<CashDividend>().SingleAsync(row => row.EquityListingId == second.Id))
             .EquityIssuerId.Should()
             .Be(pair.Predecessor);
     }

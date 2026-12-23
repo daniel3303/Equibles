@@ -21,7 +21,8 @@ namespace Equibles.IntegrationTests.EquityMarkets;
 // second line, and changes nothing else of the company. Rows and register lines are Xetra's file and ESMA's register as
 // recorded on 2026-12-22; the companies are held as production held them then.
 [Collection(ParadeDbCollection.Name)]
-public partial class EquitySecondLineImportTests(ParadeDbFixture fixture) : ParadeDbMcpTestBase(fixture)
+public partial class EquitySecondLineImportTests(ParadeDbFixture fixture)
+    : ParadeDbMcpTestBase(fixture)
 {
     private const string List =
         "https://www.cashmarket.deutsche-boerse.com/cash-en/trading/Tradable-Instruments-Xetra";
