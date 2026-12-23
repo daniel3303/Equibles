@@ -8,55 +8,107 @@ namespace Equibles.Holdings.Repositories.Extensions;
 
 public static class ProductActivityQueries
 {
-    // The US listings that rank on their own: every line the reference directory has listed as an
-    // exchange-traded product, retired ones included, and every line of an issuer presented by
-    // one, since a fund trust has no company stock for a closed fund to rank with. A symbol two
-    // listings of one issuer have used names the one that was trading at the quarter end: of
-    // those not ended before it, the first to end.
-    private static IQueryable<EquityListing> ProductListings(
-        this DbContext dbContext,
-        DateOnly reportDate
-    ) =>
-        dbContext
-            .Set<EquityListing>()
-            .Where(listing =>
-                listing.MarketCountryCode == "US"
-                && (
-                    listing.IsReferenceListed
-                    || listing.WasReferenceListed
-                    || listing.Security.Issuer.Presentation.Listing.IsReferenceListed
-                    || listing.Security.Issuer.Presentation.Listing.WasReferenceListed
-                )
-            )
-            .GroupBy(listing => new { listing.Security.EquityIssuerId, listing.Ticker })
-            .Select(symbol =>
-                symbol
-                    .OrderBy(listing => listing.DelistedOn < reportDate ? 1 : 0)
-                    .ThenBy(listing => listing.DelistedOn == null ? 1 : 0)
-                    .ThenBy(listing => listing.DelistedOn)
-                    .ThenByDescending(listing => listing.Active)
-                    .ThenBy(listing => listing.Id)
-                    .First()
-            );
-
     /// <summary>
     /// Quarter-over-quarter 13F value and filer counts of every ranked security of the issuers
     /// that have an exchange-traded product; an issuer without one ranks by its issuer row. The
     /// figures follow the issuer aggregates of the same lane (GetQuarterlyActivity and
     /// GetQuarterlyActivityCombined, with their churn), one security at a time.
     /// </summary>
-    /// <remarks>
-    /// The rows collapse to one per filer and security first, so every count is a plain count and
-    /// the filer sets are probed once per filer, not once per position.
-    /// </remarks>
-    public static IQueryable<ProductActivity> GetProductActivity(
+    public static async Task<List<ProductActivity>> LoadProductActivity(
         this DbContext dbContext,
         DateOnly current,
         DateOnly previous,
-        bool combined
+        bool combined,
+        CancellationToken cancellationToken
     )
     {
-        var products = dbContext.ProductListings(current);
+        var products = await dbContext.LoadProductListings(current, cancellationToken);
+        if (products.Count == 0)
+            return [];
+
+        var activity = await dbContext
+            .GetProductActivity(
+                current,
+                previous,
+                combined,
+                products.Keys.Select(symbol => symbol.EquityIssuerId).Distinct().ToArray(),
+                products.Keys.Select(symbol => symbol.EquityIssuerId + symbol.Ticker).ToArray()
+            )
+            .ToListAsync(cancellationToken);
+        foreach (var security in activity.Where(row => row.ProductTicker != null))
+            security.EquityListingId = products[(security.EquityIssuerId, security.ProductTicker)];
+        return activity;
+    }
+
+    // The US listings that rank on their own: every line the reference directory has listed as an
+    // exchange-traded product, retired ones included, and every line of an issuer presented by
+    // one, since a fund trust has no company stock for a closed fund to rank with. A symbol two
+    // listings of one issuer have used names the one that was trading at the quarter end: of
+    // those not ended before it, the first to end.
+    private static async Task<
+        Dictionary<(Guid EquityIssuerId, string Ticker), Guid>
+    > LoadProductListings(
+        this DbContext dbContext,
+        DateOnly reportDate,
+        CancellationToken cancellationToken
+    )
+    {
+        var listings = await (
+            from listing in dbContext.Set<EquityListing>()
+            join security in dbContext.Set<EquitySecurity>()
+                on listing.EquitySecurityId equals security.Id
+            where
+                listing.MarketCountryCode == "US"
+                && (
+                    listing.IsReferenceListed
+                    || listing.WasReferenceListed
+                    || dbContext
+                        .Set<EquityIssuerPresentation>()
+                        .Any(presentation =>
+                            presentation.EquityIssuerId == security.EquityIssuerId
+                            && (
+                                presentation.Listing.IsReferenceListed
+                                || presentation.Listing.WasReferenceListed
+                            )
+                        )
+                )
+            select new
+            {
+                listing.Id,
+                security.EquityIssuerId,
+                listing.Ticker,
+                listing.Active,
+                listing.DelistedOn,
+            }
+        ).ToListAsync(cancellationToken);
+        return listings
+            .GroupBy(listing => (listing.EquityIssuerId, listing.Ticker))
+            .ToDictionary(
+                symbol => symbol.Key,
+                symbol =>
+                    symbol
+                        .OrderBy(listing => listing.DelistedOn < reportDate)
+                        .ThenBy(listing => listing.DelistedOn ?? DateOnly.MaxValue)
+                        .ThenByDescending(listing => listing.Active)
+                        .ThenBy(listing => listing.Id)
+                        .First()
+                        .Id
+            );
+    }
+
+    // The rows collapse to one per filer and security first, so every count is a plain count and
+    // the filer sets are probed once per filer, not once per position. A product symbol is probed
+    // as one value, issuer and ticker together: joined on the pair, the planner merged on the
+    // issuer alone and compared every position of a fund trust with each of its hundreds of funds.
+    private static IQueryable<ProductActivity> GetProductActivity(
+        this DbContext dbContext,
+        DateOnly current,
+        DateOnly previous,
+        bool combined,
+        Guid[] issuerIds,
+        string[] productSymbols
+    )
+    {
         var filedCurrent = dbContext.Filed13FHolderIds(current);
         var filedPrevious = dbContext.Filed13FHolderIds(previous);
         var comparedCurrent = dbContext.Compared13FHolderIds(current, previous);
@@ -72,36 +124,24 @@ public static class ProductActivityQueries
                 .Where(holding =>
                     (holding.ReportDate == current || holding.ReportDate == previous)
                     && holding.FilingType == FilingType.Form13F
+                    && EF.Parameter(issuerIds).Contains(holding.EquityIssuerId)
                     && holding.Issuer.Presentation.Listing.Active
-                    && dbContext
-                        .Set<EquityListing>()
-                        .Any(listing =>
-                            listing.Security.EquityIssuerId == holding.EquityIssuerId
-                            && listing.MarketCountryCode == "US"
-                            && (listing.IsReferenceListed || listing.WasReferenceListed)
-                        )
                 )
                 .AsActivityLegs()
             join issuer in dbContext.Set<EquityIssuer>() on holding.EquityIssuerId equals issuer.Id
-            join product in products
-                on new
-                {
-                    holding.EquityIssuerId,
-                    Ticker = holding.ListedTicker ?? issuer.Presentation.Listing.Ticker,
-                } equals new { product.Security.EquityIssuerId, product.Ticker }
-                into matches
-            from product in matches.DefaultIfEmpty()
+            let ticker = holding.ListedTicker ?? issuer.Presentation.Listing.Ticker
             group holding by new
             {
                 holding.EquityIssuerId,
-                EquityListingId = (Guid?)product.Id,
-                ProductTicker = product.Ticker,
+                ProductTicker = EF.Parameter(productSymbols)
+                    .Contains(holding.EquityIssuerId.ToString() + ticker)
+                    ? ticker
+                    : null,
                 holding.InstitutionalHolderId,
             } into filer
             select new
             {
                 filer.Key.EquityIssuerId,
-                filer.Key.EquityListingId,
                 filer.Key.ProductTicker,
                 filer.Key.InstitutionalHolderId,
                 CurrentValue = filer.Sum(leg => leg.ReportDate == current ? leg.Value : 0L),
@@ -114,7 +154,6 @@ public static class ProductActivityQueries
             .Select(position => new
             {
                 position.EquityIssuerId,
-                position.EquityListingId,
                 position.ProductTicker,
                 position.CurrentValue,
                 position.PreviousValue,
@@ -126,16 +165,10 @@ public static class ProductActivityQueries
                 ComparedPrevious = comparedPrevious.Contains(position.InstitutionalHolderId),
                 MovedPredecessor = movedPredecessors.Contains(position.InstitutionalHolderId),
             })
-            .GroupBy(position => new
-            {
-                position.EquityIssuerId,
-                position.EquityListingId,
-                position.ProductTicker,
-            })
+            .GroupBy(position => new { position.EquityIssuerId, position.ProductTicker })
             .Select(security => new ProductActivity
             {
                 EquityIssuerId = security.Key.EquityIssuerId,
-                EquityListingId = security.Key.EquityListingId,
                 ProductTicker = security.Key.ProductTicker,
                 // The open window carries a filer that has not filed yet at its prior position.
                 CurrentValue = security.Sum(p =>
@@ -144,9 +177,7 @@ public static class ProductActivityQueries
                 PreviousValue = security.Sum(p => p.PreviousValue),
                 UnmatchedCurrentValue = security.Sum(p =>
                     (p.ComparedCurrent ? 0L : p.CurrentValue)
-                    + (
-                        combined && !p.FiledCurrent && p.MovedPredecessor ? p.PreviousValue : 0L
-                    )
+                    + (combined && !p.FiledCurrent && p.MovedPredecessor ? p.PreviousValue : 0L)
                 ),
                 UnmatchedPreviousValue = security.Sum(p =>
                     combined || p.ComparedPrevious ? 0L : p.PreviousValue

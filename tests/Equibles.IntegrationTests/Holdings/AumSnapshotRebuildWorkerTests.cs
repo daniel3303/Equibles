@@ -401,11 +401,9 @@ public class AumSnapshotRebuildWorkerTests : IAsyncLifetime
         await worker.StartAsync(cts.Token);
         await WaitForSnapshots(async ctx =>
             await ctx.Set<StockQuarterlyListingActivity>()
-                .CountAsync(row => row.CurrentFilerCount == 1)
-                >= quarters.Count
+                .CountAsync(row => row.CurrentFilerCount == 1) >= quarters.Count
             && await ctx.Set<StockQuarterlyRankingActivity>()
-                .CountAsync(row => row.CurrentFilerCount == 1)
-                >= quarters.Count
+                .CountAsync(row => row.CurrentFilerCount == 1) >= quarters.Count
         );
         await worker.StopAsync(CancellationToken.None);
 

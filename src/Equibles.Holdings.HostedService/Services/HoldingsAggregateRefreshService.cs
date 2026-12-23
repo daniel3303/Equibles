@@ -1048,9 +1048,12 @@ public class HoldingsAggregateRefreshService
     )
     {
         var productsByIssuer = (
-            await dbContext
-                .GetProductActivity(reportDate, previousReportDate ?? default, isCombined)
-                .ToListAsync(cancellationToken)
+            await dbContext.LoadProductActivity(
+                reportDate,
+                previousReportDate ?? default,
+                isCombined,
+                cancellationToken
+            )
         ).ToLookup(row => row.EquityIssuerId);
         var listingsByIssuer = listings.ToLookup(row => row.EquityIssuerId);
 

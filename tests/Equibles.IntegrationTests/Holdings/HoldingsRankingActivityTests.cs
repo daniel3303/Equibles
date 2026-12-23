@@ -89,7 +89,10 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
         rows.Should().OnlyContain(row => !row.IsCombined && row.PreviousReportDate == June);
 
         var trustRows = rows.Where(row => row.EquityIssuerId == trust.Id).ToList();
-        trustRows.Select(row => row.ProductTicker).Should().BeEquivalentTo("AAXJ", "IVV", "AGG", "ILCB");
+        trustRows
+            .Select(row => row.ProductTicker)
+            .Should()
+            .BeEquivalentTo("AAXJ", "IVV", "AGG", "ILCB");
         var ivv = trustRows.Single(row => row.ProductTicker == "IVV");
         ivv.EquityListingId.Should().Be(Listing(trust, "IVV").Id);
         (ivv.CurrentFilerCount, ivv.PreviousFilerCount, ivv.NewFilerCount, ivv.SoldOutFilerCount)
@@ -116,7 +119,8 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
         var company = rows.Single(row => row.EquityIssuerId == alphabet.Id);
         ShouldMatchIssuerRow(
             company,
-            await read.Set<StockQuarterlyActivity>().SingleAsync(s => s.EquityIssuerId == alphabet.Id)
+            await read.Set<StockQuarterlyActivity>()
+                .SingleAsync(s => s.EquityIssuerId == alphabet.Id)
         );
         company.CurrentFilerCount.Should().Be(2, "a filer of both classes is one filer");
 
@@ -147,7 +151,13 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
         var bank = Issuer("B1", "BANK", products: ["NOTE"], secondary: ["BANK-B"]);
         var twoClasses = Issuer("C2", "DUAL", secondary: ["DUAL-B"]);
         seed.AddRange(trust, company, bank, twoClasses);
-        void Trade(string filer, DateOnly date, string shareClass, long shares, OptionType? option = null) =>
+        void Trade(
+            string filer,
+            DateOnly date,
+            string shareClass,
+            long shares,
+            OptionType? option = null
+        ) =>
             seed.AddRange(
                 Position(trust, filer, date, "FNDB", shares, shares * 100, option: option),
                 Position(company, filer, date, null, shares, shares * 100, option: option),
@@ -233,7 +243,8 @@ public class HoldingsRankingActivityTests : IAsyncLifetime
 
         ShouldMatchIssuerRow(
             rows.Single(row => row.EquityIssuerId == company.Id && !row.IsCombined),
-            await read.Set<StockQuarterlyActivity>().SingleAsync(s => s.EquityIssuerId == company.Id)
+            await read.Set<StockQuarterlyActivity>()
+                .SingleAsync(s => s.EquityIssuerId == company.Id)
         );
         var open = rows.Single(row => row.ProductTicker == "FNDB" && row.IsCombined);
         // holds 1,200, buys 300, first 9,000, moved-to 5,500; late 500 and moved-from 5,000 carried.

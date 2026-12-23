@@ -5854,7 +5854,6 @@ namespace Equibles.Migrations.Migrations
             modelBuilder.Entity("Equibles.Holdings.Data.Models.StockQuarterlyRankingActivity", b =>
                 {
                     b.Property<Guid>("Id")
-                        .ValueGeneratedOnAdd()
                         .HasColumnType("uuid");
 
                     b.Property<DateTime>("ComputedAt")

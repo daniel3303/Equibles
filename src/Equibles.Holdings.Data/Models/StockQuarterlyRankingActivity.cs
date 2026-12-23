@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations.Schema;
 using Microsoft.EntityFrameworkCore;
 
 namespace Equibles.Holdings.Data.Models;
@@ -19,6 +20,8 @@ namespace Equibles.Holdings.Data.Models;
 [Index(nameof(ReportDate), nameof(IsCombined))]
 public class StockQuarterlyRankingActivity
 {
+    // Set here, since an upsert leaves a database-generated key out of its insert.
+    [DatabaseGenerated(DatabaseGeneratedOption.None)]
     public Guid Id { get; set; } = Guid.NewGuid();
 
     public Guid EquityIssuerId { get; set; }
